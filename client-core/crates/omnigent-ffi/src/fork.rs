@@ -12,6 +12,7 @@ use crate::client::ClientCore;
 use crate::configuration::{ModelChoice, SessionConfiguration};
 use crate::creation::{CreationAgent, CreationCatalog, CreationReceipt};
 use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 use crate::sessions::SessionSummary;
 
 /// A fork onto a new sandbox the server provisions.
@@ -189,26 +190,28 @@ impl From<core::RunnerLaunch> for RunnerLaunch {
 
 impl From<core::ForkedSession> for ForkedSession {
     fn from(forked: core::ForkedSession) -> Self {
-        Self {
-            receipt: forked.receipt.into(),
-            launch: forked.launch.into(),
-        }
+        map_struct!(forked => Self { into: [receipt, launch] })
     }
 }
 
 impl From<core::ForkPlan> for ForkPlan {
     fn from(plan: core::ForkPlan) -> Self {
-        Self {
-            agents: plan.agents.into_iter().map(Into::into).collect(),
-            agent_id: plan.agent_id,
-            directory: plan.directory,
-            host_id: plan.host_id,
-            start_unavailable_reason: plan.start_unavailable_reason,
-            hosts: plan.hosts,
-            offers_sandbox: plan.offers_sandbox,
-            is_coding: plan.is_coding,
-            source_sandbox_provider: plan.source_sandbox_provider,
-        }
+        map_struct!(plan => Self {
+            same: [
+                agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox,
+                is_coding, source_sandbox_provider,
+            ],
+            vec_into: [agents],
+        })
+    }
+}
+
+impl From<core::ForkModelCatalog> for ForkModelCatalog {
+    fn from(catalog: core::ForkModelCatalog) -> Self {
+        map_struct!(catalog => Self {
+            same: [selected_model, selected_effort, default_efforts, notice, blocked_reason],
+            vec_into: [models],
+        })
     }
 }
 
@@ -235,39 +238,23 @@ pub trait ForkListener: Send + Sync {
     async fn created(&self, session_id: String);
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Lists a fork's models on a host or, with no host, a fresh sandbox.
-    ///
-    /// # Errors
-    ///
-    /// The model catalog request errors.
-    pub async fn fork_models(
-        &self,
+    async fn fork_models(
         agent: CreationAgent,
         source: Option<SessionConfiguration>,
         host_id: Option<String>,
         provider: Option<String>,
-    ) -> Result<ForkModelCatalog, CoreError> {
-        let catalog = self
-            .sessions()
-            .fork_models(
-                &agent.into(),
-                &source.map(Into::into).unwrap_or_default(),
-                host_id.as_deref(),
-                provider.as_deref(),
-            )
-            .await?;
-        Ok(ForkModelCatalog {
-            models: catalog.models.into_iter().map(Into::into).collect(),
-            selected_model: catalog.selected_model,
-            selected_effort: catalog.selected_effort,
-            default_efforts: catalog.default_efforts,
-            notice: catalog.notice,
-            blocked_reason: catalog.blocked_reason,
-        })
-    }
+    ) -> ForkModelCatalog
+        => into |s| async move {
+            let agent = agent.into();
+            let source = source.map(Into::into).unwrap_or_default();
+            s.fork_models(&agent, &source, host_id.as_deref(), provider.as_deref()).await
+        };
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// Forks a session, truncated after `up_to_response_id` when set, then starts it on a host
     /// when `start` is set. Never retried: an unclear outcome is `delivery_uncertain`, and the
     /// fork may exist. Once the fork exists this returns `Ok`; a failed start is

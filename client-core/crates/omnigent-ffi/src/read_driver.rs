@@ -258,30 +258,33 @@ impl Engine {
     }
 }
 
-#[uniffi::export]
 impl ClientCore {
-    /// Marks `session_id` seen now and clears an explicit unread, as opening it does. The view
-    /// (`set_view`) already does this for the open session; call it for a session read
-    /// elsewhere, for example from a notification. Succeeds without a request when nothing is
-    /// unread or the server keeps no read state.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `NotConnected`, `Unauthorized`, `Forbidden`,
-    /// `Rejected` or `DeliveryUncertain` from `PUT /v1/sessions/{id}/read-state`. The mark is
-    /// kept on this device either way.
-    pub async fn mark_session_seen(&self, session_id: String) -> Result<(), CoreError> {
+    async fn send_read_mark(
+        &self,
+        make: impl FnOnce(oneshot::Sender<Result<(), CoreError>>) -> ReadMsg,
+    ) -> Result<(), CoreError> {
         let (reply, outcome) = oneshot::channel();
-        self.post(Msg::Read(ReadMsg::MarkSeen { session_id, reply }));
+        self.post(Msg::Read(make(reply)));
         // The engine drops the reply only when it has shut down.
         outcome
             .await
             .map_err(|_| CoreError::from(SessionError::NotConnected))?
     }
+}
 
-    /// Marks `session_id` unread (the row menu's "Mark as unread") or read ("Mark as read",
-    /// as [`Self::mark_session_seen`]). An unread mark stays while the session is open until it
-    /// is opened again.
+#[uniffi::export]
+impl ClientCore {
+    /// Marks `session_id` seen now and clears an explicit unread, as opening it does.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Session`]: the write errors. The mark is kept on this device either way.
+    pub async fn mark_session_seen(&self, session_id: String) -> Result<(), CoreError> {
+        self.send_read_mark(|reply| ReadMsg::MarkSeen { session_id, reply })
+            .await
+    }
+
+    /// Marks `session_id` unread ("Mark as unread") or read ("Mark as read").
     ///
     /// # Errors
     ///
@@ -294,11 +297,7 @@ impl ClientCore {
         if !unread {
             return self.mark_session_seen(session_id).await;
         }
-        let (reply, outcome) = oneshot::channel();
-        self.post(Msg::Read(ReadMsg::MarkUnread { session_id, reply }));
-        // The engine drops the reply only when it has shut down.
-        outcome
+        self.send_read_mark(|reply| ReadMsg::MarkUnread { session_id, reply })
             .await
-            .map_err(|_| CoreError::from(SessionError::NotConnected))?
     }
 }

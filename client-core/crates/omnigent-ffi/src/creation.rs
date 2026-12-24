@@ -11,11 +11,13 @@ pub use omnigent_core::creation::{
     HostEntry, HostWorktree,
 };
 
-use crate::approval::ApprovalModeMenu;
 use crate::client::{ClientCore, MessageSent};
-use crate::configuration::{HarnessStatus, ModelChoice, harness_map, harness_statuses};
+use crate::configuration::{
+    ApprovalModeMenu, HarnessStatus, ModelChoice, harness_map, harness_statuses,
+};
 use crate::engine::Msg;
 use crate::errors::CoreError;
+use crate::macros::{bidi_struct_from, map_struct, map_vec, session_methods};
 use crate::sessions::SessionSummary;
 
 /// One `GET /v1/hosts` row.
@@ -205,139 +207,93 @@ pub struct CreatedSession {
     pub first_message: FirstMessage,
 }
 
-impl From<core::CreationHost> for CreationHost {
-    fn from(host: core::CreationHost) -> Self {
-        Self {
-            is_available: host.is_available(),
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            sandbox_provider: host.sandbox_provider,
-            configured_harnesses: host.configured_harnesses.map(harness_statuses),
+impl SandboxTarget {
+    pub(crate) fn into_core(self, host_id: String) -> core::SandboxTarget {
+        core::SandboxTarget {
+            provider: self.provider,
+            profile: self.profile.map(|profile| (profile.id, profile.revision)),
+            workspaces: self.workspaces,
+            // Sent only to servers that ask clients to name a new sandbox's host.
+            host_id: Some(host_id),
         }
     }
 }
 
-impl From<CreationHost> for core::CreationHost {
-    fn from(host: CreationHost) -> Self {
-        Self {
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            sandbox_provider: host.sandbox_provider,
-            configured_harnesses: host.configured_harnesses.map(harness_map),
-        }
-    }
-}
+bidi_struct_from!(core::CreationHost, CreationHost {
+    same: [host_id, name, status, sandbox_provider],
+    pre_b(host): { is_available: host.is_available() },
+    to_b(host): { configured_harnesses: host.configured_harnesses.map(harness_statuses) },
+    to_a(host): { configured_harnesses: host.configured_harnesses.map(harness_map) },
+});
 
-impl From<core::CreationAgent> for CreationAgent {
-    fn from(agent: core::CreationAgent) -> Self {
-        Self {
-            harness_id: agent.harness_id(),
-            harness_label: agent.harness_label(),
-            supports_creation: agent.supports_creation(),
-            supports_model_preview: agent.supports_model_preview(),
-            picker_section: agent.picker_section(),
-            is_primary_harness: agent.is_primary_harness(),
-            picker_rank: u32::try_from(agent.picker_rank()).unwrap_or(u32::MAX),
-            id: agent.id,
-            name: agent.name,
-            harness: agent.harness,
-            description: agent.description,
-            builtin: agent.builtin,
-            mine: agent.mine,
-            changed_at: agent.changed_at,
-        }
-    }
-}
-
-impl From<CreationAgent> for core::CreationAgent {
-    fn from(agent: CreationAgent) -> Self {
-        Self {
-            id: agent.id,
-            name: agent.name,
-            harness: agent.harness,
-            description: agent.description,
-            builtin: agent.builtin,
-            mine: agent.mine,
-            changed_at: agent.changed_at,
-        }
-    }
-}
+bidi_struct_from!(core::CreationAgent, CreationAgent {
+    same: [id, name, harness, description, builtin, mine, changed_at],
+    pre_b(agent): {
+        harness_id: agent.harness_id(),
+        harness_label: agent.harness_label(),
+        supports_creation: agent.supports_creation(),
+        supports_model_preview: agent.supports_model_preview(),
+        picker_section: agent.picker_section(),
+        is_primary_harness: agent.is_primary_harness(),
+        picker_rank: u32::try_from(agent.picker_rank()).unwrap_or(u32::MAX),
+    },
+});
 
 impl From<core::CreationCatalog> for CreationCatalog {
     fn from(catalog: core::CreationCatalog) -> Self {
-        Self {
-            hosts: catalog.hosts.into_iter().map(Into::into).collect(),
-            agents: catalog.agents.into_iter().map(Into::into).collect(),
-            agent_install: catalog.capabilities.agent_install,
-            managed_sandboxes: catalog.capabilities.managed_sandboxes,
-            codex_plan_at_launch: catalog.capabilities.codex_plan_at_launch,
-            custom_agents_settings: catalog.capabilities.custom_agents_settings_enabled(),
-            sandbox_providers: catalog.capabilities.sandbox_providers,
-            default_sandbox_provider: catalog.capabilities.default_sandbox_provider,
-            move_to_managed_sandbox: catalog.capabilities.sandbox_moves.enabled,
-            session_move_providers: catalog.capabilities.sandbox_moves.providers,
-            multi_repo_providers: catalog.capabilities.multi_repo_providers,
-            model_preview_providers: catalog.capabilities.model_preview_providers,
-            default_model_providers: catalog.capabilities.default_model_providers,
-            sandbox_profiles: catalog.capabilities.sandbox_profiles,
-            mints_sandbox_host_id: catalog.capabilities.mints_sandbox_host_id,
-            github_connection: catalog.capabilities.github_connection,
-            fork_workspaces: catalog.capabilities.fork_workspaces,
-            agent_detail: catalog.capabilities.agent_detail,
-            smart_routing: catalog.capabilities.smart_routing,
-            sibling_sessions: catalog.capabilities.sibling_sessions,
-            sibling_session_destinations: Some(catalog.capabilities.sibling_destinations),
-            mcp_registry: catalog.capabilities.mcp_registry,
-            automation_sandbox_notice: catalog.capabilities.automation_notice,
-            default_agent_name: catalog.capabilities.default_agent_name,
-            restrict_to_agent_names: catalog.capabilities.restrict_to_agent_names,
-        }
+        let caps = catalog.capabilities;
+        let custom_agents_settings = caps.custom_agents_settings_enabled();
+        map_struct!(caps => Self {
+            same: [
+                agent_install, managed_sandboxes, codex_plan_at_launch, sandbox_providers,
+                default_sandbox_provider, multi_repo_providers, model_preview_providers,
+                default_model_providers, sandbox_profiles, mints_sandbox_host_id,
+                github_connection, fork_workspaces, agent_detail, smart_routing,
+                sibling_sessions, mcp_registry, default_agent_name, restrict_to_agent_names,
+            ],
+            set: {
+                hosts: map_vec(catalog.hosts),
+                agents: map_vec(catalog.agents),
+                custom_agents_settings: custom_agents_settings,
+                move_to_managed_sandbox: caps.sandbox_moves.enabled,
+                session_move_providers: caps.sandbox_moves.providers,
+                sibling_session_destinations: Some(caps.sibling_destinations),
+                automation_sandbox_notice: caps.automation_notice,
+            },
+        })
     }
 }
 
 impl From<CreationCatalog> for core::CreationCatalog {
     fn from(catalog: CreationCatalog) -> Self {
-        Self {
-            hosts: catalog.hosts.into_iter().map(Into::into).collect(),
-            agents: catalog.agents.into_iter().map(Into::into).collect(),
-            capabilities: core::CreationCapabilities {
-                agent_install: catalog.agent_install,
-                managed_sandboxes: catalog.managed_sandboxes,
-                sandbox_providers: catalog.sandbox_providers,
-                codex_plan_at_launch: catalog.codex_plan_at_launch,
-                default_sandbox_provider: catalog.default_sandbox_provider,
+        let capabilities = map_struct!(catalog => core::CreationCapabilities {
+            same: [
+                agent_install, managed_sandboxes, sandbox_providers, codex_plan_at_launch,
+                default_sandbox_provider, multi_repo_providers, model_preview_providers,
+                default_model_providers, sandbox_profiles, mints_sandbox_host_id,
+                github_connection, fork_workspaces, agent_detail, smart_routing,
+                sibling_sessions, mcp_registry, restrict_to_agent_names, default_agent_name,
+            ],
+            set: {
                 sandbox_moves: core::SandboxMoves {
                     enabled: catalog.move_to_managed_sandbox,
                     providers: catalog.session_move_providers,
                 },
-                multi_repo_providers: catalog.multi_repo_providers,
-                model_preview_providers: catalog.model_preview_providers,
-                default_model_providers: catalog.default_model_providers,
-                sandbox_profiles: catalog.sandbox_profiles,
-                mints_sandbox_host_id: catalog.mints_sandbox_host_id,
-                github_connection: catalog.github_connection,
-                fork_workspaces: catalog.fork_workspaces,
-                agent_detail: catalog.agent_detail,
-                smart_routing: catalog.smart_routing,
-                sibling_sessions: catalog.sibling_sessions,
                 sibling_destinations: catalog.sibling_session_destinations.unwrap_or_default(),
-                mcp_registry: catalog.mcp_registry,
                 automation_notice: catalog.automation_sandbox_notice,
-                restrict_to_agent_names: catalog.restrict_to_agent_names,
-                default_agent_name: catalog.default_agent_name,
             },
+        });
+        Self {
+            hosts: map_vec(catalog.hosts),
+            agents: map_vec(catalog.agents),
+            capabilities,
         }
     }
 }
 
 impl From<core::CreationReceipt> for CreationReceipt {
     fn from(receipt: core::CreationReceipt) -> Self {
-        Self {
-            session_id: receipt.session_id,
-            summary: receipt.summary.map(Into::into),
-        }
+        map_struct!(receipt => Self { same: [session_id], opt_into: [summary] })
     }
 }
 
@@ -365,10 +321,7 @@ impl From<core_create::FirstMessage> for FirstMessage {
 
 impl From<core_create::CreatedSession> for CreatedSession {
     fn from(created: core_create::CreatedSession) -> Self {
-        Self {
-            receipt: created.receipt.into(),
-            first_message: created.first_message.into(),
-        }
+        map_struct!(created => Self { into: [receipt, first_message] })
     }
 }
 
@@ -440,7 +393,7 @@ pub fn creation_validation_error(
 #[must_use]
 #[uniffi::export]
 pub fn creation_approval_mode_menu(agent: CreationAgent) -> Option<ApprovalModeMenu> {
-    crate::approval::launch_approval_mode_menu(core::CreationAgent::from(agent).wrapper())
+    crate::configuration::launch_approval_mode_menu(core::CreationAgent::from(agent).wrapper())
 }
 
 /// Whether a session of `agent_id` can start in Plan mode through `plan_mode`: a native Codex
@@ -466,164 +419,47 @@ pub fn max_session_title_chars() -> u32 {
     u32::try_from(core::MAX_TITLE_CHARS).unwrap_or(u32::MAX)
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// The hosts and agents a session can be created with.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors, `MalformedResponse` and `InvalidPagination`.
-    pub async fn creation_catalog(&self) -> Result<CreationCatalog, CoreError> {
-        self.sessions()
-            .creation_catalog()
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Directories on `host_id` to offer as workspaces. Files and relative paths are never
-    /// offered; any other absolute path may be typed.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, the read errors and
-    /// `InvalidPagination`.
-    pub async fn creation_workspaces(
-        &self,
-        host_id: String,
-    ) -> Result<Vec<CreationWorkspace>, CoreError> {
-        self.sessions()
-            .creation_workspaces(&host_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn creation_catalog() -> CreationCatalog => into |s| s.creation_catalog();
+    /// Directories on `host_id` to offer as workspaces.
+    async fn creation_workspaces(host_id: String) -> Vec<CreationWorkspace>
+        => |s| s.creation_workspaces(&host_id);
     /// The directories in `path` on `host_id` (its home when `None`), for the folder browser.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request (also for a path that is
-    /// not absolute), the read errors and `InvalidPagination`.
-    pub async fn host_directory(
-        &self,
-        host_id: String,
-        path: Option<String>,
-    ) -> Result<HostDirectoryListing, CoreError> {
-        self.sessions()
-            .host_directory(&host_id, path.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn host_directory(host_id: String, path: Option<String>) -> HostDirectoryListing
+        => |s| s.host_directory(&host_id, path.as_deref());
     /// Checks a directory with one listing entry, returning the home path when available.
-    ///
-    /// # Errors
-    ///
-    /// As for [`Self::host_directory`].
-    pub async fn probe_host_directory(
-        &self,
-        host_id: String,
-        path: Option<String>,
-    ) -> Result<Option<String>, CoreError> {
-        self.sessions()
-            .probe_host_directory(&host_id, path.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn probe_host_directory(host_id: String, path: Option<String>) -> Option<String>
+        => |s| s.probe_host_directory(&host_id, path.as_deref());
     /// The files and folders in the absolute `path` on `host_id`, for the new-session `@` menu.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request (also for a path that is
-    /// not absolute), the read errors and `InvalidPagination`.
-    pub async fn host_entries(
-        &self,
-        host_id: String,
-        path: String,
-    ) -> Result<Vec<HostEntry>, CoreError> {
-        self.sessions()
-            .host_entries(&host_id, &path)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The git worktrees of the repository at `path` on `host_id`, main first; empty when it is
-    /// not a git repository.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request and the read errors.
-    pub async fn host_worktrees(
-        &self,
-        host_id: String,
-        path: String,
-    ) -> Result<Vec<HostWorktree>, CoreError> {
-        self.sessions()
-            .host_worktrees(&host_id, &path)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The models `host_id` advertises for `agent_id`'s harness; empty for harnesses without a
-    /// preview.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] kind `Creation` when the agent cannot be created on the host, and
-    /// the read errors.
-    pub async fn creation_models(
-        &self,
-        agent_id: String,
-        host_id: String,
-    ) -> Result<Vec<ModelChoice>, CoreError> {
-        self.sessions()
-            .creation_models(&agent_id, &host_id)
-            .await
-            .map(|models| models.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// The models `agent_id` can run on a new sandbox of `provider`, which has no host to ask
-    /// yet; empty for an agent without a model preview.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, kind `Creation` for an agent the catalog
-    /// does not have, and the read errors.
-    pub async fn sandbox_creation_models(
-        &self,
-        agent_id: String,
-        provider: String,
-    ) -> Result<Vec<ModelChoice>, CoreError> {
-        self.sessions()
-            .sandbox_creation_models(&agent_id, &provider)
-            .await
-            .map(|models| models.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// Creates a session for `selection` without a first message, re-validating readiness and
-    /// the model against a fresh catalog first. Never retried: an unclear outcome is
-    /// `delivery_uncertain`, and the session may exist.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; kind `Creation` for an unavailable selection
-    /// (nothing sent), a rejection, or an uncertain outcome (`delivery_uncertain`); `Unauthorized`
-    /// (the connection ends); the catalog read errors.
-    pub async fn create_session(
-        &self,
+    async fn host_entries(host_id: String, path: String) -> Vec<HostEntry>
+        => |s| s.host_entries(&host_id, &path);
+    /// The git worktrees of the repository at `path` on `host_id`, main first.
+    async fn host_worktrees(host_id: String, path: String) -> Vec<HostWorktree>
+        => |s| s.host_worktrees(&host_id, &path);
+    /// The models `host_id` advertises for `agent_id`'s harness.
+    async fn creation_models(agent_id: String, host_id: String) -> Vec<ModelChoice>
+        => vec |s| s.creation_models(&agent_id, &host_id);
+    /// The models `agent_id` can run on a new sandbox of `provider`.
+    async fn sandbox_creation_models(agent_id: String, provider: String) -> Vec<ModelChoice>
+        => vec |s| s.sandbox_creation_models(&agent_id, &provider);
+    /// Creates a session for `selection` without a first message. Never retried.
+    async fn create_session(selection: CreationSelection, title: String) -> CreationReceipt
+        => into |s| s.create_session(&selection, &title);
+    /// Creates a session whose first message, `text`, the caller sends next.
+    async fn create_session_for_message(
         selection: CreationSelection,
         title: String,
-    ) -> Result<CreationReceipt, CoreError> {
-        self.sessions()
-            .create_session(&selection, &title)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+        text: String,
+    ) -> CreationReceipt
+        => into |s| s.create_session_for_message(&selection, &title, &text);
+    /// Sends the first message of a session just created with `create_session`. Never retried.
+    async fn send_first_message(session_id: String, text: String) -> MessageSent
+        => into |s| s.send_first_message(&session_id, &text);
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// Creates a session for `selection`'s agent and run configuration on a new sandbox the
     /// server provisions, as `target` describes (provider, profile, repositories). Returns once
     /// the session exists; its host binds when the sandbox registers. Never retried.
@@ -637,35 +473,9 @@ impl ClientCore {
         target: SandboxTarget,
         title: String,
     ) -> Result<CreationReceipt, CoreError> {
-        let target = core::SandboxTarget {
-            provider: target.provider,
-            profile: target.profile.map(|profile| (profile.id, profile.revision)),
-            workspaces: target.workspaces,
-            // Sent only to servers that ask clients to name a new sandbox's host.
-            host_id: Some(self.random_host_id()?),
-        };
+        let target = target.into_core(self.random_host_id()?);
         self.sessions()
             .create_sandbox_session(&selection, &target, &title)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Creates a session whose first message, `text`, the caller sends next with
-    /// `send_first_message` (after uploading attachments to it). Smart Routing picks a native
-    /// pane's model from `text` at creation.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::create_session`].
-    pub async fn create_session_for_message(
-        &self,
-        selection: CreationSelection,
-        title: String,
-        text: String,
-    ) -> Result<CreationReceipt, CoreError> {
-        self.sessions()
-            .create_session_for_message(&selection, &title, &text)
             .await
             .map(Into::into)
             .map_err(CoreError::from)
@@ -693,24 +503,5 @@ impl ClientCore {
             self.post(Msg::DemoKick);
         }
         Ok(created.into())
-    }
-
-    /// Sends the first message of a session just created with `create_session`, with the
-    /// attachments staged and uploaded to it, without waiting for its live stream. Never
-    /// retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] as `send_message`.
-    pub async fn send_first_message(
-        &self,
-        session_id: String,
-        text: String,
-    ) -> Result<MessageSent, CoreError> {
-        self.sessions()
-            .send_first_message(&session_id, &text)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
     }
 }

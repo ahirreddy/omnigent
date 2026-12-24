@@ -19,16 +19,14 @@ public import OmnigentPlatform
   private(set) var navigationRequest = 0
   private var searchedQuery = ""
 
-  /// Open or refocus the field.
-  /// - Parameter selection: Selection to search for when opening from the transcript.
+  /// Opens or refocuses the find field, optionally seeding it with `selection`.
   public func show(selection: String? = nil) {
     if let selection { query = selection }
     isPresented = true
     focusRequest += 1
   }
 
-  /// Step to another matching row, wrapping at the ends.
-  /// - Parameter forward: Move to the nextMatch match instead of the previous match.
+  /// Steps to the next or previous matching row, wrapping at the ends.
   public func step(forward: Bool) {
     guard isPresented else {
       show()
@@ -290,22 +288,15 @@ public final class TranscriptFocus {
   /// Creates an empty focus.
   public init() {}
 
-  /// Shows `messageID` (a user message's item id, or an answer's response id) when `sessionID`'s
-  /// transcript is on screen.
-  /// - Parameters:
-  ///   - messageID: The message.
-  ///   - sessionID: Its session.
+  /// Schedules `messageID` to be revealed when `sessionID`'s transcript is shown.
   public func focus(_ messageID: String, in sessionID: String) {
     messageIDs[sessionID] = messageID
   }
 
-  /// The message waiting in `sessionID`, if any.
-  /// - Parameter sessionID: The session.
-  /// - Returns: The message id.
+  /// Returns the waiting message id for `sessionID`, if any.
   public func messageID(in sessionID: String) -> String? { messageIDs[sessionID] }
 
   /// Drops `sessionID`'s waiting message.
-  /// - Parameter sessionID: The session.
   public func clear(_ sessionID: String) {
     if messageIDs[sessionID] != nil { messageIDs[sessionID] = nil }
   }
@@ -507,13 +498,8 @@ struct EmptyTranscriptView {
       stack.append(SizedContent(mascot, width: Theme.Control.mascot, height: Theme.Control.mascot))
     }
     stack.append(contentLabel(Self.title(state), font: context.font(.title2, weight: .semibold)))
-    let detail = contentLabel(
-      Self.detail(state), font: context.font(.callout), color: .secondaryText)
-    #if os(macOS)
-      detail.alignment = .center
-    #else
-      detail.textAlignment = .center
-    #endif
+    let detail = NativeLabel(Self.detail(state), font: context.font(.callout), secondary: true)
+    detail.align(.center)
     stack.append(detail)
     return stack.named("transcript-empty")
   }
@@ -709,11 +695,7 @@ struct ErrorBanner {
         ContentAction(retryTitle, in: context, action: retry).named("\(identifier)-retry"))
     }
     let view = banner.makeView(in: context)
-    #if os(macOS)
-      view.setAccessibilityLabel("Error: \(message)")
-    #else
-      view.accessibilityLabel = "Error: \(message)"
-    #endif
+    view.configureAccessibility(label: "Error: \(message)")
     return view
   }
 }
@@ -733,11 +715,7 @@ nonisolated public enum CommandReturnOwner: Hashable, Sendable {
   /// A request's Approve, inline or docked.
   case approve
 
-  /// The owner.
-  /// - Parameters:
-  ///   - canSend: The draft (or its attachments) can be sent now.
-  ///   - approvableCardID: The request whose Approve would take the shortcut, if any.
-  /// - Returns: The one owner.
+  /// Resolves whether Send or Approve owns Command-Return.
   public static func resolve(canSend: Bool, approvableCardID: String?) -> Self {
     if canSend || approvableCardID == nil { return .send }
     return .approve

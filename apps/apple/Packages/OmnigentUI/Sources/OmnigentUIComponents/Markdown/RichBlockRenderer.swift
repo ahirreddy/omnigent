@@ -220,21 +220,16 @@ final class RichBlockRenderer: NSObject {
     #endif
   }
 
-  #if os(macOS)
-    static func cgImage(_ snapshot: NSImage, points: CGSize) throws -> (CGImage, CGFloat) {
+  static func cgImage(_ snapshot: NativeImage, points: CGSize) throws -> (CGImage, CGFloat) {
+    #if os(macOS)
       // A nil proposed rect is the whole image; no pointer is dereferenced.
-      guard let image = unsafe snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-      else {
-        throw RichBlockError.malformedResult
-      }
-      return (image, CGFloat(image.width) / max(points.width, 1))
-    }
-  #else
-    static func cgImage(_ snapshot: UIImage, points: CGSize) throws -> (CGImage, CGFloat) {
-      guard let image = snapshot.cgImage else { throw RichBlockError.malformedResult }
-      return (image, CGFloat(image.width) / max(points.width, 1))
-    }
-  #endif
+      let image = unsafe snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    #else
+      let image = snapshot.cgImage
+    #endif
+    guard let image else { throw RichBlockError.malformedResult }
+    return (image, CGFloat(image.width) / max(points.width, 1))
+  }
 }
 
 extension RichBlockRenderer: WKNavigationDelegate {
@@ -352,34 +347,23 @@ private final class EquationView: NativeLayoutView {
     }
     super.init(frame: .zero)
     addSubview(equation)
+    setToolTip(failure.map { tex + "\n\n" + $0 } ?? tex)
+    configureAccessibility(
+      label: "Math", value: tex, help: failure, role: .staticText, isElement: true)
+    attachContextMenu {
+      [NativeMenuItem(title: "Copy TeX", symbol: "doc.on.doc") { Pasteboard.copy(tex) }]
+    }
     #if os(macOS)
-      toolTip = failure.map { tex + "\n\n" + $0 } ?? tex
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      setAccessibilityLabel("Math")
-      setAccessibilityValue(tex)
-      let actions = NSMenu()
-      let copy = actions.addItem(
-        withTitle: "Copy TeX", action: #selector(copyTeX), keyEquivalent: "")
-      copy.target = self
-      menu = actions
-      equation.menu = actions
+      equation.menu = menu
     #else
-      isAccessibilityElement = true
-      accessibilityLabel = "Math"
-      accessibilityValue = tex
-      accessibilityHint = failure
       accessibilityCustomActions = [
         UIAccessibilityCustomAction(name: "Copy TeX") { _ in
           Pasteboard.copy(tex)
           return true
         }
       ]
-      addInteraction(UIContextMenuInteraction(delegate: self))
     #endif
   }
-
-  @objc func copyTeX() { Pasteboard.copy(tex) }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: size.width, height: size.height + 2 * Theme.Spacing.small)
@@ -389,22 +373,6 @@ private final class EquationView: NativeLayoutView {
     equation.place(in: rect.insetBy(dx: 0, dy: Theme.Spacing.small))
   }
 }
-
-#if os(iOS)
-  extension EquationView: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-        UIMenu(children: [
-          UIAction(title: "Copy TeX", image: UIImage(systemName: "doc.on.doc")) { _ in
-            self?.copyTeX()
-          }
-        ])
-      }
-    }
-  }
-#endif
 
 /// A ```` ```mermaid ```` block drawn as its diagram (``RichBlockRenderer``), with copy, show
 /// code and full-size actions, as the web shows it. While the block streams or draws it is code;
@@ -449,12 +417,7 @@ private final class DiagramContent: NativeSlot {
       self?.show(block, in: context, diagram: diagram, failure: failure, code: !code)
     }
     if let diagram, !code {
-      #if os(macOS)
-        content = MacMermaidCard(diagram: diagram, source: source, showCode: toggle).makeView(
-          in: context)
-      #else
-        content = mobileCard(diagram, source: source, context: context, toggle: toggle)
-      #endif
+      content = diagramCard(diagram, source: source, context: context, toggle: toggle)
     } else {
       let stack = NativeStack(spacing: Theme.Spacing.small)
       if let failure {
@@ -480,62 +443,18 @@ private final class DiagramContent: NativeSlot {
       content = stack
     }
   }
+}
 
-  #if os(iOS)
-    private func mobileCard(
+#if os(macOS)
+  extension DiagramContent {
+    fileprivate func diagramCard(
       _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,
       toggle: @escaping @MainActor () -> Void
     ) -> NativeView {
-      let stack = NativeStack(spacing: 4, insets: ContentInsets(8))
-      stack.backdrop = ThemeBackdrop(
-        .card(tint: .codeSurface, stroke: .border), in: context, radius: Theme.Radius.large)
-      let header = NativeStack(.horizontal, spacing: 4)
-      header.append(
-        contentLabel("Diagram", font: context.font(.caption1), color: .secondaryText), share: 1)
-      header.append(
-        ContentAction(
-          "Show Code", symbol: "chevron.left.forwardslash.chevron.right",
-          iconOnly: true, in: context, action: toggle))
-      let image = UIImage(cgImage: diagram.image, scale: diagram.scale, orientation: .up)
-      let enlarge: @MainActor () -> Void = { [weak self] in
-        let viewer = MobileChatImageViewer(
-          image: image, natural: diagram.size, title: "Diagram", document: nil)
-        self?.containingController?.present(
-          UINavigationController(rootViewController: viewer), animated: true)
-      }
-      header.append(
-        ContentAction(
-          "View Full Size", symbol: "arrow.up.left.and.arrow.down.right",
-          iconOnly: true, in: context, action: enlarge))
-      let copy = MobileToolCopyButton(frame: .zero)
-      copy.show(label: "Copy code", sourceChanged: true) { source }
-      header.append(copy, fixed: 40)
-      stack.append(header)
-      let picture = DiagramButton(frame: .zero)
-      picture.natural = diagram.size
-      picture.accessibilityLabel = "Mermaid diagram"
-      picture.accessibilityValue = source
-      picture.accessibilityHint = "Opens the diagram larger"
-      picture.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
-      picture.imageView?.contentMode = .scaleAspectFit
-      picture.addAction(UIAction { _ in enlarge() }, for: .primaryActionTriggered)
-      stack.append(picture)
-      return stack
-    }
-  #endif
-}
-
-#if os(iOS)
-  private final class DiagramButton: TouchPrimaryActionButton, NativeMeasuring {
-    var natural: CGSize = .zero
-    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let width = min(natural.width, limit.width ?? natural.width)
-      return CGSize(width: width, height: min(640, natural.height * width / max(1, natural.width)))
+      MacMermaidCard(diagram: diagram, source: source, showCode: toggle).makeView(in: context)
     }
   }
-#endif
 
-#if os(macOS)
   struct MacMermaidCard: NativeControlConfiguration {
     typealias Control = Card
     typealias Coordinator = Void
@@ -568,9 +487,7 @@ private final class DiagramContent: NativeSlot {
 
     func makeControl(context: Context) -> Card { Card(frame: .zero) }
 
-    func refresh(_ view: Card, context: Context) {
-      view.show(self, in: context.environment)
-    }
+    func refresh(_ view: Card, context: Context) { view.show(self, in: context.environment) }
 
     func measure(_ proposal: ControlSizeLimit, control nsView: Card, context: Context) -> CGSize? {
       let width = proposal.width ?? diagram.size.width + 2 * Theme.Spacing.large
@@ -581,7 +498,7 @@ private final class DiagramContent: NativeSlot {
 
     static func releaseControl(_ view: Card, coordinator: Void) { view.closePreview() }
 
-    final class Card: NSView, TranscriptTableBlockSurface {
+    final class Card: NativeLayoutView, TranscriptTableBlockSurface {
       var piece = -1
       var offeredWidth: CGFloat = 0
       var markdownTable: MarkdownTable? { nil }
@@ -592,9 +509,9 @@ private final class DiagramContent: NativeSlot {
           .up)
       }
 
-      private let header = NSView()
-      private let divider = NSBox()
-      private let label = NSTextField(labelWithString: String(localized: "Diagram"))
+      private let header = NativeView(frame: .zero)
+      private let divider = NativeRule()
+      private let label = NativeLabel(String(localized: "Diagram"), secondary: true, lines: 1)
       private let code = MacPressButton()
       private let enlarge = MacPressButton()
       private let copy = MacToolCopyButton(showsLabel: true)
@@ -605,45 +522,35 @@ private final class DiagramContent: NativeSlot {
       private var scale: CGFloat = 1
       private var rightToLeft = false
       private static let headerHeight = Theme.Control.target + 2 * Theme.Spacing.extraSmall
-      override var isFlipped: Bool { true }
 
       override init(frame: CGRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = Theme.Radius.large
         layer?.masksToBounds = true
-        layer?.borderWidth = 1
-        header.wantsLayer = true
-        divider.boxType = .separator
         label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         copy.font = label.font
         configure(
           code, label: String(localized: "Show Code"),
-          icon: "chevron.left.forwardslash.chevron.right", action: #selector(showSource))
-        code.toolTip = String(localized: "Show the diagram’s source")
+          icon: "chevron.left.forwardslash.chevron.right",
+          tip: String(localized: "Show the diagram’s source"), action: #selector(showSource))
         configure(
           enlarge, label: String(localized: "View Full Size"),
-          icon: "arrow.up.left.and.arrow.down.right", action: #selector(showPreview))
-        enlarge.toolTip = String(localized: "View full size")
+          icon: "arrow.up.left.and.arrow.down.right", tip: String(localized: "View full size"),
+          action: #selector(showPreview))
         configure(
           preview, label: String(localized: "Mermaid diagram"), icon: nil,
-          action: #selector(showPreview))
-        preview.setAccessibilityHelp(String(localized: "Opens the diagram larger"))
-        preview.toolTip = String(localized: "Click to enlarge")
+          tip: String(localized: "Click to enlarge"), action: #selector(showPreview))
+        preview.configureAccessibility(help: String(localized: "Opens the diagram larger"))
         picture.imageScaling = .scaleProportionallyDown
         picture.setAccessibilityElement(false)
-        for view in [header, divider, label, code, enlarge, copy, picture, preview] {
+        for view in [header, divider, label, code, enlarge, copy, picture, preview] as [NSView] {
           addSubview(view)
         }
       }
 
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
       private func configure(
-        _ button: MacPressButton, label: String, icon: String?, action: Selector
+        _ button: MacPressButton, label: String, icon: String?, tip: String, action: Selector
       ) {
         button.cell = MacPressButton.AccessibleCell()
         button.isBordered = false
@@ -653,7 +560,8 @@ private final class DiagramContent: NativeSlot {
         if let icon {
           button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         }
-        button.setAccessibilityLabel(label)
+        button.configureAccessibility(label: label)
+        button.setToolTip(tip)
         button.target = self
         button.action = action
       }
@@ -671,16 +579,15 @@ private final class DiagramContent: NativeSlot {
         code.isEnabled = enabled
         enlarge.isEnabled = enabled
         preview.isEnabled = enabled
-        preview.setAccessibilityValue(value.source)
+        preview.configureAccessibility(value: value.source)
         let source = value.source
         copy.show(label: String(localized: "Copy code"), enabled: enabled) { source }
-        layer?.backgroundColor =
-          ThemeColor.codeSurface.resolve(in: environment).cgColor
-        layer?.borderColor =
-          ThemeColor.border.resolve(in: environment).cgColor
-        header.layer?.backgroundColor =
-          ThemeColor.hover.resolve(in: environment).cgColor
-        needsLayout = true
+        setSurface(
+          background: ThemeColor.codeSurface.resolve(in: environment),
+          border: ThemeColor.border.resolve(in: environment), borderWidth: 1,
+          cornerRadius: Theme.Radius.large, continuous: false)
+        header.setSurface(background: ThemeColor.hover.resolve(in: environment))
+        requestLayout()
       }
 
       static func size(
@@ -696,13 +603,12 @@ private final class DiagramContent: NativeSlot {
         return CGSize(width: width, height: verticalChrome + imageHeight)
       }
 
-      override func layout() {
-        super.layout()
-        let fullWidth = bounds.width
+      override func arrange(in rect: CGRect) {
+        let fullWidth = rect.width
         let height = Self.headerHeight
         let border = 1 / scale
-        header.frame = CGRect(x: 0, y: 0, width: fullWidth, height: height)
-        divider.frame = CGRect(x: 0, y: height, width: fullWidth, height: border)
+        header.place(in: CGRect(x: 0, y: 0, width: fullWidth, height: height))
+        divider.place(in: CGRect(x: 0, y: height, width: fullWidth, height: border))
         let pad = Theme.Spacing.medium
         let gap = Theme.Spacing.small
         let target = Theme.Control.target
@@ -715,19 +621,23 @@ private final class DiagramContent: NativeSlot {
         copy.imagePosition = copyWidth > target ? .imageLeading : .imageOnly
         var edge = fullWidth - pad
         for (button, width) in [(copy as NSButton, copyWidth), (enlarge, target), (code, target)] {
-          button.frame = CGRect(
-            x: rightToLeft ? fullWidth - edge : edge - width, y: Theme.Spacing.extraSmall,
-            width: width, height: target)
+          button.place(
+            in: CGRect(
+              x: rightToLeft ? fullWidth - edge : edge - width, y: Theme.Spacing.extraSmall,
+              width: width, height: target))
           edge -= width + gap
         }
         let labelHeight = label.intrinsicContentSize.height
-        label.frame = CGRect(
-          x: rightToLeft ? fullWidth - edge : pad, y: (height - labelHeight) / 2,
-          width: max(0, edge - pad), height: labelHeight)
-        preview.frame = CGRect(
-          x: 0, y: height + border, width: fullWidth,
-          height: max(0, bounds.height - height - border))
-        picture.frame = preview.frame.insetBy(dx: Theme.Spacing.large, dy: Theme.Spacing.large)
+        label.place(
+          in: CGRect(
+            x: rightToLeft ? fullWidth - edge : pad, y: (height - labelHeight) / 2,
+            width: max(0, edge - pad), height: labelHeight))
+        preview.place(
+          in: CGRect(
+            x: 0, y: height + border, width: fullWidth,
+            height: max(0, rect.height - height - border)))
+        picture.place(
+          in: preview.frame.insetBy(dx: Theme.Spacing.large, dy: Theme.Spacing.large))
       }
 
       @objc private func showSource() { card?.showCode() }
@@ -751,6 +661,56 @@ private final class DiagramContent: NativeSlot {
         if let sheet { sheet.sheetParent?.endSheet(sheet) }
         sheet = nil
       }
+    }
+  }
+#else
+  extension DiagramContent {
+    fileprivate func diagramCard(
+      _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,
+      toggle: @escaping @MainActor () -> Void
+    ) -> NativeView {
+      let stack = NativeStack(spacing: 4, insets: ContentInsets(8))
+      stack.backdrop = ThemeBackdrop(
+        .card(tint: .codeSurface, stroke: .border), in: context, radius: Theme.Radius.large)
+      let header = NativeStack(.horizontal, spacing: 4)
+      header.append(
+        contentLabel("Diagram", font: context.font(.caption1), color: .secondaryText), share: 1)
+      header.append(
+        ContentAction(
+          "Show Code", symbol: "chevron.left.forwardslash.chevron.right",
+          iconOnly: true, in: context, action: toggle))
+      let image = UIImage(cgImage: diagram.image, scale: diagram.scale, orientation: .up)
+      let enlarge: @MainActor () -> Void = { [weak self] in
+        let viewer = MobileChatImageViewer(
+          image: image, natural: diagram.size, title: "Diagram", document: nil)
+        self?.containingController?.present(
+          UINavigationController(rootViewController: viewer), animated: true)
+      }
+      header.append(
+        ContentAction(
+          "View Full Size", symbol: "arrow.up.left.and.arrow.down.right",
+          iconOnly: true, in: context, action: enlarge))
+      let copy = MobileToolCopyButton(frame: .zero)
+      copy.show(label: "Copy code", sourceChanged: true) { source }
+      header.append(copy, fixed: 40)
+      stack.append(header)
+      let picture = DiagramButton(frame: .zero)
+      picture.natural = diagram.size
+      picture.configureAccessibility(
+        label: "Mermaid diagram", value: source, help: "Opens the diagram larger")
+      picture.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
+      picture.imageView?.contentMode = .scaleAspectFit
+      picture.addAction(UIAction { _ in enlarge() }, for: .primaryActionTriggered)
+      stack.append(picture)
+      return stack
+    }
+  }
+
+  private final class DiagramButton: TouchPrimaryActionButton, NativeMeasuring {
+    var natural: CGSize = .zero
+    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = min(natural.width, limit.width ?? natural.width)
+      return CGSize(width: width, height: min(640, natural.height * width / max(1, natural.width)))
     }
   }
 #endif

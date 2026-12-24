@@ -1,18 +1,15 @@
 //! Saved settings and organization-managed preferences, backed by host storage.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use omnigent_core::config::managed as managed_core;
 use omnigent_core::config::settings as settings_core;
 use serde_json::Value;
 
+use crate::engine::lock;
 use crate::errors::{CoreError, core_error};
 use crate::host::{ManagedPreferenceSource, SettingsStorage};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 struct ForeignSettings(Arc<dyn SettingsStorage>);
 

@@ -59,13 +59,10 @@ private final class SandboxControl: NativeLayoutView {
     let action = ContentAction(
       state.title, symbol: "shippingbox", iconOnly: true, in: context,
       action: { [model] in model.toggle() })
-    action.identify("header-sandbox")
+    action.configureAccessibility(id: "header-sandbox", value: state.statusLine)
     action.explain("Shows the sandbox’s state and what it can do")
     #if os(macOS)
       WorkspaceToolbarIcon.style(action)
-      action.setAccessibilityValue(state.statusLine)
-    #else
-      action.accessibilityValue = state.statusLine
     #endif
     button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
     mark.content = SandboxStatusMark(mark: state.mark).makeView(in: context)
@@ -161,10 +158,6 @@ final class SandboxPanelModel {
   /// The request in flight.
   @ObservationIgnored private(set) var inFlight: Task<Void, Never>?
 
-  /// Creates the model.
-  /// - Parameters:
-  ///   - openDelay: How long the pointer rests before the panel opens.
-  ///   - closeDelay: How long the pointer may be away before the panel closes.
   init(openDelay: Duration = .milliseconds(350), closeDelay: Duration = .milliseconds(400)) {
     self.openDelay = openDelay
     self.closeDelay = closeDelay

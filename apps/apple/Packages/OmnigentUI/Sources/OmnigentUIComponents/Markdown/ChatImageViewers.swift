@@ -88,8 +88,8 @@ import OmnigentPlatform
       let button = MacPressButton(title: label, target: self, action: action)
       button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
       button.imagePosition = .imageOnly
-      button.toolTip = label
-      button.setAccessibilityLabel(label)
+      button.setToolTip(label)
+      button.configureAccessibility(label: label)
       button.keyEquivalent = key
       button.keyEquivalentModifierMask = key.isEmpty ? [] : .command
       controls.addArrangedSubview(button)
@@ -189,17 +189,15 @@ import OmnigentPlatform
       preview.layer?.masksToBounds = true
       preview.target = self
       preview.action = #selector(enlarge)
-      preview.toolTip = "Click to enlarge"
-      preview.setAccessibilityHelp("Opens the image larger")
-      preview.setAccessibilityIdentifier("chat-image-preview")
+      preview.setToolTip("Click to enlarge")
+      preview.configureAccessibility(id: "chat-image-preview", help: "Opens the image larger")
       save.bezelStyle = .accessoryBarAction
       save.imagePosition = .imageOnly
       save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
       save.target = self
       save.action = #selector(saveOriginal)
-      save.toolTip = "Save the original image"
-      save.setAccessibilityLabel("Save Image…")
-      save.setAccessibilityIdentifier("chat-image-save")
+      save.setToolTip("Save the original image")
+      save.configureAccessibility(id: "chat-image-save", label: "Save Image…")
       addSubview(preview)
       addSubview(save)
       preview.isHidden = true
@@ -294,9 +292,7 @@ import OmnigentPlatform
       view.show(nil, title: "", enabled: false)
     }
   }
-#endif
-
-#if os(iOS)
+#else
   /// UIKit owns the pinch, pan, and zoomed content offset of the full-resolution image.
   final class MobileChatImageViewer: UIViewController, UIScrollViewDelegate {
     private let natural: CGSize

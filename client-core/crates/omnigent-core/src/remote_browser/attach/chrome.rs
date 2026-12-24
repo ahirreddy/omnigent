@@ -46,13 +46,18 @@ pub struct ChromeState {
 
 /// A user action on the host's pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "ChromeBrowserAction")
+)]
 pub enum ChromeTabAction {
     /// Create and show a blank page.
     New,
     /// Show a page from the latest state.
-    Select(String),
+    Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
     /// Close a page from the latest state.
-    Close(String),
+    Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
 }
 
 #[derive(Deserialize)]

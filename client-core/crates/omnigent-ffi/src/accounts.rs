@@ -1,19 +1,13 @@
 //! Creating accounts-mode accounts: the first administrator of a new server and invited users.
 
-use omnigent_core::auth::account_creation::{self, AccountCreation};
+use omnigent_core::auth::account_creation::AccountCreation;
+pub use omnigent_core::auth::account_creation::invite_token as invite_token_from_link;
 use omnigent_core::auth::mode::AuthenticationMode as CoreMode;
 
 use crate::client::{ClientCore, PasswordFlow};
 use crate::engine::lock;
 use crate::errors::CoreError;
 use crate::events::ConnectedServer;
-
-/// The invite token in a pasted invite link (`…/register?invite=<token>`) or bare token; `None`
-/// when the text is neither.
-#[uniffi::export]
-pub fn invite_token_from_link(text: String) -> Option<String> {
-    account_creation::invite_token(&text)
-}
 
 #[uniffi::export]
 impl ClientCore {
@@ -159,10 +153,9 @@ mod tests {
     #[test]
     fn invite_links_yield_their_token() {
         assert_eq!(
-            super::invite_token_from_link("https://h.example.com/register?invite=abc".into())
-                .as_deref(),
+            super::invite_token_from_link("https://h.example.com/register?invite=abc").as_deref(),
             Some("abc")
         );
-        assert_eq!(super::invite_token_from_link("no good".into()), None);
+        assert_eq!(super::invite_token_from_link("no good"), None);
     }
 }

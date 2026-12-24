@@ -8,26 +8,14 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The accounts-mode form: username and password.
-///
-/// The fields carry `textContentType(.username)` and `.password`, so the system offers saved
-/// passwords (and, on iOS, the password AutoFill bar). Accounts mode has no WebAuthn endpoint, so
-/// passkeys apply only to browser sign-in, where the system sheet shares Safari's passkeys.
-///
-/// Return in the username field moves to the password; Return in the password field signs in.
-/// The password is cleared once submitted and when the form goes away, and never logged.
+/// Accounts-mode username and password sign-in form with autofill support.
 public struct PasswordSignInView: AuthContent {
   private let server: ServerIdentity
   private let banner: AuthBanner?
   private let isSubmitting: Bool
   private let actions: AuthActions
 
-  /// Creates the form.
-  /// - Parameters:
-  ///   - server: The server to sign in to.
-  ///   - banner: The last failure or a notice.
-  ///   - isSubmitting: Whether the sign-in is running.
-  ///   - actions: The store's actions.
+  /// Creates the password sign-in form.
   public init(
     server: ServerIdentity, banner: AuthBanner?, isSubmitting: Bool, actions: AuthActions
   ) {
@@ -37,7 +25,7 @@ public struct PasswordSignInView: AuthContent {
     self.actions = actions
   }
 
-  /// Keeps the editors in place while the server reports a submission or a banner.
+  /// Keeps editors in place while the server reports a submission or a banner.
   public func render(in view: AuthView) {
     view.heading("Sign in", icon: "person.badge.key", subtitle: "Use your account on this server.")
     view.serverSummary(server)
@@ -79,11 +67,7 @@ public struct PasswordSignInView: AuthContent {
   }
 }
 
-/// Creates an account on an accounts server: the first administrator of a new server (the web's
-/// Setup page) or an invited user (its Register page, with the invite link pasted here).
-///
-/// Usernames are lowercased as typed, as the server stores them. The passwords are cleared once
-/// submitted and when the form goes away, and never logged.
+/// Form for creating the first administrator or registering an invited account.
 public struct CreateAccountView: AuthContent {
   fileprivate static let usernameHint =
     "Lowercase letters, digits, dots, hyphens and underscores, or an email address."
@@ -96,14 +80,7 @@ public struct CreateAccountView: AuthContent {
   private let actions: AuthActions
   private let initialInvite: String
 
-  /// Creates the form.
-  /// - Parameters:
-  ///   - server: The server to create the account on.
-  ///   - form: ``AccountForm/createAdmin`` or ``AccountForm/register``.
-  ///   - banner: The last failure.
-  ///   - isSubmitting: Whether the account is being created.
-  ///   - inviteLink: The invite link that opened the app, prefilled.
-  ///   - actions: The store's actions.
+  /// Creates the account-creation form.
   public init(
     server: ServerIdentity, form: AccountForm, banner: AuthBanner?, isSubmitting: Bool,
     inviteLink: String? = nil, actions: AuthActions
@@ -145,12 +122,7 @@ extension AuthView {
     lowercasesInput: Bool = false
   ) -> NativeTextField {
     let caption = label("\(key).title", title, weight: .medium, gap: 12)
-    #if os(macOS)
-      caption.setAccessibilityElement(false)
-      caption.cell?.setAccessibilityElement(false)
-    #else
-      caption.isAccessibilityElement = false
-    #endif
+    caption.hideFromAccessibility()
     let secure = content == .password || content == .newPassword
     let field: NativeTextField = row(
       key, gap: AuthMetrics.fieldSpacing,
@@ -158,47 +130,23 @@ extension AuthView {
         let control = NativeTextField(
           prompt ?? title, id: key, label: title, isSecure: secure, contentType: content,
           verbatim: true, clearOnDetach: secure, lowercasesInput: lowercasesInput)
-        #if os(macOS)
-          control.textField.cell?.setAccessibilityIdentifier(key)
-        #else
-          control.textField.clearButtonMode = .whileEditing
-        #endif
+        control.configureAuthField(key: key)
         return control
       },
       height: { control, width in
-        #if os(macOS)
-          ceil(control.preferredSize(in: .init(width: width)).height)
-        #else
-          max(44, ceil(control.preferredSize(in: .init(width: width)).height))
-        #endif
+        max(AuthMetrics.minControlHeight, ceil(control.preferredSize(in: .init(width: width)).height))
       })
     let placeholderText = prompt ?? title
     if field.placeholder != placeholderText { field.placeholder = placeholderText }
     if field.contentType != content { field.contentType = content }
     let editable = enabled && options.isEnabled
     if field.isEnabled != editable { field.isEnabled = editable }
-    #if os(iOS)
-      let desiredFont = authFont(.body)
-      if field.font != desiredFont { field.font = desiredFont }
-      field.textField.returnKeyType = next ? .next : .go
-      field.began = { [weak self, weak field] in
-        if let field { self?.focus(on: field.textField) }
-      }
-    #endif
+    field.updateAuthField(next: next, host: self)
     field.attachmentDidChange =
       initial
-      ? { [weak field] (attached: Bool) in
+      ? { [weak field] attached in
         guard attached, let field, field.isEnabled else { return }
-        #if os(macOS)
-          guard let window = unsafe field.window, window.firstResponder === window else { return }
-          window.initialFirstResponder = field.textField
-          if window.isKeyWindow { window.makeFirstResponder(field.textField) }
-        #else
-          Task { @MainActor [weak field] in
-            guard let field, field.window != nil, field.isEnabled else { return }
-            field.focus()
-          }
-        #endif
+        field.focusWhenAttached()
       } : nil
     return field
   }
@@ -253,14 +201,7 @@ extension AuthView {
     let username = textField(
       signIn ? "auth.username" : "auth.new-username",
       title: String(localized: "Username"), content: .username, next: true, initial: !invited,
-      enabled: !submitting,
-      lowercasesInput: {
-        #if os(iOS)
-          !signIn
-        #else
-          false
-        #endif
-      }())
+      enabled: !submitting, lowercasesInput: AuthMetrics.usesNativeLowercasing && !signIn)
     if !signIn {
       fieldMessage("username-hint", CreateAccountView.usernameHint, error: false)
     }
@@ -368,7 +309,8 @@ extension AuthView {
       clearSecrets()
       actions.showAccountForm(.signIn)
     }
-    let submit: @MainActor () -> Void = { [weak invite, weak username, weak password, weak confirmation] in
+    let submit: @MainActor () -> Void = {
+      [weak invite, weak username, weak password, weak confirmation] in
       guard !submitting, let username, let password, let confirmation, confirmation.isEnabled,
         invite?.hasMarkedText != true, !username.hasMarkedText,
         let request = AccountFormInput.request(
@@ -379,39 +321,32 @@ extension AuthView {
       actions.createAccount(request)
     }
 
-    invite?.changed = { [weak self] _ in
+    let syncInvite: () -> Void = { [weak self] in
       applyPendingInvite()
       self?.refresh()
     }
-    invite?.ended = { [weak self] in
+    let syncUsername: () -> Void = { [weak username, weak self] in
+      if let username { Self.normalizeLowercase(username) }
       applyPendingInvite()
       self?.refresh()
     }
+    invite?.changed = { _ in syncInvite() }
+    invite?.ended = syncInvite
     invite?.submitted = { [weak username] in username?.focus() }
     invite?.escaped = cancel
 
-    username.changed = { [weak username, weak self] _ in
-      if let username { Self.normalizeLowercase(username) }
-      applyPendingInvite()
-      self?.refresh()
-    }
-    username.ended = { [weak username, weak self] in
-      if let username { Self.normalizeLowercase(username) }
-      applyPendingInvite()
-      self?.refresh()
-    }
+    username.changed = { _ in syncUsername() }
+    username.ended = syncUsername
     username.submitted = { [weak password] in password?.focus() }
     username.escaped = cancel
 
-    password.changed = { [weak self] _ in self?.refresh() }
-    password.ended = { [weak self] in self?.refresh() }
+    for field in [password, confirmation] {
+      field.changed = { [weak self] _ in self?.refresh() }
+      field.ended = { [weak self] in self?.refresh() }
+      field.escaped = cancel
+    }
     password.submitted = { [weak confirmation] in confirmation?.focus() }
-    password.escaped = cancel
-
-    confirmation.changed = { [weak self] _ in self?.refresh() }
-    confirmation.ended = { [weak self] in self?.refresh() }
     confirmation.submitted = submit
-    confirmation.escaped = cancel
 
     if let problem = AccountFormInput.problem(
       password: password.value, confirmation: confirmation.value)
@@ -438,19 +373,7 @@ extension AuthView {
     let raw = field.value
     let lower = raw.lowercased()
     guard raw != lower, !field.hasMarkedText else { return }
-    #if os(macOS)
-      if let editor = field.textField.currentEditor() {
-        let selection = editor.selectedRange
-        func offset(_ end: Int) -> Int {
-          String(decoding: raw.utf16.prefix(end), as: UTF16.self).lowercased().utf16.count
-        }
-        let start = offset(selection.location)
-        field.replace(
-          lower, selection: NSRange(location: start, length: offset(NSMaxRange(selection)) - start))
-        return
-      }
-    #endif
-    field.replace(lower)
+    field.replacePreservingLowercasedSelection(lower, raw: raw)
   }
 }
 
@@ -476,16 +399,7 @@ private final class InvitePromptRow: NativeLayoutView {
         title: String(localized: "Create an account"), kind: .link, enabled: enabled,
         identifier: "auth.show-register", action: action),
       context: context)
-    #if os(macOS)
-      link.attributedTitle = NSAttributedString(
-        string: link.title,
-        attributes: [
-          .foregroundColor: NSColor.linkColor,
-          .font: host.authFont(.callout),
-        ])
-      link.setAccessibilityRole(.link)
-      link.cell?.setAccessibilityRole(.link)
-    #endif
+    link.applyInlineLinkFont(host.authFont(.callout))
     applyDirection(context.rtl)
     row.applyDirection(context.rtl)
     invalidateMeasurement()
@@ -493,10 +407,8 @@ private final class InvitePromptRow: NativeLayoutView {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let measured = row.preferredSize(in: limit)
-    #if os(iOS)
-      return CGSize(width: limit.width ?? measured.width, height: max(44, measured.height))
-    #else
-      return CGSize(width: limit.width ?? measured.width, height: measured.height)
-    #endif
+    return CGSize(
+      width: limit.width ?? measured.width,
+      height: max(AuthMetrics.minControlHeight, measured.height))
   }
 }

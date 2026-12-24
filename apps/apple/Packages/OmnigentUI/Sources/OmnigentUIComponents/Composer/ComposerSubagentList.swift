@@ -42,20 +42,8 @@ final class ComposerSubagentListView: NativeLayoutView {
   private var childrenByID: [String: SubagentChild] = [:]
   private var open: (@MainActor (String) -> Void)?
   private var environment = NativeViewContext()
+  private var metrics = SubagentRowView.Metrics(NativeViewContext())
   private var initialized = false
-  #if os(iOS)
-    private var metrics = MobileComposerSubagentCell.Metrics(traits: .current)
-    private var colors: [ThemeColor: UIColor] = [:]
-    private lazy var navigationKeys = [
-      (UIKeyCommand.inputUpArrow, #selector(previousChild)),
-      (UIKeyCommand.inputDownArrow, #selector(nextChild)),
-      ("\r", #selector(openSelectedChild)), (" ", #selector(openSelectedChild)),
-    ].map { input, action in
-      let key = UIKeyCommand(input: input, modifierFlags: [], action: action)
-      key.wantsPriorityOverSystemBehavior = true
-      return key
-    }
-  #endif
 
   private var canOpen: Bool { environment.isEnabled && open != nil }
 
@@ -69,21 +57,29 @@ final class ComposerSubagentListView: NativeLayoutView {
     list.selectionMode = .single(allowsEmpty: true)
     list.showsSeparators = false
     list.tableView.identify("composer-subagent-list")
+    list.makeRow = { _ in SubagentRowView(frame: .zero) }
+    list.configureRow = { [weak self] view, id, state in
+      guard let self, let row = view as? SubagentRowView, let child = self.childrenByID[id] else {
+        return
+      }
+      row.show(
+        child, metrics: self.metrics, environment: self.environment, enabled: self.canOpen,
+        selected: state.isSelected)
+      row.choose = { [weak self] childID in
+        guard let self, self.canOpen else { return }
+        self.open?(childID)
+      }
+    }
+    list.rowHeight = .measured(estimated: 38) { [weak self] id, _ in
+      guard let self, let child = self.childrenByID[id] else { return 38 }
+      return self.metrics.height(for: child)
+    }
     #if os(macOS)
       list.highlightStyle = .system
       list.activationPolicy = .none
       list.activatesOnReturn = true
       list.activatesOnSpace = true
       list.allowsInnerControlFocus = true
-      list.makeRow = { _ in MacSubagentRow() }
-      list.configureRow = { [weak self] view, id, _ in
-        guard let self, let cell = view as? MacSubagentRow else { return }
-        self.configureMacRow(cell, id: id)
-      }
-      list.rowHeight = .measured(estimated: 31) { [weak self] id, _ in
-        guard let self, let child = self.childrenByID[id] else { return 31 }
-        return MacSubagentRow.height(for: child)
-      }
       list.onActivate = { [weak self] id, activation in
         guard let self, self.canOpen, !activation.commandModifier else { return }
         self.open?(id)
@@ -91,17 +87,6 @@ final class ComposerSubagentListView: NativeLayoutView {
     #else
       list.highlightStyle = .none
       list.activationPolicy = .singleClick
-      list.makeUIKitCell = { _, key in
-        MobileComposerSubagentCell(style: .default, reuseIdentifier: key)
-      }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let row = cell as? MobileComposerSubagentCell else { return }
-        self.configureTouchRow(row, id: id)
-      }
-      list.rowHeight = .measured(estimated: 46) { [weak self] id, _ in
-        guard let self, let child = self.childrenByID[id] else { return 46 }
-        return self.metrics.height(for: child)
-      }
       list.onActivate = { [weak self] id, _ in
         guard let self, self.canOpen else { return }
         self.list.setSelection([])
@@ -114,9 +99,6 @@ final class ComposerSubagentListView: NativeLayoutView {
     addSubview(list)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     list.preferredSize(in: limit)
   }
@@ -128,32 +110,20 @@ final class ComposerSubagentListView: NativeLayoutView {
   func show(_ next: ComposerSubagentList, environment nextEnvironment: NativeViewContext) {
     let previous = children
     let oldHeights = Dictionary(
-      previous.map { ($0.id, rowHeight(for: $0)) }, uniquingKeysWith: { first, _ in first })
-    #if os(macOS)
-      let restyle =
-        environment.layoutDirection != nextEnvironment.layoutDirection
-        || environment.colorScheme != nextEnvironment.colorScheme
-        || environment.colorSchemeContrast != nextEnvironment.colorSchemeContrast
-        || environment.accessibilityReduceMotion != nextEnvironment.accessibilityReduceMotion
-        || (open != nil) != (next.open != nil) || environment.isEnabled != nextEnvironment.isEnabled
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: nextEnvironment.dynamicTypeSize.category)
-      let nextMetrics = MobileComposerSubagentCell.Metrics(traits: traits)
-      let nextPalette = Dictionary(
-        uniqueKeysWithValues: [ThemeColor.attention, .failure, .secondary].map {
-          ($0, $0.resolve(in: nextEnvironment))
-        })
-      let metricsChanged = metrics != nextMetrics
-      let restyle =
-        metricsChanged || colors != nextPalette || (open != nil) != (next.open != nil)
-        || environment.isEnabled != nextEnvironment.isEnabled
-      metrics = nextMetrics
-      colors = nextPalette
-    #endif
+      previous.map { ($0.id, metrics.height(for: $0)) }, uniquingKeysWith: { first, _ in first })
+    let nextMetrics = SubagentRowView.Metrics(nextEnvironment)
+    let metricsChanged = metrics != nextMetrics
+    let restyle =
+      metricsChanged
+      || environment.layoutDirection != nextEnvironment.layoutDirection
+      || environment.colorScheme != nextEnvironment.colorScheme
+      || environment.colorSchemeContrast != nextEnvironment.colorSchemeContrast
+      || environment.accessibilityReduceMotion != nextEnvironment.accessibilityReduceMotion
+      || (open != nil) != (next.open != nil) || environment.isEnabled != nextEnvironment.isEnabled
 
     let isFirst = !initialized
     initialized = true
+    metrics = nextMetrics
     environment = nextEnvironment
     open = next.open
     children = next.children
@@ -172,50 +142,31 @@ final class ComposerSubagentListView: NativeLayoutView {
     list.apply(rows: next.children.map(\.id))
 
     guard !isFirst else { return }
-    #if os(iOS)
-      if metricsChanged {
-        list.invalidateRowHeights()
-        return
-      }
-    #endif
+    if metricsChanged {
+      list.invalidateRowHeights()
+      return
+    }
     var resized = Set<String>()
     for child in next.children {
-      if let oldHeight = oldHeights[child.id], oldHeight != rowHeight(for: child) {
+      if let oldHeight = oldHeights[child.id], oldHeight != metrics.height(for: child) {
         resized.insert(child.id)
       }
     }
     if !resized.isEmpty { list.invalidateRowHeights(resized) }
   }
 
-  private func rowHeight(for child: SubagentChild) -> CGFloat {
-    #if os(macOS)
-      MacSubagentRow.height(for: child)
-    #else
-      metrics.height(for: child)
-    #endif
-  }
-
-  #if os(macOS)
-    private func configureMacRow(_ cell: MacSubagentRow, id: String) {
-      guard let child = childrenByID[id] else { return }
-      cell.show(child, environment: environment, enabled: canOpen)
-      cell.choose = { [weak self] childID in self?.open?(childID) }
-    }
-  #else
-    private func configureTouchRow(_ cell: MobileComposerSubagentCell, id: String) {
-      guard let child = childrenByID[id] else { return }
-      cell.show(
-        child, metrics: metrics, tint: colors[child.composerStatusTint] ?? .secondaryLabel,
-        enabled: canOpen)
-      cell.activate = { [weak self] childID in
-        guard let self, self.canOpen else { return }
-        self.open?(childID)
-      }
-    }
-
+  #if os(iOS)
     override var keyCommands: [UIKeyCommand]? {
       guard canOpen else { return [] }
-      return navigationKeys
+      return [
+        (UIKeyCommand.inputUpArrow, #selector(previousChild)),
+        (UIKeyCommand.inputDownArrow, #selector(nextChild)),
+        ("\r", #selector(openSelectedChild)), (" ", #selector(openSelectedChild)),
+      ].map { input, action in
+        let key = UIKeyCommand(input: input, modifierFlags: [], action: action)
+        key.wantsPriorityOverSystemBehavior = true
+        return key
+      }
     }
 
     @objc private func previousChild() { _ = list.moveSelection(by: -1) }
@@ -231,259 +182,210 @@ final class ComposerSubagentListView: NativeLayoutView {
   #endif
 }
 
-#if os(macOS)
-  final class MacSubagentRow: NSTableCellView {
-    let button = MacPressButton()
-    private let icon = NSImageView()
-    private let name = NSTextField(labelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
-    private let status = NSTextField(labelWithString: "")
-    private let mark = NSView()
-    private let progress = NSProgressIndicator()
-    private var childID = ""
-    private var rtl = false
-    private var animates = false
-    var choose: ((String) -> Void)?
-    override var isFlipped: Bool { true }
+final class SubagentRowView: NativeLayoutView {
+  struct Metrics: Equatable {
+    let name: NativeFont
+    let status: NativeFont
+    let tool: NativeFont
 
-    static func height(for child: SubagentChild) -> CGFloat {
-      child.composerSubtitle == nil ? 31 : 46
+    init(_ environment: NativeViewContext) {
+      name = environment.font(.callout)
+      status = environment.font(.caption1)
+      tool = .monospaced(size: status.pointSize)
     }
+  }
 
-    init() {
-      super.init(frame: .zero)
-      icon.image = NSImage(systemSymbolName: SubagentRows.symbol, accessibilityDescription: nil)
-      icon.contentTintColor = .secondaryLabelColor
-      icon.imageScaling = .scaleProportionallyDown
-      name.font = .preferredFont(forTextStyle: .callout)
-      subtitle.font = .monospacedSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-      subtitle.textColor = .secondaryLabelColor
-      status.font = .preferredFont(forTextStyle: .caption1)
-      for field in [name, subtitle, status] {
-        field.maximumNumberOfLines = 1
-        field.lineBreakMode = .byTruncatingTail
-      }
-      progress.style = .spinning
-      progress.controlSize = .mini
-      progress.isDisplayedWhenStopped = true
-      mark.wantsLayer = true
-      mark.layer?.cornerRadius = 3
-      for view in [icon, name, subtitle, status, mark, progress] {
-        view.setAccessibilityElement(false)
-        addSubview(view)
-      }
+  #if os(macOS)
+    let button = MacPressButton()
+  #endif
+  fileprivate let icon = NativeIcon(symbol: SubagentRows.symbol)
+  fileprivate let name = NativeLabel("", lines: 1)
+  fileprivate let subtitle = NativeLabel("", secondary: true, lines: 1)
+  fileprivate let status = NativeLabel("", lines: 1)
+  fileprivate let dot = NativeView(frame: .zero)
+  fileprivate let spinner = NativeSpinner(size: .mini, spinning: false)
+  fileprivate var metrics = Metrics(NativeViewContext())
+  fileprivate var childID = ""
+  fileprivate var rtl = false
+  fileprivate var enabled = true
+  var choose: (@MainActor (String) -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    icon.scaleDown()
+    for view in [icon, name, subtitle, status, dot, spinner] as [NativeView] {
+      view.configureAccessibility(isElement: false)
+      addSubview(view)
+    }
+    configurePlatformRow()
+  }
+
+  func show(
+    _ child: SubagentChild, metrics: Metrics, environment: NativeViewContext, enabled: Bool,
+    selected: Bool
+  ) {
+    let changed = childID != child.id
+    self.metrics = metrics
+    childID = child.id
+    self.enabled = enabled
+    name.font = metrics.name
+    subtitle.font = metrics.tool
+    status.font = metrics.status
+    name.value = child.name
+    subtitle.value = child.composerSubtitle ?? ""
+    subtitle.isHidden = child.composerSubtitle == nil
+    status.value = child.statusLabel
+    let tint = child.composerStatusTint.resolve(in: environment)
+    status.textColor = tint
+    dot.setSurface(background: tint, cornerRadius: 3, continuous: false)
+    rtl = environment.layoutDirection == .rightToLeft
+    name.align(rtl ? .right : .left)
+    subtitle.align(rtl ? .right : .left)
+    status.align(rtl ? .left : .right)
+    let busy = child.composerShowsProgress
+    spinner.isHidden = !busy
+    dot.isHidden = busy
+    spinner.isSpinning = busy && !environment.accessibilityReduceMotion
+    spinner.setIndicatorTint(tint)
+    setOpacity(enabled ? 1 : 0.5)
+    applyPlatformRow(
+      child, changed: changed, enabled: enabled, selected: selected,
+      help: enabled ? "Opens the sub-agent" : nil)
+    requestLayout()
+  }
+
+  override func arrange(in rect: CGRect) {
+    let width = rect.width
+    func placed(_ leading: CGFloat, _ top: CGFloat, _ itemWidth: CGFloat, _ height: CGFloat)
+      -> CGRect
+    {
+      CGRect(
+        x: rtl ? width - leading - itemWidth : leading, y: top, width: itemWidth, height: height)
+    }
+    let edge = Theme.Spacing.small + Theme.Spacing.extraSmall
+    let leading = edge + 20 + Theme.Spacing.small
+    let trailingEdge = max(leading, width - edge)
+    let statusSize = status.intrinsicContentSize
+    let markWidth: CGFloat = dot.isHidden ? 12 : 6
+    let statusWidth = min(
+      ceil(statusSize.width),
+      max(0, trailingEdge - leading - markWidth - Theme.Spacing.extraSmall))
+    let statusStart = trailingEdge - statusWidth
+    let markStart = statusStart - Theme.Spacing.extraSmall - markWidth
+    arrangePlatformRow(
+      in: rect, edge: edge, leading: leading, trailingEdge: trailingEdge,
+      statusSize: statusSize, statusStart: statusStart, statusWidth: statusWidth,
+      markStart: markStart, markWidth: markWidth, placed: placed)
+  }
+
+  #if os(iOS)
+    override func accessibilityActivate() -> Bool {
+      guard enabled, !childID.isEmpty, let choose else { return false }
+      choose(childID)
+      return true
+    }
+  #endif
+}
+
+#if os(macOS)
+  typealias MacSubagentRow = SubagentRowView
+
+  extension SubagentRowView.Metrics {
+    func firstLine(busy: Bool) -> CGFloat { 15 }
+    func height(for child: SubagentChild) -> CGFloat { child.composerSubtitle == nil ? 31 : 46 }
+  }
+
+  extension SubagentRowView {
+    fileprivate func configurePlatformRow() {
       button.isBordered = false
       button.title = ""
       button.target = self
       button.action = #selector(activate)
       addSubview(button)
-      setAccessibilityElement(false)
       setAccessibilityChildren([button])
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    func show(_ child: SubagentChild, environment: NativeViewContext, enabled: Bool) {
-      if childID != child.id { button.cancelPress() }
-      childID = child.id
-      name.stringValue = child.name
-      subtitle.stringValue = child.composerSubtitle ?? ""
-      subtitle.isHidden = child.composerSubtitle == nil
-      status.stringValue = child.statusLabel
-      let tint = child.composerStatusTint.resolve(in: environment)
-      status.textColor = tint
-      mark.layer?.backgroundColor = tint.cgColor
-      rtl = environment.layoutDirection == .rightToLeft
-      name.alignment = rtl ? .right : .left
-      subtitle.alignment = name.alignment
-      status.alignment = rtl ? .left : .right
-      progress.isHidden = !child.composerShowsProgress
-      mark.isHidden = child.composerShowsProgress
-      updateAnimation(child.composerShowsProgress && !environment.accessibilityReduceMotion)
+    fileprivate func applyPlatformRow(
+      _ child: SubagentChild, changed: Bool, enabled: Bool, selected: Bool, help: String?
+    ) {
+      if changed { button.cancelPress() }
       button.isEnabled = enabled
-      button.toolTip = child.name
-      button.setAccessibilityLabel(child.composerAccessibilityLabel)
-      button.setAccessibilityHelp(enabled ? "Opens the sub-agent" : nil)
-      button.setAccessibilityIdentifier(child.composerAccessibilityID)
-      alphaValue = enabled ? 1 : 0.5
-      needsLayout = true
+      button.setToolTip(child.name)
+      button.configureAccessibility(
+        id: child.composerAccessibilityID, label: child.composerAccessibilityLabel, help: help)
     }
 
-    private func updateAnimation(_ next: Bool) {
-      guard animates != next else { return }
-      animates = next
-      if next { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
-    }
-
-    override func prepareForReuse() {
-      super.prepareForReuse()
-      button.cancelPress()
-      updateAnimation(false)
+    fileprivate func arrangePlatformRow(
+      in rect: CGRect, edge: CGFloat, leading: CGFloat, trailingEdge: CGFloat,
+      statusSize: CGSize, statusStart: CGFloat, statusWidth: CGFloat,
+      markStart: CGFloat, markWidth: CGFloat,
+      placed: (CGFloat, CGFloat, CGFloat, CGFloat) -> CGRect
+    ) {
+      icon.place(in: placed(edge, 8, 20, 15))
+      name.place(in: placed(leading, 8, max(0, markStart - Theme.Spacing.small - leading), 16))
+      subtitle.place(in: placed(leading, 25, max(0, trailingEdge - leading), 13))
+      status.place(in: placed(statusStart, 9, statusWidth, 14))
+      let markFrame = placed(markStart, 8 + (15 - markWidth) / 2, markWidth, markWidth)
+      dot.place(in: markFrame)
+      spinner.place(in: markFrame)
+      button.place(in: rect.insetBy(dx: Theme.Spacing.small, dy: 0))
     }
 
     @objc private func activate() { choose?(childID) }
+  }
+#else
+  extension SubagentRowView.Metrics {
+    func firstLine(busy: Bool) -> CGFloat {
+      ceil(max(name.lineHeight, status.lineHeight)) + (busy ? 9.5 : 0)
+    }
 
-    override func layout() {
-      super.layout()
-      let inset = Theme.Spacing.small + Theme.Spacing.extraSmall
-      let textStart = inset + 20 + Theme.Spacing.small
-      let trailing = max(textStart, bounds.width - inset)
-      let statusWidth = min(
-        ceil(status.intrinsicContentSize.width), max(0, trailing - textStart - 20))
-      let statusStart = trailing - statusWidth
-      let markWidth: CGFloat = progress.isHidden ? 6 : 12
-      let markStart = statusStart - Theme.Spacing.extraSmall - markWidth
-      func rect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
-        NSRect(
-          x: rtl ? bounds.width - leading - width : leading, y: top, width: width, height: height)
-      }
-      icon.frame = rect(inset, 8, 20, 15)
-      name.frame = rect(textStart, 8, max(0, markStart - Theme.Spacing.small - textStart), 16)
-      subtitle.frame = rect(textStart, 25, max(0, trailing - textStart), 13)
-      status.frame = rect(statusStart, 9, statusWidth, 14)
-      let symbolFrame = rect(markStart, 8 + (15 - markWidth) / 2, markWidth, markWidth)
-      mark.frame = symbolFrame
-      progress.frame = symbolFrame
-      button.frame = bounds.insetBy(dx: Theme.Spacing.small, dy: 0)
+    func height(for child: SubagentChild) -> CGFloat {
+      let subtitle =
+        child.composerSubtitle == nil ? 0 : Theme.Spacing.tiny + round(tool.lineHeight)
+      return firstLine(busy: child.composerShowsProgress) + subtitle + 2 * Theme.Spacing.small
     }
   }
-#endif
 
-#if os(iOS)
-  final class MobileComposerSubagentCell: UITableViewCell {
-    struct Metrics: Equatable {
-      let name: UIFont
-      let status: UIFont
-      let tool: UIFont
+  extension SubagentRowView {
+    fileprivate func configurePlatformRow() { isAccessibilityElement = true }
 
-      init(traits: UITraitCollection) {
-        name = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
-        status = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-        tool = .monospacedSystemFont(ofSize: status.pointSize, weight: .regular)
-      }
-
-      func firstLine(busy: Bool) -> CGFloat {
-        // The progress indicator sits on the status text's first baseline.
-        ceil(max(name.lineHeight, status.lineHeight)) + (busy ? 9.5 : 0)
-      }
-
-      func height(for child: SubagentChild) -> CGFloat {
-        let subtitle =
-          child.composerSubtitle == nil ? 0 : Theme.Spacing.tiny + round(tool.lineHeight)
-        return firstLine(busy: child.composerShowsProgress) + subtitle + 2 * Theme.Spacing.small
-      }
-    }
-
-    private let symbol = UIImageView(image: UIImage(systemName: SubagentRows.symbol))
-    private let name = UILabel()
-    private let subtitle = UILabel()
-    private let status = UILabel()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let dot = UIView()
-    private let tooltip = UIToolTipInteraction(defaultToolTip: "")
-    private var metrics = Metrics(traits: .current)
-    private var childID: String?
-    var activate: (@MainActor (String) -> Void)?
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      super.init(style: style, reuseIdentifier: reuseIdentifier)
-      backgroundConfiguration = .clear()
-      isAccessibilityElement = true
-      addInteraction(tooltip)
-      symbol.tintColor = .secondaryLabel
-      symbol.contentMode = .scaleAspectFit
-      subtitle.textColor = .secondaryLabel
-      name.lineBreakMode = .byTruncatingTail
-      dot.layer.cornerRadius = 3
-      spinner.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
-      for view in [symbol, name, subtitle, status, dot, spinner] { contentView.addSubview(view) }
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func show(_ child: SubagentChild, metrics: Metrics, tint: UIColor, enabled: Bool) {
-      self.metrics = metrics
-      childID = child.id
-      name.font = metrics.name
-      subtitle.font = metrics.tool
-      status.font = metrics.status
-      name.text = child.name
-      subtitle.text = child.composerSubtitle
-      subtitle.isHidden = child.composerSubtitle == nil
-      status.text = child.statusLabel
-      status.textColor = tint
-      dot.backgroundColor = tint
-      dot.isHidden = child.composerShowsProgress
-      spinner.color = tint
-      if child.composerShowsProgress { spinner.startAnimating() } else { spinner.stopAnimating() }
-      contentView.alpha = enabled ? 1 : 0.5
-      tooltip.defaultToolTip = child.name
-      accessibilityIdentifier = child.composerAccessibilityID
-      accessibilityLabel = child.composerAccessibilityLabel
-      accessibilityHint = enabled ? "Opens the sub-agent" : nil
-      accessibilityTraits = enabled ? [.button] : [.button, .notEnabled]
-      if isSelected { accessibilityTraits.insert(.selected) }
-      setNeedsLayout()
-    }
-
-    override func setSelected(_ selected: Bool, animated: Bool) {
-      let changed = selected != isSelected
-      super.setSelected(selected, animated: animated)
-      guard changed else { return }
-      var background = UIBackgroundConfiguration.clear()
-      if selected {
-        background.backgroundColor = .tertiarySystemFill
-        accessibilityTraits.insert(.selected)
+    fileprivate func applyPlatformRow(
+      _ child: SubagentChild, changed: Bool, enabled: Bool, selected: Bool, help: String?
+    ) {
+      setSurface(background: selected ? .tertiarySystemFill : .clear)
+      setToolTip(child.name)
+      configureAccessibility(
+        id: child.composerAccessibilityID, label: child.composerAccessibilityLabel, help: help,
+        role: .button, selected: selected)
+      if enabled {
+        accessibilityTraits.remove(.notEnabled)
       } else {
-        accessibilityTraits.remove(.selected)
+        accessibilityTraits.insert(.notEnabled)
       }
-      backgroundConfiguration = background
     }
 
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      let width = contentView.bounds.width
-      let mirrored = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      func frame(_ leading: CGFloat, _ top: CGFloat, _ itemWidth: CGFloat, _ height: CGFloat)
-        -> CGRect
-      {
-        CGRect(
-          x: mirrored ? width - leading - itemWidth : leading, y: top, width: itemWidth,
-          height: height)
-      }
-      let edge = Theme.Spacing.small + Theme.Spacing.extraSmall
-      let leading = edge + 20 + Theme.Spacing.small
+    fileprivate func arrangePlatformRow(
+      in rect: CGRect, edge: CGFloat, leading: CGFloat, trailingEdge: CGFloat,
+      statusSize: CGSize, statusStart: CGFloat, statusWidth: CGFloat,
+      markStart: CGFloat, markWidth: CGFloat,
+      placed: (CGFloat, CGFloat, CGFloat, CGFloat) -> CGRect
+    ) {
       let line = metrics.firstLine(busy: dot.isHidden)
-      let nameTop = Theme.Spacing.small + line - ceil(metrics.name.lineHeight)
-      let size = status.intrinsicContentSize
-      let markWidth: CGFloat = dot.isHidden ? 16 : 6
-      let statusWidth = min(
-        size.width, max(0, width - leading - edge - markWidth - Theme.Spacing.extraSmall))
-      let trailing = width - edge - statusWidth
-      let markX = trailing - Theme.Spacing.extraSmall - markWidth
+      let nameHeight = ceil(metrics.name.lineHeight)
+      let nameTop = Theme.Spacing.small + line - nameHeight
       let statusY = nameTop + metrics.name.ascender - metrics.status.ascender
-      let markY = statusY + size.height / 2
-      name.frame = frame(
-        leading, nameTop, max(0, markX - Theme.Spacing.small - leading),
-        ceil(metrics.name.lineHeight))
-      symbol.frame = frame(edge, Theme.Spacing.small, 20, ceil(metrics.name.lineHeight))
-      subtitle.frame = frame(
-        leading, Theme.Spacing.small + line + Theme.Spacing.tiny,
-        max(0, width - leading - edge), ceil(metrics.tool.lineHeight))
-      status.frame = frame(trailing, statusY, statusWidth, size.height)
-      let mark = frame(markX, markY - markWidth / 2, markWidth, markWidth)
-      dot.frame = mark
-      spinner.center = CGPoint(x: mark.midX, y: mark.midY)
-    }
-
-    override func accessibilityActivate() -> Bool {
-      guard let childID, !accessibilityTraits.contains(.notEnabled), let activate else {
-        return false
-      }
-      activate(childID)
-      return true
+      let markY = statusY + statusSize.height / 2
+      name.place(
+        in: placed(leading, nameTop, max(0, markStart - Theme.Spacing.small - leading), nameHeight))
+      icon.place(in: placed(edge, Theme.Spacing.small, 20, nameHeight))
+      subtitle.place(
+        in: placed(
+          leading, Theme.Spacing.small + line + Theme.Spacing.tiny,
+          max(0, trailingEdge - leading), ceil(metrics.tool.lineHeight)))
+      status.place(in: placed(statusStart, statusY, statusWidth, statusSize.height))
+      let markFrame = placed(markStart, markY - markWidth / 2, markWidth, markWidth)
+      dot.place(in: markFrame)
+      spinner.place(in: markFrame)
     }
   }
 #endif

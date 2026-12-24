@@ -415,14 +415,11 @@ extension NativeViewContext {
   }
 
   func cliLine(_ line: CLILineText, lines: Int = 0) -> NativeView {
-    let label = contentLabel(
-      "", font: cliFont(), color: cliPalette.body.color, lines: lines, selectable: true)
-    let text = CLITextBuilder(style: cliTextStyle).text(line)
-    #if os(macOS)
-      label.attributedStringValue = text
-    #else
-      label.attributedText = text
-    #endif
+    let label = NativeLabel(attributed: AttributedString(), selectable: true)
+    label.font = cliFont()
+    label.textColor = cliPalette.body.color
+    label.maximumNumberOfLines = lines
+    label.attributedText = CLITextBuilder(style: cliTextStyle).text(line)
     return label
   }
 
@@ -447,11 +444,9 @@ final class CLIMarkedContent: NativeSlot {
     width = CLIFontSize(context).character * CGFloat(CLIMetrics.markerColumns)
     super.init(frame: .zero)
     self.content = content
+    marker.configureAccessibility(isElement: false)
     #if os(macOS)
       clipsToBounds = false
-      marker.setAccessibilityElement(false)
-    #else
-      marker.isAccessibilityElement = false
     #endif
     addSubview(marker)
   }

@@ -19,11 +19,7 @@ nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
   /// The host reached the end of the listing.
   public var isComplete: Bool
 
-  /// A listing.
-  /// - Parameters:
-  ///   - files: The names of its files.
-  ///   - folders: The names of its subfolders.
-  ///   - isComplete: Whether the listing reached the final page.
+  /// Creates a workspace folder listing snapshot.
   public init(files: Set<String>, folders: Set<String> = [], isComplete: Bool = true) {
     self.files = files
     self.folders = folders
@@ -77,19 +73,7 @@ public final class WorkspaceFileLinks {
   /// Folder listings that failed, by folder, for diagnostics.
   public private(set) var failures: [String: String] = [:]
 
-  /// Links over one session workspace.
-  /// - Parameters:
-  ///   - root: The workspace's absolute root once known, to recognize absolute paths inside it.
-  ///   - home: The home directory once known, to expand `~/`.
-  ///   - loadLocations: Loads a missing workspace or home directory when a citation needs it.
-  ///   - canBrowseHost: Whether the current session owner may open paths outside the workspace.
-  ///   - report: Explains a confirmed unavailable link when the person activates it.
-  ///   - listFolder: The entries of a workspace-relative or authorized host-absolute folder.
-  ///   - readImage: An image file's bytes; `nil` shows workspace images as their alt text.
-  ///   - readFamilyImage: A host-absolute image from a server-authorized worker workspace.
-  ///   - videoSource: Reads recordings for the chat's players; `nil` shows them as their title.
-  ///   - downloadVideo: Saves a recording; `nil` hides the players' Download.
-  ///   - open: Opens a file in the app.
+  /// Creates link and media resolvers for one session workspace.
   public init(
     root: @escaping @MainActor () -> String?, home: @escaping @MainActor () -> String?,
     loadLocations: (@MainActor () async -> Void)? = nil,
@@ -388,12 +372,7 @@ nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
   /// The path is a folder, to show in the Files tree.
   public var isFolder: Bool
 
-  /// A target.
-  /// - Parameters:
-  ///   - path: Workspace-relative or host-absolute location.
-  ///   - line: 1-based line.
-  ///   - column: 1-based column.
-  ///   - isFolder: The path is a folder.
+  /// Creates a workspace file or folder link target.
   public init(path: String, line: Int? = nil, column: Int? = nil, isFolder: Bool = false) {
     self.path = path
     self.line = line
@@ -645,17 +624,13 @@ public actor WorkspaceMarkdownPreviews {
     self.parse = parse
   }
 
-  /// The prepared document shared by reopened file previews.
-  /// - Parameter source: The exact file contents.
-  /// - Returns: Preview groups in reading order, or nil when cancelled.
+  /// Returns cached preview groups for `source`, or `nil` when cancelled.
   nonisolated public static func cachedPreview(_ source: String) async -> WorkspaceMarkdownPreview?
   {
     await shared.prepare(source)
   }
 
   /// Parses a document once and retains recently opened previews within both size bounds.
-  /// - Parameter source: The exact file contents.
-  /// - Returns: Preview groups in reading order, or nil when the caller left during preparation.
   func prepare(_ source: String) -> WorkspaceMarkdownPreview? {
     guard !Task.isCancelled else { return nil }
     let bytes = Data(source.utf8)

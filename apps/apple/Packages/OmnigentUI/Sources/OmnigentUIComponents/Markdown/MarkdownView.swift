@@ -19,11 +19,7 @@ public import OmnigentPlatform
   private var findQuery: String?
   var sharesCodeWrapPreference = false
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - text: Markdown source.
-  ///   - isStreaming: The text is still growing: each update parses only its open block.
-  ///   - query: The workspace editor’s current Find query.
+  /// Creates a markdown view for `text` with optional streaming and Find highlighting.
   public init(_ text: String, isStreaming: Bool = false, highlighting query: String? = nil) {
     self.init(text, isStreaming: isStreaming, linkedText: nil)
     self.findQuery = query
@@ -147,12 +143,7 @@ struct MarkdownBlockView {
         ofSize: context.typeRamp.body, weight: .regular)
       let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
       if task {
-        let description = item.task == .checked ? "Done" : "Not done"
-        #if os(macOS)
-          marker.setAccessibilityLabel(description)
-        #else
-          marker.accessibilityLabel = description
-        #endif
+        marker.configureAccessibility(label: item.task == .checked ? "Done" : "Not done")
       }
       var itemContext = context
       itemContext.markdownBlockIsOpen = context.markdownBlockIsOpen && index == items.count - 1
@@ -221,13 +212,8 @@ private final class MarkdownCodePanel: NativeLayoutView {
   private func render(_ block: CodeBlockView, in context: NativeViewContext) {
     let binding = NativeValue(
       get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
-    #if os(macOS)
-      let cap = block.maxLines
-    #else
-      let cap = block.maxLines ?? Int.max
-    #endif
     let panel = Panel(
-      code: block.code, language: block.language, maxLines: cap, wraps: binding,
+      code: block.code, language: block.language, maxLines: block.maxLines, wraps: binding,
       isOpen: context.markdownBlockIsOpen, codeFont: MessageCodeFont())
     if let control {
       control.apply(panel, in: context)

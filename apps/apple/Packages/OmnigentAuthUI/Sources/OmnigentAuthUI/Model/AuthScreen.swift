@@ -1,41 +1,26 @@
 import Foundation
 public import OmnigentCoreFFI
 
-/// Everything the sign-in UI renders.
-///
-/// The store builds it from core events: ``phase`` from `ConnectionChanged`, ``server`` from
-/// `discover_server`, ``directory`` from `SettingsStore` and `ManagedPreferences`, ``notice`` from
-/// sign-out and cancel outcomes.
+/// Complete view state rendered by the authentication UI.
 public nonisolated struct AuthViewState: Hashable, Sendable {
-  /// Where the connection stands.
+  /// Current connection lifecycle phase.
   public var phase: SignInPhase
-  /// The discovered server, for its version and setup state. Ignored when its ``ServerIdentity/baseUrl``
-  /// is not the phase's server.
+  /// Discovered server metadata matching the active phase's URL.
   public var server: ServerIdentity?
-  /// The servers the picker offers.
+  /// Managed and recent servers offered by the picker.
   public var directory: ServerDirectory
-  /// The last server the user tried, kept on cancel and failure to prefill the picker.
+  /// Last attempted server URL kept for picker prefill after cancel or failure.
   public var lastServerUrl: String?
-  /// A one-off informational message, for example Rust `signed_out_message` ("You're signed
-  /// out of host.") or "Sign-in was cancelled."
+  /// One-off informational notice shown above the picker.
   public var notice: String?
-  /// Which accounts form to show: signing in, or creating an account.
+  /// Active accounts form variant (sign-in, first admin, or registration).
   public var accountForm: AccountForm
-  /// This Mac's local setup; `nil` where the platform cannot run a local server.
+  /// Local server setup state on platforms supporting local hosting.
   public var localSetup: LocalSetupState?
-  /// An invite link that opened the app, prefilled in Create Account.
+  /// Invite link that launched the app, prefilled into registration.
   public var inviteLink: String?
 
-  /// Creates a state.
-  /// - Parameters:
-  ///   - phase: Where the connection stands.
-  ///   - server: The discovered server.
-  ///   - directory: The servers the picker offers.
-  ///   - lastServerUrl: The last server the user tried.
-  ///   - notice: A one-off informational message.
-  ///   - accountForm: Which accounts form to show.
-  ///   - localSetup: This Mac's local setup.
-  ///   - inviteLink: An invite link to prefill.
+  /// Creates an authentication view state.
   public init(
     phase: SignInPhase = .disconnected, server: ServerIdentity? = nil,
     directory: ServerDirectory = ServerDirectory(), lastServerUrl: String? = nil,
@@ -52,21 +37,16 @@ public nonisolated struct AuthViewState: Hashable, Sendable {
     self.inviteLink = inviteLink
   }
 
-  /// The screen to show.
+  /// Active screen derived from this state.
   public var screen: AuthScreen { AuthScreen(state: self) }
 
-  /// The URL to prefill in the picker: the phase's server, else the last one tried.
+  /// URL to prefill in the server picker.
   public var prefillServerUrl: String {
     if case .failed(let serverUrl, _) = phase { return serverUrl }
     return lastServerUrl ?? ""
   }
 
-  /// The identity for `baseUrl`, using the discovered details when they are for the same server.
-  /// - Parameters:
-  ///   - baseUrl: The phase's server.
-  ///   - serverName: The phase's display name, which wins over the discovered one.
-  ///   - mode: The phase's mode, which wins over the discovered one.
-  /// - Returns: The identity.
+  /// Builds a server identity merging discovered metadata when it matches `baseUrl`.
   public func identity(baseUrl: String, serverName: String? = nil, mode: SignInMode? = nil)
     -> ServerIdentity
   {
@@ -78,33 +58,28 @@ public nonisolated struct AuthViewState: Hashable, Sendable {
   }
 }
 
-/// A message shown above a sign-in form.
+/// Informational notice or error banner displayed above a sign-in form.
 public nonisolated enum AuthBanner: Hashable, Sendable {
-  /// Information, for example "You're signed out of host."
+  /// Informational notice text.
   case notice(String)
-  /// A failure, with Retry when it is retryable.
+  /// Connection or authentication failure.
   case error(SignInError)
 }
 
-/// Why the user is asked to sign in again.
+/// Reason a saved sign-in requires reauthentication.
 public nonisolated struct ReauthCause: Hashable, Sendable {
-  /// The classification: ``SignInFailure/expired``, ``SignInFailure/endedByServer`` or
-  /// ``SignInFailure/signInRequired``.
+  /// Failure classification triggering reauthentication.
   public var failure: SignInFailure
-  /// The core's message, which names the server and the cause (Rust
-  /// `reauthentication_message`). Empty when the core sent none.
+  /// Core-supplied explanation naming the server and cause.
   public var message: String
 
-  /// Creates a cause.
-  /// - Parameters:
-  ///   - failure: The classification.
-  ///   - message: The core's message.
+  /// Creates a reauthentication cause.
   public init(failure: SignInFailure, message: String) {
     self.failure = failure
     self.message = message
   }
 
-  /// One line naming the cause.
+  /// Fallback one-line headline for the failure classification.
   public var headline: String {
     switch failure {
     case .expired: "Your sign-in expired."
@@ -114,14 +89,13 @@ public nonisolated struct ReauthCause: Hashable, Sendable {
     }
   }
 
-  /// What the prompt says: the core's message, which names the server and the cause, or
-  /// ``headline`` when the core sent none.
+  /// Escaped core message, falling back to ``headline`` when empty.
   public var explanation: String {
     let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? headline : ServerText.escaped(trimmed)
   }
 
-  /// The SF Symbol for the cause.
+  /// SF Symbol representing this reauthentication cause.
   public var systemImage: String {
     switch failure {
     case .expired: "clock.badge.exclamationmark"
@@ -131,40 +105,37 @@ public nonisolated struct ReauthCause: Hashable, Sendable {
   }
 }
 
-/// The screen for an ``AuthViewState``: the state-to-view mapping, kept pure so it is tested
-/// without rendering.
+/// Pure screen state derived from ``AuthViewState``.
 public nonisolated enum AuthScreen: Hashable, Sendable {
-  /// The server picker, with a notice or the last connection failure.
+  /// Server picker with an optional notice or failure banner.
   case serverPicker(banner: AuthBanner?)
   /// Reading the server's manifest.
   case discovering(serverUrl: String)
-  /// The accounts form; `isSubmitting` while the password sign-in runs.
+  /// Accounts password sign-in screen.
   case password(server: ServerIdentity, banner: AuthBanner?, isSubmitting: Bool)
-  /// Creating an account: the first administrator (`form` ``AccountForm/createAdmin``) or an
-  /// invited user (``AccountForm/register``); `isSubmitting` while it is created.
+  /// First-admin or invited account creation screen.
   case createAccount(
     server: ServerIdentity, form: AccountForm, banner: AuthBanner?, isSubmitting: Bool)
-  /// A browser sign-in to start, with any other options to offer.
+  /// Browser sign-in start screen with primary and alternative options.
   case browserSignIn(
     server: ServerIdentity, option: SignInOption, alternatives: [SignInOption], banner: AuthBanner?)
-  /// "Sign in again?" naming why the saved sign-in stopped working.
+  /// Reauthentication prompt for an expired or ended session.
   case reauthenticate(server: ServerIdentity, cause: ReauthCause, option: SignInOption)
-  /// Databricks workspace OAuth; `isSigningIn` while the browser is open.
+  /// Databricks workspace OAuth screen.
   case workspaceSignIn(
     server: ServerIdentity, workspaceHost: String, banner: AuthBanner?, isSigningIn: Bool)
-  /// "Signing in..." with Cancel, while a browser sign-in runs.
+  /// In-flight browser sign-in progress screen.
   case signingIn(server: ServerIdentity, option: SignInOption?)
-  /// A browser-ticket sign-in waiting for approval.
+  /// Browser-ticket approval screen.
   case awaitingBrowserApproval(server: ServerIdentity, approval: BrowserApproval)
-  /// Confirming identity with the credential.
+  /// Identity confirmation progress screen.
   case connecting(server: ServerIdentity)
-  /// The server signs in a way this app cannot; offers the web app instead.
+  /// Unsupported native sign-in mode screen offering browser fallback.
   case unsupported(server: ServerIdentity, mode: SignInMode)
-  /// Connected.
+  /// Connected confirmation screen.
   case signedIn(account: SignedInAccount)
 
-  /// Maps `state` onto a screen.
-  /// - Parameter state: The view state.
+  /// Maps `state` onto its active screen.
   public init(state: AuthViewState) {
     let noticeBanner = state.notice.map(AuthBanner.notice)
     switch state.phase {
@@ -197,18 +168,15 @@ public nonisolated enum AuthScreen: Hashable, Sendable {
     let banner = reason.map(AuthBanner.error) ?? state.notice.map(AuthBanner.notice)
     let form = state.accountForm
     guard let primary = methods.first else {
-      if mode == .localSingleUser {
-        // A loopback server that still wants a sign-in is a connection problem, not a mode.
-        return .serverPicker(banner: banner)
-      }
-      return .unsupported(server: server, mode: mode)
+      return mode == .localSingleUser
+        ? .serverPicker(banner: banner)
+        : .unsupported(server: server, mode: mode)
     }
     switch primary {
     case .password:
-      if form != .signIn {
-        return .createAccount(server: server, form: form, banner: banner, isSubmitting: false)
-      }
-      return .password(server: server, banner: banner, isSubmitting: false)
+      return form == .signIn
+        ? .password(server: server, banner: banner, isSubmitting: false)
+        : .createAccount(server: server, form: form, banner: banner, isSubmitting: false)
     case .databricksWorkspace(let host, _, _, _):
       if let cause = reauthCause(reason) {
         return .reauthenticate(server: server, cause: cause, option: primary)
@@ -224,7 +192,6 @@ public nonisolated enum AuthScreen: Hashable, Sendable {
     }
   }
 
-  /// A password sign-in keeps its form on screen; a browser sign-in shows "Signing in...".
   private static func signingIn(server: ServerIdentity, method: SignInOption?, form: AccountForm)
     -> Self
   {
@@ -240,114 +207,93 @@ public nonisolated enum AuthScreen: Hashable, Sendable {
     }
   }
 
-  /// A saved browser sign-in that stopped working asks "Sign in again?"; a refusal, a network
-  /// failure or anything else shows on the sign-in screen instead.
   private static func reauthCause(_ reason: SignInError?) -> ReauthCause? {
     guard let reason, let failure = reason.failure, failure.asksToSignInAgain else { return nil }
     return ReauthCause(failure: failure, message: reason.message)
   }
 
-  /// The server the screen is about, when it is about one.
+  /// Server associated with this screen, if any.
   public var server: ServerIdentity? {
     switch self {
     case .serverPicker, .discovering: nil
     case .password(let server, _, _), .createAccount(let server, _, _, _),
-      .browserSignIn(let server, _, _, _),
-      .reauthenticate(let server, _, _), .workspaceSignIn(let server, _, _, _),
-      .signingIn(let server, _), .awaitingBrowserApproval(let server, _),
-      .connecting(let server), .unsupported(let server, _):
+      .browserSignIn(let server, _, _, _), .reauthenticate(let server, _, _),
+      .workspaceSignIn(let server, _, _, _), .signingIn(let server, _),
+      .awaitingBrowserApproval(let server, _), .connecting(let server),
+      .unsupported(let server, _):
       server
     case .signedIn(let account): account.server
     }
   }
 
-  /// Whether Cancel stops work in flight (rather than leaving a form).
+  /// Whether work is currently in flight on this screen.
   public var isBusy: Bool {
     switch self {
     case .discovering, .signingIn, .awaitingBrowserApproval, .connecting: true
-    case .password(_, _, let isSubmitting), .createAccount(_, _, _, let isSubmitting):
-      isSubmitting
+    case .password(_, _, let isSubmitting), .createAccount(_, _, _, let isSubmitting): isSubmitting
     case .workspaceSignIn(_, _, _, let isSigningIn): isSigningIn
     case .serverPicker, .browserSignIn, .reauthenticate, .unsupported, .signedIn: false
     }
   }
 }
 
-/// A username and password to submit. The password is never printed: `description`,
-/// `debugDescription` and reflection redact it.
+/// Username and password credentials with password redacted from formatting and reflection.
 public nonisolated struct AccountCredentials: Sendable, CustomStringConvertible,
   CustomDebugStringConvertible, CustomReflectable
 {
-  /// The username, trimmed.
+  /// Trimmed username.
   public let username: String
-  /// The password, exactly as typed.
+  /// Password exactly as typed.
   public let password: String
 
-  /// Creates credentials.
-  /// - Parameters:
-  ///   - username: The username; surrounding whitespace is removed.
-  ///   - password: The password, kept exactly.
+  /// Creates credentials, trimming whitespace from `username`.
   public init(username: String, password: String) {
     self.username = CredentialsInput.trimmedUsername(username)
     self.password = password
   }
 
-  /// The username, with the password redacted.
+  /// Formatted description with password redacted.
   public var description: String {
     "AccountCredentials(username: \(username), password: <redacted>)"
   }
 
-  /// The username, with the password redacted.
+  /// Debug description with password redacted.
   public var debugDescription: String { description }
 
-  /// The username only.
+  /// Reflection mirror with password redacted.
   public var customMirror: Mirror {
     Mirror(self, children: ["username": username, "password": "<redacted>"])
   }
 }
 
-/// What the sign-in UI asks the store to do. Every action is fire-and-forget: the store runs the
-/// work and reports its progress and failures through ``AuthViewState/phase``.
+/// Store callbacks triggered by authentication UI screens.
 public struct AuthActions {
-  /// Connect to a server, as typed. The store normalizes it, discovers the server and connects.
+  /// Connects to the typed server URL.
   public var connect: @MainActor (String) -> Void
-  /// Sign in with a username and password (accounts mode).
+  /// Submits username and password credentials.
   public var submitCredentials: @MainActor (AccountCredentials) -> Void
-  /// Start a browser sign-in with the given option.
+  /// Starts a browser sign-in flow for the chosen option.
   public var startBrowserSignIn: @MainActor (SignInOption) -> Void
-  /// Stop the work in flight, or leave a sign-in form for the server picker, keeping the URL.
+  /// Cancels in-flight work or returns to the server picker.
   public var cancel: @MainActor () -> Void
-  /// Sign out of the connected account.
+  /// Signs out of the connected account.
   public var signOut: @MainActor () -> Void
-  /// Connect again to the last server.
+  /// Retries the last connection attempt.
   public var retry: @MainActor () -> Void
-  /// Remove a server from the recents (organization servers cannot be forgotten).
+  /// Removes a server URL from recents.
   public var forgetServer: @MainActor (String) -> Void
-  /// Create an account (the first administrator, or an invited user) and sign in with it.
+  /// Creates an admin or invited account and signs in.
   public var createAccount: @MainActor (AccountCreationRequest) -> Void
-  /// Switch the accounts screen between signing in and creating an account.
+  /// Switches between sign-in and account-creation forms.
   public var showAccountForm: @MainActor (AccountForm) -> Void
-  /// Read the invite token from a pasted invite link or token, with the core's rules.
+  /// Extracts an invite token from a pasted link or token string.
   public var inviteToken: @MainActor (String) -> String?
-  /// Check whether a server answers, for the server list.
+  /// Probes whether a recent server answers.
   public var checkServer: @MainActor (String) async -> ServerReachability
-  /// Set up Omnigent on this Mac; `nil` where the platform cannot run a local server.
+  /// Local Mac server setup callbacks, when supported.
   public var localSetup: LocalSetupActions?
 
-  /// Creates actions.
-  /// - Parameters:
-  ///   - connect: Connect to a server, as typed.
-  ///   - submitCredentials: Sign in with a username and password.
-  ///   - startBrowserSignIn: Start a browser sign-in.
-  ///   - cancel: Stop the work in flight or leave the form.
-  ///   - signOut: Sign out of the connected account.
-  ///   - retry: Connect again to the last server.
-  ///   - forgetServer: Remove a server from the recents.
-  ///   - createAccount: Create an account and sign in with it.
-  ///   - showAccountForm: Switch between signing in and creating an account.
-  ///   - inviteToken: Read the invite token from a pasted link.
-  ///   - checkServer: Check whether a server answers.
-  ///   - localSetup: Set up Omnigent on this Mac.
+  /// Creates an action bundle for the authentication UI.
   public init(
     connect: @escaping @MainActor (String) -> Void,
     submitCredentials: @escaping @MainActor (AccountCredentials) -> Void,
@@ -376,8 +322,7 @@ public struct AuthActions {
     self.localSetup = localSetup
   }
 
-  /// A stand-in for previews and tests only: the `invite` query item of a link, or the text.
-  /// The app passes the core's `invite_token_from_link`.
+  /// Preview/test stand-in extracting an `invite` query item or bare token.
   public static func previewInviteToken(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return nil }
@@ -389,7 +334,7 @@ public struct AuthActions {
     }
   }
 
-  /// Actions that do nothing, for previews and snapshots only.
+  /// No-op actions for previews and snapshots.
   public static let inert = Self(
     connect: { _ in }, submitCredentials: { _ in }, startBrowserSignIn: { _ in }, cancel: {},
     signOut: {}, retry: {}, forgetServer: { _ in }, localSetup: .inert)

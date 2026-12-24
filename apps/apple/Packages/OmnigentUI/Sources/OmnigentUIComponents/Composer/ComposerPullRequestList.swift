@@ -136,34 +136,14 @@ private final class RequestPreview: NativeSlot {
 }
 
 final class ComposerHover: NativeSlot {
-  private let changed: (Bool) -> Void
-
   init(_ body: NativeView, changed: @escaping (Bool) -> Void) {
-    self.changed = changed
     super.init(frame: .zero)
     content = body
-    #if os(macOS)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow],
-          owner: self, userInfo: nil))
-    #else
-      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(track(_:))))
-    #endif
+    _ = onHover(changed)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  #if os(macOS)
-    override func mouseEntered(with event: NSEvent) { changed(true) }
-    override func mouseExited(with event: NSEvent) { changed(false) }
-  #else
-    @objc private func track(_ hover: UIHoverGestureRecognizer) {
-      if hover.state == .began { changed(true) }
-      if hover.state == .ended || hover.state == .cancelled { changed(false) }
-    }
-  #endif
 }
 
 struct ComposerPullRequestPreview {
@@ -215,17 +195,11 @@ struct ComposerPullRequestPreview {
   }
 }
 
-#if os(macOS)
-  private typealias PreviewLabel = NSTextField
-#else
-  private typealias PreviewLabel = UILabel
-#endif
-
 /// The compact two-line face shared by the composer preview's native cells.
-final class ComposerPullRequestFace: LinkedRequestBaseView {
+final class ComposerPullRequestFace: NativeLayoutView {
   struct Style: Equatable {
     fileprivate let appearance: LinkedPullRequestFace.Appearance
-    fileprivate let titleFont: PlatformFont
+    fileprivate let titleFont: NativeFont
     fileprivate let captionHeight: CGFloat
     fileprivate let titleHeight: CGFloat
     let rtl: Bool
@@ -233,34 +207,21 @@ final class ComposerPullRequestFace: LinkedRequestBaseView {
     init(_ environment: NativeViewContext) {
       appearance = .init(environment)
       rtl = environment.layoutDirection == .rightToLeft
-      #if os(macOS)
-        let callout = NSFont.preferredFont(forTextStyle: .callout)
-      #else
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: environment.dynamicTypeSize.category)
-        let callout = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
-      #endif
+      let callout = environment.font(.callout)
       titleFont = .systemFont(
         ofSize: callout.pointSize,
         weight: environment.legibilityWeight == .bold ? .semibold : .medium)
-      let captionFont = appearance.captionFont
-      captionHeight = ceil(captionFont.ascender - captionFont.descender + captionFont.leading)
-      titleHeight = ceil(titleFont.ascender - titleFont.descender + titleFont.leading)
+      captionHeight = ceil(appearance.captionFont.lineHeight)
+      titleHeight = ceil(titleFont.lineHeight)
     }
 
     var rowHeight: CGFloat { captionHeight + Theme.Spacing.tiny + titleHeight }
   }
 
-  private let repository = label()
-  private let status = label()
-  private let title = label()
-  #if os(macOS)
-    private let icon = NSImageView()
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #else
-    private let icon = UIImageView()
-  #endif
+  private let repository = NativeLabel("", lines: 1)
+  private let status = NativeLabel("", lines: 1)
+  private let title = NativeLabel("", lines: 1)
+  private let icon = NativeIcon()
   private var style: Style?
   private var request: PullRequestSummary?
   private var enabled = true
@@ -268,33 +229,17 @@ final class ComposerPullRequestFace: LinkedRequestBaseView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for child in [icon, repository, status, title] { addSubview(child) }
-    #if os(macOS)
-      setAccessibilityElement(false)
-      setAccessibilityChildren([])
-      icon.setAccessibilityElement(false)
-      icon.imageScaling = .scaleProportionallyDown
-    #else
-      isUserInteractionEnabled = false
-      accessibilityElementsHidden = true
-      icon.contentMode = .scaleAspectFit
-    #endif
+    icon.scaleDown()
+    for child in [icon, repository, status, title] as [NativeView] {
+      child.configureAccessibility(isElement: false)
+      addSubview(child)
+    }
+    hideFromAccessibilityTree()
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-  private static func label() -> PreviewLabel {
-    #if os(macOS)
-      let field = NSTextField(labelWithString: "")
-      field.maximumNumberOfLines = 1
-      field.setAccessibilityElement(false)
-    #else
-      let field = UILabel()
-    #endif
-    field.lineBreakMode = .byTruncatingTail
-    return field
-  }
+  #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  #endif
 
   static func spoken(_ request: PullRequestSummary) -> String {
     "\(request.repo) \(request.numberLabel), \(request.status.title), \(request.title)"
@@ -305,39 +250,20 @@ final class ComposerPullRequestFace: LinkedRequestBaseView {
     guard request != next || styleChanged || self.enabled != enabled else { return }
     let statusChanged = request?.status != next.status || styleChanged
     if styleChanged { apply(nextStyle) }
-    let metadata = "\(next.repo) \(next.numberLabel)"
-    #if os(macOS)
-      repository.stringValue = metadata
-      status.stringValue = next.status.title
-      title.stringValue = next.title
-      alphaValue = enabled ? 1 : 0.5
-    #else
-      repository.text = metadata
-      status.text = next.status.title
-      title.text = next.title
-      alpha = enabled ? 1 : 0.5
-    #endif
+    repository.value = "\(next.repo) \(next.numberLabel)"
+    status.value = next.status.title
+    title.value = next.title
+    setOpacity(enabled ? 1 : 0.5)
     if statusChanged {
       let tint = nextStyle.appearance.tint(next.status)
       status.textColor = tint
-      let symbol = PullRequestStatusIcon.symbol(next.status)
-      #if os(macOS)
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        icon.contentTintColor = tint
-      #else
-        icon.image = UIImage(systemName: symbol)
-        icon.tintColor = tint
-      #endif
+      icon.show(symbol: PullRequestStatusIcon.symbol(next.status), tintColor: tint)
       statusWidth = ceil(status.intrinsicContentSize.width)
     }
     request = next
     style = nextStyle
     self.enabled = enabled
-    #if os(macOS)
-      needsLayout = true
-    #else
-      setNeedsLayout()
-    #endif
+    requestLayout()
   }
 
   private func apply(_ nextStyle: Style) {
@@ -346,33 +272,14 @@ final class ComposerPullRequestFace: LinkedRequestBaseView {
     title.font = nextStyle.titleFont
     title.textColor = nextStyle.appearance.primary
     repository.textColor = nextStyle.appearance.secondary
-    #if os(macOS)
-      for label in [repository, status, title] {
-        label.alignment = nextStyle.rtl ? .right : .left
-      }
-    #else
-      for label in [repository, status, title] {
-        label.textAlignment = nextStyle.rtl ? .right : .left
-      }
-    #endif
+    let alignment: NSTextAlignment = nextStyle.rtl ? .right : .left
+    for label in [repository, status, title] { label.align(alignment) }
   }
 
-  #if os(macOS)
-    override func layout() {
-      super.layout()
-      place()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      place()
-    }
-  #endif
-
-  private func place() {
+  override func arrange(in rect: CGRect) {
     guard let style else { return }
-    let width = bounds.width
-    let top = max(0, floor((bounds.height - style.rowHeight) / 2))
+    let width = rect.width
+    let top = max(0, floor((rect.height - style.rowHeight) / 2))
     let iconWidth = min(width, max(16, style.appearance.captionFont.pointSize))
     let leading = min(width, iconWidth + Theme.Spacing.small)
     let textWidth = width - leading
@@ -468,9 +375,6 @@ final class ComposerPullRequestListView: NativeLayoutView {
     addSubview(list)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     list.preferredSize(in: limit)
   }
@@ -502,11 +406,7 @@ final class ComposerPullRequestListView: NativeLayoutView {
         "composer-pull-request-preview",
         label: String(localized: "Pull requests", locale: nextLocale))
     }
-    #if os(macOS)
-      let nextRowHeight = nextStyle.rowHeight + Theme.Spacing.small
-    #else
-      let nextRowHeight = max(Theme.Control.target, nextStyle.rowHeight + Theme.Spacing.small)
-    #endif
+    let nextRowHeight = max(Theme.Control.target, nextStyle.rowHeight + Theme.Spacing.small)
     let resized = currentRowHeight != nextRowHeight
     if resized {
       currentRowHeight = nextRowHeight
@@ -520,8 +420,7 @@ final class ComposerPullRequestListView: NativeLayoutView {
 
   private func bind(_ cell: ComposerPullRequestRowView, id: String) {
     guard let style, let request = requestsByID[id] else { return }
-    let enabled = open != nil
-    cell.show(request, style: style, enabled: enabled, locale: locale) { [weak self] in
+    cell.show(request, style: style, enabled: open != nil, locale: locale) { [weak self] in
       self?.choose(id) ?? false
     }
   }
@@ -534,30 +433,18 @@ final class ComposerPullRequestListView: NativeLayoutView {
   }
 }
 
-final class ComposerPullRequestRowView: NativeView {
+final class ComposerPullRequestRowView: NativeLayoutView {
   let face = ComposerPullRequestFace(frame: .zero)
   #if os(macOS)
     let button = MacPressButton()
-    override var isFlipped: Bool { true }
   #endif
-  private var activate: (() -> Bool)?
+  fileprivate var activate: (() -> Bool)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(face)
-    #if os(macOS)
-      button.isBordered = false
-      button.title = ""
-      button.target = self
-      button.action = #selector(pressButton)
-      addSubview(button)
-    #else
-      isAccessibilityElement = true
-    #endif
+    configurePlatformRow()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func show(
     _ request: PullRequestSummary, style: ComposerPullRequestFace.Style, enabled: Bool,
@@ -565,46 +452,60 @@ final class ComposerPullRequestRowView: NativeView {
   ) {
     face.show(request, style: style, enabled: enabled)
     self.activate = activate
-    let spoken = ComposerPullRequestFace.spoken(request)
-    let help = String(localized: "Shows this pull request in the Pull Requests tab", locale: locale)
-    #if os(macOS)
-      button.isEnabled = enabled
-      button.setAccessibilityIdentifier("composer-pr-\(request.id)")
-      button.setAccessibilityLabel(spoken)
-      button.setAccessibilityHelp(help)
-    #else
-      accessibilityIdentifier = "composer-pr-\(request.id)"
-      accessibilityLabel = spoken
-      accessibilityHint = help
-      accessibilityTraits = enabled ? .button : [.button, .notEnabled]
-    #endif
+    applyPlatformRow(
+      id: "composer-pr-\(request.id)", spoken: ComposerPullRequestFace.spoken(request),
+      help: String(localized: "Shows this pull request in the Pull Requests tab", locale: locale),
+      enabled: enabled)
   }
 
-  #if os(macOS)
-    @objc private func pressButton() { _ = activate?() }
+  override func arrange(in rect: CGRect) { arrangePlatformRow(in: rect) }
 
-    override func layout() {
-      super.layout()
-      let gap = Theme.Spacing.small
-      let frame = CGRect(
-        x: Theme.Spacing.medium, y: 0,
-        width: max(0, bounds.width - 2 * Theme.Spacing.medium),
-        height: max(0, bounds.height - gap))
-      face.frame = frame
-      button.frame = frame
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      face.frame = bounds.insetBy(dx: min(Theme.Spacing.medium, bounds.width / 2), dy: 0)
-    }
-
+  #if os(iOS)
     override func accessibilityActivate() -> Bool { activate?() ?? false }
   #endif
 }
 
-/// A local review comment attached to the draft, as the web's `ComposerLocalReviewChips` shows
-/// it.
+#if os(macOS)
+  extension ComposerPullRequestRowView {
+    fileprivate func configurePlatformRow() {
+      button.isBordered = false
+      button.title = ""
+      button.target = self
+      button.action = #selector(pressButton)
+      addSubview(button)
+    }
+
+    fileprivate func applyPlatformRow(id: String, spoken: String, help: String, enabled: Bool) {
+      button.isEnabled = enabled
+      button.configureAccessibility(id: id, label: spoken, help: help)
+    }
+
+    fileprivate func arrangePlatformRow(in rect: CGRect) {
+      let frame = CGRect(
+        x: Theme.Spacing.medium, y: 0, width: max(0, rect.width - 2 * Theme.Spacing.medium),
+        height: max(0, rect.height - Theme.Spacing.small))
+      face.place(in: frame)
+      button.place(in: frame)
+    }
+
+    @objc private func pressButton() { _ = activate?() }
+  }
+#else
+  extension ComposerPullRequestRowView {
+    fileprivate func configurePlatformRow() { isAccessibilityElement = true }
+
+    fileprivate func applyPlatformRow(id: String, spoken: String, help: String, enabled: Bool) {
+      configureAccessibility(id: id, label: spoken, help: help)
+      accessibilityTraits = enabled ? .button : [.button, .notEnabled]
+    }
+
+    fileprivate func arrangePlatformRow(in rect: CGRect) {
+      face.place(in: rect.insetBy(dx: min(Theme.Spacing.medium, rect.width / 2), dy: 0))
+    }
+  }
+#endif
+
+/// A local review comment attached to the draft.
 nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiable {
   /// The comment's id.
   public var id: String
@@ -623,14 +524,7 @@ nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiabl
     self.body = body
   }
 
-  /// A chip for a comment on `lines` of one side of `path`.
-  /// - Parameters:
-  ///   - id: The comment.
-  ///   - path: The file.
-  ///   - old: On the old side.
-  ///   - lines: The lines; one line reads as a single number.
-  ///   - body: The comment.
-  /// - Returns: The chip.
+  /// Creates a chip for a comment on `lines` of one side of `path`.
   public static func make(
     id: String, path: String, old: Bool, lines: ClosedRange<UInt64>, body: String
   ) -> Self {

@@ -17,7 +17,7 @@ pub use omnigent_core::workflows::{
 
 use crate::automations::AutomationGrant;
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::session_methods;
 use crate::session_journal::{JournalEntry, PlanStep, StepState, TaskAction};
 
 /// One of a run's steps, for its strip and its graph.
@@ -144,244 +144,62 @@ pub fn workflow_skills(skill_names: Vec<String>) -> WorkflowSkills {
     }
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// One page of the caller's workflows, drafts included.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn workflows(&self, after: Option<String>) -> Result<WorkflowPage, CoreError> {
-        self.sessions()
-            .workflows(after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn workflows(after: Option<String>) -> WorkflowPage => |s| s.workflows(after.as_deref());
     /// One page of the workflows shared with the caller.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn shared_workflows(&self, after: Option<String>) -> Result<WorkflowPage, CoreError> {
-        self.sessions()
-            .shared_workflows(after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn shared_workflows(after: Option<String>) -> WorkflowPage
+        => |s| s.shared_workflows(after.as_deref());
     /// A workflow with its steps.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors (`HttpStatus` 404 for one
-    /// that is gone) and `MalformedResponse`.
-    pub async fn workflow(&self, id: String) -> Result<WorkflowDetail, CoreError> {
-        self.sessions().workflow(&id).await.map_err(CoreError::from)
-    }
-
+    async fn workflow(id: String) -> WorkflowDetail => |s| s.workflow(&id);
     /// Saves a draft with no steps.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidInput`, and the write errors (`Rejected` 409 for a
-    /// name in use).
-    pub async fn create_workflow_draft(
-        &self,
-        name: String,
-        description: String,
-    ) -> Result<WorkflowDetail, CoreError> {
-        self.sessions()
-            .create_workflow_draft(&name, &description)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn create_workflow_draft(name: String, description: String) -> WorkflowDetail
+        => |s| s.create_workflow_draft(&name, &description);
     /// Copies a workflow's saved plan into a new one of the caller's.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read and write errors.
-    pub async fn clone_workflow(&self, id: String) -> Result<WorkflowDetail, CoreError> {
-        self.sessions()
-            .clone_workflow(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn clone_workflow(id: String) -> WorkflowDetail => |s| s.clone_workflow(&id);
     /// Applies a reviewed proposal's steps and, when given, its description.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn save_workflow_plan(
-        &self,
+    async fn save_workflow_plan(
         id: String,
         steps: Vec<PlanStep>,
         description: Option<DescriptionWrite>,
-    ) -> Result<WorkflowDetail, CoreError> {
-        self.sessions()
-            .save_workflow_plan(&id, &steps, description.as_ref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> WorkflowDetail => |s| s.save_workflow_plan(&id, &steps, description.as_ref());
     /// Replaces the description with the user's own wording.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `InvalidInput` and the write errors.
-    pub async fn save_workflow_description(
-        &self,
-        id: String,
-        description: String,
-    ) -> Result<WorkflowDetail, CoreError> {
-        self.sessions()
-            .save_workflow_description(&id, &description)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn save_workflow_description(id: String, description: String) -> WorkflowDetail
+        => |s| s.save_workflow_description(&id, &description);
     /// Keeps `session_id` as the workflow's planning chat.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn set_workflow_planning_session(
-        &self,
-        id: String,
-        session_id: String,
-    ) -> Result<WorkflowDetail, CoreError> {
-        self.sessions()
-            .set_workflow_planning_session(&id, &session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn set_workflow_planning_session(id: String, session_id: String) -> WorkflowDetail
+        => |s| s.set_workflow_planning_session(&id, &session_id);
     /// Deletes one of the caller's workflows.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn delete_workflow(&self, id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .delete_workflow(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn delete_workflow(id: String) -> () => |s| s.delete_workflow(&id);
     /// One page of a workflow's runs, newest first; only `session_id`'s when given.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn workflow_runs(
-        &self,
+    async fn workflow_runs(
         id: String,
         before: Option<String>,
         session_id: Option<String>,
-    ) -> Result<WorkflowRunPage, CoreError> {
-        self.sessions()
-            .workflow_runs(&id, before.as_deref(), session_id.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> WorkflowRunPage => |s| s.workflow_runs(&id, before.as_deref(), session_id.as_deref());
     /// The workflow runs below a run, after `after`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn workflow_run_descendants(
-        &self,
+    async fn workflow_run_descendants(
         workflow_id: String,
         run_id: String,
         session_id: String,
         after: Option<String>,
-    ) -> Result<WorkflowRunPage, CoreError> {
-        self.sessions()
-            .workflow_run_descendants(&workflow_id, &run_id, &session_id, after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> WorkflowRunPage
+        => |s| s.workflow_run_descendants(&workflow_id, &run_id, &session_id, after.as_deref());
     /// Where a journal entry sits in a session's journal; `nil` when it doesn't hold it.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn journal_entry_position(
-        &self,
-        session_id: String,
-        entry_id: String,
-    ) -> Result<Option<i64>, CoreError> {
-        self.sessions()
-            .journal_entry_position(&session_id, &entry_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn journal_entry_position(session_id: String, entry_id: String) -> Option<i64>
+        => |s| s.journal_entry_position(&session_id, &entry_id);
     /// Everyone a workflow is shared with; only its owner may list them.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors, `MalformedResponse` and
-    /// `InvalidPagination`.
-    pub async fn workflow_grants(&self, id: String) -> Result<Vec<AutomationGrant>, CoreError> {
-        self.sessions()
-            .workflow_grants(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn workflow_grants(id: String) -> Vec<AutomationGrant> => |s| s.workflow_grants(&id);
     /// Shares a workflow with `user_id`, who may view, run and copy it. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn grant_workflow_access(
-        &self,
-        id: String,
-        user_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .grant_workflow_access(&id, &user_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Sends `text` to a workflow run's session, limited to that run (Stop and Continue on its
-    /// row). Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the write errors and `MessageDenied`.
-    pub async fn send_workflow_run_message(
-        &self,
+    async fn grant_workflow_access(id: String, user_id: String) -> ()
+        => |s| s.grant_workflow_access(&id, &user_id);
+    /// Sends `text` to a workflow run's session, limited to that run. Never retried.
+    async fn send_workflow_run_message(
         session_id: String,
         workflow_run_id: String,
         text: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .send_workflow_run_message(&session_id, &workflow_run_id, &text)
-            .await
-            .map(|_| ())
-            .map_err(CoreError::from)
-    }
-
+    ) -> () => unit |s| s.send_workflow_run_message(&session_id, &workflow_run_id, &text);
     /// Stops sharing a workflow with `user_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn revoke_workflow_access(
-        &self,
-        id: String,
-        user_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .revoke_workflow_access(&id, &user_id)
-            .await
-            .map_err(CoreError::from)
-    }
+    async fn revoke_workflow_access(id: String, user_id: String) -> ()
+        => |s| s.revoke_workflow_access(&id, &user_id);
 }

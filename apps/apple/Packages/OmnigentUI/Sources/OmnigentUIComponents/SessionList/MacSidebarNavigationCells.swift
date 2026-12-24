@@ -111,18 +111,11 @@
 
     func gridMenu() -> NSMenu? {
       guard isEnabled, let source, source.deleteGrid != nil else { return nil }
-      let item = NSMenuItem(
-        title: SidebarGrid.deleteTitle, action: #selector(deleteFromMenu(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = source.label.identifier
-      item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
-      let menu = NSMenu()
-      menu.addItem(item)
+      let menu = NSMenu.sidebarMenu()
+      menu.sidebarAction(SidebarGrid.deleteTitle, symbol: "trash") { [weak self] in
+        _ = self?.deleteGrid(source.label.identifier)
+      }
       return menu
-    }
-
-    @objc private func deleteFromMenu(_ item: NSMenuItem) {
-      if let id = item.representedObject as? String { _ = deleteGrid(id) }
     }
 
     private func updateGridAccessibility(identifier: String, canDelete: Bool) {
@@ -195,12 +188,7 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      guard tracking == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.activeInActiveApp, .inVisibleRect, .mouseEnteredAndExited],
-        owner: self)
-      addTrackingArea(area)
-      tracking = area
+      installHoverTracking(&tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

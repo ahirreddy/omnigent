@@ -94,9 +94,7 @@ final class TranscriptLayoutMemo {
   /// How many of those reused the folded prefix, for tests.
   private(set) var prefixReuses = 0
 
-  /// The chat transcript's segments for `state`.
-  /// - Parameter state: The conversation.
-  /// - Returns: The segments, the same array while the inputs are unchanged.
+  /// The chat transcript's segments for `state`, cached while inputs are unchanged.
   func entries(for state: ConversationViewState) -> [SegmentEntry] {
     refresh(state)
     if !cachedEntries.isEmpty { return cachedEntries }
@@ -105,9 +103,7 @@ final class TranscriptLayoutMemo {
     return entries
   }
 
-  /// The CLI transcript's blocks for `state`.
-  /// - Parameter state: The conversation.
-  /// - Returns: The blocks, the same array while the inputs are unchanged.
+  /// The CLI transcript's blocks for `state`, cached while inputs are unchanged.
   func blocks(for state: ConversationViewState) -> [CLIBlockEntry] {
     refresh(state)
     if !cachedBlocks.isEmpty { return cachedBlocks }
@@ -176,8 +172,7 @@ final class TranscriptLayoutMemo {
     updateTurns(reusedPrefix: reusedPrefix)
   }
 
-  /// Folds and decorates the settled turns and the open turn.
-  /// - Returns: Whether the folded prefix was reused.
+  /// Folds and decorates settled and open turns, returning whether the folded prefix was reused.
   private func layOut(_ state: ConversationViewState, isRunning: Bool) -> Bool {
     let decorations = DecorationInputs(
       lastAnswerID: isRunning ? nil : TranscriptView.lastAnswerID(state.rows),
@@ -231,9 +226,7 @@ final class TranscriptLayoutMemo {
     return false
   }
 
-  /// The turn rail's turns for `state`.
-  /// - Parameter state: The conversation.
-  /// - Returns: The user turns, the same array while a delta changes only the open answer.
+  /// The turn rail's user turns for `state`, cached while only the open answer changes.
   func turns(for state: ConversationViewState) -> [TranscriptTurn] {
     refresh(state)
     return cachedTurns
@@ -584,21 +577,12 @@ final class TranscriptRowsPacer {
   @ObservationIgnored private let preparingLimit: Duration
   @ObservationIgnored private let clock = ContinuousClock()
 
-  /// Creates a pacer.
-  /// - Parameters:
-  ///   - interval: The shortest time between two updates.
-  ///   - preparingLimit: The longest a first page of rows waits for its markdown.
   init(interval: Duration = defaultInterval, preparingLimit: Duration = .milliseconds(400)) {
     self.interval = interval
     self.preparingLimit = preparingLimit
   }
 
-  /// The rows to render. Call it from the transcript's body, which is then told about the next
-  /// update.
-  /// - Parameters:
-  ///   - reader: Reads the rows.
-  ///   - trackingPublications: Whether this read observes the next paced publication.
-  /// - Returns: The rows as of the last update.
+  /// Returns the latest paced rows and optionally subscribes to future publications.
   func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
     self.reader = reader
     if lastPublished == nil {
@@ -647,9 +631,7 @@ final class TranscriptRowsPacer {
     isStale = false
   }
 
-  /// Says whether the transcript is on screen. A hidden one keeps the rows it last showed, and
-  /// takes what it missed when it shows again, without its body running for the change itself.
-  /// - Parameter isShown: The transcript is on screen.
+  /// Pauses updates while off screen and catches up when shown again.
   func setShown(_ isShown: Bool) {
     self.isShown = isShown
     guard isShown, isStale || hasUnreadRevision else { return }

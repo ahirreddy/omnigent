@@ -159,20 +159,12 @@
       {
         let item = outline[row]
         if item.heading != nil {
-          let id = NSUserInterfaceItemIdentifier("sidebar-heading")
-          let cell =
-            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarHeadingCell
-            ?? MacSidebarHeadingCell()
-          cell.identifier = id
+          let cell: MacSidebarHeadingCell = tableView.reuseCell("sidebar-heading")
           configureHeading(cell, at: row)
           return cell
         }
         if item.session != nil {
-          let id = NSUserInterfaceItemIdentifier("sidebar-session")
-          let cell =
-            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarSessionCell
-            ?? MacSidebarSessionCell()
-          cell.identifier = id
+          let cell: MacSidebarSessionCell = tableView.reuseCell("sidebar-session")
           cell.table = tableView
           configureSession(cell, at: row, in: tableView)
           return cell
@@ -185,11 +177,7 @@
         if let cell = pagingCell(for: item, in: tableView) { return cell }
         if let cell = placeholderCell(for: item, in: tableView) { return cell }
         if item.navigation != nil {
-          let id = NSUserInterfaceItemIdentifier("sidebar-navigation")
-          let cell =
-            tableView.makeView(withIdentifier: id, owner: nil) as? MacSidebarNavigationCell
-            ?? MacSidebarNavigationCell()
-          cell.identifier = id
+          let cell: MacSidebarNavigationCell = tableView.reuseCell("sidebar-navigation")
           configureNavigation(cell, at: row, in: tableView)
           return cell
         }
@@ -385,7 +373,7 @@
         reloadData()
         return
       }
-      let changes = MacTableRowChanges(from: old, to: new)
+      let changes = NativeTableRowDiff(from: old, to: new)
       let anchor = scrollAnchor(in: old, changes: changes)
       guard let anchor, let index = new.firstIndex(of: anchor.id),
         let scrollView = enclosingScrollView
@@ -413,7 +401,7 @@
       let offset: CGFloat
     }
 
-    private func scrollAnchor(in old: [MacSidebarTable.RowID], changes: MacTableRowChanges)
+    private func scrollAnchor(in old: [MacSidebarTable.RowID], changes: NativeTableRowDiff)
       -> Anchor?
     {
       let visible = visibleRect
@@ -717,10 +705,7 @@
 
   // MARK: - SidebarRowShownSignpost
 
-  /// Marks the frames that show the sidebar's rows: "sidebar rows shown" among the sidebar's
-  /// load signposts (subsystem `ai.omnigent.performance`, category `sidebar`), with the list's
-  /// row count and the main thread's CPU time, each time the count has doubled. The list adds
-  /// its row views a pass after the sidebar builds its rows, so this is when rows are on screen.
+  /// Emits "sidebar rows shown" signposts each time the visible row count doubles.
   @MainActor
   enum SidebarRowShownSignpost {
     private nonisolated static let logger = Logger(
@@ -728,8 +713,6 @@
     private nonisolated static let signposter = OSSignposter(logger: logger)
     private static var markedRows = 0
 
-    /// A row's view is in a list of `rows` rows; marks the frame it draws in when that is twice
-    /// the rows last marked.
     static func rowsShown(_ rows: Int) {
       guard rows >= max(1, markedRows * 2) else { return }
       markedRows = rows

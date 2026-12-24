@@ -101,7 +101,7 @@ fn a_binary_frame_goes_out_as_binary() {
     });
     harness.pump();
     let (_, _, socket) = harness.sockets.last();
-    assert_eq!(*crate::engine::lock(&socket.sent_binary), [vec![1, 2]]);
+    assert_eq!(*lock(&socket.sent_binary), [vec![1, 2]]);
 }
 
 #[test]

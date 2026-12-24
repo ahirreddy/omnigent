@@ -58,6 +58,7 @@ pub struct MessageSubmission {
 
 /// A submission still owned by the native harness queue.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HarnessQueueItem {
     /// Harness-scoped identity.
     pub id: String,
@@ -69,6 +70,7 @@ pub struct HarnessQueueItem {
 
 /// The live queue and the scope of its Submit now action.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HarnessQueue {
     /// All waiting messages, the first after interrupting, or one idle item.
     pub scope: String,

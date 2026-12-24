@@ -256,7 +256,7 @@
 
   final class MobileProjectHeaderCell: MobileSidebarHomeController.Cell {
     private let name = TouchPrimaryActionButton(type: .system)
-    private let mute = UIImageView(image: UIImage(systemName: "bell.slash"))
+    private let mute = NativeIcon(symbol: "bell.slash")
     private let activity = MobileProjectActivityButton()
     private let toggle = TouchPrimaryActionButton(type: .system)
     private var hoverActions: UIStackView?
@@ -270,8 +270,6 @@
       name.contentHorizontalAlignment = .leading
       name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       name.addAction(UIAction { [weak self] _ in _ = self?.open?() }, for: .primaryActionTriggered)
-      mute.tintColor = .secondaryLabel
-      mute.contentMode = .scaleAspectFit
       toggle.tintColor = .secondaryLabel
       toggle.isPointerInteractionEnabled = true
       toggle.addAction(
@@ -279,13 +277,8 @@
       let line = UIStackView(arrangedSubviews: [name, mute, activity, toggle])
       line.alignment = .center
       line.spacing = Theme.Spacing.extraSmall
-      line.translatesAutoresizingMaskIntoConstraints = false
-      contentView.addSubview(line)
+      pinToContentView(line, leading: 28, trailing: 16, top: 2, bottom: 2)
       NSLayoutConstraint.activate([
-        line.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28),
-        line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-        line.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-        line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
         mute.widthAnchor.constraint(equalToConstant: 16),
         toggle.widthAnchor.constraint(equalToConstant: 44),
         toggle.heightAnchor.constraint(equalToConstant: 44),
@@ -326,11 +319,7 @@
       name.accessibilityIdentifier = "sidebar-project-\(id)"
       name.accessibilityValue = project.isMuted ? String(localized: "Muted project") : nil
       name.isEnabled = environment.isEnabled
-      if header.opensBoard && header.pages.isBoardShown {
-        name.accessibilityTraits.insert(.selected)
-      } else {
-        name.accessibilityTraits.remove(.selected)
-      }
+      name.configureAccessibility(selected: header.opensBoard && header.pages.isBoardShown)
       name.accessibilityCustomActions = nil
       if !project.isPlaceholder, header.menu.actions.newSessionInProject != nil {
         let title = String(localized: "New session in project")
@@ -428,11 +417,9 @@
       actions.setImage(UIImage(systemName: "ellipsis"), for: .normal)
       actions.accessibilityLabel = String(localized: "Project actions")
       actions.showsMenuAsPrimaryAction = true
-      actions.menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { [weak self, account] complete in
-          complete(self?.menu(id, account: account)?.children ?? [])
-        }
-      ])
+      actions.menu = UIMenu.deferred { [weak self, account] in
+        self?.menu(id, account: account)?.children ?? []
+      }
       let controls = UIStackView(arrangedSubviews: [create, actions])
       controls.tintColor = .secondaryLabel
       controls.spacing = Theme.Spacing.small
@@ -495,7 +482,7 @@
 
   final class MobileProjectActivityButton: UIButton {
     private let name = UILabel()
-    private let indicator = MobileSessionIndicatorView()
+    private let indicator = SidebarActivityView()
     private let observation = SidebarHiddenActivity()
     private let tooltip = UIToolTipInteraction()
     private var source: MobileProjectActivity?
@@ -527,8 +514,7 @@
       }
       source = next
       self.environment = environment
-      semanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      applyDirection(environment)
       isUserInteractionEnabled = next.more != nil
       isEnabled = environment.isEnabled && next.more?.isWaiting != true
       name.text = next.more?.title
@@ -562,17 +548,11 @@
 
     private func render(_ next: SidebarMarker?) {
       marker = next
-      let traits = UITraitCollection {
-        $0.preferredContentSizeCategory = environment.dynamicTypeSize.category
-        $0.legibilityWeight = environment.legibilityWeight == .bold ? .bold : .regular
-      }
-      name.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+      name.font = environment.font(.body)
       name.alpha = isEnabled ? 1 : 0.5
-      indicator.show(
-        next.map { MobileSessionIndicator(marker: $0, in: environment) } ?? .none,
-        caption: .preferredFont(forTextStyle: .caption1, compatibleWith: traits),
-        small: .preferredFont(forTextStyle: .caption2, compatibleWith: traits),
-        bold: environment.legibilityWeight == .bold)
+      let content = next.map { SessionActivityContent(marker: $0, in: environment) } ?? .none
+      indicator.show(content, marker: next)
+      indicator.isHidden = content.isEmpty
       accessibilityTraits = source?.more == nil ? .staticText : .button
       if !isEnabled { accessibilityTraits.insert(.notEnabled) }
       isAccessibilityElement = source?.more != nil || next != nil
@@ -587,10 +567,7 @@
       setNeedsLayout()
     }
 
-    private var badgeSize: CGSize {
-      indicator.isHidden
-        ? .zero : indicator.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-    }
+    private var badgeSize: CGSize { indicator.isHidden ? .zero : indicator.idealSize }
 
     override var intrinsicContentSize: CGSize {
       let badge = badgeSize
@@ -615,71 +592,13 @@
     }
   }
 
-  // MARK: - MobileProjectMenu
-
-  extension ProjectMenu {
-    func nativeMenu(in environment: NativeViewContext, isCurrent: @escaping @MainActor () -> Bool)
-      -> UIMenu
-    {
-      func localized(_ title: String) -> String {
-        String(localized: String.LocalizationValue(title), locale: environment.locale)
-      }
-      func action(_ command: PagePaletteAction, destructive: Bool = false) -> UIAction {
-        UIAction(
-          title: localized(command.title), image: UIImage(systemName: command.symbol),
-          attributes: destructive ? .destructive : []
-        ) { _ in if isCurrent() { command.run() } }
-      }
-      var children: [UIMenuElement] = commands.map { action($0) }
-      if let sortPicker {
-        let choices = SessionGroupSort.allCases.map { sort in
-          UIAction(title: localized(sort.title), state: sort == sortPicker.sort ? .on : .off) { _ in
-            if isCurrent() { sortPicker.selection.wrappedValue = sort }
-          }
-        }
-        children.append(UIMenu(title: localized(sortPicker.title), children: choices))
-      }
-      if let showAll {
-        children.append(
-          UIAction(title: localized("Show All Sessions"), state: showAll.wrappedValue ? .on : .off)
-          { _ in
-            if isCurrent() { showAll.wrappedValue.toggle() }
-          })
-      }
-      if let moveMenu {
-        let projects = moveMenu.items()
-        let choices = ProjectMove.allCases.map { move in
-          let moved = projects.moved(moveMenu.id, move)
-          return UIAction(title: localized(move.title), attributes: moved.isEmpty ? .disabled : [])
-          { _ in
-            if isCurrent(), !moved.isEmpty { moveMenu.save(moved) }
-          }
-        }
-        children.append(
-          UIMenu(
-            title: localized(moveMenu.title), image: UIImage(systemName: "arrow.up.arrow.down"),
-            children: choices))
-      }
-      if let deleteCommand { children.append(action(deleteCommand, destructive: true)) }
-      return UIMenu(children: children)
-    }
-  }
-
   // MARK: - MobileProjectRows
 
   final class MobileProjectMoreCell: UITableViewCell {
     private let action = MobileProjectActivityButton()
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      action.translatesAutoresizingMaskIntoConstraints = false
-      contentView.addSubview(action)
-      NSLayoutConstraint.activate([
-        action.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28),
-        action.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -28),
-        action.topAnchor.constraint(equalTo: contentView.topAnchor),
-        action.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-        action.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-      ])
+      pinToContentView(action, leading: 28, trailing: 28, minHeight: 48)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -712,11 +631,7 @@
       fill.customView = box
       fill.edgesAddingLayoutMarginsToBackgroundInsets = []
       if backgroundConfiguration != fill { backgroundConfiguration = fill }
-      if selected {
-        accessibilityTraits.insert(.selected)
-      } else {
-        accessibilityTraits.remove(.selected)
-      }
+      configureAccessibility(selected: selected)
     }
 
     func showProjectNote(title: String?, composing: String? = nil) {

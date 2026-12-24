@@ -21,9 +21,7 @@ final class ChatDropTarget: NativeSlot {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(iOS)
-      addInteraction(UIDropInteraction(delegate: self))
-    #endif
+    installDropInteraction()
   }
 
   @available(*, unavailable)
@@ -37,9 +35,7 @@ final class ChatDropTarget: NativeSlot {
     self.context = context
     let enabled = isEnabled && add != nil
     if enabled != (self.add != nil) {
-      #if os(macOS)
-        if enabled { registerForDraggedTypes([.fileURL]) } else { unregisterDraggedTypes() }
-      #endif
+      updateDropRegistration(enabled: enabled)
       if !enabled { mark(false) }
     }
     self.add = enabled ? add : nil
@@ -48,7 +44,7 @@ final class ChatDropTarget: NativeSlot {
 
   private var targeted = false
 
-  private func mark(_ value: Bool) {
+  fileprivate func mark(_ value: Bool) {
     guard value != targeted else { return }
     targeted = value
     if let targetChanged {
@@ -73,6 +69,12 @@ final class ChatDropTarget: NativeSlot {
   }
 
   #if os(macOS)
+    private func installDropInteraction() {}
+
+    private func updateDropRegistration(enabled: Bool) {
+      if enabled { registerForDraggedTypes([.fileURL]) } else { unregisterDraggedTypes() }
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       draggingUpdated(sender)
     }
@@ -99,6 +101,12 @@ final class ChatDropTarget: NativeSlot {
       add(files)
       return true
     }
+  #else
+    private func installDropInteraction() {
+      addInteraction(UIDropInteraction(delegate: self))
+    }
+
+    private func updateDropRegistration(enabled: Bool) {}
   #endif
 }
 
@@ -149,9 +157,7 @@ struct ChatDropHighlight {
       contentCaption(
         "Drop files here", symbol: "arrow.down.doc", in: context, color: context.controlAccent))
     box.appendSpace()
-    #if os(iOS)
-      box.isUserInteractionEnabled = false
-    #endif
+    box.disableTouchInteraction()
     return box.named("chat-drop-target")
   }
 }
@@ -245,11 +251,7 @@ enum ItemProviderLoader {
   }
 }
 
-#if canImport(UIKit)
-  typealias PlatformImage = UIImage
-#else
-  typealias PlatformImage = NSImage
-#endif
+typealias PlatformImage = NativeImage
 
 /// Pasted image bytes in a format the server reads as an image (PNG, JPEG, GIF or WebP); other
 /// formats (TIFF, HEIC, BMP...) are re-encoded as PNG.

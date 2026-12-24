@@ -75,6 +75,7 @@ pub fn check_creation_response(response: &HttpResponse) -> Result<(), HostedAuth
 /// The invite token in what the user pasted: an invite link (`…/register?invite=<token>`) or the
 /// bare token. `None` when it is neither.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "invite_token_from_link"))]
 pub fn invite_token(text: &str) -> Option<String> {
     let trimmed = text.trim();
     if is_token(trimmed) {

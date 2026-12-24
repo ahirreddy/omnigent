@@ -1,9 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  import OmnigentPlatform
+#else
+  import UIKit
 #endif
 
 /// The row menu in the web's order, shared by the context menu and the hover menu.
@@ -17,27 +19,12 @@ struct SessionRowMenu {
   let rename: () -> Void
   let confirmDelete: () -> Void
   let confirmLeave: () -> Void
-  /// Asks before stopping the session.
   let confirmStop: () -> Void
-  /// The project it is filed in, if any.
   var project: SessionProject?
-  /// Asks for a name and moves the session into a new project; `nil` hides the item.
   var newProject: (() -> Void)?
-  /// Why Share is unavailable; it then shows disabled with the reason.
   var shareUnavailableReason: String?
-  /// Its place among its group's rows (Pinned, or a project); `nil` hides Reorder.
   var move: @MainActor () -> SessionRowMove? = { nil }
-  /// The other nests it can join, one session of each, read when the menu shows.
   var nests: @MainActor () -> [SessionSummary] = { [] }
-
-  /// Hover buttons are Mac-only; touch uses the context menu and swipe actions.
-  var showsHoverActions: Bool {
-    #if os(macOS)
-      offersPin || (actions.setArchived != nil && session.canArchive)
-    #else
-      false
-    #endif
-  }
 
   var mutedByProject: Bool {
     session.isMutedByProject || (!isShared && project?.isMuted == true)
@@ -90,24 +77,19 @@ struct SessionRowMenu {
     return items
   }
 
-  /// Mark as read applies: the row is unread, or muted with activity the user has not seen.
   var showsUnread: Bool {
     isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
   }
 
-  /// Add nested agent: the owner's, on a session that is not archived (the web's gate).
   var offersNestedAgent: Bool {
     actions.addNestedAgent != nil && !isShared && !session.isArchived
   }
 
-  /// Filing is the owner's; a nested member files with its representative.
   var offersProjects: Bool {
     actions.moveToProject != nil && !isShared && !session.isNestedMember
       && (!projects.isEmpty || newProject != nil)
   }
 
-  /// An owned, active session moves between nests where the server can: into another where it
-  /// adds nested agents, and out of its own.
   var offersNests: Bool {
     actions.moveToNest != nil && !isShared && !session.isArchived
       && (actions.canJoinNests || session.family != nil)
@@ -373,15 +355,17 @@ extension SessionRowMenu {
 
 // MARK: - SessionRowMenuItems
 
-#if os(macOS)
+extension SessionRowMenu {
+  #if os(macOS)
+    /// Hover buttons are Mac-only; touch uses the context menu and swipe actions.
+    var showsHoverActions: Bool { offersPin || (actions.setArchived != nil && session.canArchive) }
 
-  extension SessionRowMenu {
     func nativeMenu(in environment: NativeViewContext, includesGadgets: Bool = true) -> NSMenu {
       let menu = NSMenu.sidebarMenu()
-      let entries = entries(
+      let items = entries(
         locale: environment.locale, copy: environment.copyWithConfirmation,
         gadgets: includesGadgets ? environment.openGadgets : nil)
-      Self.append(entries, to: menu, enabled: environment.isEnabled)
+      Self.append(items, to: menu, enabled: environment.isEnabled)
       return menu
     }
 
@@ -399,18 +383,64 @@ extension SessionRowMenu {
         case .action(
           let title, let symbol, let available, let reason, let help, let destructive, let perform):
           let item = menu.sidebarAction(
-            title, symbol: symbol, enabled: enabled && available, perform: perform)
+            title, symbol: symbol, enabled: enabled && available, destructive: destructive,
+            perform: perform)
           item.subtitle = reason
           item.toolTip = help ?? reason
-          if destructive {
-            item.attributedTitle = NSAttributedString(
-              string: title, attributes: [.foregroundColor: NSColor.systemRed])
-          }
         }
       }
     }
-  }
-#endif
+  #else
+    /// Hover buttons are Mac-only; touch uses the context menu and swipe actions.
+    var showsHoverActions: Bool { false }
+
+    func nativeMenu(
+      in environment: NativeViewContext, includesGadgets: Bool = true,
+      isCurrent: @escaping @MainActor () -> Bool
+    ) -> UIMenu {
+      let items = entries(
+        locale: environment.locale, copy: environment.copyWithConfirmation,
+        gadgets: includesGadgets ? environment.openGadgets : nil)
+      return UIMenu(
+        children: Self.groups(items, enabled: environment.isEnabled, isCurrent: isCurrent))
+    }
+
+    private static func groups(
+      _ entries: [Entry], enabled: Bool, isCurrent: @escaping @MainActor () -> Bool
+    ) -> [UIMenuElement] {
+      var groups: [UIMenuElement] = []
+      var section: [UIMenuElement] = []
+      func flush() {
+        guard !section.isEmpty else { return }
+        groups.append(UIMenu(options: .displayInline, children: section))
+        section.removeAll(keepingCapacity: true)
+      }
+      for entry in entries {
+        switch entry {
+        case .divider: flush()
+        case .label(let title):
+          section.append(UIAction(title: title, attributes: .disabled) { _ in })
+        case .submenu(let title, let symbol, let children):
+          section.append(
+            UIMenu(
+              title: title, image: symbol.flatMap { UIImage(systemName: $0) },
+              children: Self.groups(children(), enabled: enabled, isCurrent: isCurrent)))
+        case .action(
+          let title, let symbol, let available, let reason, let help, let destructive, let perform):
+          var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
+          if !enabled || !available { attributes.insert(.disabled) }
+          let action = UIAction(
+            title: title, image: symbol.flatMap { UIImage(systemName: $0) }, attributes: attributes
+          ) { _ in if isCurrent() { perform() } }
+          action.subtitle = reason ?? help
+          section.append(action)
+        }
+      }
+      flush()
+      return groups
+    }
+  #endif
+}
 
 // MARK: - SessionRowPaletteActions
 

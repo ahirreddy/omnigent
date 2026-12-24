@@ -85,11 +85,12 @@ pub trait EventStreamTransport {
 
 /// One WebSocket data frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SocketMessage {
     /// A text frame.
-    Text(String),
+    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "text"))] String),
     /// A binary frame.
-    Binary(Vec<u8>),
+    Binary(#[cfg_attr(feature = "uniffi", uniffi(name = "bytes"))] Vec<u8>),
 }
 
 /// How a WebSocket connection ended.

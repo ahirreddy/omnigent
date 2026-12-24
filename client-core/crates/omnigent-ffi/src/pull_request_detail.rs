@@ -4,28 +4,53 @@
 //! The decoding, status rule and error mapping are `omnigent_core::pull_request_detail`'s and
 //! `omnigent_core::pull_request_edits`'.
 
+pub use omnigent_core::pending_pull_request_review::{
+    Change as PendingReviewChange, Draft as PendingReviewDraft, Event as PendingReviewEvent,
+    Page as PendingReviewPage, Review as PendingReviewSummary,
+};
 use omnigent_core::pull_request_detail as core;
+use omnigent_core::pull_request_detail::changes as pr_changes;
+pub use omnigent_core::pull_request_detail::changes::{
+    ChangedFile as PullRequestChangedFile, ChangedFileStatus as PullRequestFileStatus,
+    CommitHeadOf, PullRequestChanges, PullRequestCommit, PullRequestCommits,
+    PullRequestFileContents,
+};
 use omnigent_core::pull_request_detail::polling;
 pub use omnigent_core::pull_request_detail::polling::PullRequestPolling;
+pub use omnigent_core::pull_request_detail::reviews::{
+    ReviewAnchor, ReviewComment, ReviewCommentPage, ReviewSide, ReviewThread, ReviewThreadsPage,
+    review_comment_problem,
+};
 pub use omnigent_core::pull_request_detail::{
     CheckBucket, CheckRun, PullRequestAccount, PullRequestAvailability, PullRequestBaseRemote,
     PullRequestCapabilities, PullRequestChecks, PullRequestComment, PullRequestCondition,
     PullRequestLabel, PullRequestPatch, PullRequestReviewer, PullRequestTimelineEvent, ReviewState,
     ReviewerKind, TimelineEventKind,
 };
+pub use omnigent_core::pull_request_discovery::{
+    Candidate as DiscoveredPullRequest, Completion as PullRequestEditorCompletion,
+    Stats as PullRequestListStat,
+};
 use omnigent_core::pull_request_edits as edits;
 pub use omnigent_core::pull_request_edits::{
     MergeMethod, MergeOptions, PullRequestText, ReviewCandidate, ReviewerTarget,
 };
+pub use omnigent_core::pull_request_lifecycle::{
+    Change as PullRequestLifecycleChange, Member as PullRequestStackMember,
+    Stack as PullRequestStack,
+};
+use omnigent_core::pull_request_publication as publication;
+pub use omnigent_core::pull_request_publication::{
+    CommentPublication, Reaction as PublishedReaction,
+};
+pub use omnigent_core::pull_request_queue::MergeQueue as PullRequestMergeQueue;
+pub use omnigent_core::pull_requests::{
+    PanelFeatures, PullRequestStatus, SessionPullRequest, SessionPullRequests,
+};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
-use crate::pull_requests::{PullRequestStatus, SessionPullRequest};
-
-#[path = "pull_request_changes.rs"]
-pub mod changes;
-#[path = "pull_request_reviews.rs"]
-pub mod reviews;
+use crate::macros::{map_struct, session_methods};
 
 /// The selected PR as the host read it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -81,33 +106,19 @@ pub struct PullRequestDetail {
 
 impl From<core::PullRequestDetail> for PullRequestDetail {
     fn from(detail: core::PullRequestDetail) -> Self {
-        Self {
-            number: detail.number,
-            title: detail.title,
-            url: detail.url,
-            status: detail.status,
-            condition: detail.condition,
-            author: detail.author,
-            base_ref: detail.base_ref,
-            head_ref: detail.head_ref,
-            head_sha: detail.head_sha,
-            base_sha: detail.base_sha,
-            body: detail.body,
-            checks: detail.checks,
-            checks_supported: detail.checks_supported,
-            comments: detail.comments,
-            comments_partial: detail.comments_partial,
-            timeline_events: detail.timeline_events,
-            timeline_partial: detail.timeline_partial,
-            reviewers: detail.reviewers,
-            labels: detail.labels,
-            merge_state_status: detail.merge_state_status,
-            reports_merge_state: detail.reports_merge_state,
-            auto_merge_method: detail
-                .auto_merge
-                .map(|auto| auto.merge_method.unwrap_or_default()),
-            head_repository_url: detail.head_repository_url,
-        }
+        map_struct!(detail => Self {
+            same: [
+                number, title, url, status, condition, author, base_ref, head_ref, head_sha,
+                base_sha, body, checks, checks_supported, comments, comments_partial,
+                timeline_events, timeline_partial, reviewers, labels, merge_state_status,
+                reports_merge_state, head_repository_url,
+            ],
+            set: {
+                auto_merge_method: detail
+                    .auto_merge
+                    .map(|auto| auto.merge_method.unwrap_or_default()),
+            },
+        })
     }
 }
 
@@ -181,27 +192,14 @@ pub fn pull_request_linked_poll_ms(statuses: Vec<PullRequestStatus>) -> Option<u
 
 impl From<core::PullRequestInfo> for PullRequestInfo {
     fn from(info: core::PullRequestInfo) -> Self {
-        Self {
-            availability: info.availability,
-            provider_name: info.provider_name,
-            number_prefix: info.number_prefix,
-            branch: info.branch,
-            repository: info.repository,
-            workspace_host: info.workspace_host,
-            base_ref: info.base_ref,
-            selected_url: info.selected_url,
-            tracking_available: info.tracking_available,
-            linked: info.linked,
-            warnings: info.warnings,
-            capabilities: info.capabilities,
-            pull_request: info.pull_request.map(Into::into),
-            polling: info.polling,
-            provider: info.provider,
-            accounts: info.accounts,
-            selected_account: info.selected_account,
-            base_remotes: info.base_remotes,
-            request_name: info.request_name,
-        }
+        map_struct!(info => Self {
+            same: [
+                availability, provider_name, number_prefix, branch, repository, workspace_host,
+                base_ref, selected_url, tracking_available, linked, warnings, capabilities,
+                polling, provider, accounts, selected_account, base_remotes, request_name,
+            ],
+            opt_into: [pull_request],
+        })
     }
 }
 
@@ -212,6 +210,15 @@ pub struct RepositoryLabels {
     pub labels: Vec<PullRequestLabel>,
     /// There are more than the host lists.
     pub has_more: bool,
+}
+
+impl From<edits::Capped<PullRequestLabel>> for RepositoryLabels {
+    fn from(labels: edits::Capped<PullRequestLabel>) -> Self {
+        Self {
+            labels: labels.items,
+            has_more: labels.has_more,
+        }
+    }
 }
 
 /// An uploaded description attachment.
@@ -245,260 +252,438 @@ impl From<edits::Capped<ReviewCandidate>> for ReviewCandidates {
     }
 }
 
+/// Branch candidates and whether the host read them all.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BranchPullRequests {
+    /// The newest candidates.
+    pub candidates: Vec<DiscoveredPullRequest>,
+    /// More may exist.
+    pub has_more: bool,
+}
+
+impl From<edits::Capped<DiscoveredPullRequest>> for BranchPullRequests {
+    fn from(answer: edits::Capped<DiscoveredPullRequest>) -> Self {
+        Self {
+            candidates: answer.items,
+            has_more: answer.has_more,
+        }
+    }
+}
+
+/// A specific change the user confirmed on published PR activity.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PublishedPullRequestChange {
+    /// Enable automatic merging at the displayed commit.
+    AutoMerge {
+        /// Repository merge method.
+        method: MergeMethod,
+        /// Confirmed head.
+        head: String,
+    },
+    /// Resolve or reopen a thread.
+    Resolution {
+        /// Thread ID.
+        thread: String,
+        /// Desired status.
+        resolved: bool,
+    },
+    /// Edit the viewer's existing comment.
+    Edit {
+        /// Is an inline comment.
+        inline: bool,
+        /// Numeric comment ID.
+        number: u64,
+        /// Original text for the provider's conditional update.
+        original: String,
+        /// Replacement Markdown.
+        body: String,
+    },
+    /// Remove the viewer's comment.
+    Delete {
+        /// Is an inline comment.
+        inline: bool,
+        /// Numeric comment ID.
+        number: u64,
+    },
+    /// Change the viewer's reaction to this comment.
+    React {
+        /// Is an inline comment.
+        inline: bool,
+        /// Numeric comment ID.
+        number: u64,
+        /// Reaction accepted by the provider.
+        content: String,
+        /// Add rather than remove.
+        add: bool,
+    },
+    /// Submit a review without a pending review.
+    Review {
+        /// The selected review verdict.
+        event: PendingReviewEvent,
+        /// The displayed head.
+        head: String,
+        /// Markdown body.
+        body: String,
+    },
+}
+
+/// The most commits the server lists for one pull request.
 #[uniffi::export]
-impl ClientCore {
-    /// The session's linked PRs and the live detail of `pr_url` (the host's default when
-    /// `None`), from the session's host.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `Rejected` with the host's reason,
-    /// `HostOffline` while the host is offline, the read errors and `MalformedResponse`.
-    pub async fn pull_request_info(
-        &self,
-        session_id: String,
-        pr_url: Option<String>,
-    ) -> Result<PullRequestInfo, CoreError> {
-        self.sessions()
-            .pull_request_info(&session_id, pr_url.as_deref())
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+#[must_use]
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "UniFFI exports plain functions"
+)]
+pub fn pull_request_commits_limit() -> u64 {
+    pr_changes::PULL_REQUEST_COMMITS_LIMIT
+}
 
+fn revision<'a>(
+    base_sha: Option<&'a str>,
+    head_sha: Option<&'a str>,
+) -> Option<pr_changes::Revision<'a>> {
+    Some(pr_changes::Revision {
+        base_sha: base_sha?,
+        head_sha: head_sha?,
+    })
+}
+
+session_methods! {
+    /// What the server's right panel can offer (`GET /v1/info`).
+    async fn panel_features() -> PanelFeatures => |s| s.panel_features();
+    /// The host workspace methods this account can use for the new pull request page.
+    async fn pull_request_host_methods(session_id: String) -> Vec<String>
+        => |s| s.pull_request_host_methods(&session_id);
+    /// Every pull request linked to `session_id`, from the server.
+    async fn session_pull_requests(session_id: String) -> SessionPullRequests
+        => |s| s.session_pull_requests(&session_id);
+    /// Unlinks `url` from `session_id` on the server.
+    async fn unlink_session_pull_request(session_id: String, url: String) -> ()
+        => |s| s.unlink_session_pull_request(&session_id, &url);
+    /// The session's linked PRs and the live detail of `pr_url`, from the session's host.
+    async fn pull_request_info(session_id: String, pr_url: Option<String>) -> PullRequestInfo
+        => into |s| s.pull_request_info(&session_id, pr_url.as_deref());
     /// Links the PR at `url` to the session.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidInput`, `Rejected` with the host's reason, and the write
-    /// errors.
-    pub async fn link_pull_request(
-        &self,
-        session_id: String,
-        url: String,
-    ) -> Result<PullRequestInfo, CoreError> {
-        self.sessions()
-            .link_pull_request(&session_id, &url)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn link_pull_request(session_id: String, url: String) -> PullRequestInfo
+        => into |s| s.link_pull_request(&session_id, &url);
     /// Unlinks the PR at `url` from the session.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn unlink_pull_request(
-        &self,
-        session_id: String,
-        url: String,
-    ) -> Result<PullRequestInfo, CoreError> {
-        self.sessions()
-            .unlink_pull_request(&session_id, &url)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn unlink_pull_request(session_id: String, url: String) -> PullRequestInfo
+        => into |s| s.unlink_pull_request(&session_id, &url);
     /// The labels `pr_url`'s repository offers.
-    ///
-    /// # Errors
-    ///
-    /// As `pull_request_info`.
-    pub async fn pull_request_repository_labels(
-        &self,
+    async fn pull_request_repository_labels(
         session_id: String,
         pr_url: String,
-    ) -> Result<RepositoryLabels, CoreError> {
-        let labels = self
-            .sessions()
-            .pull_request_repository_labels(&session_id, &pr_url)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(RepositoryLabels {
-            labels: labels.items,
-            has_more: labels.has_more,
-        })
-    }
-
+    ) -> RepositoryLabels => into |s| s.pull_request_repository_labels(&session_id, &pr_url);
     /// Adds and removes labels on `pr_url`; answers its labels.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn update_pull_request_labels(
-        &self,
+    async fn update_pull_request_labels(
         session_id: String,
         pr_url: String,
         add: Vec<String>,
         remove: Vec<String>,
-    ) -> Result<Vec<PullRequestLabel>, CoreError> {
-        self.sessions()
-            .update_pull_request_labels(&session_id, &pr_url, &add, &remove)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> Vec<PullRequestLabel>
+        => |s| s.update_pull_request_labels(&session_id, &pr_url, &add, &remove);
     /// The users and teams a review of `pr_url` can be requested from.
-    ///
-    /// # Errors
-    ///
-    /// As `pull_request_info`.
-    pub async fn pull_request_review_candidates(
-        &self,
+    async fn pull_request_review_candidates(
         session_id: String,
         pr_url: String,
-    ) -> Result<ReviewCandidates, CoreError> {
-        let candidates = self
-            .sessions()
-            .pull_request_review_candidates(&session_id, &pr_url)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(candidates.into())
-    }
-
+    ) -> ReviewCandidates => into |s| s.pull_request_review_candidates(&session_id, &pr_url);
     /// Requests reviews from `add` and withdraws `remove`; answers the reviewers.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn update_pull_request_reviewers(
-        &self,
+    async fn update_pull_request_reviewers(
         session_id: String,
         pr_url: String,
         add: Vec<ReviewerTarget>,
         remove: Vec<ReviewerTarget>,
-    ) -> Result<Vec<PullRequestReviewer>, CoreError> {
-        self.sessions()
-            .update_pull_request_reviewers(&session_id, &pr_url, &add, &remove)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> Vec<PullRequestReviewer>
+        => |s| s.update_pull_request_reviewers(&session_id, &pr_url, &add, &remove);
     /// The merge methods `pr_url`'s repository allows.
-    ///
-    /// # Errors
-    ///
-    /// As `pull_request_info`.
-    pub async fn pull_request_merge_options(
-        &self,
-        session_id: String,
-        pr_url: String,
-    ) -> Result<MergeOptions, CoreError> {
-        self.sessions()
-            .pull_request_merge_options(&session_id, &pr_url)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn pull_request_merge_options(session_id: String, pr_url: String) -> MergeOptions
+        => |s| s.pull_request_merge_options(&session_id, &pr_url);
     /// Merges `pr_url`, only while its head is still `expected_head`.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn merge_pull_request(
-        &self,
+    async fn merge_pull_request(
         session_id: String,
         pr_url: String,
         method: MergeMethod,
         expected_head: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .merge_pull_request(&session_id, &pr_url, method, &expected_head)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Merges `pr_url` as `merge_pull_request` does, through the host's `merge-as` route as
-    /// `account`.
-    ///
-    /// # Errors
-    ///
-    /// As `merge_pull_request`; `Rejected` saying so when the server or host can't merge as a
-    /// chosen account.
-    pub async fn merge_pull_request_as(
-        &self,
+    ) -> () => |s| s.merge_pull_request(&session_id, &pr_url, method, &expected_head);
+    /// Merges `pr_url` through the host's `merge-as` route as `account`.
+    async fn merge_pull_request_as(
         session_id: String,
         pr_url: String,
         method: MergeMethod,
         expected_head: String,
         account: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .merge_pull_request_as(&session_id, &pr_url, method, &expected_head, Some(&account))
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Saves the provider account the host reads and writes the session's PRs as, for
-    /// `pr_url`'s repository; answers the info read as that account.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn set_pull_request_account(
-        &self,
+    ) -> () => |s| s.merge_pull_request_as(
+        &session_id, &pr_url, method, &expected_head, Some(&account),
+    );
+    /// Saves the provider account the host reads and writes the session's PRs as.
+    async fn set_pull_request_account(
         session_id: String,
         pr_url: Option<String>,
         account: String,
-    ) -> Result<PullRequestInfo, CoreError> {
-        self.sessions()
-            .set_pull_request_account(&session_id, pr_url.as_deref(), &account)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    ) -> PullRequestInfo => into |s| s.set_pull_request_account(&session_id, pr_url.as_deref(), &account);
     /// Saves a reported workspace remote as the provider's base.
-    ///
-    /// # Errors
-    ///
-    /// As the account preference, also refusing an unavailable or unconfirmed remote.
-    pub async fn set_pull_request_base_remote(
-        &self,
+    async fn set_pull_request_base_remote(
         session_id: String,
         remote: String,
         repository: String,
-    ) -> Result<PullRequestInfo, CoreError> {
-        self.sessions()
-            .set_pull_request_base_remote(&session_id, &remote, &repository)
-            .await
-            .map(Into::into)
-            .map_err(Into::into)
-    }
-
+    ) -> PullRequestInfo
+        => into |s| s.set_pull_request_base_remote(&session_id, &remote, &repository);
     /// Turns off `pr_url`'s auto-merge.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn disable_pull_request_auto_merge(
-        &self,
-        session_id: String,
-        pr_url: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .disable_pull_request_auto_merge(&session_id, &pr_url)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn disable_pull_request_auto_merge(session_id: String, pr_url: String) -> ()
+        => |s| s.disable_pull_request_auto_merge(&session_id, &pr_url);
     /// Replaces `pr_url`'s title and/or description; `None` keeps one.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidInput` for a blank title or nothing to change, and as
-    /// `link_pull_request`.
-    pub async fn update_pull_request_details(
-        &self,
+    async fn update_pull_request_details(
         session_id: String,
         pr_url: String,
         title: Option<String>,
         body: Option<String>,
-    ) -> Result<PullRequestText, CoreError> {
+    ) -> PullRequestText
+        => |s| s.update_pull_request_details(&session_id, &pr_url, title.as_deref(), body.as_deref());
+    /// Posts a conversation comment on `pr_url`.
+    async fn post_pull_request_comment(
+        session_id: String,
+        pr_url: String,
+        body: String,
+    ) -> PullRequestComment => |s| s.post_pull_request_comment(&session_id, &pr_url, &body);
+    /// The pull request's changed files, pinned to `base_sha`..`head_sha` when both are given.
+    async fn pull_request_changes(
+        session_id: String,
+        pr_url: Option<String>,
+        base_sha: Option<String>,
+        head_sha: Option<String>,
+    ) -> PullRequestChanges
+        => |s| s.pull_request_changes(
+            &session_id,
+            pr_url.as_deref(),
+            revision(base_sha.as_deref(), head_sha.as_deref()),
+        );
+    /// The whole of `pr_url` as one unified-diff patch, pinned as `pull_request_changes` is.
+    async fn pull_request_patch(
+        session_id: String,
+        pr_url: Option<String>,
+        base_sha: Option<String>,
+        head_sha: Option<String>,
+    ) -> PullRequestPatch
+        => |s| s.pull_request_patch(
+            &session_id,
+            pr_url.as_deref(),
+            revision(base_sha.as_deref(), head_sha.as_deref()),
+        );
+    /// One file's full text before and after the pull request, for expanding context.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the route's query parameters, each optional"
+    )]
+    async fn pull_request_file_contents(
+        session_id: String,
+        path: String,
+        base: Option<String>,
+        pr_url: Option<String>,
+        previous_path: Option<String>,
+        base_sha: Option<String>,
+        head_sha: Option<String>,
+    ) -> PullRequestFileContents
+        => |s| s.pull_request_file_contents(
+            &session_id,
+            &path,
+            base.as_deref(),
+            pr_url.as_deref(),
+            previous_path.as_deref(),
+            revision(base_sha.as_deref(), head_sha.as_deref()),
+        );
+    /// The pull request's commits at `head_sha`, oldest first.
+    async fn pull_request_commits(
+        session_id: String,
+        pr_url: String,
+        head_sha: String,
+    ) -> Option<PullRequestCommits>
+        => |s| s.pull_request_commits(&session_id, &pr_url, &head_sha);
+    /// One commit's patch; `None` when the server or host predates the commit routes.
+    async fn pull_request_commit_diff(
+        session_id: String,
+        pr_url: String,
+        commit_sha: String,
+    ) -> Option<PullRequestPatch>
+        => |s| s.pull_request_commit_diff(&session_id, &pr_url, &commit_sha);
+    /// The pull request's changes after `from_sha` up to `head_sha`.
+    async fn pull_request_compare_diff(
+        session_id: String,
+        pr_url: String,
+        from_sha: String,
+        head_sha: String,
+    ) -> PullRequestPatch
+        => |s| s.pull_request_compare_diff(&session_id, &pr_url, &from_sha, &head_sha);
+    /// A page of `pr_url`'s review threads.
+    async fn pull_request_review_threads(
+        session_id: String,
+        pr_url: String,
+        after_cursor: Option<String>,
+        head_sha: String,
+        base_sha: String,
+    ) -> ReviewThreadsPage
+        => |s| s.pull_request_review_threads(
+            &session_id,
+            &pr_url,
+            after_cursor
+                .as_deref()
+                .map(|cursor| (cursor, head_sha.as_str(), base_sha.as_str())),
+        );
+    /// The page of `thread_id`'s older comments at `cursor`.
+    async fn review_thread_comments(
+        session_id: String,
+        pr_url: String,
+        thread_id: String,
+        cursor: String,
+    ) -> ReviewCommentPage
+        => |s| s.review_thread_comments(&session_id, &pr_url, &thread_id, &cursor);
+    /// Replies to `thread_id`.
+    async fn reply_to_review_thread(
+        session_id: String,
+        pr_url: String,
+        thread_id: String,
+        body: String,
+    ) -> ReviewComment
+        => |s| s.reply_to_review_thread(&session_id, &pr_url, &thread_id, &body);
+    /// Starts a review thread at `anchor`.
+    async fn create_review_thread(
+        session_id: String,
+        pr_url: String,
+        body: String,
+        anchor: ReviewAnchor,
+    ) -> ReviewThread
+        => |s| s.create_review_thread(&session_id, &pr_url, &body, &anchor);
+    /// Look up the checked-out branch's PR candidates.
+    async fn branch_pull_requests(session_id: String, branch: String) -> BranchPullRequests
+        => into |s| s.branch_pull_requests(&session_id, &branch);
+    /// Read one explicit PR reference without linking it to the session.
+    async fn lookup_pull_request(session_id: String, pr_url: String) -> DiscoveredPullRequest
+        => |s| s.lookup_pull_request(&session_id, &pr_url);
+    /// Read diff sizes and update dates for a group of provider URLs.
+    async fn pull_request_list_stats(
+        session_id: String,
+        pr_urls: Vec<String>,
+    ) -> Vec<PullRequestListStat>
+        => |s| s.pull_request_list_stats(&session_id, &pr_urls);
+    /// Looks up people or pull requests for the PR Markdown editor.
+    async fn pull_request_completions(
+        session_id: String,
+        pr_url: String,
+        references: bool,
+        query: String,
+    ) -> Vec<PullRequestEditorCompletion>
+        => |s| s.pull_request_completions(&session_id, &pr_url, references, &query);
+    /// Search the provider's candidate users and teams.
+    async fn search_pull_request_reviewers(
+        session_id: String,
+        pr_url: String,
+        text: String,
+    ) -> ReviewCandidates
+        => into |s| s.search_pull_request_reviewers(&session_id, &pr_url, &text);
+    /// Close, reopen, convert to draft, or mark ready on this host.
+    async fn change_pull_request_lifecycle(
+        session_id: String,
+        pr_url: String,
+        change: PullRequestLifecycleChange,
+    ) -> () => |s| s.change_pull_request_lifecycle(&session_id, &pr_url, change);
+    /// Read the provider's native stack or the host's branch-derived stack.
+    async fn pull_request_stack(
+        session_id: String,
+        pr_url: String,
+        native: bool,
+    ) -> Option<PullRequestStack>
+        => |s| s.pull_request_stack(&session_id, &pr_url, native);
+    /// The viewer's pending review and its draft comments on the session host.
+    async fn pending_pull_request_review(
+        session_id: String,
+        pr_url: String,
+    ) -> PendingReviewPage
+        => |s| s.pending_pull_request_review(&session_id, &pr_url);
+    /// Send this pending review edit to the session host once.
+    async fn change_pending_pull_request_review(
+        session_id: String,
+        pr_url: String,
+        change: PendingReviewChange,
+    ) -> Option<String>
+        => |s| s.change_pending_pull_request_review(&session_id, &pr_url, &change);
+    /// Read merge queue membership and position from the session's host.
+    async fn pull_request_merge_queue(
+        session_id: String,
+        pr_url: String,
+    ) -> PullRequestMergeQueue
+        => |s| s.pull_request_merge_queue(&session_id, &pr_url);
+    /// Add the confirmed head to the queue, or remove membership when no head is supplied.
+    async fn change_pull_request_queue(
+        session_id: String,
+        pr_url: String,
+        enqueue_head: Option<String>,
+    ) -> PullRequestMergeQueue
+        => |s| s.change_pull_request_queue(&session_id, &pr_url, enqueue_head.as_deref());
+}
+
+#[uniffi::export]
+impl ClientCore {
+    /// Reads a protected Markdown attachment through the granted session host. A not-found
+    /// response returns `None` so the caller can try the public attachment anonymously.
+    ///
+    /// # Errors
+    ///
+    /// Returns the connection, host, or attachment validation error.
+    pub async fn read_pull_request_image(
+        &self,
+        session_id: String,
+        pr_url: String,
+        image_url: String,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        match self
+            .sessions()
+            .read_pull_request_image(&session_id, &pr_url, &image_url)
+            .await
+        {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(omnigent_core::SessionError::HttpStatus { status: 404 }) => Ok(None),
+            Err(error) => Err(CoreError::from(error)),
+        }
+    }
+
+    /// Send a scoped change and require the matching provider acknowledgement.
+    ///
+    /// # Errors
+    ///
+    /// The host no longer offers the operation or its outcome was refused or uncertain.
+    pub async fn publish_pull_request_change(
+        &self,
+        session_id: String,
+        pr_url: String,
+        change: PublishedPullRequestChange,
+    ) -> Result<(), CoreError> {
+        use PublishedPullRequestChange as Input;
+        let change = match &change {
+            Input::AutoMerge { method, head } => publication::Change::AutoMerge(*method, head),
+            Input::Resolution { thread, resolved } => {
+                publication::Change::Resolution(thread, *resolved)
+            }
+            Input::Edit {
+                inline,
+                number,
+                original,
+                body,
+            } => publication::Change::Edit {
+                inline: *inline,
+                number: *number,
+                original,
+                body,
+            },
+            Input::Delete { inline, number } => publication::Change::Delete(*inline, *number),
+            Input::React {
+                inline,
+                number,
+                content,
+                add,
+            } => publication::Change::React(*inline, *number, content, *add),
+            Input::Review { event, head, body } => publication::Change::Review(*event, head, body),
+        };
         self.sessions()
-            .update_pull_request_details(&session_id, &pr_url, title.as_deref(), body.as_deref())
+            .publish_pull_request_change(&session_id, &pr_url, change)
             .await
             .map_err(CoreError::from)
     }
@@ -536,22 +721,5 @@ impl ClientCore {
             name: attachment.name,
             content_type: attachment.content_type,
         })
-    }
-
-    /// Posts a conversation comment on `pr_url`.
-    ///
-    /// # Errors
-    ///
-    /// As `link_pull_request`.
-    pub async fn post_pull_request_comment(
-        &self,
-        session_id: String,
-        pr_url: String,
-        body: String,
-    ) -> Result<PullRequestComment, CoreError> {
-        self.sessions()
-            .post_pull_request_comment(&session_id, &pr_url, &body)
-            .await
-            .map_err(CoreError::from)
     }
 }

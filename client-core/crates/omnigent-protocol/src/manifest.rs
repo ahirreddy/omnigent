@@ -154,6 +154,7 @@ pub fn is_loopback_redirect_uri(raw: &str) -> bool {
 
 /// `auth.mode`. A mode this client does not know is kept verbatim, never mapped to a known one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AuthMode {
     /// OIDC, including the native loopback sign-in.
     Oidc,
@@ -164,6 +165,7 @@ pub enum AuthMode {
     /// An embedding app's own provider.
     Custom,
     /// The server's `"none"`: no sign-in.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "Unauthenticated"))]
     None,
     /// A mode newer than this client.
     Unknown {

@@ -5,7 +5,7 @@ public import OmnigentCoreFFI
 public typealias SignInMode = OmnigentCoreFFI.AuthenticationMode
 
 nonisolated extension SignInMode {
-  /// A short, user-facing name for the mode.
+  /// User-facing name for the authentication mode.
   public var displayName: String {
     switch self {
     case .localSingleUser: "Local, single user"
@@ -21,7 +21,7 @@ nonisolated extension SignInMode {
 public typealias SignInOption = OmnigentCoreFFI.SignInMethod
 
 nonisolated extension SignInOption {
-  /// Convenience constructor for previews, tests, and screens that only need the workspace host.
+  /// Convenience constructor for screens and tests that only need the workspace host.
   public static func databricksWorkspace(workspaceHost: String) -> Self {
     .databricksWorkspace(
       workspaceHost: workspaceHost, loopback: false, callbackHost: "", callbackPath: "")
@@ -35,7 +35,7 @@ nonisolated extension SignInOption {
     }
   }
 
-  /// The button title that starts this option.
+  /// Button title that starts this sign-in option.
   public var actionTitle: String {
     switch self {
     case .password: "Sign In"
@@ -50,7 +50,7 @@ nonisolated extension SignInOption {
 public typealias SignInFailure = OmnigentCoreFFI.AuthFailure
 
 nonisolated extension SignInFailure {
-  /// Whether signing in again is the fix, which is when the UI asks "Sign in again?".
+  /// Whether signing in again resolves the failure (triggers the reauth prompt).
   public var asksToSignInAgain: Bool {
     switch self {
     case .expired, .endedByServer, .signInRequired: true
@@ -59,27 +59,19 @@ nonisolated extension SignInFailure {
   }
 }
 
-/// Where the connection to a server stands.
-///
-/// Mirrors `omnigent-ffi` `ConnectionPhase` case for case and label for label, so the adapter maps
-/// `CoreEvent.ConnectionChanged { phase }` with one switch. The one addition is the optional
-/// `method` on ``signingIn(baseUrl:method:)``: the store knows which sign-in it started, and the UI
-/// keeps the password form on screen while a password sign-in runs.
+/// Connection lifecycle phase mirrored from `omnigent-ffi` `ConnectionPhase`.
 public nonisolated enum SignInPhase: Hashable, Sendable {
   /// Not connected.
   case disconnected
   /// Reading the manifest and `/v1/info`.
   case discovering(serverUrl: String)
-  /// The server needs a sign-in the core cannot complete on its own.
-  ///
-  /// `methods` is what the app can offer, best first; empty when none works natively. `reason`
-  /// says why a saved sign-in no longer works, when that is why.
+  /// Server requires interactive sign-in with the supplied options and optional reason.
   case signInRequired(
     baseUrl: String, serverName: String?, mode: SignInMode, methods: [SignInOption],
     reason: SignInError?)
-  /// A sign-in is in progress. `method` is the option the store started, when it knows it.
+  /// Sign-in is in progress with the started option, if known.
   case signingIn(baseUrl: String, method: SignInOption? = nil)
-  /// A browser-ticket sign-in waits for approval.
+  /// Browser-ticket sign-in is waiting for approval.
   case awaitingBrowserLogin(baseUrl: String, login: BrowserApproval)
   /// Confirming identity with the credential.
   case connecting(baseUrl: String)
@@ -88,7 +80,7 @@ public nonisolated enum SignInPhase: Hashable, Sendable {
   /// Connecting failed.
   case failed(serverUrl: String, error: SignInError)
 
-  /// The server this phase is about, as typed or canonical; `nil` when disconnected.
+  /// Server URL for this phase, or `nil` when disconnected.
   public var serverUrl: String? {
     switch self {
     case .disconnected: nil
@@ -101,49 +93,38 @@ public nonisolated enum SignInPhase: Hashable, Sendable {
   }
 }
 
-/// A connection or sign-in failure, as the UI shows it.
-///
-/// Mirrors the auth-relevant shape of `omnigent-ffi` `CoreError`: ``category`` is the variant,
-/// ``failure`` is the `failure` field of `CoreError.Auth` and `CoreError.Oidc`, and ``message`` is
-/// the core's user-facing text (its `Display`), which never carries a credential.
+/// Connection or sign-in failure displayed in the authentication UI.
 public nonisolated struct SignInError: Error, Hashable, Sendable {
-  /// Which `CoreError` variant this came from.
+  /// Origin `CoreError` variant category.
   public enum Category: Hashable, Sendable {
-    /// `CoreError.InvalidUrl`: the URL was rejected before any request.
+    /// URL was rejected before any request.
     case invalidUrl
-    /// `CoreError.Transport`: the host transport failed.
+    /// Host transport failed.
     case transport
-    /// `CoreError.HttpStatus`: an unexpected status. The body is deliberately not kept.
+    /// Unexpected HTTP status code.
     case httpStatus(status: UInt16)
-    /// `CoreError.Decode`: a response could not be decoded.
+    /// Response could not be decoded.
     case decode
-    /// `CoreError.Auth`: hosted sign-in or identity confirmation failed.
+    /// Hosted sign-in or identity confirmation failed.
     case auth
-    /// `CoreError.Oidc`: native OIDC sign-in, refresh or sign-out failed.
+    /// Native OIDC sign-in, refresh, or sign-out failed.
     case oidc
-    /// `CoreError.SecureStore`: the Keychain failed.
+    /// Keychain access failed.
     case secureStore
-    /// Any other variant.
+    /// Any other failure category.
     case other
   }
 
-  /// Which variant this came from.
+  /// Error category.
   public var category: Category
-  /// What it means for the user, for `Auth` and `Oidc` errors.
+  /// Semantic failure classification for auth and OIDC errors.
   public var failure: SignInFailure?
-  /// The core's message, for display.
+  /// Core-supplied user-facing message.
   public var message: String
-  /// The server's own explanation (its `error` text), verbatim, when the core kept one outside
-  /// ``SignInFailure/refused(reason:)``, for example the accounts login's
-  /// "invalid username or password".
+  /// Verbatim server explanation kept outside ``SignInFailure/refused(reason:)``.
   public var serverReason: String?
 
-  /// Creates an error.
-  /// - Parameters:
-  ///   - category: Which `CoreError` variant this came from.
-  ///   - failure: The `AuthFailure`, for `Auth` and `Oidc` errors.
-  ///   - message: The core's message.
-  ///   - serverReason: The server's own explanation, verbatim.
+  /// Creates a sign-in error.
   public init(
     category: Category, failure: SignInFailure? = nil, message: String, serverReason: String? = nil
   ) {
@@ -153,8 +134,7 @@ public nonisolated struct SignInError: Error, Hashable, Sendable {
     self.serverReason = serverReason
   }
 
-  /// The server's refusal reason to show verbatim: the refused reason, else ``serverReason``.
-  /// Blank reasons count as none.
+  /// Non-blank verbatim server refusal reason to display, if any.
   public var refusalReason: String? {
     let reason: String?
     if case .refused(let refused) = failure {
@@ -168,16 +148,15 @@ public nonisolated struct SignInError: Error, Hashable, Sendable {
     return reason
   }
 
-  /// Whether connecting again may fix it (the network or the server's status), so the UI offers
-  /// Retry.
+  /// Whether retrying the connection may succeed.
   public var isRetryable: Bool {
     switch category {
-    case .transport, .httpStatus: return true
-    case .invalidUrl, .decode, .auth, .oidc, .secureStore, .other: return failure == .transport
+    case .transport, .httpStatus: true
+    case .invalidUrl, .decode, .auth, .oidc, .secureStore, .other: failure == .transport
     }
   }
 
-  /// A short title for the failure.
+  /// Short user-facing title for this error.
   public var title: String {
     switch failure {
     case .refused: return "Sign-in refused"
@@ -197,8 +176,7 @@ public nonisolated struct SignInError: Error, Hashable, Sendable {
     }
   }
 
-  /// The body text: ``message``, or `nil` when it only repeats the refusal reason (an OIDC
-  /// refusal's message is the reason itself).
+  /// Body message, or `nil` when empty or identical to ``refusalReason``.
   public var detail: String? {
     let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty || trimmed == refusalReason?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,29 +187,20 @@ public nonisolated struct SignInError: Error, Hashable, Sendable {
   }
 }
 
-/// What the client knows about a server before and while signing in.
-///
-/// Field names follow `omnigent-ffi` `ServerDiscovery` (`base_url`, `server_name`,
-/// `server_version`) and the Rust `AuthenticationDiscovery` (`mode`, `needs_setup`).
+/// Discovered metadata for a server before and during sign-in.
 public nonisolated struct ServerIdentity: Hashable, Sendable {
-  /// The canonical API root, mount path included.
+  /// Canonical API root, mount path included.
   public var baseUrl: String
-  /// The operator's display name, from the manifest. Display only, never for trust decisions.
+  /// Operator's display name from the manifest (display only).
   public var serverName: String?
-  /// The server package version, informational.
+  /// Server package version, informational.
   public var serverVersion: String?
-  /// How it signs users in, once known.
+  /// Authentication mode once discovered.
   public var mode: SignInMode?
-  /// Accounts mode with no admin yet: first-time setup must happen in the web app.
+  /// Whether first-time administrator setup is still pending.
   public var needsSetup: Bool
 
-  /// Creates an identity.
-  /// - Parameters:
-  ///   - baseUrl: The canonical API root.
-  ///   - serverName: The operator's display name.
-  ///   - serverVersion: The server package version.
-  ///   - mode: How it signs users in.
-  ///   - needsSetup: Whether first-time setup is still pending.
+  /// Creates a server identity record.
   public init(
     baseUrl: String, serverName: String? = nil, serverVersion: String? = nil,
     mode: SignInMode? = nil, needsSetup: Bool = false
@@ -243,10 +212,10 @@ public nonisolated struct ServerIdentity: Hashable, Sendable {
     self.needsSetup = needsSetup
   }
 
-  /// `host[:port]` of ``baseUrl``, or ``baseUrl`` itself when it does not parse.
+  /// `host[:port]` of ``baseUrl``, or escaped ``baseUrl`` when unparseable.
   public var hostLabel: String { Self.hostLabel(baseUrl) }
 
-  /// The name to show: ``serverName`` when set, otherwise ``hostLabel``.
+  /// Display name preferring ``serverName`` over ``hostLabel``.
   public var displayName: String {
     if let serverName, !serverName.trimmingCharacters(in: .whitespaces).isEmpty {
       return ServerText.escaped(serverName, limit: 80)
@@ -254,12 +223,10 @@ public nonisolated struct ServerIdentity: Hashable, Sendable {
     return hostLabel
   }
 
-  /// The web app's address, for "Open in Browser".
+  /// Web app address for "Open in Browser".
   public var webURL: URL? { URL(string: baseUrl) }
 
-  /// `host[:port]` for `url`; the input when it has no host.
-  /// - Parameter url: A server URL.
-  /// - Returns: The host label.
+  /// Extracts `host[:port]` from `url`, falling back to escaped input.
   public static func hostLabel(_ url: String) -> String {
     guard let components = URLComponents(string: url), let host = components.host, !host.isEmpty
     else {
@@ -270,7 +237,7 @@ public nonisolated struct ServerIdentity: Hashable, Sendable {
   }
 }
 
-/// The account a connection confirmed.
+/// Confirmed signed-in account.
 public typealias SignedInAccount = OmnigentCoreFFI.ConnectedServer
 
 nonisolated extension SignedInAccount {
@@ -280,22 +247,21 @@ nonisolated extension SignedInAccount {
       baseUrl: baseUrl, serverName: nil, userId: userId, accountId: accountId, mode: mode)
   }
 
-  /// The server this account is on.
+  /// Server identity for this connected account.
   public var server: ServerIdentity {
     ServerIdentity(baseUrl: baseUrl, serverName: serverName, mode: mode)
   }
 
-  /// The user to show. A single-user server's `local` reads as "Local user".
+  /// User display label ("Local user" for local single-user mode).
   public var userLabel: String {
     mode == .localSingleUser ? "Local user" : ServerText.escaped(userId, limit: 80)
   }
 
-  /// Whether the user can sign out: a single-user server has nothing to sign out of.
+  /// Whether the user can sign out of this account.
   public var canSignOut: Bool { mode != .localSingleUser }
 }
 
-/// A browser-ticket sign-in waiting for approval. ``loginUrl`` carries the ticket, so views open
-/// it but never print it.
+/// Browser-ticket sign-in awaiting approval (``loginUrl`` is opened, never printed).
 public typealias BrowserApproval = OmnigentCoreFFI.BrowserLoginInfo
 
 nonisolated extension BrowserApproval {
@@ -304,32 +270,24 @@ nonisolated extension BrowserApproval {
     self.init(loginUrl: loginUrl, userCode: nil, expiresAtMs: expiresAtMs)
   }
 
-  /// When the ticket expires.
+  /// Expiration timestamp for the browser ticket.
   public var expiresAt: Date { Date(timeIntervalSince1970: Double(expiresAtMs) / 1_000) }
 }
 
-/// An organization server from managed (MDM) preferences.
-///
-/// Mirrors `omnigent-ffi` `ManagedServer`.
+/// Organization server entry from managed preferences.
 public nonisolated struct ManagedServerEntry: Hashable, Sendable, Identifiable {
-  /// The server URL.
+  /// Server URL.
   public var url: String
-  /// The administrator's name for it.
+  /// Administrator-assigned display name, if set.
   public var name: String?
-  /// Its origin.
+  /// Server origin.
   public var origin: String
-  /// `host[:port]`.
+  /// `host[:port]` authority.
   public var authority: String
-  /// The name, or the host.
+  /// Effective display name.
   public var displayName: String
 
-  /// Creates an entry.
-  /// - Parameters:
-  ///   - url: The server URL.
-  ///   - name: The administrator's name for it.
-  ///   - origin: Its origin.
-  ///   - authority: `host[:port]`.
-  ///   - displayName: The name, or the host.
+  /// Creates a managed server entry.
   public init(url: String, name: String?, origin: String, authority: String, displayName: String) {
     self.url = url
     self.name = name
@@ -338,27 +296,20 @@ public nonisolated struct ManagedServerEntry: Hashable, Sendable, Identifiable {
     self.displayName = displayName
   }
 
-  /// The URL identifies the entry.
+  /// Stable URL identifier.
   public var id: String { url }
 }
 
-/// The servers the picker offers.
-///
-/// ``managed`` and ``serversAreForced`` mirror `omnigent-ffi` `ManagedServers`. ``recentServers``
-/// is `SettingsStore.recent_servers()` after Rust `recents_excluding_managed`, newest first.
+/// Managed and recent servers offered by the server picker.
 public nonisolated struct ServerDirectory: Hashable, Sendable {
   /// Organization servers, most preferred first.
   public var managed: [ManagedServerEntry]
-  /// An MDM profile forces the organization servers.
+  /// Whether an MDM profile enforces the organization server list.
   public var serversAreForced: Bool
-  /// The user's recent servers that are not organization servers, newest first.
+  /// User's recent non-managed servers, newest first.
   public var recentServers: [String]
 
-  /// Creates a directory.
-  /// - Parameters:
-  ///   - managed: Organization servers.
-  ///   - serversAreForced: Whether an MDM profile forces them.
-  ///   - recentServers: Recent servers, newest first.
+  /// Creates a server directory.
   public init(
     managed: [ManagedServerEntry] = [], serversAreForced: Bool = false, recentServers: [String] = []
   ) {
@@ -367,26 +318,16 @@ public nonisolated struct ServerDirectory: Hashable, Sendable {
     self.recentServers = recentServers
   }
 
-  /// No servers to offer.
+  /// Whether neither managed nor recent servers are present.
   public var isEmpty: Bool { managed.isEmpty && recentServers.isEmpty }
 }
 
-/// Makes server-supplied text safe to show verbatim.
-///
-/// Server and identity-provider text (a refusal reason, a server name, an unknown mode) is shown
-/// as given, never interpreted: views render it with `Text(verbatim:)`, so Markdown and links stay
-/// literal. This also escapes the characters that would let it misrepresent itself on screen:
-/// control characters and Unicode bidirectional overrides become visible `\u{...}` escapes, and
-/// overlong text is cut with an ellipsis.
+/// Escapes control and bidi-override scalars in server-supplied text and caps display length.
 public nonisolated enum ServerText {
-  /// The longest reason shown, in characters.
+  /// Maximum character length before truncation.
   public static let defaultLimit = 500
 
-  /// `text` with control and bidi-override characters escaped and its length capped.
-  /// - Parameters:
-  ///   - text: Server-supplied text.
-  ///   - limit: The longest result, in characters, before the ellipsis.
-  /// - Returns: The displayable text.
+  /// Escapes unsafe scalars in `text` and truncates to `limit` characters with an ellipsis.
   public static func escaped(_ text: String, limit: Int = defaultLimit) -> String {
     var result = ""
     var count = 0
@@ -409,41 +350,29 @@ public nonisolated enum ServerText {
 
   private static func needsEscape(_ scalar: Unicode.Scalar) -> Bool {
     switch scalar.value {
-    case 0x00...0x1F, 0x7F...0x9F:
-      // C0 and C1 controls, including CR and ESC.
-      return true
-    case 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0x061C:
-      // Directional marks, embeddings, overrides and isolates.
-      return true
-    case 0x2028, 0x2029:
-      // Line and paragraph separators.
-      return true
+    case 0x00...0x1F, 0x7F...0x9F, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0x061C,
+      0x2028, 0x2029:
+      true
     default:
-      return false
+      false
     }
   }
 }
 
-/// How the server list shows one recent server: its name, whether it answers, and whether it was
-/// the last one used.
+/// Presentation state for one recent server row including reachability and recency badge.
 public nonisolated struct RecentStatus: Hashable, Sendable {
-  /// The row's title: "Local installation (host)" for this Mac, the server's own name beside
-  /// its host, or the host.
+  /// Row title combining discovered server name and host when available.
   public var title: String
-  /// Whether it answers, or "Checking…" while unknown.
+  /// Reachability summary or "Checking…" while pending.
   public var subtitle: String
-  /// Whether ``subtitle`` reports a remote server that does not answer.
+  /// Whether ``subtitle`` represents an unreachable remote server error.
   public var isError: Bool
-  /// "Last used" on the most recent server.
+  /// "Last used" badge on the most recent server.
   public var badge: String?
-  /// A laptop for this Mac's servers, a server otherwise.
+  /// SF Symbol for this server row.
   public var systemImage: String
 
-  /// The status of `url`.
-  /// - Parameters:
-  ///   - url: The recent server.
-  ///   - reachability: The probe's answer; `nil` while it runs.
-  ///   - isLastUsed: Whether it is the most recent server.
+  /// Computes display status for a recent server entry.
   public init(url: String, reachability: ServerReachability?, isLastUsed: Bool) {
     let host = ServerIdentity.hostLabel(url)
     let isLocal = LocalInstall.isLoopback(url)
@@ -475,18 +404,18 @@ public nonisolated struct RecentStatus: Hashable, Sendable {
   }
 }
 
-/// Why scanned or pasted text is not a pairing code this app accepts.
+/// Validation failure reasons when parsing a scanned or pasted pairing code.
 public nonisolated enum PairingCodeError: Error, Hashable, Sendable {
   /// Not an `omnigent:pair` code.
   case notAPairingCode
-  /// A pairing code from a newer app.
+  /// Code version is newer than supported.
   case unsupportedVersion
-  /// No server in the code.
+  /// Code omits a server URL.
   case missingServer
-  /// The core's URL rules reject the server; the message is the core's.
+  /// Server URL failed validation with the supplied message.
   case invalidServer(String)
 
-  /// For display.
+  /// User-facing error description.
   public var message: String {
     switch self {
     case .notAPairingCode: "This isn't an Omnigent pairing code."
@@ -497,40 +426,32 @@ public nonisolated enum PairingCodeError: Error, Hashable, Sendable {
   }
 }
 
-/// The QR code the Mac shows in Settings › Phone and the phone scans: the server's URL, so the
-/// phone can connect and sign in on its own. It carries no credential.
-///
-/// The text is `omnigent:pair?v=1&server=<percent-encoded URL>`. It has no `//` authority, so the
-/// `omnigent://` deep-link parsers reject it instead of reading `pair` as a host. Unknown query
-/// items are ignored, so a later version can add a short-lived link token.
+/// Versioned `omnigent:pair?v=1&server=...` QR payload carrying only a server URL.
 public nonisolated struct PairingCode: Hashable, Sendable {
-  /// The scheme, shared with deep links so the system camera hands the code to the app.
+  /// URI scheme shared with deep links.
   public static let scheme = "omnigent"
-  /// The path that marks a pairing code.
+  /// Path marking a pairing URI.
   public static let path = "pair"
-  /// The version this app writes and reads.
+  /// Supported pairing payload version.
   public static let version = 1
   private static let unreserved = CharacterSet(
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
-  /// The server URL, as the Mac connects to it.
+  /// Canonical server URL encoded in the pairing code.
   public var serverURL: String
 
-  /// Creates a code for `serverURL`.
-  /// - Parameter serverURL: The server's canonical URL.
+  /// Creates a pairing code for `serverURL`.
   public init(serverURL: String) {
     self.serverURL = serverURL
   }
 
-  /// The text the QR code encodes.
+  /// Serialized URI payload for QR encoding.
   public var text: String {
     let server = serverURL.addingPercentEncoding(withAllowedCharacters: Self.unreserved) ?? ""
     return "\(Self.scheme):\(Self.path)?v=\(Self.version)&server=\(server)"
   }
 
-  /// Reads scanned or pasted text.
-  /// - Parameter raw: The text.
-  /// - Throws: ``PairingCodeError`` for anything but a v1 code with a server.
+  /// Parses scanned or pasted pairing code text.
   public init(parsing raw: String) throws(PairingCodeError) {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let components = URLComponents(string: trimmed),
@@ -547,11 +468,7 @@ public nonisolated struct PairingCode: Hashable, Sendable {
     self.init(serverURL: server)
   }
 
-  /// Checks the server with the core's rules, for the confirmation the phone shows before it
-  /// connects. A code is never trusted on its own: the user sees the host and confirms.
-  /// - Parameter validator: The core's URL check.
-  /// - Returns: What to confirm.
-  /// - Throws: ``PairingCodeError/invalidServer(_:)``.
+  /// Validates the pairing code's server URL and returns confirmation details.
   public func confirmation(validator: ServerURLValidator) throws(PairingCodeError)
     -> PairingConfirmation
   {
@@ -567,25 +484,21 @@ public nonisolated struct PairingCode: Hashable, Sendable {
     }
   }
 
-  /// Whether `url` names this device (`localhost`, `127.0.0.1`, `[::1]`), which another device
-  /// can't reach.
-  /// - Parameter url: A server URL.
-  /// - Returns: Whether it is loopback.
+  /// Whether `url` targets a loopback host unreachable from another device.
   public static func isLoopback(_ url: String) -> Bool {
-    guard let host = URLComponents(string: url)?.host?.lowercased() else { return false }
-    return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+    LocalInstall.isLoopback(url)
   }
 }
 
-/// A validated pairing code, ready to confirm.
+/// Validated pairing code payload ready for user confirmation.
 public nonisolated struct PairingConfirmation: Hashable, Sendable, Identifiable {
-  /// The normalized URL connecting will use.
+  /// Normalized server URL to connect to.
   public var serverURL: String
-  /// `host[:port]`, shown prominently.
+  /// Prominent `host[:port]` label.
   public var host: String
-  /// The server is loopback on the device that showed the code.
+  /// Whether the server address is loopback.
   public var isLoopback: Bool
 
-  /// The URL.
+  /// Stable URL identifier.
   public var id: String { serverURL }
 }

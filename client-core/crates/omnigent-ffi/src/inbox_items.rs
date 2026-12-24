@@ -11,7 +11,7 @@ pub use omnigent_core::inbox_items::{
 };
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, mirror_enum, session_methods};
 
 /// A link an agent attached: a session on this server or a plain web page.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -64,22 +64,20 @@ impl From<InboxChart> for InboxChartRecord {
         let (source_label, source_url) = chart
             .source
             .map_or((None, None), |(label, url)| (Some(label), url));
-        Self {
-            is_bar: chart.is_bar,
-            title: chart.title,
-            unit: chart.unit,
-            labels: chart.labels,
-            series: chart.series,
-            highlight_from,
-            highlight_to,
-            markers: chart
-                .markers
-                .into_iter()
-                .map(|(at, label)| InboxChartMarkerRecord { at, label })
-                .collect(),
-            source_label,
-            source_url,
-        }
+        map_struct!(chart => Self {
+            same: [is_bar, title, unit, labels, series],
+            set: {
+                highlight_from: highlight_from,
+                highlight_to: highlight_to,
+                markers: chart
+                    .markers
+                    .into_iter()
+                    .map(|(at, label)| InboxChartMarkerRecord { at, label })
+                    .collect(),
+                source_label: source_label,
+                source_url: source_url,
+            },
+        })
     }
 }
 
@@ -118,40 +116,36 @@ pub struct AgentInboxItemRecord {
 
 impl From<AgentInboxItem> for AgentInboxItemRecord {
     fn from(item: AgentInboxItem) -> Self {
-        let is_unread = item.is_unread();
-        let is_open = item.is_open();
-        Self {
-            preview: core::inbox_item_preview(&item.body_md),
-            kind_label: core::inbox_item_kind_label(&item.kind).to_owned(),
-            links: item
-                .links
-                .into_iter()
-                .map(|link| {
-                    let title = link.title();
-                    let (session_id, web_url) = match link.target {
-                        Some(InboxLinkTarget::Session(id)) => (Some(id), None),
-                        Some(InboxLinkTarget::Web(url)) => (None, Some(url)),
-                        None => (None, None),
-                    };
-                    InboxLinkRecord {
-                        title,
-                        session_id,
-                        web_url,
-                    }
-                })
-                .collect(),
-            actions: item.actions,
-            charts: item.charts.into_iter().map(Into::into).collect(),
-            id: item.id,
-            source_session_id: item.source_session_id,
-            agent_id: item.agent_id,
-            kind: item.kind,
-            title: item.title,
-            body_md: item.body_md,
-            is_unread,
-            is_open,
-            created_at: item.created_at,
-        }
+        let (is_unread, is_open) = (item.is_unread(), item.is_open());
+        let preview = core::inbox_item_preview(&item.body_md);
+        let kind_label = core::inbox_item_kind_label(&item.kind).to_owned();
+        map_struct!(item => Self {
+            same: [id, source_session_id, agent_id, kind, title, body_md, actions, created_at],
+            vec_into: [charts],
+            set: {
+                preview: preview,
+                kind_label: kind_label,
+                links: item
+                    .links
+                    .into_iter()
+                    .map(|link| {
+                        let title = link.title();
+                        let (session_id, web_url) = match link.target {
+                            Some(InboxLinkTarget::Session(id)) => (Some(id), None),
+                            Some(InboxLinkTarget::Web(url)) => (None, Some(url)),
+                            None => (None, None),
+                        };
+                        InboxLinkRecord {
+                            title,
+                            session_id,
+                            web_url,
+                        }
+                    })
+                    .collect(),
+                is_unread: is_unread,
+                is_open: is_open,
+            },
+        })
     }
 }
 
@@ -170,12 +164,10 @@ pub struct AgentInboxPageRecord {
 
 impl From<AgentInboxPage> for AgentInboxPageRecord {
     fn from(page: AgentInboxPage) -> Self {
-        Self {
-            items: page.items.into_iter().map(Into::into).collect(),
-            next_cursor: page.next_cursor,
-            unread_count: page.unread_count,
-            unread_count_capped: page.unread_count_capped,
-        }
+        map_struct!(page => Self {
+            same: [next_cursor, unread_count, unread_count_capped],
+            vec_into: [items],
+        })
     }
 }
 
@@ -192,38 +184,17 @@ pub struct AgentInboxUpdateRecord {
 
 impl From<AgentInboxUpdate> for AgentInboxUpdateRecord {
     fn from(update: AgentInboxUpdate) -> Self {
-        Self {
-            item: update.item.into(),
-            unread_count: update.unread_count,
-            unread_count_capped: update.unread_count_capped,
-        }
+        map_struct!(update => Self {
+            same: [unread_count, unread_count_capped],
+            into: [item],
+        })
     }
 }
 
-/// Why an item is dismissed: the Dismiss menu's reasons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum InboxDismissReason {
-    /// "Already done".
-    AlreadyDone,
-    /// "Useful, no action needed".
-    Useful,
-    /// "Not relevant".
-    NotRelevant,
-    /// "Incorrect".
-    Incorrect,
-    /// "Not now".
-    NotNow,
-}
-
-impl From<InboxDismissReason> for InboxResolution {
-    fn from(reason: InboxDismissReason) -> Self {
-        match reason {
-            InboxDismissReason::AlreadyDone => Self::AlreadyDone,
-            InboxDismissReason::Useful => Self::Useful,
-            InboxDismissReason::NotRelevant => Self::NotRelevant,
-            InboxDismissReason::Incorrect => Self::Incorrect,
-            InboxDismissReason::NotNow => Self::NotNow,
-        }
+mirror_enum! {
+    /// Why an item is dismissed: the Dismiss menu's reasons.
+    pub enum InboxDismissReason => InboxResolution {
+        AlreadyDone, Useful, NotRelevant, Incorrect, NotNow,
     }
 }
 
@@ -298,105 +269,30 @@ impl From<AutomationFailurePage> for AutomationFailurePageRecord {
     }
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// A page of the caller's open agent-posted items.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn agent_inbox_items(
-        &self,
-        after: Option<String>,
-    ) -> Result<AgentInboxPageRecord, CoreError> {
-        self.sessions()
-            .agent_inbox_items(after.as_deref())
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn agent_inbox_items(after: Option<String>) -> AgentInboxPageRecord
+        => into |s| s.agent_inbox_items(after.as_deref());
     /// Marks a bounded batch for this account, optionally limited to one posting agent.
-    ///
-    /// # Errors
-    ///
-    /// The write or receipt could not be confirmed, or the account changed.
-    pub async fn mark_inbox_read_batch(
-        &self,
+    async fn mark_inbox_read_batch(
         account_id: String,
         agent_id: Option<String>,
         after: Option<String>,
-    ) -> Result<InboxReadBatchRecord, CoreError> {
-        self.sessions()
-            .mark_inbox_read_batch(&account_id, agent_id.as_deref(), after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> InboxReadBatchRecord
+        => |s| s.mark_inbox_read_batch(&account_id, agent_id.as_deref(), after.as_deref());
     /// Marks an open item read or unread.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn mark_agent_inbox_item(
-        &self,
-        item_id: String,
-        read: bool,
-    ) -> Result<AgentInboxUpdateRecord, CoreError> {
-        self.sessions()
-            .mark_agent_inbox_item(&item_id, read)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn mark_agent_inbox_item(item_id: String, read: bool) -> AgentInboxUpdateRecord
+        => into |s| s.mark_agent_inbox_item(&item_id, read);
     /// Records that the item's action at `index` was taken, which marks it done.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn take_agent_inbox_action(
-        &self,
-        item_id: String,
-        index: u32,
-    ) -> Result<AgentInboxUpdateRecord, CoreError> {
-        self.sessions()
-            .resolve_agent_inbox_item(&item_id, InboxResolution::ActionTaken(index))
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn take_agent_inbox_action(item_id: String, index: u32) -> AgentInboxUpdateRecord
+        => into |s| s.resolve_agent_inbox_item(&item_id, InboxResolution::ActionTaken(index));
     /// Dismisses an item for a reason ("Already done" marks it done).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn dismiss_agent_inbox_item(
-        &self,
+    async fn dismiss_agent_inbox_item(
         item_id: String,
         reason: InboxDismissReason,
-    ) -> Result<AgentInboxUpdateRecord, CoreError> {
-        self.sessions()
-            .resolve_agent_inbox_item(&item_id, reason.into())
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    ) -> AgentInboxUpdateRecord
+        => into |s| s.resolve_agent_inbox_item(&item_id, reason.into());
     /// A page of automation failures that made no session.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn automation_failures(
-        &self,
-        after: Option<String>,
-    ) -> Result<AutomationFailurePageRecord, CoreError> {
-        self.sessions()
-            .automation_failures(after.as_deref())
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+    async fn automation_failures(after: Option<String>) -> AutomationFailurePageRecord
+        => into |s| s.automation_failures(after.as_deref());
 }

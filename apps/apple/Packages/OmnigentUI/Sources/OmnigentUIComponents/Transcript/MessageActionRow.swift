@@ -142,45 +142,7 @@ struct MessageActionRow {
       for: row, actions: actions, copy: context.copyWithConfirmation)
     let sent = row.awaitingAgentSince
     if sent != nil { area.append(pendingNote(in: context)) }
-    #if os(macOS)
-      let controls = TranscriptMessageActionsView()
-      controls.show(
-        items, timestamp: timestamp ?? sent, hover: ThemeColor.hover.resolve(in: context))
-      controls.focusChanged = { [weak controls] in
-        guard let controls else { return }
-        let window = unsafe controls.window
-        let responder = window?.firstResponder as? NSView
-        focus.value = responder?.isDescendant(of: controls) == true
-        context.messageActionVisibility?.refresh()
-      }
-      controls.setShown(true, animated: false)
-      area.append(
-        SizedContent(controls, width: controls.frame.width, height: controls.frame.height))
-      if let visibility = context.messageActionVisibility {
-        visibility.controls = area
-        visibility.refresh()
-      } else {
-        area.fade(context.messageActionsRevealed || sent != nil ? 1 : 0)
-      }
-    #else
-      guard context.messageActionsRevealed || sent != nil else { return NativeSlot(frame: .zero) }
-      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-      for item in items {
-        let button = ContentAction(
-          item.title, symbol: item.systemImage, iconOnly: true, in: context, action: item.perform)
-        button.isEnabled = item.unavailableReason == nil
-        button.explain(item.unavailableReason ?? item.title)
-        line.append(button.named(item.identifier), fixed: Theme.Control.target)
-      }
-      if let date = timestamp ?? sent {
-        line.append(
-          contentLabel(
-            MessageTimestamp.format(date, now: Date()), font: context.font(.caption1),
-            color: .secondaryText))
-      }
-      area.append(line)
-    #endif
-    return area
+    return appendControls(to: area, items: items, sent: sent, in: context)
   }
 
   private func pendingNote(in context: NativeViewContext) -> NativeView {
@@ -189,55 +151,57 @@ struct MessageActionRow {
       Self.awaitingCaption(locale: context.locale, reason: submission?.unavailableReason),
       font: context.font(.caption1), color: .secondaryText
     ).named("awaiting-agent-\(row.id)")
-    if let resolve = actions.pendingSubmission, let submission {
-      let status = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-      let button = ContentAction(submission.title(locale: context.locale), in: context) {
-        guard let current = resolve(row.id), current.isEnabled else { return }
-        current.submit()
-      }
-      button.isEnabled = submission.isEnabled && context.isEnabled
-      #if os(macOS)
-        TranscriptAwaitingPrompt.configure(button)
-      #endif
-      status.append(note)
-      let submit = button.named("message-submit-now-\(row.id)")
-      status.append(
-        SizedContent(submit, height: Theme.Control.target),
-        fixed: ceil(button.intrinsicContentSize.width))
-      return status
+    guard let resolve = actions.pendingSubmission, let submission else { return note }
+    let status = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    let button = ContentAction(submission.title(locale: context.locale), in: context) {
+      guard let current = resolve(row.id), current.isEnabled else { return }
+      current.submit()
     }
-    return note
+    button.isEnabled = submission.isEnabled && context.isEnabled
+    Self.configurePendingButton(button)
+    status.append(note)
+    status.append(
+      SizedContent(button.named("message-submit-now-\(row.id)"), height: Theme.Control.target),
+      fixed: ceil(button.intrinsicContentSize.width))
+    return status
   }
 }
 
-#if os(macOS)
-  final class MessageActionVisibility {
-    weak var controls: NativeView?
-    var pinned = false
-    var hovered = false
-    var focused = false
-    func refresh() {
-      let shown = pinned || hovered || focused
-      controls?.fade(shown ? 1 : 0)
-      controls?.setAccessibilityElement(shown)
-    }
-  }
-
-  extension NativeViewContext {
-    private enum VisibilityKey: NativeContextKey {
-      static let defaultValue: MessageActionVisibility? = nil
-    }
-    var messageActionVisibility: MessageActionVisibility? {
-      get { self[VisibilityKey.self] }
-      set { self[VisibilityKey.self] = newValue }
-    }
-  }
-#endif
-
 final class MessageActionsHost: ContentMenuHost {
+  init(
+    row: Row, pinned: Bool, showsOnTouch: Bool, in context: NativeViewContext,
+    build: (NativeViewContext, NativeValue<Bool>) -> NativeView
+  ) {
+    super.init(nil) { host in
+      MessageContextMenu(row: row, actions: context.conversationActions).entries(
+        in: context, anchor: host)
+    }
+    var local = context
+    let focus = configureVisibility(
+      row: row, pinned: pinned, showsOnTouch: showsOnTouch, in: &local)
+    content = build(local, focus)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
   #if os(macOS)
     private let visibility = MessageActionVisibility()
     private var hover: NSTrackingArea?
+
+    private func configureVisibility(
+      row: Row, pinned: Bool, showsOnTouch: Bool, in local: inout NativeViewContext
+    ) -> NativeValue<Bool> {
+      visibility.pinned =
+        pinned || row.awaitingAgentSince != nil || local.accessibilityVoiceOverEnabled
+      local.messageActionVisibility = visibility
+      return NativeValue<Bool>(
+        get: { [weak visibility] in visibility?.focused ?? false },
+        set: { [weak visibility] in
+          visibility?.focused = $0
+          visibility?.refresh()
+        })
+    }
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
@@ -267,36 +231,14 @@ final class MessageActionsHost: ContentMenuHost {
       visibility.hovered = false
       visibility.refresh()
     }
-  #endif
-
-  init(
-    row: Row, pinned: Bool, showsOnTouch: Bool, in context: NativeViewContext,
-    build: (NativeViewContext, NativeValue<Bool>) -> NativeView
-  ) {
-    super.init(nil) { host in
-      MessageContextMenu(row: row, actions: context.conversationActions).entries(
-        in: context, anchor: host)
+  #else
+    private func configureVisibility(
+      row: Row, pinned: Bool, showsOnTouch: Bool, in local: inout NativeViewContext
+    ) -> NativeValue<Bool> {
+      local.messageActionsRevealed = showsOnTouch || local.accessibilityVoiceOverEnabled
+      return .constant(false)
     }
-    var local = context
-    #if os(macOS)
-      visibility.pinned =
-        pinned || row.awaitingAgentSince != nil || context.accessibilityVoiceOverEnabled
-      local.messageActionVisibility = visibility
-      let focus = NativeValue<Bool>(
-        get: { [weak visibility] in visibility?.focused ?? false },
-        set: { [weak visibility] in
-          visibility?.focused = $0
-          visibility?.refresh()
-        })
-    #else
-      local.messageActionsRevealed = showsOnTouch || context.accessibilityVoiceOverEnabled
-      let focus = NativeValue<Bool>.constant(false)
-    #endif
-    content = build(local, focus)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  #endif
 }
 
 struct MessageContextMenu {
@@ -305,21 +247,7 @@ struct MessageContextMenu {
 
   func entries(in context: NativeViewContext, anchor: NativeView) -> [TabMenuEntry] {
     let copy = context.copyWithConfirmation
-    var result: [TabMenuEntry] = []
-    #if os(iOS)
-      if let select = context.selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
-        result.append(
-          .action(
-            .init(title: TranscriptQuotePicker.actionTitle, symbol: "text.cursor") {
-              select(row.id, nil)
-            }))
-      }
-      for item in MessageActionItem.quoteItems(for: row, actions: actions) {
-        result.append(
-          .action(.init(title: item.menuTitle, symbol: item.systemImage, run: item.perform)))
-      }
-      if !result.isEmpty { result.append(.divider) }
-    #endif
+    var result = leadingEntries(in: context)
     for item in MessageActionItem.items(for: row, actions: actions, copy: copy) {
       result.append(
         .action(
@@ -345,3 +273,107 @@ struct MessageContextMenu {
     return result
   }
 }
+
+#if os(macOS)
+  final class MessageActionVisibility {
+    weak var controls: NativeView?
+    var pinned = false
+    var hovered = false
+    var focused = false
+    func refresh() {
+      let shown = pinned || hovered || focused
+      controls?.fade(shown ? 1 : 0)
+      controls?.setAccessibilityElement(shown)
+    }
+  }
+
+  extension NativeViewContext {
+    private enum VisibilityKey: NativeContextKey {
+      static let defaultValue: MessageActionVisibility? = nil
+    }
+    var messageActionVisibility: MessageActionVisibility? {
+      get { self[VisibilityKey.self] }
+      set { self[VisibilityKey.self] = newValue }
+    }
+  }
+
+  extension MessageActionRow {
+    fileprivate static func configurePendingButton(_ button: ContentAction) {
+      TranscriptAwaitingPrompt.configure(button)
+    }
+
+    fileprivate func appendControls(
+      to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
+    ) -> NativeView {
+      let controls = TranscriptMessageActionsView()
+      controls.show(
+        items, timestamp: timestamp ?? sent, hover: ThemeColor.hover.resolve(in: context))
+      controls.focusChanged = { [weak controls] in
+        guard let controls else { return }
+        let window = unsafe controls.window
+        let responder = window?.firstResponder as? NSView
+        focus.value = responder?.isDescendant(of: controls) == true
+        context.messageActionVisibility?.refresh()
+      }
+      controls.setShown(true, animated: false)
+      area.append(
+        SizedContent(controls, width: controls.frame.width, height: controls.frame.height))
+      if let visibility = context.messageActionVisibility {
+        visibility.controls = area
+        visibility.refresh()
+      } else {
+        area.fade(context.messageActionsRevealed || sent != nil ? 1 : 0)
+      }
+      return area
+    }
+  }
+
+  extension MessageContextMenu {
+    fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] { [] }
+  }
+#else
+  extension MessageActionRow {
+    fileprivate static func configurePendingButton(_ button: ContentAction) {}
+
+    fileprivate func appendControls(
+      to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
+    ) -> NativeView {
+      guard context.messageActionsRevealed || sent != nil else { return NativeSlot(frame: .zero) }
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+      for item in items {
+        let button = ContentAction(
+          item.title, symbol: item.systemImage, iconOnly: true, in: context, action: item.perform)
+        button.isEnabled = item.unavailableReason == nil
+        button.explain(item.unavailableReason ?? item.title)
+        line.append(button.named(item.identifier), fixed: Theme.Control.target)
+      }
+      if let date = timestamp ?? sent {
+        line.append(
+          contentLabel(
+            MessageTimestamp.format(date, now: Date()), font: context.font(.caption1),
+            color: .secondaryText))
+      }
+      area.append(line)
+      return area
+    }
+  }
+
+  extension MessageContextMenu {
+    fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] {
+      var result: [TabMenuEntry] = []
+      if let select = context.selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
+        result.append(
+          .action(
+            .init(title: TranscriptQuotePicker.actionTitle, symbol: "text.cursor") {
+              select(row.id, nil)
+            }))
+      }
+      for item in MessageActionItem.quoteItems(for: row, actions: actions) {
+        result.append(
+          .action(.init(title: item.menuTitle, symbol: item.systemImage, run: item.perform)))
+      }
+      if !result.isEmpty { result.append(.divider) }
+      return result
+    }
+  }
+#endif

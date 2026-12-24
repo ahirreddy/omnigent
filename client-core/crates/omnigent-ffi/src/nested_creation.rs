@@ -14,6 +14,7 @@ use crate::creation::{
     CreatedSession, CreationCatalog, CreationReceipt, CreationSelection, SandboxTarget,
 };
 use crate::errors::CoreError;
+use crate::macros::session_methods;
 use crate::sessions::SessionSummary;
 
 /// The parent's equivalent permission mode offered by this agent at this destination.
@@ -82,64 +83,30 @@ pub fn nested_creation_validation_error(
         .map(|error| error.to_string())
 }
 
-#[uniffi::export]
-impl ClientCore {
-    /// The source of an Add nested agent composer, read fresh for its title, host, folder and
-    /// branch.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `SessionNotFound` and the read errors.
-    pub async fn nested_source(&self, session_id: String) -> Result<SessionSummary, CoreError> {
-        self.sessions()
-            .nested_source(&session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Creates a nested agent on `selection`'s host. `first_message` only lets Smart Routing
-    /// pick a native pane's model; send it with `send_first_message`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: kind `Creation` for an unavailable selection (nothing sent), a
-    /// refusal (the server's `400`, `403` or `409` in clear words) or an uncertain outcome;
-    /// `InvalidIdentifier`; `Unauthorized`; the catalog read errors.
-    pub async fn create_nested_session(
-        &self,
+session_methods! {
+    /// The source of an Add nested agent composer, read fresh.
+    async fn nested_source(session_id: String) -> SessionSummary
+        => into |s| s.nested_source(&session_id);
+    /// Creates a nested agent on `selection`'s host. Never retried.
+    async fn create_nested_session(
         selection: CreationSelection,
         request: NestedRequest,
         title: String,
         first_message: Option<String>,
-    ) -> Result<CreationReceipt, CoreError> {
-        self.sessions()
-            .create_nested_session(&selection, &request, &title, first_message.as_deref())
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Creates a nested agent, then sends `text` to it. Once the session exists this returns
-    /// `Ok`, with a failed first message in `first_message`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::create_nested_session`].
-    pub async fn create_nested_session_and_send(
-        &self,
+    ) -> CreationReceipt
+        => into |s| s.create_nested_session(&selection, &request, &title, first_message.as_deref());
+    /// Creates a nested agent, then sends `text` to it.
+    async fn create_nested_session_and_send(
         selection: CreationSelection,
         request: NestedRequest,
         title: String,
         text: String,
-    ) -> Result<CreatedSession, CoreError> {
-        self.sessions()
-            .create_nested_session_and_send(&selection, &request, &title, &text)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+    ) -> CreatedSession
+        => into |s| s.create_nested_session_and_send(&selection, &request, &title, &text);
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// Creates a nested agent on a new sandbox as `target` describes. Never retried.
     ///
     /// # Errors
@@ -152,13 +119,7 @@ impl ClientCore {
         request: NestedRequest,
         title: String,
     ) -> Result<CreationReceipt, CoreError> {
-        let target = creation_core::SandboxTarget {
-            provider: target.provider,
-            profile: target.profile.map(|profile| (profile.id, profile.revision)),
-            workspaces: target.workspaces,
-            // Sent only to servers that ask clients to name a new sandbox's host.
-            host_id: Some(self.random_host_id()?),
-        };
+        let target = target.into_core(self.random_host_id()?);
         self.sessions()
             .create_nested_sandbox_session(&selection, &target, &request, &title)
             .await

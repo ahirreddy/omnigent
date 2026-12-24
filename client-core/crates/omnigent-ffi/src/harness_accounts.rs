@@ -9,13 +9,14 @@ use omnigent_core::harness_accounts as core;
 pub use omnigent_core::harness_accounts::{
     AccountProvider as HarnessAccountProvider, CredentialAction as HarnessCredentialAction,
     FixMode as HarnessFixMode, HarnessWarning as HarnessDetailWarning,
-    LoginStart as HarnessLoginStart, LoginState as HarnessLoginState,
+    LoginStart as HarnessLoginStart, LoginStartOutcome as HarnessLoginStartOutcome,
+    LoginState as HarnessLoginState,
 };
 use omnigent_core::harness_setup as setup;
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
 use crate::harness_setup::{HarnessAvailabilityEntry, HarnessSetupCatalog, SetupHost, entries};
+use crate::macros::{bidi_struct_from, session_methods};
 
 /// The non-secret account a harness is signed in with on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -36,30 +37,10 @@ pub struct HarnessAccount {
     pub identity: Option<String>,
 }
 
-impl From<core::HarnessAccount> for HarnessAccount {
-    fn from(account: core::HarnessAccount) -> Self {
-        Self {
-            identity: account.identity(),
-            kind: account.kind,
-            email: account.email,
-            org: account.org,
-            plan: account.plan,
-            providers: account.providers,
-            expired: account.expired,
-        }
-    }
-}
-
-impl From<HarnessAccount> for core::HarnessAccount {
-    fn from(account: HarnessAccount) -> Self {
-        Self {
-            kind: account.kind,
-            email: account.email,
-            org: account.org,
-            plan: account.plan,
-            providers: account.providers,
-            expired: account.expired,
-        }
+bidi_struct_from! {
+    core::HarnessAccount, HarnessAccount {
+        same: [kind, email, org, plan, providers, expired],
+        pre_b(account): { identity: account.identity() },
     }
 }
 
@@ -228,33 +209,22 @@ pub struct HarnessHostSnapshot {
     pub gateway_inference: Option<Vec<GatewayInferenceEntry>>,
 }
 
-impl From<core::HostSnapshot> for HarnessHostSnapshot {
-    fn from(snapshot: core::HostSnapshot) -> Self {
-        Self {
+bidi_struct_from! {
+    core::HostSnapshot, HarnessHostSnapshot {
+        to_b(snapshot): {
             harnesses: snapshot.harnesses.map(entries),
             accounts: snapshot.accounts.map(account_entries),
             gateway_inference: snapshot.gateway_inference.map(gateway_entries),
-        }
-    }
-}
-
-impl From<HarnessHostSnapshot> for core::HostSnapshot {
-    fn from(snapshot: HarnessHostSnapshot) -> Self {
-        Self {
-            harnesses: snapshot.harnesses.map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.harness, entry.availability))
-                    .collect()
+        },
+        to_a(snapshot): {
+            harnesses: snapshot.harnesses.map(|items| {
+                items.into_iter().map(|e| (e.harness, e.availability)).collect()
             }),
             accounts: snapshot.accounts.map(account_map),
-            gateway_inference: snapshot.gateway_inference.map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.harness, entry.enabled))
-                    .collect()
+            gateway_inference: snapshot.gateway_inference.map(|items| {
+                items.into_iter().map(|e| (e.harness, e.enabled)).collect()
             }),
-        }
+        },
     }
 }
 
@@ -294,21 +264,6 @@ pub struct HarnessInstallOutcome {
     pub snapshot: HarnessHostSnapshot,
     /// The installed version.
     pub version: Option<String>,
-}
-
-/// What starting a device sign-in did.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum HarnessLoginStartOutcome {
-    /// A new sign-in.
-    Started {
-        /// It.
-        login: HarnessLoginStart,
-    },
-    /// Another sign-in is in progress; wait for it.
-    Busy {
-        /// Its id.
-        login_id: String,
-    },
 }
 
 /// A device sign-in's status.
@@ -389,163 +344,66 @@ impl From<core::HarnessStartup> for HarnessStartup {
     }
 }
 
-#[uniffi::export]
-impl ClientCore {
+impl From<core::InstallOutcome> for HarnessInstallOutcome {
+    fn from(outcome: core::InstallOutcome) -> Self {
+        Self {
+            snapshot: outcome.snapshot.into(),
+            version: outcome.version,
+        }
+    }
+}
+
+impl From<core::LoginStatus> for HarnessLoginStatus {
+    fn from(status: core::LoginStatus) -> Self {
+        Self {
+            state: status.state,
+            error: status.error,
+            snapshot: status.snapshot.into(),
+        }
+    }
+}
+
+impl From<core::StartupRead> for HarnessStartupRead {
+    fn from(read: core::StartupRead) -> Self {
+        match read {
+            core::StartupRead::Loaded(startup) => Self::Loaded {
+                startup: startup.into(),
+            },
+            core::StartupRead::NotReported => Self::NotReported,
+            core::StartupRead::HostOutdated => Self::HostOutdated,
+        }
+    }
+}
+
+session_methods! {
     /// Installs or updates `harness` on `host_id`, with the version installed. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors.
-    pub async fn install_harness_reporting(
-        &self,
-        host_id: String,
-        harness: String,
-    ) -> Result<HarnessInstallOutcome, CoreError> {
-        self.sessions()
-            .install_harness_reporting(&host_id, &harness)
-            .await
-            .map(|outcome| HarnessInstallOutcome {
-                snapshot: outcome.snapshot.into(),
-                version: outcome.version,
-            })
-            .map_err(CoreError::from)
-    }
-
+    async fn install_harness_reporting(host_id: String, harness: String) -> HarnessInstallOutcome
+        => into |s| s.install_harness_reporting(&host_id, &harness);
     /// Starts Codex's device-code sign-in on `host_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `Rejected` (409 when the host cannot sign
-    /// in from the app) and the write errors.
-    pub async fn start_harness_login(
-        &self,
-        host_id: String,
-        harness: String,
-    ) -> Result<HarnessLoginStartOutcome, CoreError> {
-        self.sessions()
-            .start_harness_login(&host_id, &harness)
-            .await
-            .map(|outcome| match outcome {
-                core::LoginStartOutcome::Started(login) => {
-                    HarnessLoginStartOutcome::Started { login }
-                }
-                core::LoginStartOutcome::Busy { login_id } => {
-                    HarnessLoginStartOutcome::Busy { login_id }
-                }
-            })
-            .map_err(CoreError::from)
-    }
-
+    async fn start_harness_login(host_id: String, harness: String) -> HarnessLoginStartOutcome
+        => |s| s.start_harness_login(&host_id, &harness);
     /// A device sign-in's status.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn harness_login_status(
-        &self,
+    async fn harness_login_status(
         host_id: String,
         harness: String,
         login_id: String,
-    ) -> Result<HarnessLoginStatus, CoreError> {
-        self.sessions()
-            .harness_login_status(&host_id, &harness, &login_id)
-            .await
-            .map(|status| HarnessLoginStatus {
-                state: status.state,
-                error: status.error,
-                snapshot: status.snapshot.into(),
-            })
-            .map_err(CoreError::from)
-    }
-
+    ) -> HarnessLoginStatus => into |s| s.harness_login_status(&host_id, &harness, &login_id);
     /// Cancels a device sign-in.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn cancel_harness_login(
-        &self,
-        host_id: String,
-        harness: String,
-        login_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .cancel_harness_login(&host_id, &harness, &login_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn cancel_harness_login(host_id: String, harness: String, login_id: String) -> ()
+        => |s| s.cancel_harness_login(&host_id, &harness, &login_id);
     /// Signs Codex or Claude out on `host_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn sign_out_harness(
-        &self,
-        host_id: String,
-        harness: String,
-    ) -> Result<HarnessHostSnapshot, CoreError> {
-        self.sessions()
-            .sign_out_harness(&host_id, &harness)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn sign_out_harness(host_id: String, harness: String) -> HarnessHostSnapshot
+        => into |s| s.sign_out_harness(&host_id, &harness);
     /// Asks `host_id` to check its harnesses now, or reads what it last reported.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the write and the read errors.
-    pub async fn refresh_harnesses(
-        &self,
-        host_id: String,
-    ) -> Result<HarnessHostSnapshot, CoreError> {
-        self.sessions()
-            .refresh_harnesses(&host_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Asks `host_id` to probe its harness accounts once; `None` from a server without the
-    /// route.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and the write errors.
-    pub async fn refresh_harness_accounts(
-        &self,
-        host_id: String,
-    ) -> Result<Option<HarnessHostSnapshot>, CoreError> {
-        self.sessions()
-            .refresh_harness_accounts(&host_id)
-            .await
-            .map(|snapshot| snapshot.map(Into::into))
-            .map_err(CoreError::from)
-    }
-
+    async fn refresh_harnesses(host_id: String) -> HarnessHostSnapshot
+        => into |s| s.refresh_harnesses(&host_id);
+    /// Asks `host_id` to probe its harness accounts once; `None` without the route.
+    async fn refresh_harness_accounts(host_id: String) -> Option<HarnessHostSnapshot>
+        => opt |s| s.refresh_harness_accounts(&host_id);
     /// `harness`'s startup command on `host_id`, or why the host does not report it.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn harness_startup(
-        &self,
+    async fn harness_startup(
         host_id: String,
         harness: String,
         host_name: String,
-    ) -> Result<HarnessStartupRead, CoreError> {
-        self.sessions()
-            .harness_startup(&host_id, &harness, &host_name)
-            .await
-            .map(|read| match read {
-                core::StartupRead::Loaded(startup) => HarnessStartupRead::Loaded {
-                    startup: startup.into(),
-                },
-                core::StartupRead::NotReported => HarnessStartupRead::NotReported,
-                core::StartupRead::HostOutdated => HarnessStartupRead::HostOutdated,
-            })
-            .map_err(CoreError::from)
-    }
+    ) -> HarnessStartupRead => into |s| s.harness_startup(&host_id, &harness, &host_name);
 }

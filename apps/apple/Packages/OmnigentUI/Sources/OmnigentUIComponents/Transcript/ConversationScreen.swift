@@ -35,22 +35,7 @@ public struct ConversationScreen {
   fileprivate let updateTerminal: @MainActor (NativeView, NativeViewContext) -> Void
   let externalInspectorTab: NativeValue<InspectorTab>?
 
-  /// Creates the screen.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - composer: The composer state.
-  ///   - draft: The draft text, read only by the composer.
-  ///   - showsInspector: Whether the right panel shows.
-  ///   - inspectorTab: The right panel's tab; `nil` keeps it in the screen (Files first).
-  ///   - mode: Chat or Terminal.
-  ///   - fork: The Fork dialog's state; non-`nil` shows it.
-  ///   - actions: Conversation actions.
-  ///   - composerActions: Composer actions.
-  ///   - extras: Title menu, right-panel content, Share and navigation.
-  ///   - liveRows: Reads the rows inside the transcript, so streaming re-renders only the
-  ///     transcript; `nil` uses `state.rows`.
-  ///   - updateTerminal: Refreshes a mounted terminal without rebuilding it.
-  ///   - terminal: The terminal surface the app supplies (for example the libghostty view).
+  /// Creates the conversation screen.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: ComposerDraft,
     showsInspector: NativeValue<Bool>, inspectorTab: NativeValue<InspectorTab>? = nil,
@@ -75,17 +60,12 @@ public struct ConversationScreen {
     self.updateTerminal = updateTerminal
   }
 
-  /// Builds the retained conversation.
-  /// - Parameter context: The host pane's state and actions.
-  /// - Returns: The mounted conversation, including its transcript and controls.
+  /// Builds the retained conversation view.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     ConversationBody(self, in: context)
   }
 
-  /// Applies the current session to its mounted conversation.
-  /// - Parameters:
-  ///   - view: The conversation returned by ``makeView(in:)``.
-  ///   - context: The host pane's state and actions.
+  /// Applies the current session to its mounted conversation view.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ConversationBody)?.apply(self, in: context)
   }
@@ -117,9 +97,6 @@ private final class ConversationBody: NativeSlot {
   private let terminalBand = NativeSlot(frame: .zero)
   private let dock = NativeSlot(frame: .zero)
   private let composer = NativeSlot(frame: .zero)
-  #if os(iOS)
-    private lazy var inputArea = MobileConversationInput(dock: dock, composer: composer)
-  #endif
   private let terminalGap = NativeView(frame: .zero)
   private var mountedPanes = false
   private var chrome: SessionChromeView?
@@ -140,12 +117,7 @@ private final class ConversationBody: NativeSlot {
     column.append(drop, share: 1)
     column.append(terminalBand)
     column.append(terminal, share: 1)
-    #if os(iOS)
-      column.append(inputArea)
-    #else
-      column.append(dock)
-      column.append(composer)
-    #endif
+    appendInputViews()
     column.append(terminalGap, fixed: 10)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
@@ -217,10 +189,7 @@ private final class ConversationBody: NativeSlot {
     values.conversationActions = screen.actions
     values.commandReturnOwner = render.commandReturn.owner
     values.promptCommands = screen.composer.slashCommands
-    #if os(macOS)
-      values.transcriptFind = active && chat ? memory.find : nil
-      showFindBar(chat: chat, in: values)
-    #endif
+    configureFind(active: active, chat: chat, in: &values)
     origin.content = render.originBar?.makeView(in: values)
     if chat, let read = screen.extras.tasksPreview, let show = screen.extras.showTasks {
       tasks.content = ChatTasksPreviewBar(read: read, open: show).makeView(in: values)
@@ -243,23 +212,6 @@ private final class ConversationBody: NativeSlot {
     ).publish(in: values)
     column.requestLayout()
   }
-
-  #if os(macOS)
-    private func showFindBar(chat: Bool, in values: NativeViewContext) {
-      if memory.find.isPresented && chat && !values.isTabContentHidden {
-        let bar = TranscriptFindBar(
-          find: memory.find, state: screen.state,
-          liveRows: screen.liveRows, loadOlder: screen.actions.loadOlder)
-        if let view = search.content {
-          bar.update(view, in: values)
-        } else {
-          search.content = bar.makeView(in: values)
-        }
-      } else {
-        search.content = nil
-      }
-    }
-  #endif
 
   private func showTranscript(
     _ render: ConversationRender, chat: Bool, in values: NativeViewContext
@@ -285,11 +237,7 @@ private final class ConversationBody: NativeSlot {
   private func showDock(_ render: ConversationRender, chat: Bool, in values: NativeViewContext) {
     let state = screen.state
     var dockValues = values
-    #if os(iOS)
-      inputArea.inline = chat && values.usesCompactHeightComposer && !state.decisions.isEmpty
-      dockValues.usesCompactHeightComposer = inputArea.inline
-      if inputArea.inline { dockValues.layoutWidth = .compact }
-    #endif
+    configureDockLayout(chat: chat, hasDecisions: !state.decisions.isEmpty, in: &dockValues)
     if !chat { dockValues.decisionSurfaces = nil }
     var decisionDock = DecisionDock(state: state, actions: screen.actions)
     decisionDock.onShortcutChange = { [memory] in memory.approveCandidate = $0 }
@@ -313,6 +261,47 @@ private final class ConversationBody: NativeSlot {
       composer.content = nil
     }
   }
+
+  #if os(macOS)
+    private func appendInputViews() {
+      column.append(dock)
+      column.append(composer)
+    }
+
+    private func configureFind(active: Bool, chat: Bool, in values: inout NativeViewContext) {
+      values.transcriptFind = active && chat ? memory.find : nil
+      if memory.find.isPresented && chat && !values.isTabContentHidden {
+        let bar = TranscriptFindBar(
+          find: memory.find, state: screen.state,
+          liveRows: screen.liveRows, loadOlder: screen.actions.loadOlder)
+        if let view = search.content {
+          bar.update(view, in: values)
+        } else {
+          search.content = bar.makeView(in: values)
+        }
+      } else {
+        search.content = nil
+      }
+    }
+
+    private func configureDockLayout(
+      chat: Bool, hasDecisions: Bool, in dockValues: inout NativeViewContext
+    ) {}
+  #else
+    private lazy var inputArea = MobileConversationInput(dock: dock, composer: composer)
+
+    private func appendInputViews() { column.append(inputArea) }
+
+    private func configureFind(active: Bool, chat: Bool, in values: inout NativeViewContext) {}
+
+    private func configureDockLayout(
+      chat: Bool, hasDecisions: Bool, in dockValues: inout NativeViewContext
+    ) {
+      inputArea.inline = chat && dockValues.usesCompactHeightComposer && hasDecisions
+      dockValues.usesCompactHeightComposer = inputArea.inline
+      if inputArea.inline { dockValues.layoutWidth = .compact }
+    }
+  #endif
 
   private func showTerminal(_ showing: Bool, in context: NativeViewContext) {
     terminal.isHidden = !showing
@@ -387,17 +376,7 @@ public struct ConversationExtras {
   /// them.
   public var terminalSplit: TerminalSplitControls?
 
-  /// Creates extras.
-  /// - Parameters:
-  ///   - sessionActions: Title-menu actions.
-  ///   - slots: Right-panel content.
-  ///   - sandbox: The sandbox panel's operations.
-  ///   - share: Share sheet.
-  ///   - forkActions: Fork dialog actions.
-  ///   - navigation: Session navigation commands.
-  ///   - menuContext: Projects and sharing for the session menu.
-  ///   - exportTranscript: Export the transcript.
-  ///   - shareOpened: The Share sheet opened.
+  /// Creates conversation extras.
   public init(
     sessionActions: SessionListActions = SessionListActions(),
     slots: WorkspaceSlots = WorkspaceSlots(),
@@ -436,14 +415,7 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
   /// The session's worktree branch, which Delete offers to remove too.
   public var branch: String?
 
-  /// Creates a context.
-  /// - Parameters:
-  ///   - projects: Move targets.
-  ///   - projectID: The current project.
-  ///   - isShared: Someone else's session.
-  ///   - createdBy: The session that started this worker.
-  ///   - parent: The session a sub-agent belongs to.
-  ///   - branch: The worktree branch.
+  /// Creates a session menu context.
   public init(
     projects: [SessionProject] = [], projectID: String? = nil, isShared: Bool = false,
     createdBy: CreatingSession? = nil, parent: CreatingSession? = nil, branch: String? = nil
@@ -467,10 +439,7 @@ nonisolated public struct CreatingSession: Hashable, Sendable {
   /// Its title; `nil` when the viewer's list does not have it.
   public var title: String?
 
-  /// Creates a reference.
-  /// - Parameters:
-  ///   - id: Session id.
-  ///   - title: Title, when known.
+  /// Creates a creating-session reference.
   public init(id: String, title: String?) {
     self.id = id
     self.title = title
@@ -564,14 +533,6 @@ extension ConversationScreen {
 
 extension ConversationScreen {
   /// Creates the screen without a terminal mode.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - composer: The composer state.
-  ///   - draft: The draft text.
-  ///   - showsInspector: Whether the right panel shows.
-  ///   - actions: Conversation actions.
-  ///   - composerActions: Composer actions.
-  ///   - extras: Title menu, right-panel content, Share and navigation.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: NativeValue<String>,
     showsInspector: NativeValue<Bool>, actions: ConversationActions,
@@ -732,17 +693,11 @@ struct ConversationRender {
 
   /// The toolbar controls and the right panel, over this conversation.
   var chrome: SessionChrome {
-    let chrome = SessionChrome(
+    var chrome = SessionChrome(
       state: state, extras: extras, actions: actions, mode: screen.$mode,
       showsInspector: screen.$showsInspector,
       inspectorTab: screen.externalInspectorTab ?? memory.$localInspectorTab, fork: screen.$fork)
-    #if os(iOS)
-      if context.hasDeviceHinge {
-        var phoneChrome = chrome
-        phoneChrome.harnessMenus = SessionHarnessMenus(state: composer, actions: composerActions)
-        return phoneChrome
-      }
-    #endif
+    configurePlatformChrome(&chrome)
     return chrome
   }
   /// Who answers Command-Return, resolved where it is used: the draft gaining or losing its
@@ -871,18 +826,6 @@ extension NativeViewContext {
   private enum ToolbarPublication: NativeContextKey {
     static let defaultValue: (@MainActor (ConversationToolbarItems?) -> Void)? = nil
   }
-
-  mutating func setComposerLayout(for items: ConversationToolbarItems?) {
-    #if os(iOS)
-      usesPhonePortraitComposer =
-        !usesCompactHeightComposer && items?.hasHinge == true
-        && items?.usesVerticalSessionToolbar == false
-      showsModelInSessionToolbar =
-        isActiveTabPane && items?.usesVerticalSessionToolbar == true
-        && items?.harnessMenus?.offersModel == true
-      showsApprovalsInSessionToolbar = isActiveTabPane && items?.harnessMenus?.approval != nil
-    #endif
-  }
 }
 
 struct ActivePaneCommands {
@@ -915,9 +858,29 @@ struct ActivePaneCommands {
   }
 }
 
-// MARK: - MobileConversationInput
+// MARK: - Platform Conversation Helpers
 
 #if os(iOS)
+  extension ConversationRender {
+    fileprivate func configurePlatformChrome(_ chrome: inout SessionChrome) {
+      if context.hasDeviceHinge {
+        chrome.harnessMenus = SessionHarnessMenus(state: composer, actions: composerActions)
+      }
+    }
+  }
+
+  extension NativeViewContext {
+    mutating func setComposerLayout(for items: ConversationToolbarItems?) {
+      usesPhonePortraitComposer =
+        !usesCompactHeightComposer && items?.hasHinge == true
+        && items?.usesVerticalSessionToolbar == false
+      showsModelInSessionToolbar =
+        isActiveTabPane && items?.usesVerticalSessionToolbar == true
+        && items?.harnessMenus?.offersModel == true
+      showsApprovalsInSessionToolbar = isActiveTabPane && items?.harnessMenus?.approval != nil
+    }
+  }
+
   /// Share a row with Review when the keyboard would cover the conversation.
   final class MobileConversationInput: NativeLayoutView {
     private let dock: NativeSlot
@@ -959,5 +922,13 @@ struct ActivePaneCommands {
       let size = dock.contentSizeThatFits()
       return CGSize(width: min(width / 3, max(44, size.width + 12)), height: max(44, size.height))
     }
+  }
+#else
+  extension ConversationRender {
+    fileprivate func configurePlatformChrome(_ chrome: inout SessionChrome) {}
+  }
+
+  extension NativeViewContext {
+    mutating func setComposerLayout(for items: ConversationToolbarItems?) {}
   }
 #endif

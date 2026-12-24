@@ -133,27 +133,23 @@ private struct TabSplitRegion: Equatable {
 
 private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
   private let tabs = KeptTabsSurface<Item>()
+  private let overlay = WorkspacePaneOverlay(frame: .zero)
   private var model: TabSplitView<Item>?
   private var context = NativeViewContext()
   private var source: TabSplitRegion?
   private var preview: TabSplitRegion?
   private var refresh = false
-  #if os(macOS)
-    private let overlay = MacWorkspacePaneView()
-  #else
-    private let overlay = MobileWorkspacePaneView()
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(tabs)
     addSubview(overlay)
+    overlay.observeInteractions(on: self)
     attachmentDidChange = { [weak self] attached in
       if !attached { self?.preview = nil }
       self?.requestLayout()
     }
     #if os(iOS)
-      overlay.observeInteractions(on: self)
       registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
         view.requestLayout()
       }
@@ -183,19 +179,13 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
     let drop = model.dropLayout(in: current)
     if let tracker { track(current, drop: drop, in: tracker) }
     let dividers = controls(for: current, source: saved)
-    #if os(macOS)
-      let host = MacWorkspacePaneHost(
-        controls: dividers, classic: current.classic, fraction: current.fraction,
-        isTiled: current.tree != nil, tracker: tracker,
-        focus: { [weak self] in self?.focusPane(at: $0) })
-      host.refresh(overlay, context: .init(coordinator: (), environment: context))
-    #else
-      overlay.show(
-        .init(dividers: dividers, classic: current.classic, drop: drop, actions: model.actions),
-        in: context,
-        focus: { [weak self] in self?.focusPane(at: $0) },
-        cancel: { [weak self] in self?.setPreview(nil) })
-    #endif
+    overlay.show(
+      .init(
+        dividers: dividers, classic: current.classic, fraction: current.fraction,
+        isTiled: current.tree != nil, drop: drop, actions: model.actions),
+      in: context,
+      focus: { [weak self] in self?.focusPane(at: $0) },
+      cancel: { [weak self] in self?.setPreview(nil) })
   }
 
   private func region(for model: TabSplitView<Item>, width: CGFloat) -> TabSplitRegion {
@@ -287,12 +277,7 @@ nonisolated struct TabSplitLayout: Equatable {
   /// How far a keyboard or accessibility adjustment moves the divider.
   static let adjustStep = 0.05
 
-  /// The divider's fraction after one adjustment.
-  /// - Parameters:
-  ///   - fraction: The current fraction.
-  ///   - direction: Increment or decrement.
-  ///   - width: A legacy two-column layout also preserves its minimum pane width.
-  /// - Returns: The new fraction.
+  /// Returns the divider's fraction after one keyboard or accessibility adjustment step.
   static func adjusted(
     _ fraction: Double, direction: AdjustmentStep, width: CGFloat? = nil
   ) -> Double {
@@ -527,55 +512,6 @@ struct WorkspacePaneDividers {
   let source: WorkspaceDividerLayout
   let drag: ([Int], Double) -> Void
   let commit: ([Int], Double) -> Void
-}
-
-/// The overlay receives hits only on a grip. Terminal and tab panes keep their responders.
-final class WorkspaceDividerLayer: NativeLayoutView {
-  #if os(macOS)
-    private let overlay = WorkspaceDividerOverlay()
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      let hit = super.hitTest(point)
-      return hit === self ? nil : hit
-    }
-  #else
-    private let overlay = MobileDividerOverlay()
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      let hit = super.hitTest(point, with: event)
-      return hit === self ? nil : hit
-    }
-  #endif
-  private var source: WorkspaceDividerLayout?
-  private var cancel: (() -> Void)?
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubview(overlay)
-    attachmentDidChange = { [weak self] attached in
-      if !attached { self?.cancel?() }
-    }
-  }
-
-  func show(
-    _ controls: WorkspacePaneDividers?, in context: NativeViewContext, cancel: @escaping () -> Void
-  ) {
-    let changed = source != nil && source != controls?.source
-    source = controls?.source
-    if changed { self.cancel?() }
-    self.cancel = cancel
-    isHidden = controls == nil
-    guard let controls else { return }
-    #if os(macOS)
-      let model = MacWorkspaceDividers(
-        layout: controls.layout, source: controls.source, drag: controls.drag,
-        commit: controls.commit)
-    #else
-      let model = MobileWorkspaceDividers(
-        layout: controls.layout, source: controls.source, drag: controls.drag,
-        commit: controls.commit,
-        cancel: cancel)
-    #endif
-    model.refresh(overlay, context: .init(coordinator: (), environment: context))
-  }
 }
 
 // MARK: - PaneFocusOnClick

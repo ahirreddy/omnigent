@@ -519,9 +519,14 @@ pub struct LoginStart {
 
 /// What starting a device sign-in did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "HarnessLoginStartOutcome")
+)]
 pub enum LoginStartOutcome {
     /// A new sign-in.
-    Started(LoginStart),
+    Started(#[cfg_attr(feature = "uniffi", uniffi(name = "login"))] LoginStart),
     /// Another sign-in is in progress on the host (`409 login_busy`); wait for it.
     Busy {
         /// Its id.

@@ -8,11 +8,15 @@ pub use omnigent_core::sandbox::{
     GithubRepo, GithubRepoList, SandboxModelStatus, SandboxProfile, SandboxProfilePage,
     SandboxRepo, SandboxRepoField, SandboxRepoProblem,
 };
+pub use omnigent_core::sandbox_state::{
+    LaunchStage as SandboxLaunchStage, SandboxLaunch, SandboxOperation, SandboxOperationOutcome,
+    SandboxOperationState, SandboxPhase, SandboxProfileName, SandboxSignals, SandboxState,
+};
 
 use crate::client::ClientCore;
 use crate::configuration::ModelChoice;
 use crate::creation::CreationCatalog;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// A new sandbox's models for a harness, previewed before one is provisioned.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -29,12 +33,10 @@ pub struct SandboxModelPreview {
 
 impl From<core::SandboxModelPreview> for SandboxModelPreview {
     fn from(preview: core::SandboxModelPreview) -> Self {
-        Self {
-            models: preview.models.into_iter().map(Into::into).collect(),
-            configured: preview.configured,
-            status: preview.status,
-            error: preview.error,
-        }
+        map_struct!(preview => Self {
+            same: [configured, status, error],
+            vec_into: [models],
+        })
     }
 }
 
@@ -121,83 +123,9 @@ pub fn sandbox_profile_problem(
     core::sandbox_profile_problem(&page, &provider, selected.as_ref())
 }
 
-#[uniffi::export]
-impl ClientCore {
-    /// `provider`'s profiles matching `search` (all when blank), or only `profile_id`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn sandbox_profiles(
-        &self,
-        provider: String,
-        search: String,
-        profile_id: Option<String>,
-    ) -> Result<SandboxProfilePage, CoreError> {
-        self.sessions()
-            .sandbox_profiles(&provider, &search, profile_id.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// What a new sandbox of `provider` offers `harness` for `agent_id`, before one is
-    /// provisioned.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn sandbox_model_preview(
-        &self,
-        provider: String,
-        harness: String,
-        agent_id: String,
-    ) -> Result<SandboxModelPreview, CoreError> {
-        self.sessions()
-            .sandbox_model_preview(&provider, &harness, &agent_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// The caller's GitHub repositories, newest push first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn github_repos(&self) -> Result<GithubRepoList, CoreError> {
-        self.sessions()
-            .github_repos()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The branches of the GitHub repository `full_name` (`owner/name`).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn github_branches(&self, full_name: String) -> Result<Vec<String>, CoreError> {
-        self.sessions()
-            .github_branches(&full_name)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The repositories and profile a fork of `source_id` onto a new sandbox starts from.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the source's read errors and `MalformedResponse`.
-    pub async fn fork_sandbox_defaults(
-        &self,
-        source_id: String,
-    ) -> Result<ForkSandboxDefaults, CoreError> {
-        let defaults = self
-            .sessions()
-            .fork_sandbox_defaults(&source_id)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(ForkSandboxDefaults {
+impl From<core::ForkSandboxDefaults> for ForkSandboxDefaults {
+    fn from(defaults: core::ForkSandboxDefaults) -> Self {
+        Self {
             repos: defaults.repos.repos,
             notes: defaults
                 .repos
@@ -207,6 +135,53 @@ impl ClientCore {
                 .collect(),
             profile: defaults.profile,
             branch_check_error: defaults.branch_check_error,
-        })
+        }
     }
+}
+
+/// A launch stage in words.
+#[must_use]
+#[uniffi::export]
+pub fn sandbox_launch_label(stage: SandboxLaunchStage) -> String {
+    stage.label().to_owned()
+}
+
+session_methods! {
+    /// `provider`'s profiles matching `search` (all when blank), or only `profile_id`.
+    async fn sandbox_profiles(
+        provider: String,
+        search: String,
+        profile_id: Option<String>,
+    ) -> SandboxProfilePage
+        => |s| s.sandbox_profiles(&provider, &search, profile_id.as_deref());
+    /// What a new sandbox of `provider` offers `harness` for `agent_id`.
+    async fn sandbox_model_preview(
+        provider: String,
+        harness: String,
+        agent_id: String,
+    ) -> SandboxModelPreview
+        => into |s| s.sandbox_model_preview(&provider, &harness, &agent_id);
+    /// The caller's GitHub repositories, newest push first.
+    async fn github_repos() -> GithubRepoList
+        => |s| s.github_repos();
+    /// The branches of the GitHub repository `full_name` (`owner/name`).
+    async fn github_branches(full_name: String) -> Vec<String>
+        => |s| s.github_branches(&full_name);
+    /// The repositories and profile a fork of `source_id` onto a new sandbox starts from.
+    async fn fork_sandbox_defaults(source_id: String) -> ForkSandboxDefaults
+        => into |s| s.fork_sandbox_defaults(&source_id);
+    /// Revalidate this owned Sandbox, including while stopped, before changing its runtime.
+    async fn sandbox_runtime_host(
+        session_id: String,
+        account_id: String,
+        expected_host_id: String,
+        provider: String,
+    ) -> Option<String>
+        => |s| s.sandbox_runtime_host(&session_id, &account_id, &expected_host_id, &provider);
+    /// Asks the server to wake `session_id`'s sandbox and start its agent, or to stop it.
+    async fn sandbox_operation(
+        session_id: String,
+        operation: SandboxOperation,
+    ) -> SandboxOperationOutcome
+        => |s| s.sandbox_operation(&session_id, operation);
 }

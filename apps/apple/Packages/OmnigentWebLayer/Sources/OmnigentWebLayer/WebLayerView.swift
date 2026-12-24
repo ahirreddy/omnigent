@@ -6,8 +6,7 @@ internal import OmnigentInput
 public import QuartzCore
 internal import os
 
-/// Embeds a `WebView`: shows its layers, forwards user input through its renderer, reports
-/// geometry, visibility and focus, and overlays start-up progress or a recoverable error.
+/// Embeds a `WebView`, forwarding user input and displaying status overlays.
 public final class WebLayerView: NSView {
   /// The view being displayed.
   public let webView: WebView
@@ -30,8 +29,7 @@ public final class WebLayerView: NSView {
     nil
   }
 
-  /// The view that takes typing for the page, for a host that decides when the page gets the
-  /// keyboard. Chromium is told it has focus while this is the window's first responder.
+  /// The view that takes keyboard input for the page.
   public var keyboardView: NSView { surface }
 
   /// Gives keyboard focus to the page.
@@ -314,11 +312,10 @@ class WebSurfaceView: NSView {
 
   private static func nsCursor(_ cursor: WebCursor) -> NSCursor {
     switch cursor {
-    case .pointer, .wait, .none: .arrow
+    case .pointer, .wait, .help, .none: .arrow
     case .hand: .pointingHand
     case .iBeam: .iBeam
     case .crosshair: .crosshair
-    case .help: .arrow
     case .resizeLeftRight: .resizeLeftRight
     case .resizeUpDown: .resizeUpDown
     case .notAllowed: .operationNotAllowed
@@ -703,15 +700,18 @@ final class WebViewStatusOverlay: NSView {
 
   override func layout() {
     super.layout()
+    let textHeight: (NSTextField, CGFloat) -> CGFloat = { field, width in
+      let bounds = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+      return ceil(field.cell?.cellSize(forBounds: bounds).height ?? 0)
+    }
     let width = max(1, min(460, bounds.width - 24))
-    let area = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
-    let labelHeight = ceil(title.cell?.cellSize(forBounds: area).height ?? 0)
+    let labelHeight = textHeight(title, width)
     let leading = floor((bounds.width - width) / 2)
     let failed = !retry.isHidden
     let iconSize: CGFloat = failed ? 40 : 24
     let buttonHeight = ceil(retry.intrinsicContentSize.height)
     let chrome = iconSize + 8 + labelHeight + (failed ? 24 + buttonHeight : 0)
-    let message = failed ? ceil(detail.cell?.cellSize(forBounds: area).height ?? 0) : 0
+    let message = failed ? textHeight(detail, width) : 0
     let visible = min(message, max(0, bounds.height - chrome - 16))
     let top = floor((bounds.height - chrome - visible) / 2)
     let icon: NSView = failed ? symbol : spinner
@@ -721,23 +721,14 @@ final class WebViewStatusOverlay: NSView {
     guard failed else { return }
     scroller.frame = CGRect(x: leading, y: title.frame.maxY + 8, width: width, height: visible)
     let textWidth = max(1, scroller.contentSize.width)
-    let textBounds = CGRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)
-    detail.frame = CGRect(
-      x: 0, y: 0, width: textWidth,
-      height: ceil(detail.cell?.cellSize(forBounds: textBounds).height ?? 0))
+    detail.frame = CGRect(x: 0, y: 0, width: textWidth, height: textHeight(detail, textWidth))
     retry.frame = CGRect(
       x: floor((bounds.width - 96) / 2), y: scroller.frame.maxY + 16, width: 96,
       height: buttonHeight)
   }
 }
 
-/// The client side of compositing: owns the layer tree a view displays and applies the
-/// compositing information the host sends.
-///
-/// - Remote-layer mode: one `CALayerHost` sublayer showing the host's `CAContext`, which already
-///   contains the page and any popup.
-/// - IOSurface mode: a page layer and a popup layer whose contents are the IOSurfaces the host
-///   sends per frame.
+/// Owns the compositing layer tree for a `WebView` in remote-layer or IOSurface mode.
 public final class LayerHost {
   /// Add this layer to the hosting view. Its geometry is flipped (top-left origin).
   public let rootLayer = CALayer()
@@ -785,95 +776,88 @@ public final class LayerHost {
       + ",size:\(Int(rootLayer.bounds.width))x\(Int(rootLayer.bounds.height))"
   }
 
-  /// Sizes the root (and the remote layer) to the view.
-  func layout(bounds: CGRect) {
+  private func withoutActions<T>(_ body: () -> T) -> T {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    rootLayer.frame = bounds
-    remoteLayer?.frame = CGRect(origin: .zero, size: bounds.size)
-    CATransaction.commit()
+    defer { CATransaction.commit() }
+    return body()
   }
 
-  /// Remote-layer mode: embeds the host's CAContext.
+  func layout(bounds: CGRect) {
+    withoutActions {
+      rootLayer.frame = bounds
+      remoteLayer?.frame = CGRect(origin: .zero, size: bounds.size)
+    }
+  }
+
   func attachRemoteContext(_ contextID: UInt32) throws(WebLayerError) {
     guard let layerClass = NSClassFromString(remoteLayerClassName) as? CALayer.Type,
       layerClass.instancesRespond(to: NSSelectorFromString("setContextId:"))
     else {
       throw .renderingUnavailable("CALayerHost is not available on this macOS version.")
     }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    remoteLayer?.removeFromSuperlayer()
-    let layer = layerClass.init()
-    layer.setValue(contextID, forKey: "contextId")
-    layer.anchorPoint = .zero
-    layer.frame = CGRect(origin: .zero, size: rootLayer.bounds.size)
-    rootLayer.addSublayer(layer)
-    remoteLayer = layer
-    pageLayer.isHidden = true
-    popupLayer.isHidden = true
-    CATransaction.commit()
+    withoutActions {
+      remoteLayer?.removeFromSuperlayer()
+      let layer = layerClass.init()
+      layer.setValue(contextID, forKey: "contextId")
+      layer.anchorPoint = .zero
+      layer.frame = CGRect(origin: .zero, size: rootLayer.bounds.size)
+      rootLayer.addSublayer(layer)
+      remoteLayer = layer
+      pageLayer.isHidden = true
+      popupLayer.isHidden = true
+    }
     mode = .remoteLayer
   }
 
-  /// IOSurface mode: shows a new frame. Returns the surface IDs the client no longer displays,
-  /// which the host may reuse.
   func present(_ frame: SurfaceFrame) -> [UInt32] {
     var released: [UInt32] = []
     let width = frame.pixelSize.width / frame.scale
     let height = frame.pixelSize.height / frame.scale
-    // CALayer raises on a frame that is not a number.
     let size = width.isFinite && height.isFinite ? CGSize(width: width, height: height) : .zero
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    if frame.layer == .popup {
-      if popupSurfaceID != 0, popupSurfaceID != frame.surfaceID { released.append(popupSurfaceID) }
-      popupSurfaceID = frame.surfaceID
-      popupOrigin =
-        frame.popupOrigin.x.isFinite && frame.popupOrigin.y.isFinite ? frame.popupOrigin : .zero
-      popupVisible = frame.popupVisible
-      popupLayer.contents = frame.surface
-      popupLayer.frame = CGRect(origin: popupOrigin, size: size)
-      popupLayer.isHidden = !popupVisible
-    } else {
-      if pageSurfaceID != 0, pageSurfaceID != frame.surfaceID { released.append(pageSurfaceID) }
-      pageSurfaceID = frame.surfaceID
-      pageLayer.contents = frame.surface
-      pageLayer.frame = CGRect(origin: .zero, size: size)
-      pageLayer.isHidden = false
+    withoutActions {
+      if frame.layer == .popup {
+        if popupSurfaceID != 0, popupSurfaceID != frame.surfaceID { released.append(popupSurfaceID) }
+        popupSurfaceID = frame.surfaceID
+        popupOrigin =
+          frame.popupOrigin.x.isFinite && frame.popupOrigin.y.isFinite ? frame.popupOrigin : .zero
+        popupVisible = frame.popupVisible
+        popupLayer.contents = frame.surface
+        popupLayer.frame = CGRect(origin: popupOrigin, size: size)
+        popupLayer.isHidden = !popupVisible
+      } else {
+        if pageSurfaceID != 0, pageSurfaceID != frame.surfaceID { released.append(pageSurfaceID) }
+        pageSurfaceID = frame.surfaceID
+        pageLayer.contents = frame.surface
+        pageLayer.frame = CGRect(origin: .zero, size: size)
+        pageLayer.isHidden = false
+      }
     }
-    CATransaction.commit()
     mode = .ioSurface
     return released
   }
 
-  /// IOSurface mode: shows or hides the popup. Returns the popup surface to release on hide.
   func setPopupVisible(_ visible: Bool) -> UInt32? {
     popupVisible = visible
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    popupLayer.isHidden = !visible
-    var released: UInt32?
-    if !visible {
+    return withoutActions {
+      popupLayer.isHidden = !visible
+      guard !visible else { return nil }
       popupLayer.contents = nil
-      if popupSurfaceID != 0 { released = popupSurfaceID }
+      let released = popupSurfaceID != 0 ? popupSurfaceID : nil
       popupSurfaceID = 0
+      return released
     }
-    CATransaction.commit()
-    return released
   }
 
-  /// Drops all content, for example when the host exits.
   func reset() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    remoteLayer?.removeFromSuperlayer()
-    remoteLayer = nil
-    for layer in [pageLayer, popupLayer] {
-      layer.contents = nil
-      layer.isHidden = true
+    withoutActions {
+      remoteLayer?.removeFromSuperlayer()
+      remoteLayer = nil
+      for layer in [pageLayer, popupLayer] {
+        layer.contents = nil
+        layer.isHidden = true
+      }
     }
-    CATransaction.commit()
     pageSurfaceID = 0
     popupSurfaceID = 0
     popupVisible = false

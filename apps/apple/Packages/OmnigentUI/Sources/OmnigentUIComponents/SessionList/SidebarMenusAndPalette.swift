@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
@@ -7,17 +8,13 @@ import OmnigentPlatform
   import AppKit
 #endif
 
-/// The sidebar header: the Omnigent wordmark (which starts a new session, as the web's brand
-/// link), the server switcher, and the web's Search and Settings buttons.
-struct SidebarHeader {
+/// Sidebar header: brand action, server switcher, and Search/Settings buttons.
+struct SidebarHeader: NativeControlConfiguration {
+  typealias Coordinator = Void
+  typealias Control = SidebarHeaderView
   let state: SidebarViewState
   let actions: SidebarActions
   var phoneStyle = false
-  #if os(macOS)
-    typealias Content = MacSidebarHeader
-  #else
-    typealias Content = MobileSidebarHeader
-  #endif
 
   var insets: ContentInsets {
     .init(
@@ -25,26 +22,20 @@ struct SidebarHeader {
       bottom: Theme.Spacing.small, trailing: phoneStyle ? Theme.Spacing.small : Theme.Spacing.large)
   }
 
-  func content(in context: NativeViewContext) -> Content {
-    let name = context.appBranding?.name ?? AppBranding.defaultAppName
-    let search = context.openCommandPalette.map { action in { action() } }
-    #if os(macOS)
-      return MacSidebarHeader(
-        state: state, actions: actions, brand: name, openSearch: search,
-        openSettings: context.openSettingsPage.map { action in { action() } })
-    #else
-      return MobileSidebarHeader(
-        state: state, actions: actions, brand: name, openSearch: search)
-    #endif
+  func makeControl(context: Context) -> SidebarHeaderView { SidebarHeaderView() }
+
+  func refresh(_ view: SidebarHeaderView, context: Context) {
+    view.show(state: state, actions: actions, in: context.environment)
   }
 
-  func makeView(in context: NativeViewContext = .init()) -> NativeStack {
-    NativeStack(insets: insets, views: [content(in: context).makeView(in: context)])
+  func measure(_ proposal: ControlSizeLimit, control view: SidebarHeaderView, context: Context)
+    -> CGSize?
+  {
+    view.frames(width: proposal.width).size
   }
 }
 
-/// The web's filter menu: Grouping, Display (which sessions), Ordering, then Show (the row's
-/// fields). Shared sessions is offered only on a server with sharing.
+/// Sidebar filter menu: Grouping, Display, Ordering, and row detail fields.
 struct DisplayMenu {
   let options: SessionDisplayOptions
   var showsShared = true
@@ -289,6 +280,22 @@ struct SidebarServerMenu {
       else { return }
       latest.actions.switchServer?(choice)
     }
+  }
+
+  func menuItems(run: @escaping @MainActor (Item) -> Void) -> [NativeMenuItem] {
+    var result: [NativeMenuItem] = []
+    for group in groups where !group.items.isEmpty {
+      let needsDivider = group.title == nil && !result.isEmpty
+      for (index, item) in group.items.enumerated() {
+        result.append(
+          NativeMenuItem(
+            title: item.title, symbol: item.symbol, identifier: item.identifier,
+            isEnabled: item.enabled, isSelected: item.checked, group: group.title,
+            separatorBefore: needsDivider && index == 0
+          ) { run(item) })
+      }
+    }
+    return result
   }
 }
 
@@ -538,34 +545,20 @@ extension DisplayMenuItems {
 
 // MARK: - SidebarBulkSelection
 
-/// The web's "Select sessions" mode: which rows are checked, and the anchor a Shift-click
-/// extends from.
+/// Multi-select session state and Shift-click range anchor.
 nonisolated struct SidebarBulkSelection: Hashable {
-  /// Selection mode is on.
   var isActive = false
-  /// The checked session ids.
   var ids: Set<String> = []
-  /// The last row toggled without Shift.
   var anchor: String?
 
-  /// Turns selection mode on with nothing checked.
-  mutating func begin() {
-    self = Self(isActive: true)
-  }
+  mutating func begin() { self = Self(isActive: true) }
+  mutating func end() { self = Self() }
 
-  /// Leaves selection mode.
-  mutating func end() {
-    self = Self()
-  }
-
-  /// Unchecks everything, staying in selection mode.
   mutating func clear() {
     ids = []
     anchor = nil
   }
 
-  /// Toggles `id`, or with `extending` checks every row from the anchor to `id` in `order` (the
-  /// rows on screen), as the web's `computeShiftSelectRange`.
   mutating func toggle(_ id: String, extending: Bool, order: [String]) {
     if extending, let anchor, let from = order.firstIndex(of: anchor),
       let to = order.firstIndex(of: id)
@@ -577,7 +570,6 @@ nonisolated struct SidebarBulkSelection: Hashable {
     anchor = id
   }
 
-  /// Whether Shift is held, for a click that extends the selection.
   @MainActor static var isExtending: Bool {
     #if os(macOS)
       NSEvent.modifierFlags.contains(.shift)
@@ -614,9 +606,7 @@ struct SidebarBottomBars {
   }
 }
 
-/// Actions for the selected sessions, including Archive,
-/// Unarchive, Move to project and Delete, as the web's `BulkActionBar`. Ownership gates
-/// Archive, Move and Delete; read state is per viewer, so it applies to every row.
+/// Bulk actions for selected sessions (ownership gates Archive, Move, and Delete).
 struct BulkActionBar {
   let selected: [SessionSummary]
   let state: SidebarViewState
@@ -625,14 +615,12 @@ struct BulkActionBar {
   let clear: () -> Void
   let confirmDelete: ([SessionSummary]) -> Void
 
-  /// The selected rows as they are now: a row read or shared since the list was drawn counts.
   var rows: [SidebarRowContent] {
     selected.map { actions.live?.row($0.id, false) ?? state.rowContent($0) }
   }
   var owned: [SessionSummary] {
     rows.filter { !$0.info.isShared }.map(\.session)
   }
-  /// The selected rows Mark as read applies to: unread, or muted with unseen activity.
   var unread: [SessionSummary] { unreadRows(from: rows) }
   private func unreadRows(from rows: [SidebarRowContent]) -> [SessionSummary] {
     let mutedUnseen = actions.sessions.hasUnseenWhileMuted

@@ -41,8 +41,7 @@ nonisolated struct SidebarPeek: Equatable {
   private(set) var phase: Phase
   private var lastToken = 0
 
-  /// Creates a peek.
-  /// - Parameter isShown: Start showing, as a screenshot does.
+  /// Creates a peek state.
   init(isShown: Bool = false) {
     phase = isShown ? .shown : .hidden
   }
@@ -64,12 +63,7 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// The pointer moved within the window, or left it.
-  /// - Parameters:
-  ///   - offset: The pointer's distance from the window's leading edge; `nil` outside it.
-  ///   - panelWidth: The panel's width: inside it, the panel stays.
-  ///   - isBlocked: A drag, sheet or alert is in progress: the edge reveals nothing, and a
-  ///     shown panel stays (its own dialogs present from it).
+  /// Updates peek state when the pointer moves within or leaves the window.
   mutating func pointerMoved(to offset: CGFloat?, panelWidth: CGFloat, isBlocked: Bool) {
     let onEdge = offset.map { $0 <= Self.edgeWidth } ?? false
     let onPanel = offset.map { $0 <= panelWidth } ?? false
@@ -85,8 +79,7 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// A timer from ``pendingTimer`` finished.
-  /// - Parameter token: Its token; a superseded timer changes nothing.
+  /// Completes a pending timer from ``pendingTimer`` if its token is still current.
   mutating func timerFired(_ token: Int) {
     switch phase {
     case .revealing(token): phase = .shown

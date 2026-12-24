@@ -1,17 +1,14 @@
 import CoreGraphics
 public import Foundation
+import Observation
 public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
+  nonisolated enum WindowSizeClass { case compact, regular }
 #else
   public import UIKit
-#endif
-
-#if os(iOS)
   typealias WindowSizeClass = UIUserInterfaceSizeClass
-#else
-  nonisolated enum WindowSizeClass { case compact, regular }
 #endif
 
 extension LayoutWidth {
@@ -71,9 +68,7 @@ public final class SidebarToggle {
   /// Shows the sidebar when hidden, and hides it otherwise.
   public func callAsFunction() { toggle?() }
 
-  /// The visibility after a toggle: a hidden sidebar shows, a shown one hides.
-  /// - Parameter visibility: The current visibility.
-  /// - Returns: The new visibility.
+  /// Returns the visibility after toggling between hidden and shown.
   nonisolated static func toggled(_ visibility: SidebarVisibility)
     -> SidebarVisibility
   {
@@ -166,10 +161,7 @@ public struct ShellTabs {
   let isShown: () -> Bool
   let content: () -> TabStripContent
 
-  /// Creates the tabs.
-  /// - Parameters:
-  ///   - isShown: Whether the window shows tabs now; a page without a session has none.
-  ///   - content: The tabs and their actions, read by the strip and its controls.
+  /// Creates the window's titlebar tab state source.
   public init(isShown: @escaping () -> Bool, content: @escaping () -> TabStripContent) {
     self.isShown = isShown
     self.content = content
@@ -190,25 +182,9 @@ final class ShellColumns {
   #if os(macOS)
     /// The split view's sidebar, once the shell is in a window (``SidebarSlideAnchor``).
     weak var sidebar: NSSplitViewItem?
-  #endif
 
-  init(_ visibility: SidebarVisibility, saved: WindowSidebarVisibility? = nil) {
-    self.visibility = visibility
-    stripSpace = TitlebarStripSpace(isSidebarHidden: visibility == .detailOnly)
-    self.saved = saved
-  }
-
-  convenience init(launchingWith saved: WindowSidebarVisibility?) {
-    let override = SidebarLaunchState.current != nil
-    let hidden = override || saved?.isHidden == true
-    self.init(hidden ? .detailOnly : .all, saved: override ? nil : saved)
-  }
-
-  #if os(macOS)
     /// Applies a toolbar request to this window's one-step sidebar, just as its View menu does.
-    func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?)
-      -> Bool
-    {
+    func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?) -> Bool {
       guard let window, window.isVisible, !window.inLiveResize,
         visibility == .all || visibility == .detailOnly,
         let sidebar, sidebar.canCollapse, SidebarSlide.collapsesAtOnce(sidebar),
@@ -225,16 +201,27 @@ final class ShellColumns {
     ) -> Bool {
       liveResize || !holdsAnimations || !splitViewShows(visibility)
     }
-  #endif
 
-  /// The split view can finish a collapse before its owner receives the new visibility.
-  func splitViewShows(_ visibility: SidebarVisibility) -> Bool {
-    #if os(macOS)
+    /// The split view can finish a collapse before its owner receives the new visibility.
+    func splitViewShows(_ visibility: SidebarVisibility) -> Bool {
       guard let sidebar else { return false }
       return sidebar.isCollapsed == (visibility == .detailOnly)
-    #else
-      return false
-    #endif
+    }
+  #else
+    /// The split view can finish a collapse before its owner receives the new visibility.
+    func splitViewShows(_ visibility: SidebarVisibility) -> Bool { false }
+  #endif
+
+  init(_ visibility: SidebarVisibility, saved: WindowSidebarVisibility? = nil) {
+    self.visibility = visibility
+    stripSpace = TitlebarStripSpace(isSidebarHidden: visibility == .detailOnly)
+    self.saved = saved
+  }
+
+  convenience init(launchingWith saved: WindowSidebarVisibility?) {
+    let override = SidebarLaunchState.current != nil
+    let hidden = override || saved?.isHidden == true
+    self.init(hidden ? .detailOnly : .all, saved: override ? nil : saved)
   }
 }
 
@@ -256,19 +243,23 @@ final class TitlebarStripSpace {
   #if os(macOS)
     /// The part of the detail width outside the strip after AppKit placed the toolbar.
     var measuredRoom: (reserved: CGFloat, sidebarHidden: Bool)?
-  #endif
 
-  /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
-  func stripWidth(sidebarHidden: Bool) -> CGFloat {
-    #if os(macOS)
+    /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
+    func stripWidth(sidebarHidden: Bool) -> CGFloat {
       if let room = measuredRoom, room.sidebarHidden == sidebarHidden {
         return max(TitlebarMetrics.minimumStrip, (detailWidth - room.reserved).rounded(.down))
       }
-    #endif
-    return TitlebarMetrics.stripWidth(
-      detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems,
-      controlWidth: controlWidth)
-  }
+      return TitlebarMetrics.stripWidth(
+        detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems,
+        controlWidth: controlWidth)
+    }
+  #else
+    func stripWidth(sidebarHidden: Bool) -> CGFloat {
+      TitlebarMetrics.stripWidth(
+        detailWidth: detailWidth, isSidebarHidden: sidebarHidden, trailingItems: trailingItems,
+        controlWidth: controlWidth)
+    }
+  #endif
 
   /// Counts the times the strip was offered to the toolbar again, as a new item, after the
   /// toolbar left it out. Only the titlebar's items read it.
@@ -286,29 +277,22 @@ enum TitlebarMetrics {
   #if os(macOS)
     /// Traffic lights and the sidebar toggle, when the sidebar is hidden.
     static let collapsedLeading: CGFloat = 150
-    /// The trailing cluster (viewers, Info, the session menu, the right-panel toggle) and the
-    /// toolbar's own margins.
+    /// The trailing cluster (viewers, Info, session menu, right-panel toggle) and toolbar margins.
     static let trailingReserve: CGFloat = 236
+    /// Room for `items` trailing toolbar buttons and the toolbar's margins.
+    static func trailingWidth(items: Int) -> CGFloat { 32 + 36 * CGFloat(items) }
   #else
     static let collapsedLeading: CGFloat = 64
     /// The navigation bar's trailing group needs more room than the Mac toolbar's.
     static let trailingReserve: CGFloat = 300
+    static func trailingWidth(items: Int) -> CGFloat { trailingReserve }
   #endif
-  /// The strip never gets narrower than this; the toolbar then moves trailing items to its
-  /// overflow menu.
+  /// The strip never gets narrower than this; the toolbar then moves trailing items to overflow.
   static let minimumStrip: CGFloat = 220
   /// New Tab and the overview menu, beside the trailing items.
   static let newTabControls: CGFloat = 64
 
-  /// Toolbar items take their ideal width, so the strip is given the detail column's width less
-  /// what sits around it: the traffic lights and sidebar toggle when the sidebar is hidden, and
-  /// the screen's trailing items (as many as it reports, else room for all of them).
-  /// - Parameters:
-  ///   - detailWidth: The detail column's width.
-  ///   - isSidebarHidden: The sidebar is hidden.
-  ///   - trailingItems: The screen's trailing button widths, if it reports them.
-  ///   - controlWidth: The mounted controls including the toolbar margins.
-  /// - Returns: The strip's width.
+  /// Returns the titlebar tab strip width after reserving leading and trailing controls.
   static func stripWidth(
     detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?, controlWidth: CGFloat = 0
   ) -> CGFloat {
@@ -316,17 +300,6 @@ enum TitlebarMetrics {
     let trailing = trailingItems.map { trailingWidth(items: $0) } ?? trailingReserve
     let width = detailWidth - leading - max(trailing + newTabControls, controlWidth)
     return max(minimumStrip, width.rounded(.down))
-  }
-
-  /// Room for `items` trailing toolbar buttons and the toolbar's margins.
-  /// - Parameter items: Button widths (a viewer stack counts as two).
-  /// - Returns: The width to keep clear of the strip.
-  static func trailingWidth(items: Int) -> CGFloat {
-    #if os(macOS)
-      32 + 36 * CGFloat(items)
-    #else
-      trailingReserve
-    #endif
   }
 }
 
@@ -423,32 +396,12 @@ private final class ShellBody: NativeLayoutView {
   init(columns: ShellColumns) {
     panes = WorkspaceColumns(columns: columns)
     super.init(frame: .zero)
-    #if os(iOS)
-      panes.page.insertSubview(canvas, at: 0)
-      canvas.frame = panes.page.bounds
-    #else
-      panes.detail.addSubview(canvas)
-      canvas.frame = panes.detail.bounds
-    #endif
+    panes.installCanvas(canvas)
     addSubview(panes)
-    #if os(iOS)
-      keyboardLayoutGuide.usesBottomSafeArea = false
-      panes.translatesAutoresizingMaskIntoConstraints = false
-      NSLayoutConstraint.activate([
-        panes.leadingAnchor.constraint(equalTo: leadingAnchor),
-        panes.trailingAnchor.constraint(equalTo: trailingAnchor),
-        panes.topAnchor.constraint(equalTo: topAnchor),
-        panes.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
-      ])
-    #endif
+    panes.installInShell(self)
     panes.onLayoutChange = { [weak self] in self?.refreshLayout() }
-    #if os(macOS)
-      panes.onPeekChange = { [weak self] in self?.showSidebar() }
-    #endif
+    panes.onPeekChange = { [weak self] in self?.showSidebar() }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func apply(_ shell: AppShell, in context: NativeViewContext) {
     #if DEBUG
@@ -477,9 +430,6 @@ private final class ShellBody: NativeLayoutView {
     self.context.sessionTitle = { [weak panes] title, subtitle in
       panes?.title(title, subtitle: subtitle)
     }
-    #if os(macOS)
-      panes.installToolbarIfNeeded()
-    #endif
     panes.prepare(in: self.context)
     observe(shell, in: context)
   }
@@ -558,22 +508,15 @@ private final class ShellBody: NativeLayoutView {
       FrameMonitor.count("sidebar")
       RenderTally.count("sidebar")
     #endif
-    var sidebar = SidebarView(
+    let sidebar = SidebarView(
       state: state, selection: panes.destination(input.selection),
       searchText: input.searchText(), actions: input.actions)
-    #if os(iOS)
-      if context.hasDeviceHinge {
-        sidebar = sidebar.phoneNavigation(panes.section) { [weak panes] in panes?.closeSidebar() }
-      }
-    #endif
     panes.showSidebar(sidebar, in: context)
   }
 
   override func arrange(in rect: CGRect) {
     if overview.isWide != (rect.width >= 1280) { overview.isWide = rect.width >= 1280 }
-    #if os(macOS)
-      panes.place(in: rect)
-    #endif
+    panes.placeInShell(rect)
   }
 }
 

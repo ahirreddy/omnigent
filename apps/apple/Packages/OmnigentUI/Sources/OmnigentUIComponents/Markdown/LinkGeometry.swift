@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
@@ -170,27 +171,10 @@ nonisolated enum LinkGeometry {
 #if os(macOS)
   enum FileCitationMenu {
     static func menu(_ copy: @escaping @MainActor () -> Void) -> NSMenu {
-      let target = TranscriptMenuAction(copy)
-      let item = NSMenuItem(
-        title: "Copy Path", action: #selector(TranscriptMenuAction.performAction(_:)),
-        keyEquivalent: "")
-      item.target = target
-      item.representedObject = target
-      item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-      let menu = NSMenu()
-      menu.addItem(item)
-      return menu
+      NativeMenu.makeNSMenu([NativeMenuItem(title: "Copy Path", symbol: "doc.on.doc", perform: copy)])
     }
   }
-#else
-  enum FileCitationMenu {
-    static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction {
-      UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in copy() }
-    }
-  }
-#endif
 
-#if os(macOS)
   /// Reassert the pointing hand after the window updates its cursors until the pointer leaves.
   final class LinkHandTurns {
     private var observer: CFRunLoopObserver?
@@ -316,10 +300,12 @@ nonisolated enum LinkGeometry {
       }
     }
   }
-#endif
+#else
+  enum FileCitationMenu {
+    static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction {
+      UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in copy() }
+    }
 
-#if os(iOS)
-  extension FileCitationMenu {
     /// Resolve selections in the same UTF-16 coordinates used to build the native document.
     static func selection(
       _ range: NSRange, in citations: [(range: NSRange, path: String)],

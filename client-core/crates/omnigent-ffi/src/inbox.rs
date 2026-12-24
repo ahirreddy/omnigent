@@ -4,16 +4,18 @@
 use std::collections::BTreeSet;
 
 use omnigent_core::comments as comments_core;
-pub use omnigent_core::comments::FileComment;
+pub use omnigent_core::comments::{
+    FileComment, LocalReviewComment, ReviewCommentAnchor, format_local_review_comments,
+};
 use omnigent_core::html_comments;
 pub use omnigent_core::inbox::LatestOutput;
 use omnigent_core::usage as usage_core;
 pub use omnigent_core::usage::{
-    CostShare, DailyCost, ModelCost, SessionUsage, UsageReport, UsageWindow,
+    CostShare, DailyCost, ModelCost, SessionUsage, UsageReport, UsageWindow, utc_day as usage_day,
 };
 
 use crate::client::{ClientCore, MessageSent};
-use crate::errors::CoreError;
+use crate::macros::session_methods;
 
 /// The 0-based character range (`[start, end]`) of `text`'s 1-based `line`, without its line
 /// break, as a comment's range counts; `None` past the last line.
@@ -78,167 +80,112 @@ pub fn usage_window(
     usage_core::usage_window(&report, since.as_deref(), until.as_deref())
 }
 
-/// The UTC day of `now` (Unix seconds), `YYYY-MM-DD`.
-#[must_use]
-#[uniffi::export]
-pub fn usage_day(now: i64) -> String {
-    usage_core::utc_day(now)
-}
-
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// `session_id`'s latest agent reply or error, from its newest items.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the history read's errors.
-    pub async fn latest_output(
-        &self,
-        session_id: String,
-    ) -> Result<Option<LatestOutput>, CoreError> {
-        self.sessions()
-            .latest_output(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn latest_output(session_id: String) -> Option<LatestOutput>
+        => |s| s.latest_output(&session_id);
     /// Leaves a comment on the character range `start_index..end_index` of `path`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; `InvalidInput` for an empty comment or a
-    /// reversed range; the write errors.
-    pub async fn add_session_comment(
-        &self,
+    async fn add_session_comment(
         session_id: String,
         path: String,
         body: String,
         start_index: u64,
         end_index: u64,
         anchor: Option<String>,
-    ) -> Result<FileComment, CoreError> {
-        let comment = comments_core::NewFileComment {
-            path,
-            body,
-            start_index,
-            end_index,
-            anchor,
+    ) -> FileComment
+        => |s| async move {
+            let comment = comments_core::NewFileComment {
+                path,
+                body,
+                start_index,
+                end_index,
+                anchor,
+            };
+            s.add_session_comment(&session_id, &comment).await
         };
-        self.sessions()
-            .add_session_comment(&session_id, &comment)
-            .await
-            .map_err(CoreError::from)
-    }
-
     /// Edits a comment's text (`body`), resolves it (`open` false) or reopens it (`open` true).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; `InvalidInput` for an empty comment or no
-    /// change; the write errors (only the author may edit the text).
-    pub async fn update_session_comment(
-        &self,
+    async fn update_session_comment(
         session_id: String,
         comment_id: String,
         body: Option<String>,
         open: Option<bool>,
-    ) -> Result<FileComment, CoreError> {
-        let update = comments_core::CommentUpdate { body, open };
-        self.sessions()
-            .update_session_comment(&session_id, &comment_id, &update)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> FileComment
+        => |s| async move {
+            let update = comments_core::CommentUpdate { body, open };
+            s.update_session_comment(&session_id, &comment_id, &update).await
+        };
     /// Deletes a comment.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the write errors (only the author may).
-    pub async fn delete_session_comment(
-        &self,
-        session_id: String,
-        comment_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .delete_session_comment(&session_id, &comment_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Sends comments to the agent as one message (the web's "Address All"), marking them
-    /// sent; when the message fails they are reopened.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; `InvalidInput` without comments; the write
-    /// and send errors.
-    pub async fn send_comments_to_agent(
-        &self,
+    async fn delete_session_comment(session_id: String, comment_id: String) -> ()
+        => |s| s.delete_session_comment(&session_id, &comment_id);
+    /// Sends comments to the agent as one message, marking them sent.
+    async fn send_comments_to_agent(
         session_id: String,
         comment_ids: Vec<String>,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .sessions()
-            .send_comments_to_agent(&session_id, &comment_ids)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(MessageSent {
-            queued: sent.submission.queued,
-            item_id: sent.submission.item_id,
-            pending_id: sent.submission.pending_id,
-            draft: sent.draft,
-        })
-    }
-
+    ) -> MessageSent
+        => into |s| s.send_comments_to_agent(&session_id, &comment_ids);
     /// Every comment on `session_id`'s files.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the read errors; `MalformedResponse`.
-    pub async fn session_comments(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<FileComment>, CoreError> {
-        self.sessions()
-            .session_comments(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Sends `text` alone to a session from outside its conversation (the Inbox's reply): no
-    /// open stream needed, and the composer's draft and staged files are left alone.
-    ///
-    /// # Errors
-    ///
-    /// As `send_message`, less the stream-not-ready error.
-    pub async fn send_reply(
-        &self,
-        session_id: String,
-        text: String,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .sessions()
-            .send_reply(&session_id, &text)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(MessageSent {
-            queued: sent.submission.queued,
-            item_id: sent.submission.item_id,
-            pending_id: sent.submission.pending_id,
-            draft: sent.draft,
-        })
-    }
-
+    async fn session_comments(session_id: String) -> Vec<FileComment>
+        => |s| s.session_comments(&session_id);
+    /// Sends `text` alone to a session from outside its conversation (the Inbox's reply).
+    async fn send_reply(session_id: String, text: String) -> MessageSent
+        => into |s| s.send_reply(&session_id, &text);
     /// The caller's spend.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn usage_report(&self) -> Result<UsageReport, CoreError> {
-        self.sessions()
-            .usage_report()
-            .await
-            .map_err(CoreError::from)
+    async fn usage_report() -> UsageReport
+        => |s| s.usage_report();
+    /// The session's review comments on pull request diffs, oldest first.
+    async fn session_review_comments(session_id: String) -> Vec<LocalReviewComment>
+        => |s| s.session_review_comments(&session_id);
+    /// Leaves a comment for the session's agent at `anchor`.
+    async fn add_review_comment(
+        session_id: String,
+        path: String,
+        body: String,
+        anchor: ReviewCommentAnchor,
+    ) -> LocalReviewComment
+        => |s| s.add_review_comment(&session_id, &path, &body, &anchor);
+}
+
+/// A character range of a file's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HtmlSourceRange {
+    /// The first character, 0-based.
+    pub start_index: u64,
+    /// The end, exclusive.
+    pub end_index: u64,
+}
+
+/// Where text selected in an HTML file's preview is in its `source`.
+#[uniffi::export]
+#[must_use]
+pub fn html_source_range(
+    source: String,
+    selected: String,
+    occurrence: u64,
+) -> Option<HtmlSourceRange> {
+    html_comments::html_anchor_range(&source, &selected, occurrence).map(
+        |(start_index, end_index)| HtmlSourceRange {
+            start_index,
+            end_index,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HtmlSourceRange, html_source_range};
+
+    #[test]
+    fn a_selection_maps_to_its_copy_in_the_source() {
+        assert_eq!(
+            html_source_range("<p>go</p><p>go</p>".into(), "go".into(), 1),
+            Some(HtmlSourceRange {
+                start_index: 12,
+                end_index: 14
+            })
+        );
+        assert_eq!(
+            html_source_range("<p>go</p>".into(), "stay".into(), 0),
+            None
+        );
     }
 }

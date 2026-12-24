@@ -8,7 +8,7 @@
     private static let newLabel = "New session in project"
     private let name = NSTextField(labelWithString: "")
     private let icons = MacSidebarProjectIcons()
-    private(set) var activity: MacSidebarSessionActivity?
+    private(set) var activity: SidebarActivityView?
     private let disclosure = NSButton()
     private var create: NSButton?
     private var actions: NSButton?
@@ -173,12 +173,7 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      guard tracking == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
-        owner: self)
-      addTrackingArea(area)
-      tracking = area
+      installHoverTracking(&tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -213,8 +208,7 @@
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard dragItem(sender) != nil else { return [] }
-      let mask = sender.draggingSourceOperationMask
-      let operation: NSDragOperation = mask.contains(.move) ? .move : mask.intersection(.copy)
+      let operation = sender.sidebarDropOperation
       targeted = !operation.isEmpty
       needsDisplay = true
       return operation
@@ -235,11 +229,7 @@
 
   extension MacSidebarProjectCell {
     static func reusing(in table: NSTableView) -> MacSidebarProjectCell {
-      let id = NSUserInterfaceItemIdentifier("sidebar-project-folder")
-      let cell =
-        table.makeView(withIdentifier: id, owner: nil) as? MacSidebarProjectCell
-        ?? MacSidebarProjectCell()
-      cell.identifier = id
+      let cell: MacSidebarProjectCell = table.reuseCell("sidebar-project-folder")
       if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
       return cell
     }
@@ -262,21 +252,13 @@
     }
 
     private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
-      guard source?.project.isPlaceholder == false else { return nil }
-      return sender.draggingPasteboard.string(forType: .string).flatMap(
-        SidebarDragItem.init(payload:))
+      source?.project.isPlaceholder == false ? sender.sidebarDragItem : nil
     }
 
     private func configure(_ button: NSButton, symbol: String, action: Selector) {
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      button.title = ""
+      button.configureSidebarIcon(symbol: symbol, target: self, action: action)
       button.setAccessibilityElement(true)
-      button.isBordered = false
-      button.imagePosition = .imageOnly
-      button.contentTintColor = .secondaryLabelColor
       button.isEnabled = environment.isEnabled
-      button.target = self
-      button.action = action
       addSubview(button)
     }
 
@@ -367,16 +349,12 @@
         [create, actions, disclosure].compactMap { $0 }.filter { !$0.isHidden })
       activity?.isHidden = marker == nil || showActions
       if let marker, !showActions {
-        let activity = activity ?? MacSidebarSessionActivity()
+        let activity = activity ?? SidebarActivityView()
         if self.activity == nil {
           self.activity = activity
           addSubview(activity)
         }
-        let help: String =
-          if case .needsYou(let count) = marker {
-            NeedsYouCapsule.help(requests: count)
-          } else { marker.accessibilityText }
-        activity.show(marker, appearance: .init(marker, in: environment), help: help)
+        activity.show(marker, in: environment, help: marker.defaultHelp)
       }
       setAccessibilityValue(
         [source.project.isMuted ? "Muted project" : nil, marker?.accessibilityText].compactMap {
@@ -478,14 +456,9 @@
   // MARK: - MacSidebarProjectIcons
 
   @MainActor final class MacSidebarProjectIcons {
-    let folder = NSImageView()
+    let folder = NativeIcon(symbol: "folder")
     private(set) var emoji: NSTextField?
-    private(set) var muted: NSImageView?
-
-    init() {
-      folder.setAccessibilityElement(false)
-      folder.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-    }
+    private(set) var muted: NativeIcon?
 
     func show(
       _ project: SessionProject, font: NSFont, environment: NativeViewContext, in parent: NSView
@@ -505,65 +478,11 @@
       }
       emoji?.isHidden = project.icon == nil
       if project.isMuted, muted == nil {
-        let image = NSImageView()
-        image.image = NSImage(systemSymbolName: "bell.slash", accessibilityDescription: nil)
-        image.contentTintColor = .secondaryLabelColor
-        image.setAccessibilityElement(false)
+        let image = NativeIcon(symbol: "bell.slash", tintColor: .secondaryLabelColor)
         parent.addSubview(image)
         muted = image
       }
       muted?.isHidden = !project.isMuted
-    }
-  }
-
-  // MARK: - MacSidebarProjectMenu
-
-  extension ProjectMenu {
-    func nativeMenu(in environment: NativeViewContext) -> NSMenu {
-      let menu = NSMenu.sidebarMenu()
-      let enabled = environment.isEnabled
-      func localized(_ title: String) -> String {
-        String(localized: String.LocalizationValue(title), locale: environment.locale)
-      }
-      for command in commands {
-        menu.sidebarAction(
-          localized(command.title), symbol: command.symbol, enabled: enabled,
-          perform: command.run)
-      }
-      if let sortPicker {
-        menu.sidebarSubmenu(localized(sortPicker.title), enabled: enabled).addSidebarChoices(
-          SessionGroupSort.allCases.map { ($0, $0.title) }, selection: sortPicker.selection,
-          enabled: enabled)
-      }
-      if let showAll {
-        menu.sidebarAction(
-          localized("Show All Sessions"), checked: showAll.wrappedValue,
-          enabled: enabled
-        ) { showAll.wrappedValue.toggle() }
-      }
-      if let moveMenu {
-        let move = menu.sidebarSubmenu(
-          localized(moveMenu.title), symbol: "arrow.up.arrow.down",
-          enabled: enabled)
-        let items = moveMenu.items()
-        for choice in ProjectMove.allCases {
-          let moved = items.moved(moveMenu.id, choice)
-          move.sidebarAction(choice.title, enabled: enabled && !moved.isEmpty) {
-            moveMenu.save(moved)
-          }
-        }
-      }
-      if let deleteCommand {
-        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
-        let title = localized(deleteCommand.title)
-        let item = menu.sidebarAction(
-          title, symbol: deleteCommand.symbol, enabled: enabled,
-          perform: deleteCommand.run)
-        item.attributedTitle = NSAttributedString(
-          string: title,
-          attributes: [.foregroundColor: NSColor.systemRed])
-      }
-      return menu
     }
   }
 

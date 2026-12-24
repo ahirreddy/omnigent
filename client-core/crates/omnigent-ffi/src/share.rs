@@ -5,7 +5,7 @@ use omnigent_core::share as core;
 pub use omnigent_core::share::{ManagingAutomation, WorkspaceSharing};
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// The grantee that means anyone with the link.
 #[must_use]
@@ -44,105 +44,36 @@ pub struct SessionPermissions {
     pub managed_by: Option<ManagingAutomation>,
 }
 
-#[uniffi::export]
-impl ClientCore {
-    /// Whether people with read access may browse `session_id`'s files, and its folder.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn workspace_sharing(
-        &self,
-        session_id: String,
-    ) -> Result<WorkspaceSharing, CoreError> {
-        self.sessions()
-            .workspace_sharing(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Lets people with read access browse `session_id`'s files, or stops it. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the write errors and `MalformedResponse`.
-    pub async fn set_workspace_sharing(
-        &self,
-        session_id: String,
-        enabled: bool,
-    ) -> Result<WorkspaceSharing, CoreError> {
-        self.sessions()
-            .set_workspace_sharing(&session_id, enabled)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Every grant on `session_id`, and the automation that keeps them (needs manage access).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: as [`Self::session_grants`].
-    pub async fn session_permissions(
-        &self,
-        session_id: String,
-    ) -> Result<SessionPermissions, CoreError> {
-        let permissions = self
-            .sessions()
-            .session_permissions(&session_id)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(SessionPermissions {
-            grants: permissions.grants.into_iter().map(Into::into).collect(),
-            managed_by: permissions.managed_by,
+impl From<core::SessionPermissions> for SessionPermissions {
+    fn from(permissions: core::SessionPermissions) -> Self {
+        map_struct!(permissions => Self {
+            same: [managed_by],
+            vec_into: [grants],
         })
     }
+}
 
+session_methods! {
+    /// Whether people with read access may browse `session_id`'s files, and its folder.
+    async fn workspace_sharing(session_id: String) -> WorkspaceSharing
+        => |s| s.workspace_sharing(&session_id);
+    /// Lets people with read access browse `session_id`'s files, or stops it. Never retried.
+    async fn set_workspace_sharing(session_id: String, enabled: bool) -> WorkspaceSharing
+        => |s| s.set_workspace_sharing(&session_id, enabled);
+    /// Every grant on `session_id`, and the automation that keeps them (needs manage access).
+    async fn session_permissions(session_id: String) -> SessionPermissions
+        => into |s| s.session_permissions(&session_id);
     /// Every grant on `session_id` (needs manage access).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors (`Forbidden` below manage
-    /// access), `MalformedResponse` and `InvalidPagination`.
-    pub async fn session_grants(&self, session_id: String) -> Result<Vec<SessionGrant>, CoreError> {
-        self.sessions()
-            .session_grants(&session_id)
-            .await
-            .map(|grants| grants.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
+    async fn session_grants(session_id: String) -> Vec<SessionGrant>
+        => vec |s| s.session_grants(&session_id);
     /// Grants `user_id` `level` (1 read, 2 edit, 3 manage) on `session_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors
-    /// (`Rejected` with the server's reason, `Forbidden`, `DeliveryUncertain`).
-    pub async fn grant_session_access(
-        &self,
+    async fn grant_session_access(
         session_id: String,
         user_id: String,
         level: u8,
-    ) -> Result<SessionGrant, CoreError> {
-        self.sessions()
-            .grant_session_access(&session_id, &user_id, level)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    ) -> SessionGrant
+        => into |s| s.grant_session_access(&session_id, &user_id, level);
     /// Removes `user_id`'s grant on `session_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors.
-    pub async fn revoke_session_access(
-        &self,
-        session_id: String,
-        user_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .revoke_session_access(&session_id, &user_id)
-            .await
-            .map_err(CoreError::from)
-    }
+    async fn revoke_session_access(session_id: String, user_id: String) -> ()
+        => |s| s.revoke_session_access(&session_id, &user_id);
 }

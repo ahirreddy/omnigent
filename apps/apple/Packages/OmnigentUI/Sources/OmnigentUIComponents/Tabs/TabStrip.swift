@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -6,33 +8,14 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The window's tab strip: pinned tabs (icon only) on the left, then the other tabs, which
-/// shrink to fit and scroll once they reach their minimum width, then New Tab and the tab
-/// overview menu.
-///
-/// In the titlebar (``AppShell`` puts it in the window's toolbar row) it has no bar of its own;
-/// its empty space drags the window and a double-click there zooms it, like the titlebar. As a
-/// bar of its own it sits above the content.
-///
-/// A split window's strip has a section per pane, sized like the panes below it, so each tab
-/// sits over the pane that shows it.
-///
-/// On the Mac, drag a tab sideways to reorder it, and onto the other section or the other pane
-/// to move it there. In a window that is not split, either edge of the content shows it in that
-/// pane and the middle of the content moves it to a new window.
+/// The window's tab strip: pinned tabs on the left, scrolling tabs, and optional trailing controls.
 public struct TabStrip {
   let state: TabsState
   let actions: TabActions
   let isInTitlebar: Bool
   let includesControls: Bool
 
-  /// Creates the strip.
-  /// - Parameters:
-  ///   - state: The window's tabs.
-  ///   - actions: What the tabs do.
-  ///   - isInTitlebar: The strip sits in the titlebar row rather than in a bar of its own.
-  ///   - includesControls: New Tab and the overview menu follow the tabs; `false` when the host
-  ///     shows ``TabStripControls`` elsewhere (the titlebar puts them by its trailing items).
+  /// Creates the window's tab strip.
   public init(
     state: TabsState, actions: TabActions, isInTitlebar: Bool = false, includesControls: Bool = true
   ) {
@@ -44,7 +27,7 @@ public struct TabStrip {
 
   /// Creates the pinned and scrolling tab sections.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = TabStripSurface()
+    let view = TabStripSurface(frame: .zero)
     view.show(self, in: context)
     return view
   }
@@ -54,15 +37,7 @@ public struct TabStrip {
     (view as? TabStripSurface)?.show(self, in: context)
   }
 
-  /// Widths for `count` unpinned tabs in `available` points: equal shares between the minimum
-  /// and maximum width, except that once they shrink the selected tab keeps room for its title
-  /// (the titlebar shows no other). Tabs that do not fit at the minimum scroll.
-  /// - Parameters:
-  ///   - available: The strip's width for unpinned tabs.
-  ///   - count: Unpinned tabs.
-  ///   - includesSelected: The selected tab is among them.
-  ///   - compact: Phone title tabs share the width equally and keep their commands in More.
-  /// - Returns: The selected tab's width and every other tab's.
+  /// Returns the selected and background tab widths for `count` unpinned tabs in `available` points.
   static func widths(available: CGFloat, count: Int, includesSelected: Bool, compact: Bool = false)
     -> (selected: CGFloat, other: CGFloat)
   {
@@ -75,8 +50,6 @@ public struct TabStrip {
     }
     let even = clamp(share)
     guard includesSelected, count > 1, even < TabMetrics.selectedWidth else { return (even, even) }
-    // The others never go below the minimum: past that the strip scrolls. The selected tab
-    // never outgrows a narrow section, so its title stays in view.
     let selected = min(TabMetrics.selectedWidth, max(TabMetrics.minWidth, available))
     let other = clamp(((available - gaps - selected) / CGFloat(count - 1)).rounded(.down))
     return (selected, other)
@@ -86,19 +59,10 @@ public struct TabStrip {
     min(TabMetrics.maxWidth, max(TabMetrics.minWidth, width))
   }
 
-  /// The left section's width: up to the panes' divider when it is under the strip, so each
-  /// tab sits over its pane, else the left pane's share. Either section keeps at least
-  /// ``TabMetrics/sectionMinWidth`` (where the strip is narrower than the panes, as in iPad
-  /// portrait, the right section would otherwise clip its tab's title).
-  /// - Parameters:
-  ///   - sections: Both sections' frame, global.
-  ///   - dividerX: The panes' divider, global.
-  ///   - fraction: The left pane's share.
-  /// - Returns: The width.
+  /// Returns the leading split strip section width aligned to `dividerX` or `fraction`.
   static func leadingSectionWidth(sections: CGRect, dividerX: CGFloat?, fraction: Double)
     -> CGFloat
   {
-    // The divider between the sections and the spacing either side of it.
     let gap = Theme.Spacing.extraSmall * 2 + 1
     let room = sections.width - gap
     let minimum = TabMetrics.sectionMinWidth
@@ -109,20 +73,13 @@ public struct TabStrip {
     return min(max(wanted, minimum), room - minimum).rounded(.down)
   }
 
-  /// Whether a dragged tab may swap with its neighbour: a session's tabs never pass the primary
-  /// chat that leads them.
-  /// - Parameters:
-  ///   - tab: The dragged tab.
-  ///   - neighbour: The tab it would pass.
-  ///   - forward: The drag is toward the end of the strip.
-  /// - Returns: Whether the swap is allowed.
+  /// Returns whether a dragged tab may swap past `neighbour` without passing its group leader.
   static func canSwap(_ tab: TabItemState, with neighbour: TabItemState, forward: Bool) -> Bool {
     guard !forward, neighbour.leadsGroup, !tab.leadsGroup, let group = tab.groupID else {
       return true
     }
     return neighbour.groupID != group
   }
-
 }
 
 /// A tab being dragged.
@@ -137,35 +94,21 @@ struct TabDrag: Equatable {
   var lift: CGFloat = 0
   var isTearing = false
 
-  /// Where the pointer is.
+  /// Pointer drag offset and global position.
   struct Pointer {
-    /// The drag so far.
     var translation: CGSize
-    /// The pointer, global.
     var location: CGPoint
   }
 
-  /// Where the tab can land outside the strip.
+  /// Drop targets outside the strip.
   struct Drops {
-    /// The content's view of the drag.
     var tracker: TabDragTracker?
-    /// The other pane, while the pointer is over its section of the strip.
     var section: TabPane?
-    /// A release on the content can show the tab in a pane.
     var canShowInPane: Bool
-    /// A release below the strip can move the tab to a new window.
     var canTear: Bool
   }
 
-  /// Follows the pointer. The tab swaps with a neighbour once it is dragged past half that
-  /// neighbour's width; below the strip it stops swapping and reports where it is to the tracker.
-  /// - Parameters:
-  ///   - pointer: Where the pointer is.
-  ///   - tab: The dragged tab.
-  ///   - group: The tabs it can swap with, including itself.
-  ///   - widthOf: A tab's width.
-  ///   - drops: Where the tab can land outside the strip.
-  /// - Returns: The neighbour to swap with.
+  /// Updates drag state and returns a neighbour tab ID to swap with, if crossed.
   mutating func follow(
     _ pointer: Pointer, tab: TabItemState, group: [TabItemState],
     widthOf: (TabItemState) -> CGFloat, drops: Drops
@@ -205,15 +148,7 @@ enum TabDragRelease: Equatable {
   case newWindow
   case stay
 
-  /// A release onto a pane the content offers shows the tab there, onto the other section moves
-  /// it there, and well below the strip elsewhere moves it to a new window.
-  /// - Parameters:
-  ///   - target: The pane the content offers under the pointer.
-  ///   - isTearing: The tab is torn off the strip.
-  ///   - canShowInPane: The window can show a tab in a pane.
-  ///   - isSplit: The window is split.
-  ///   - pane: The tab's pane.
-  ///   - isOverOtherSection: The pointer is over the other pane's strip section.
+  /// Resolves the drop outcome from target pane, strip section, and tear-off state.
   init(
     target: TabPane?, isTearing: Bool, canShowInPane: Bool, isSplit: Bool, pane: TabPane?,
     isOverOtherSection: Bool
@@ -261,8 +196,7 @@ enum TabOverflowFade {
 
 // MARK: - TabStripControls
 
-/// New Tab, the tab overview menu and the tabs' issue: after the tabs in a strip of their own, or
-/// beside the titlebar's trailing items when the strip sits in the titlebar.
+/// New Tab, the tab overview menu, and the tabs' issue indicator.
 public struct TabStripControls {
   let state: TabsState
   let actions: TabActions
@@ -270,30 +204,7 @@ public struct TabStripControls {
     var showsTabSwitcher = false
     var usesMoreMenu = false
     var session: ConversationToolbarItems?
-  #endif
 
-  /// Creates the controls.
-  /// - Parameters:
-  ///   - state: The window's tabs.
-  ///   - actions: What the tabs do.
-  public init(state: TabsState, actions: TabActions) {
-    self.state = state
-    self.actions = actions
-  }
-
-  /// Creates the overview, launcher and layout controls.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = TabStripButtons()
-    view.show(self, in: context)
-    return view
-  }
-
-  /// Refreshes menu commands without closing an open overview or pane editor.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? TabStripButtons)?.show(self, in: context)
-  }
-
-  #if os(iOS)
     init(menuFor tabs: TabStripContent, session: ConversationToolbarItems?) {
       self.init(state: tabs.state, actions: tabs.actions)
       usesMoreMenu = true
@@ -326,17 +237,33 @@ public struct TabStripControls {
     }
   #endif
 
+  /// Creates the strip's trailing controls.
+  public init(state: TabsState, actions: TabActions) {
+    self.state = state
+    self.actions = actions
+  }
+
+  /// Creates the overview, launcher and layout controls.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = TabStripButtons(frame: .zero)
+    view.show(self, in: context)
+    return view
+  }
+
+  /// Refreshes menu commands without closing an open overview or pane editor.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? TabStripButtons)?.show(self, in: context)
+  }
+
   var arranger: PaneArrangerButton? {
-    if let apply = actions.arrangePanes, let layout = state.paneLayout, let id = state.selectedID {
-      return PaneArrangerButton(
-        layout: layout, focused: id,
-        title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
-        select: actions.select, apply: apply, split: actions.splitPane,
-        available: state.tabs.filter { !layout.keys.contains($0.id) },
-        insert: actions.movePane, hide: actions.hidePane,
-        closeTab: closeFocusedTab)
-    }
-    return nil
+    guard let apply = actions.arrangePanes, let layout = state.paneLayout, let id = state.selectedID
+    else { return nil }
+    return PaneArrangerButton(
+      layout: layout, focused: id,
+      title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
+      select: actions.select, apply: apply, split: actions.splitPane,
+      available: state.tabs.filter { !layout.keys.contains($0.id) },
+      insert: actions.movePane, hide: actions.hidePane, closeTab: closeFocusedTab)
   }
 
   private var closeFocusedTab: ((String) -> Void)? {
@@ -348,12 +275,12 @@ public struct TabStripControls {
 }
 
 private final class TabStripButtons: NativeLayoutView {
-  private let overview = TabOverviewAnchor()
-  private let arrangement = PaneArrangementAnchor()
+  private let overview = TabOverviewAnchor(frame: .zero)
+  private let arrangement = PaneArrangementAnchor(frame: .zero)
   #if os(macOS)
     private let buttons = MacTabStripControls.Controls()
   #else
-    private let buttons = MobileTabStripControls()
+    private let buttons = MobileTabStripControls(frame: .zero)
   #endif
 
   override init(frame: CGRect) {
@@ -378,13 +305,14 @@ private final class TabStripButtons: NativeLayoutView {
     overview.show(state: model.state, actions: model.actions, in: context)
     let source = model.arranger
     arrangement.show(source, in: context)
-    let open: () -> Void = { [weak overview] in overview?.open() }
-    let arrange: (() -> Void)? = source.map { _ in { [weak arrangement] in arrangement?.open() } }
+    let open: @MainActor () -> Void = { @MainActor [weak overview] in overview?.open() }
+    let arrange: (@MainActor () -> Void)? =
+      source == nil ? nil : { @MainActor [weak arrangement] in arrangement?.open() }
     let old = intrinsicContentSize
     #if os(macOS)
       let entries = model.actions.newTabEntries(
         store: context.settingsDefaults, locale: context.locale)
-      let menu = MacTabOverviewMenu(state: model.state, actions: model.actions, showAll: open)
+      let menu = TabOverviewMenu(state: model.state, actions: model.actions, showAll: open)
       buttons.show(.init(overview: menu, entries: entries, arrange: arrange), in: context)
     #else
       buttons.show(model, in: context, open: open, arrange: arrange)
@@ -395,14 +323,11 @@ private final class TabStripButtons: NativeLayoutView {
 
 // MARK: - TabStripSection
 
-/// One pane's tabs (or the window's, when it is not split): the pinned ones, then the others,
-/// which scroll once they reach their minimum width.
+/// One pane's tabs (or the window's, when unsplit): pinned tabs followed by scrolling tabs.
 struct TabStripSection {
   let tabs: [TabItemState]
   let numberedPanes: [TabItemState]
-  /// The tab the pane shows.
   let activeID: String?
-  /// The pane has focus, so its tab shows as selected rather than merely shown.
   let isFocused: Bool
   let isSplit: Bool
   let isInTitlebar: Bool
@@ -414,15 +339,13 @@ struct TabStripSection {
   let moveDroppedTab: (String, String) -> Bool
 
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    #if os(macOS)
-      MacTabStripSection(section: self, origin: .zero).makeView(in: context)
-    #else
-      MobileTabStripSection(section: self).makeView(in: context)
-    #endif
+    let view = TabStripSectionContainer(frame: .zero)
+    view.update(self, origin: .zero, environment: context)
+    return view
   }
 }
 
-/// Each pane has a fixed pinned rail and a scrolling rail. Labels and status never change their slots.
+/// Each pane has a fixed pinned rail and a scrolling rail.
 struct TabStripSectionLayout: Equatable {
   let pinnedCount: Int
   let rightToLeft: Bool
@@ -451,20 +374,111 @@ struct TabStripSectionLayout: Equatable {
   }
 }
 
-// MARK: - TabStripSurface
+/// Hosts one pane's pinned rail, separator rule, and scrolling tab rail across macOS and iOS.
+final class TabStripSectionContainer: NativeLayoutView {
+  #if os(macOS)
+    private let scrolling = MacTabScrollViewport(pinned: false)
+    private var pinned: MacTabScrollViewport?
+  #else
+    private let scope = UUID()
+    private let scrolling = MobileTabStripList()
+    private var pinned: MobileTabStripList?
+  #endif
+  private let divider = NativeRule(.vertical)
+  private var placement: TabStripSectionLayout?
 
-#if os(macOS)
-  private typealias TabSectionView = MacTabStripSectionView
-#else
-  private typealias TabSectionView = MobileTabStripSectionView
-#endif
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    divider.isHidden = true
+    divider.disableTouchInteraction()
+    addSubview(divider)
+    addSubview(scrolling)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: limit.width ?? bounds.width, height: limit.height ?? TabMetrics.height)
+  }
+
+  func update(_ section: TabStripSection, origin: CGPoint, environment: NativeViewContext) {
+    let pinnedTabs = section.tabs.filter(\.isPinned)
+    let next = TabStripSectionLayout(
+      pinnedCount: pinnedTabs.count, rightToLeft: environment.isRightToLeft,
+      dividerWidth: TabPlatform.tabDividerWidth(scale: environment.displayScale))
+    if placement != next {
+      placement = next
+      setLayoutDirectionRTL(next.rightToLeft)
+      divider.isHidden = pinnedTabs.isEmpty
+      requestLayout()
+    }
+    let unpinnedTabs = pinnedTabs.isEmpty ? section.tabs : section.tabs.filter { !$0.isPinned }
+    updateRails(
+      section, pinnedTabs: pinnedTabs, unpinnedTabs: unpinnedTabs, origin: origin,
+      environment: environment)
+  }
+
+  private func updateRails(
+    _ section: TabStripSection, pinnedTabs: [TabItemState], unpinnedTabs: [TabItemState],
+    origin: CGPoint, environment: NativeViewContext
+  ) {
+    #if os(macOS)
+      func group(_ tabs: [TabItemState], pinned: Bool) -> MacTabStripGroup {
+        MacTabStripGroup(
+          tabs: tabs, activeID: section.activeID, isFocused: section.isFocused,
+          isSplit: section.isSplit, isInTitlebar: section.isInTitlebar,
+          numberedPanes: section.numberedPanes, actions: section.actions, drag: section.drag,
+          origin: origin, dragChanged: section.dragChanged, dragEnded: section.dragEnded,
+          pinned: pinned)
+      }
+      if pinnedTabs.isEmpty {
+        pinned?.removeFromSuperview()
+        pinned = nil
+      } else {
+        let viewport = pinned ?? MacTabScrollViewport(pinned: true)
+        if pinned == nil {
+          addSubview(viewport, positioned: .below, relativeTo: scrolling)
+          pinned = viewport
+        }
+        viewport.update(group(pinnedTabs, pinned: true), environment: environment)
+      }
+      scrolling.update(group(unpinnedTabs, pinned: false), environment: environment)
+    #else
+      if pinnedTabs.isEmpty {
+        pinned?.removeFromSuperview()
+        pinned = nil
+      } else {
+        let list = pinned ?? MobileTabStripList()
+        if pinned == nil {
+          insertSubview(list, belowSubview: divider)
+          pinned = list
+        }
+        list.update(
+          .init(section: section, tabs: pinnedTabs, scope: scope, pinned: true),
+          environment: environment)
+      }
+      scrolling.update(
+        .init(section: section, tabs: unpinnedTabs, scope: scope, pinned: false),
+        environment: environment)
+    #endif
+  }
+
+  override func arrange(in rect: CGRect) {
+    guard let frames = placement?.frames(in: rect) else { return }
+    if let pinned {
+      pinned.place(in: frames.pinned)
+      divider.place(in: frames.divider)
+    }
+    scrolling.place(in: frames.scrolling)
+  }
+}
+
+// MARK: - TabStripSurface
 
 final class TabStripSurface: NativeLayoutView {
   private let background = ThemeBackdrop(.bar, in: .init())
   private let bottom = contentDivider()
   private let divider = contentDivider(vertical: true)
-  private let leading = TabSectionView()
-  private var trailing: TabSectionView?
+  private let leading = TabStripSectionContainer(frame: .zero)
+  private var trailing: TabStripSectionContainer?
   private var controls: NativeView?
   private let observation = NativeObservation()
   private var tracker: TabDragTracker?
@@ -477,15 +491,8 @@ final class TabStripSurface: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     for child in [background, bottom, divider, leading] as [NativeView] { addSubview(child) }
-    identify("tab-strip")
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityLabel("Tabs")
-    #else
-      accessibilityLabel = "Tabs"
-      accessibilityContainerType = .semanticGroup
-    #endif
+    configureAccessibility(id: "tab-strip", label: "Tabs", role: .group, isElement: true)
+    setSemanticGroup()
     attachmentDidChange = { [weak self] attached in
       if !attached, self?.drag != nil {
         self?.tracker?.end()
@@ -524,7 +531,7 @@ final class TabStripSurface: NativeLayoutView {
       controls = nil
     }
     if next.state.split != nil, trailing == nil {
-      let view = TabSectionView()
+      let view = TabStripSectionContainer(frame: .zero)
       trailing = view
       addSubview(view)
     } else if next.state.split == nil {
@@ -548,12 +555,8 @@ final class TabStripSurface: NativeLayoutView {
     guard let model else { return }
     background.place(in: rect)
     bottom.place(in: CGRect(x: rect.minX, y: rect.maxY - 1, width: rect.width, height: 1))
-    #if os(macOS)
-      // Keep the first and last tab inside the rounded ends of the toolbar group.
-      let inset = model.isInTitlebar ? Theme.Spacing.extraSmall : Theme.Spacing.small
-    #else
-      let inset = model.isInTitlebar ? 0 : Theme.Spacing.small
-    #endif
+    // Keep the first and last tab inside the rounded ends of the macOS toolbar group.
+    let inset = model.isInTitlebar ? TabPlatform.tabStripTitlebarInset : Theme.Spacing.small
     var region = rect.insetBy(dx: min(inset, rect.width / 2), dy: 0)
     let spacing = Theme.Spacing.extraSmall
     if let controls {
@@ -598,7 +601,7 @@ final class TabStripSurface: NativeLayoutView {
     if let trailing { show(trailing, pane: .trailing) }
   }
 
-  private func show(_ view: TabSectionView, pane: TabPane?) {
+  private func show(_ view: TabStripSectionContainer, pane: TabPane?) {
     guard let model else { return }
     let state = model.state
     let split = state.split
@@ -613,21 +616,14 @@ final class TabStripSurface: NativeLayoutView {
       },
       dragEnded: { [weak self] in self?.dragEnded(at: $0, tab: $1) },
       moveDroppedTab: { state.reorder($0, onto: $1, using: actions) })
-    view.identify(pane.map { "tab-section-\($0.rawValue)" } ?? "tab-section")
     let title = pane.map { "\($0.label) pane tabs" } ?? "Tabs"
-    #if os(macOS)
-      view.setAccessibilityElement(true)
-      view.setAccessibilityRole(.group)
-      view.setAccessibilityLabel(title)
-      view.update(section, origin: view.tabCoordinates.origin, environment: context)
-    #else
-      view.accessibilityLabel = title
-      view.accessibilityContainerType = .semanticGroup
-      view.update(section, environment: context)
-    #endif
+    view.configureAccessibility(
+      id: pane.map { "tab-section-\($0.rawValue)" } ?? "tab-section", label: title, role: .group,
+      isElement: true)
+    view.setSemanticGroup()
+    view.update(section, origin: view.tabCoordinates.origin, environment: context)
   }
 
-  /// Live reorder and, below the strip, a preview of the content's drop targets.
   private func dragChanged(
     _ pointer: TabDrag.Pointer, tab: TabItemState, group: [TabItemState],
     widthOf: (TabItemState) -> CGFloat
@@ -635,8 +631,7 @@ final class TabStripSurface: NativeLayoutView {
     guard let model else { return }
     var current = drag ?? TabDrag(id: tab.id)
     let neighbour = current.follow(
-      pointer, tab: tab,
-      group: group, widthOf: widthOf,
+      pointer, tab: tab, group: group, widthOf: widthOf,
       drops: TabDrag.Drops(
         tracker: tracker, section: otherSection(under: pointer.location, for: tab),
         canShowInPane: model.actions.showInPane != nil,
@@ -651,8 +646,7 @@ final class TabStripSurface: NativeLayoutView {
     let release = TabDragRelease(
       target: tracker?.target, isTearing: drag?.isTearing == true,
       canShowInPane: model.actions.showInPane != nil, isSplit: model.state.split != nil,
-      pane: tab.pane,
-      isOverOtherSection: otherSection(under: location, for: tab) != nil)
+      pane: tab.pane, isOverOtherSection: otherSection(under: location, for: tab) != nil)
     let drop = tracker?.tileTarget
     let overTile =
       tracker?.tileLayout != nil && tracker?.contentFrame.contains(location) == true
@@ -670,18 +664,16 @@ final class TabStripSurface: NativeLayoutView {
     }
   }
 
-  /// The other pane, while the pointer is over its section of a split strip.
   private func otherSection(under location: CGPoint, for tab: TabItemState) -> TabPane? {
-    guard let model else { return nil }
-    guard model.state.split != nil, model.actions.showInPane != nil, let other = tab.pane?.other,
-      sectionFrames[other]?.contains(location) == true
+    guard let model, model.state.split != nil, model.actions.showInPane != nil,
+      let other = tab.pane?.other, sectionFrames[other]?.contains(location) == true
     else { return nil }
     return other
   }
 
   private func move(_ id: String, besides neighbour: String) {
-    guard let model else { return }
-    guard let target = model.state.tabs.firstIndex(where: { $0.id == neighbour }) else { return }
+    guard let model, let target = model.state.tabs.firstIndex(where: { $0.id == neighbour })
+    else { return }
     model.actions.move(id, target)
   }
 }

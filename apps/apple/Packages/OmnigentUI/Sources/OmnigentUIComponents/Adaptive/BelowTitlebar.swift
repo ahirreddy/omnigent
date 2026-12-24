@@ -137,7 +137,16 @@
       if shown { onPeekChange?() } else { peek.content = nil }
     }
 
+    func installCanvas(_ canvas: ThemeBackdrop) {
+      detail.addSubview(canvas)
+      canvas.frame = detail.bounds
+    }
+
+    func installInShell(_ shell: NativeView) {}
+    func placeInShell(_ rect: CGRect) { place(in: rect) }
+
     func prepare(in context: NativeViewContext) {
+      installToolbarIfNeeded()
       tracking.isRightToLeft = context.isRightToLeft
       compact = context.layoutWidth == .compact
     }
@@ -307,17 +316,9 @@
   enum DetailBesideSidebarItem {
     /// The item of the nearest enclosing split view controller whose view holds `view`.
     static func item(holding view: NSView) -> NSSplitViewItem? {
-      // AppKit declares `superview` unowned(unsafe); the chain is only walked here, not kept.
-      var ancestor = unsafe view.superview
-      while let current = ancestor {
-        if let split = current as? NSSplitView,
-          let controller = split.delegate as? NSSplitViewController
-        {
-          return controller.splitViewItems.first { view.isDescendant(of: $0.viewController.view) }
-        }
-        ancestor = unsafe current.superview
+      SidebarSlide.controller(holding: view)?.splitViewItems.first {
+        view.isDescendant(of: $0.viewController.view)
       }
-      return nil
     }
   }
 

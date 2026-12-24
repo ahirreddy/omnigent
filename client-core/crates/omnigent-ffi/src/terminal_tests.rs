@@ -69,9 +69,7 @@ fn attached(permission_level: Option<i64>) -> (Harness, Arc<Recorder>, Arc<Termi
 }
 
 fn text(body: &serde_json::Value) -> SocketMessage {
-    SocketMessage::Text {
-        text: body.to_string(),
-    }
+    SocketMessage::Text(body.to_string())
 }
 
 #[test]
@@ -118,9 +116,7 @@ fn control_frames_reach_the_listener_and_bad_ones_become_notices() {
         "data": "/w==",
     })));
     sink.message(text(&serde_json::json!({"type": "from-the-future"})));
-    sink.message(SocketMessage::Text {
-        text: "not json".into(),
-    });
+    sink.message(SocketMessage::Text("not json".into()));
     harness.pump();
     let notices = crate::engine::lock(&recorder.notices).clone();
     assert_eq!(notices.len(), 3, "{notices:?}");
@@ -160,9 +156,7 @@ fn a_socket_lost_mid_attach_reconnects_clears_the_screen_and_ignores_the_old_soc
     assert_eq!(recorder.resets.load(Ordering::SeqCst), 1);
 
     // The old socket's stragglers: its output, a second end, a second open.
-    old_sink.message(SocketMessage::Binary {
-        bytes: b"late".to_vec(),
-    });
+    old_sink.message(SocketMessage::Binary(b"late".to_vec()));
     old_sink.opened();
     old_sink.ended(SocketEnd::Failed {
         failure: ConnectionFailure::Cancelled,

@@ -28,9 +28,6 @@ public final class TerminalSplitPanes {
   static let keyPrefix = "omnigent:terminal-split:"
 
   /// The session's split as this device left it.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - defaults: Where it is kept.
   public init(sessionID: String, defaults: UserDefaults = .standard) {
     self.sessionID = sessionID
     self.defaults = defaults
@@ -77,10 +74,7 @@ public final class TerminalSplitPanes {
     update(state?.cycling(by: step))
   }
 
-  /// Follows the session's terminal list: a shell pane whose terminal was in an earlier list
-  /// and has left it is dropped. One never seen waits, as an emptied list refills a terminal at
-  /// a time.
-  /// - Parameter listedTerminalIDs: Every terminal the list holds now, the agent's included.
+  /// Follows the session's terminal list, dropping shell panes that previously appeared and left.
   public func follow(listedTerminalIDs: Set<String>) {
     if listedTerminalIDs.isEmpty {
       seenShells = []
@@ -92,7 +86,6 @@ public final class TerminalSplitPanes {
   }
 
   /// Drops the shell panes an authoritative read of the list doesn't hold.
-  /// - Parameter terminalIDs: Every terminal the session has.
   public func prune(keeping terminalIDs: Set<String>) {
     update(state?.reconciled(liveShellIDs: terminalIDs) { _ in true })
     seenShells.formUnion(terminalIDs)
@@ -158,12 +151,6 @@ public struct TerminalSplitControls {
   public var close: @MainActor (TerminalPaneKey) -> Void
 
   /// Creates the controls.
-  /// - Parameters:
-  ///   - panes: The session's split.
-  ///   - shells: The shells, default first.
-  ///   - isBusy: A create or close is in flight.
-  ///   - split: Splits with a new shell.
-  ///   - close: Closes a shell pane.
   public init(
     panes: TerminalSplitPanes, shells: [String], isBusy: Bool,
     split: @escaping @MainActor (TerminalSplitAxis, String) -> Void,
@@ -176,11 +163,7 @@ public struct TerminalSplitControls {
     self.close = close
   }
 
-  /// Adds the Conversation menu's split items: listed while the session offers the split,
-  /// enabled while its Terminal view shows (as the web's chords work only with its buttons).
-  /// - Parameters:
-  ///   - actions: The menu's actions.
-  ///   - isShown: The Terminal view shows.
+  /// Adds the Conversation menu's split items while the session offers splitting.
   public func addCommands(to actions: inout SessionCommandActions, isShown: Bool) {
     actions.offersTerminalSplit = true
     guard isShown else { return }
@@ -273,7 +256,7 @@ public struct TerminalSplitView {
 
   /// Builds the pane region and its native divider controls.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = TerminalSplitSurface()
+    let view = TerminalSplitSurface(frame: .zero)
     view.show(self, in: context)
     return view
   }
@@ -292,8 +275,8 @@ public struct TerminalSplitView {
 }
 
 private final class TerminalSplitSurface: NativeLayoutView {
-  private let dividers = WorkspaceDividerLayer()
-  private let content = TerminalPaneContainer()
+  private let dividers = WorkspaceDividerLayer(frame: .zero)
+  private let content = TerminalPaneContainer(frame: .zero)
   private var model: TerminalSplitView?
   private var context = NativeViewContext()
   private var panes: [TerminalPaneKey: TerminalPaneSlot] = [:]
@@ -316,7 +299,7 @@ private final class TerminalSplitSurface: NativeLayoutView {
       panes.removeValue(forKey: key)
     }
     for key in keys {
-      let slot = panes[key] ?? TerminalPaneSlot()
+      let slot = panes[key] ?? TerminalPaneSlot(frame: .zero)
       var environment = context
       environment.presentationAnchor = slot
       if let view = slot.terminal {
@@ -371,7 +354,7 @@ private final class TerminalPaneContainer: NativeLayoutView {
 
 private final class TerminalPaneSlot: NativeLayoutView {
   private(set) var terminal: NativeView?
-  private let dimmer = TerminalPaneShade()
+  private let dimmer = TerminalPaneShade(frame: .zero)
 
   func mount(_ view: NativeView) {
     terminal = view
@@ -382,18 +365,10 @@ private final class TerminalPaneSlot: NativeLayoutView {
 
   func showFocus(_ focused: Bool, dark: Bool) {
     dimmer.isHidden = focused
-    #if os(macOS)
-      dimmer.wantsLayer = true
-      dimmer.layer?.backgroundColor = NSColor(white: dark ? 0.04 : 1, alpha: 0.35).cgColor
-    #else
-      dimmer.backgroundColor = UIColor(white: dark ? 0.04 : 1, alpha: 0.35)
-      dimmer.isUserInteractionEnabled = false
-    #endif
+    dimmer.setSurface(background: NativeColor(white: dark ? 0.04 : 1, alpha: 0.35))
   }
 }
 
-private final class TerminalPaneShade: NativeView {
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
+private final class TerminalPaneShade: PassthroughLayoutView {
+  override var passesAllHits: Bool { true }
 }

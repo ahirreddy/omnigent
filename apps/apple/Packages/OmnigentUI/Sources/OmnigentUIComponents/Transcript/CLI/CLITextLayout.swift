@@ -551,15 +551,7 @@ final class NativeCLIText: NativeLayoutView {
   func show(_ spec: CLITextSpec, in context: NativeViewContext) {
     self.spec = spec
     self.context = context
-    #if os(macOS)
-      let scale: CGFloat = 1
-    #else
-      let scale = context.bodyScale
-    #endif
-    style = CLITextStyle(
-      points: CGFloat(context.transcriptAppearance.fontSize) * scale,
-      scale: max(1, context.displayScale), palette: context.cliPalette,
-      promptCommands: context.promptCommands, commandTint: SRGB(context.controlAccent))
+    style = context.cliTextStyle
     palette = MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
     invalidateMeasurement()
   }
@@ -604,27 +596,15 @@ final class NativeCLIText: NativeLayoutView {
       switch decoration {
       case .fill(let frame, let color, let opacity):
         let view = NativeView(frame: frame)
-        #if os(macOS)
-          view.wantsLayer = true
-          view.layer?.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
-          addSubview(view, positioned: .below, relativeTo: run)
-        #else
-          view.isUserInteractionEnabled = false
-          view.backgroundColor = color.platformColor.withAlphaComponent(opacity)
-          insertSubview(view, belowSubview: run)
-        #endif
+        view.setSurface(background: color.platformColor.withAlphaComponent(opacity))
+        insertFillBelowRun(view)
         overlays.append(view)
       case .markers(let glyph, let frame, let color):
         let metrics = style.metrics
         let lines = max(1, Int(ceil(frame.height / metrics.pitch)))
-        let marker = contentLabel("", font: metrics.font())
-        let text = CLITextBuilder.glyphs(glyph, lines: lines, color: color, style: style)
-        #if os(macOS)
-          marker.attributedStringValue = text
-        #else
-          marker.attributedText = text
-          marker.isAccessibilityElement = false
-        #endif
+        let marker = NativeLabel("", font: metrics.font())
+        marker.attributedText = CLITextBuilder.glyphs(glyph, lines: lines, color: color, style: style)
+        marker.configureAccessibility(isElement: false)
         marker.place(in: frame)
         addSubview(marker)
         overlays.append(marker)
@@ -633,12 +613,22 @@ final class NativeCLIText: NativeLayoutView {
       }
     }
     for overflow in document.overflows {
-      addOverflow(overflow, palette: document.text.palette)
+      let view = makeOverflowView(overflow, palette: document.text.palette)
+      addSubview(view)
+      overlays.append(view)
     }
   }
+}
 
-  private func addOverflow(_ overflow: CLITextOverflow, palette: MessageTextPalette) {
-    #if os(macOS)
+#if os(macOS)
+  extension NativeCLIText: NSTextViewDelegate {
+    fileprivate func insertFillBelowRun(_ view: NativeView) {
+      addSubview(view, positioned: .below, relativeTo: run)
+    }
+
+    fileprivate func makeOverflowView(
+      _ overflow: CLITextOverflow, palette: MessageTextPalette
+    ) -> NativeView {
       let view = MessageTextOverflowView(
         text: overflow.text, palette: palette, trailingPadding: 0,
         minimumWidth: overflow.contentWidth)
@@ -647,7 +637,34 @@ final class NativeCLIText: NativeLayoutView {
       view.place(in: overflow.frame)
       view.fit()
       let surface = view.textView
-    #else
+      surface.wantsLayer = true
+      for case .fill(let frame, let color, let opacity) in overflow.rules {
+        let rule = CALayer()
+        rule.frame = frame
+        rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
+        surface.layer?.addSublayer(rule)
+      }
+      return view
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+      guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else {
+        return false
+      }
+      context.openURL(url)
+      return true
+    }
+  }
+#else
+  extension NativeCLIText {
+    fileprivate func insertFillBelowRun(_ view: NativeView) {
+      view.isUserInteractionEnabled = false
+      insertSubview(view, belowSubview: run)
+    }
+
+    fileprivate func makeOverflowView(
+      _ overflow: CLITextOverflow, palette: MessageTextPalette
+    ) -> NativeView {
       let view = UIScrollView(frame: overflow.frame)
       let size = CGSize(width: overflow.contentWidth, height: overflow.frame.height)
       let surface = MessageTextSelectionView(usingTextLayoutManager: true)
@@ -661,31 +678,13 @@ final class NativeCLIText: NativeLayoutView {
       surface.delegate = run
       view.contentSize = size
       view.addSubview(surface)
-    #endif
-    for case .fill(let frame, let color, let opacity) in overflow.rules {
-      let rule = CALayer()
-      rule.frame = frame
-      rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
-      #if os(macOS)
-        surface.wantsLayer = true
-        surface.layer?.addSublayer(rule)
-      #else
+      for case .fill(let frame, let color, let opacity) in overflow.rules {
+        let rule = CALayer()
+        rule.frame = frame
+        rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
         surface.layer.addSublayer(rule)
-      #endif
-    }
-    addSubview(view)
-    overlays.append(view)
-  }
-}
-
-#if os(macOS)
-  extension NativeCLIText: NSTextViewDelegate {
-    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-      guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else {
-        return false
       }
-      context.openURL(url)
-      return true
+      return view
     }
   }
 #endif

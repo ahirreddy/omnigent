@@ -76,29 +76,17 @@ struct ForkToContinueButton: NativeControlConfiguration {
   }
 }
 
-#if os(macOS)
-  typealias ReadOnlyComposerBase = NSView
-#else
-  typealias ReadOnlyComposerBase = UIView
-#endif
-
-final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
-  #if os(macOS)
-    private let lock = NSImageView()
-    private let message = NSTextField(wrappingLabelWithString: "")
-    override var isFlipped: Bool { true }
-  #else
-    private let lock = UIImageView()
-    private let message = UILabel()
-  #endif
+final class NativeReadOnlyComposerView: NativeLayoutView {
+  private let lock = NativeIcon(symbol: "lock")
+  private let message = NativeLabel("", lines: 0)
   private let button = NativeReadOnlyForkButton(frame: .zero)
   private var symbolSize: CGFloat { ceil(presentation?.font.pointSize ?? 0) }
   private var presentation: Appearance?
 
   private struct Appearance: Equatable {
     let text: String
-    let font: PlatformFont
-    let color: PlatformColor
+    let font: NativeFont
+    let color: NativeColor
     let lineSpacing: CGFloat
     let rtl: Bool
     let offersFork: Bool
@@ -110,25 +98,9 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
     addSubview(lock)
     addSubview(message)
     addSubview(button)
-    #if os(macOS)
-      lock.image = NSImage(systemSymbolName: "lock", accessibilityDescription: nil)
-      lock.imageScaling = .scaleProportionallyUpOrDown
-      lock.setAccessibilityElement(false)
-      lock.cell?.setAccessibilityElement(false)
-      message.maximumNumberOfLines = 0
-      setAccessibilityIdentifier("composer-read-only")
-      setAccessibilityElement(true)
-    #else
-      lock.image = UIImage(systemName: "lock")
-      lock.contentMode = .scaleAspectFit
-      lock.isAccessibilityElement = false
-      message.numberOfLines = 0
-      accessibilityIdentifier = "composer-read-only"
-    #endif
+    configureAccessibility(id: "composer-read-only", isElement: true)
+    lock.hideControlCellAccessibility()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ content: NativeReadOnlyComposer, environment: NativeViewContext) {
     button.show(action: content.fork, environment: environment)
@@ -141,8 +113,7 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
     let next = Appearance(
       text: content.reason
         ?? String(localized: "This session is read-only.", locale: environment.locale),
-      font: font,
-      color: color,
+      font: font, color: color,
       lineSpacing: (content.cliPoints ?? 0) * CLIFontSize.lineSpacingRatio,
       rtl: environment.layoutDirection == .rightToLeft, offersFork: content.fork != nil,
       buttonSize: button.intrinsicContentSize)
@@ -151,27 +122,23 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = next.lineSpacing
     paragraph.alignment = .center
-    let attributed = NSAttributedString(
+    message.attributedText = NSAttributedString(
       string: next.text,
       attributes: [.font: next.font, .foregroundColor: next.color, .paragraphStyle: paragraph])
+    lock.show(symbol: "lock", tintColor: next.color)
     button.isHidden = !next.offersFork
     #if os(macOS)
-      message.attributedStringValue = attributed
-      lock.contentTintColor = next.color
-      setAccessibilityRole(next.offersFork ? .group : .staticText)
-      setAccessibilityLabel(next.offersFork ? nil : next.text)
+      configureAccessibility(
+        label: next.offersFork ? nil : next.text, role: next.offersFork ? .group : .staticText)
+      if next.offersFork { setAccessibilityLabel(nil) }
       setAccessibilityChildren(next.offersFork ? [message, button] : [])
-      needsLayout = true
     #else
-      message.attributedText = attributed
-      lock.tintColor = next.color
       isAccessibilityElement = !next.offersFork
       accessibilityTraits = next.offersFork ? [] : .staticText
       accessibilityLabel = next.offersFork ? nil : next.text
       accessibilityElements = next.offersFork ? [message, button] : nil
-      setNeedsLayout()
     #endif
-    invalidateIntrinsicContentSize()
+    invalidateMeasurement()
   }
 
   private struct Measurements {
@@ -187,14 +154,8 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
     let width = max(0, offeredWidth ?? max(symbolSize + gap + caption.width, action.width))
     let available = max(0, width - symbolSize - gap)
     let textWidth = min(available, max(0, caption.width))
-    let box = CGSize(width: max(1, textWidth), height: .greatestFiniteMagnitude)
-    #if os(macOS)
-      let textHeight =
-        message.cell?.cellSize(forBounds: CGRect(origin: .zero, size: box)).height ?? caption.height
-    #else
-      let textHeight = message.sizeThatFits(box).height
-    #endif
-    let text = CGSize(width: textWidth, height: ceil(textHeight))
+    let text = CGSize(
+      width: textWidth, height: ceil(textWidth > 0 ? message.height(for: textWidth) : caption.height))
     let size = CGSize(
       width: width,
       height: max(symbolSize, text.height) + (button.isHidden ? 0 : gap + action.height))
@@ -205,61 +166,46 @@ final class NativeReadOnlyComposerView: ReadOnlyComposerBase {
 
   func size(fitting width: CGFloat?) -> CGSize { dimensions(at: width).size }
 
-  private func placeContents() {
-    let measurements = dimensions(at: bounds.width)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    size(fitting: limit.width)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let measurements = dimensions(at: rect.width)
     let text = measurements.text
     let action = measurements.button
     let rtl = presentation?.rtl == true
     let rowHeight = max(symbolSize, text.height)
-    let top = (bounds.height - measurements.size.height) / 2
+    let top = (rect.height - measurements.size.height) / 2
     let gap = Theme.Spacing.extraSmall
-    let iconWidth = min(bounds.width, symbolSize)
-    let start = max(0, (bounds.width - iconWidth - gap - text.width) / 2)
-    let end = bounds.width - start
-    lock.frame = CGRect(
+    let iconWidth = min(rect.width, symbolSize)
+    let start = max(0, (rect.width - iconWidth - gap - text.width) / 2)
+    let end = rect.width - start
+    lock.place(
       x: rtl ? end - iconWidth : start, y: top + (rowHeight - symbolSize) / 2,
       width: iconWidth, height: symbolSize)
-    message.frame = CGRect(
+    message.place(
       x: rtl ? start : end - text.width, y: top + (rowHeight - text.height) / 2,
       width: text.width, height: text.height)
-    button.frame = CGRect(
-      x: (bounds.width - action.width) / 2, y: top + rowHeight + gap,
+    button.place(
+      x: (rect.width - action.width) / 2, y: top + rowHeight + gap,
       width: action.width, height: action.height)
   }
-
-  #if os(macOS)
-    override func layout() {
-      super.layout()
-      placeContents()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeContents()
-    }
-  #endif
 }
 
-#if os(macOS)
-  typealias ReadOnlyForkButtonBase = MacPressButton
-#else
-  typealias ReadOnlyForkButtonBase = TouchPrimaryActionButton
-#endif
-
-final class NativeReadOnlyForkButton: ReadOnlyForkButtonBase {
+final class NativeReadOnlyForkButton: ContentButton {
   private var fork: (@MainActor () -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let identifier = "composer-fork-to-continue"
+    identify("composer-fork-to-continue")
     #if os(macOS)
       cell = AccessibleCell(textCell: "")
       bezelStyle = .rounded
       controlSize = .small
       image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
       imagePosition = .imageLeading
-      setAccessibilityIdentifier(identifier)
-      cell?.setAccessibilityIdentifier(identifier)
+      cell?.setAccessibilityIdentifier("composer-fork-to-continue")
       target = self
       action = #selector(press)
     #else
@@ -268,7 +214,6 @@ final class NativeReadOnlyForkButton: ReadOnlyForkButtonBase {
       style.image = UIImage(systemName: "arrow.triangle.branch")
       style.imagePadding = Theme.Spacing.extraSmall
       configuration = style
-      accessibilityIdentifier = identifier
       addTarget(self, action: #selector(press), for: .primaryActionTriggered)
     #endif
   }
@@ -284,8 +229,7 @@ final class NativeReadOnlyForkButton: ReadOnlyForkButtonBase {
     #if os(macOS)
       if title != label {
         title = label
-        setAccessibilityLabel(label)
-        cell?.setAccessibilityLabel(label)
+        configureAccessibility(label: label)
       }
     #else
       if configuration?.title != label { configuration?.title = label }

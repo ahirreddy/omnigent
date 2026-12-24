@@ -5,11 +5,13 @@
 //! granted, and posts the result object; see `omnigent_core::browser`.
 
 pub use omnigent_core::browser::{BrowserActionClaim, BrowserActionDelivery};
+pub use omnigent_core::browser_target::BrowserTarget;
 use serde_json::Value;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
 use crate::http::HttpRequest;
+use crate::macros::session_methods;
 use crate::remote_browser::remote_browser_error;
 
 /// One agent browser action the server asked for.
@@ -36,21 +38,43 @@ impl From<omnigent_core::reducer::BrowserActionRequest> for BrowserActionRequest
     }
 }
 
+session_methods! {
+    /// Claims `action_id` of `session_id`. The server waits 2 s for a claim.
+    async fn claim_browser_action(
+        session_id: String,
+        action_id: String,
+    ) -> BrowserActionClaim
+        => |s| s.claim_browser_action(&session_id, &action_id);
+    /// Advertise the native legacy browser relay when the server does not offer `DevTools`.
+    fn set_native_browser_relay(advanced: bool) -> ()
+        => |s| s.set_native_browser_relay(advanced);
+    /// The browser `session_id`'s agent uses, from its `omnigent.browser_target` label.
+    async fn browser_target(session_id: String) -> BrowserTarget
+        => |s| s.browser_target(&session_id);
+    /// Points `session_id`'s agent at `target`; its next browser call lands there.
+    async fn set_browser_target(session_id: String, target: BrowserTarget) -> ()
+        => |s| s.set_browser_target(&session_id, target);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// Claims `action_id` of `session_id`. The server waits 2 s for a claim.
+    /// The reason an advanced tool may not run, from the current switch and the session grant.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`]: `DeliveryUncertain` when the outcome is unclear (do not run the
-    /// action), `Forbidden` without edit access, and the other write errors.
-    pub async fn claim_browser_action(
+    /// Malformed arguments or a failed session lookup.
+    pub async fn browser_relay_refusal(
         &self,
         session_id: String,
-        action_id: String,
-    ) -> Result<BrowserActionClaim, CoreError> {
+        action: String,
+        args_json: String,
+        advanced_enabled: bool,
+    ) -> Result<Option<String>, CoreError> {
+        let args = serde_json::from_str(&args_json).map_err(|error| CoreError::Decode {
+            message: error.to_string(),
+        })?;
         self.sessions()
-            .claim_browser_action(&session_id, &action_id)
+            .browser_relay_refusal(&session_id, &action, &args, advanced_enabled)
             .await
             .map_err(CoreError::from)
     }

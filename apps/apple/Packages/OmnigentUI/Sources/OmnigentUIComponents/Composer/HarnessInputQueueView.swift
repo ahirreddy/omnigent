@@ -101,16 +101,10 @@ struct HarnessInputStyle: Equatable {
     rtl = values.layoutDirection == .rightToLeft
     enabled = values.isEnabled
     bold = values.legibilityWeight == .bold
-    #if os(macOS)
-      size = NSFont.preferredFont(forTextStyle: .caption1).pointSize
-    #else
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: values.dynamicTypeSize.category)
-      size = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).pointSize
-    #endif
+    size = values.font(.caption1).pointSize
   }
 
-  var font: PlatformFont { .systemFont(ofSize: size, weight: bold ? .semibold : .regular) }
+  var font: NativeFont { .systemFont(ofSize: size, weight: bold ? .semibold : .regular) }
 
   func status(_ value: HarnessInputRows.Status) -> (title: String, symbol: String) {
     switch value {
@@ -243,63 +237,38 @@ struct HarnessInputRows: Equatable {
   }
 }
 
-#if os(macOS)
-  typealias HarnessInputRowBase = NSView
-#else
-  typealias HarnessInputRowBase = UIView
-#endif
-
 /// Native controls are retained while the composer, receipt, or start callback changes.
-final class HarnessInputRowView: HarnessInputRowBase {
+final class HarnessInputRowView: NativeLayoutView {
   private var row: HarnessInputRows.Row?
   private var style: HarnessInputStyle?
   private var start: (@MainActor (String) -> Void)?
   private var measured: (width: CGFloat, layout: HarnessInputLayout)?
+  let title = NativeLabel("", lines: 1)
+  let preview = NativeLabel("", secondary: true, lines: 2)
+  private let icon = NativeIcon(tintColor: .primaryLabel)
   #if os(macOS)
-    let title = NSTextField(labelWithString: "")
-    let preview = NSTextField(wrappingLabelWithString: "")
     let button = MacDecisionButton(frame: .zero)
-    private let icon = NSImageView()
-    override var isFlipped: Bool { true }
   #else
-    let title = UILabel()
-    let preview = UILabel()
     let button = UIButton(type: .system)
-    private let icon = UIImageView()
   #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for child in [icon, title, preview, button] as [HarnessInputRowBase] { addSubview(child) }
+    for child in [icon, title, preview, button] as [NativeView] { addSubview(child) }
+    preview.lineBreakMode = .byTruncatingTail
+    button.identify("harness-queue-start")
     #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      icon.setAccessibilityElement(false)
+      configureAccessibility(role: .group, isElement: true)
       icon.cell?.setAccessibilityElement(false)
-      icon.contentTintColor = .labelColor
-      icon.imageScaling = .scaleProportionallyUpOrDown
-      preview.maximumNumberOfLines = 2
       preview.isSelectable = true
-      preview.lineBreakMode = .byTruncatingTail
-      preview.textColor = .secondaryLabelColor
       button.secondary = true
       button.bezelStyle = .inline
       button.contentTintColor = .controlAccentColor
       button.onPress = { [weak self] _ in self?.promote() }
-      button.setAccessibilityIdentifier("harness-queue-start")
     #else
-      icon.isAccessibilityElement = false
-      icon.contentMode = .scaleAspectFit
-      icon.tintColor = .label
-      preview.numberOfLines = 2
-      preview.textColor = .secondaryLabel
       button.addTarget(self, action: #selector(promote), for: .primaryActionTriggered)
-      button.accessibilityIdentifier = "harness-queue-start"
     #endif
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   func apply(
     _ value: HarnessInputRows.Row, style next: HarnessInputStyle,
@@ -315,36 +284,29 @@ final class HarnessInputRowView: HarnessInputRowBase {
     let align: NSTextAlignment = next.rtl ? .right : .left
     title.font = font
     preview.font = font
+    title.align(align)
+    preview.align(align)
+    title.value = status.title
+    preview.value = value.text
+    preview.setToolTip(value.text)
+    preview.identify(value.previewID)
+    icon.show(symbol: status.symbol, tintColor: .primaryLabel)
     button.isHidden = value.promotion == nil
     button.isEnabled = value.promotion?.enabled == true && next.enabled
+    let hint = value.promotion.map(next.hint)
     #if os(macOS)
-      title.stringValue = status.title
-      title.alignment = align
-      preview.alignment = align
-      if preview.stringValue != value.text { preview.stringValue = value.text }
-      preview.toolTip = value.text
-      preview.setAccessibilityIdentifier(value.previewID)
       preview.cell?.setAccessibilityIdentifier(value.previewID)
-      icon.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil)
       button.font = font
       button.identify("harness-queue-start", title: value.promotion.map(next.title) ?? "")
-      button.toolTip = value.promotion.map(next.hint)
-      button.setAccessibilityHelp(button.toolTip)
-      needsLayout = true
+      button.toolTip = hint
+      button.setAccessibilityHelp(hint)
     #else
-      title.textAlignment = align
-      title.text = status.title
-      preview.textAlignment = align
-      preview.text = value.text
-      preview.accessibilityIdentifier = value.previewID
-      icon.image = UIImage(systemName: status.symbol)
       button.titleLabel?.font = font
       button.setTitle(value.promotion.map(next.title), for: .normal)
-      button.accessibilityHint = value.promotion.map(next.hint)
+      button.accessibilityHint = hint
       accessibilityElements = value.promotion == nil ? [title, preview] : [title, preview, button]
-      setNeedsLayout()
     #endif
-    invalidateIntrinsicContentSize()
+    invalidateMeasurement()
   }
 
   @objc private func promote() {
@@ -355,6 +317,10 @@ final class HarnessInputRowView: HarnessInputRowBase {
   func size(at width: CGFloat) -> CGSize {
     guard width.isFinite && width >= 0 else { return .zero }
     return CGSize(width: width, height: geometry(at: width)?.height ?? 0)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    size(at: limit.width ?? 0)
   }
 
   private func geometry(at width: CGFloat) -> HarnessInputLayout? {
@@ -373,25 +339,13 @@ final class HarnessInputRowView: HarnessInputRowBase {
     return layout
   }
 
-  private func placeContents() {
-    guard let layout = geometry(at: bounds.width) else { return }
-    icon.frame = layout.icon
-    title.frame = layout.title
-    preview.frame = layout.preview
-    button.frame = layout.button
+  override func arrange(in rect: CGRect) {
+    guard let layout = geometry(at: rect.width) else { return }
+    icon.place(in: layout.icon)
+    title.place(in: layout.title)
+    preview.place(in: layout.preview)
+    button.place(in: layout.button)
   }
-
-  #if os(macOS)
-    override func layout() {
-      super.layout()
-      placeContents()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeContents()
-    }
-  #endif
 }
 
 /// The active input stays above the queue when a longer list scrolls.
@@ -423,30 +377,20 @@ struct HarnessInputStatus: NativeControlConfiguration {
 }
 
 /// Keeps the active line and each inline receipt attached as their text, actions or order change.
-final class HarnessInputStatusView: HarnessInputRowBase {
+final class HarnessInputStatusView: NativeLayoutView {
   private var rows: HarnessInputRows?
   private var style: HarnessInputStyle?
   private var start: (@MainActor (String) -> Void)?
   private var lines: [String: HarnessInputRowView] = [:]
-  private var ordered: [HarnessInputRowBase] = []
+  private var ordered: [NativeView] = []
   private var queue: HarnessInputQueueView?
   private var pendingFocus: HarnessInputFocus?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityIdentifier("harness-input-status")
-    #else
-      isAccessibilityElement = false
-      accessibilityContainerType = .semanticGroup
-      accessibilityIdentifier = "harness-input-status"
-    #endif
+    identify("harness-input-status")
+    setAccessibilityGroup()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   func apply(
     _ next: HarnessInputRows, style nextStyle: HarnessInputStyle,
@@ -465,7 +409,7 @@ final class HarnessInputStatusView: HarnessInputRowBase {
     if !next.scrollsQueue { visible += next.queue.map(next.row(for:)) }
     let previous = lines
     lines.removeAll(keepingCapacity: true)
-    var items: [HarnessInputRowBase] = []
+    var items: [NativeView] = []
     for row in visible {
       let line = previous[row.previewID] ?? HarnessInputRowView(frame: .zero)
       line.apply(row, style: nextStyle) { [weak self] in self?.start?($0) }
@@ -486,27 +430,26 @@ final class HarnessInputStatusView: HarnessInputRowBase {
     }
     if ordered != items {
       ordered = items
-      #if os(macOS)
-        setAccessibilityChildren(items)
-      #else
-        accessibilityElements = items
-      #endif
+      setAccessibilityGroup(children: items)
     }
-    invalidateIntrinsicContentSize()
-    #if os(macOS)
-      needsLayout = true
-    #else
-      setNeedsLayout()
-    #endif
+    invalidateMeasurement()
   }
 
   func size(at width: CGFloat) -> CGSize {
     guard width.isFinite, width >= 0 else { return .zero }
-    return CGSize(width: width, height: arrange(width: width, place: false))
+    return CGSize(width: width, height: arrangeRows(width: width, place: false))
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    size(at: limit.width ?? 400)
+  }
+
+  override func arrange(in rect: CGRect) {
+    arrangeRows(width: rect.width, place: true)
   }
 
   @discardableResult
-  private func arrange(width: CGFloat, place: Bool) -> CGFloat {
+  private func arrangeRows(width: CGFloat, place: Bool) -> CGFloat {
     let inset = min(Theme.Spacing.medium, width / 2)
     let contentWidth = width - 2 * inset
     var top: CGFloat = 0
@@ -514,7 +457,7 @@ final class HarnessInputStatusView: HarnessInputRowBase {
       if index > 0 { top += Theme.Spacing.extraSmall }
       let height = (item as? HarnessInputRowView)?.size(at: contentWidth).height ?? 100
       if place {
-        item.frame = CGRect(x: inset, y: top, width: contentWidth, height: height)
+        item.place(x: inset, y: top, width: contentWidth, height: height)
       }
       top += height
     }
@@ -532,19 +475,6 @@ final class HarnessInputStatusView: HarnessInputRowBase {
     }
     return top
   }
-
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func layout() {
-      super.layout()
-      arrange(width: bounds.width, place: true)
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      arrange(width: bounds.width, place: true)
-    }
-  #endif
 }
 
 /// Both native tables measure only requested rows and preserve surviving receipt identities.
@@ -634,9 +564,6 @@ final class HarnessInputQueueView: NativeLayoutView {
     #endif
     addSubview(list)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   override func arrange(in rect: CGRect) {
     list.place(in: rect)

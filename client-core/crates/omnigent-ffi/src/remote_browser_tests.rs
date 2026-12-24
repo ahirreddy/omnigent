@@ -33,15 +33,11 @@ fn fixture_bytes(path: &str) -> Vec<u8> {
 fn message(path: &str) -> SocketMessage {
     let bytes = fixture_bytes(&format!("messages/host_to_client/{path}.json"));
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    SocketMessage::Text {
-        text: value.to_string(),
-    }
+    SocketMessage::Text(value.to_string())
 }
 
 fn binary(name: &str) -> SocketMessage {
-    SocketMessage::Binary {
-        bytes: fixture_bytes(&format!("binary_frames/{name}.bin")),
-    }
+    SocketMessage::Binary(fixture_bytes(&format!("binary_frames/{name}.bin")))
 }
 
 fn connected() -> Harness {
@@ -133,9 +129,9 @@ fn sandbox_chrome_routes_viewer_controls_without_an_authenticated_http_upgrade()
             assert_eq!(session_id, "conv_a");
             assert_ne!(account_id, "");
             sink.opened();
-            sink.message(SocketMessage::Text {
-                text: r#"{"type":"ready","read_only":false,"tab_controls":true}"#.into(),
-            });
+            sink.message(SocketMessage::Text(
+                r#"{"type":"ready","read_only":false,"tab_controls":true}"#.into(),
+            ));
             Ok(self.0.clone())
         }
     }
@@ -190,14 +186,14 @@ fn chrome_stream_uses_one_session_socket_and_acknowledges_each_picture() {
         r#"{"type":"ready","read_only":false,"tab_controls":true}"#,
         r#"{"type":"notice","message":"The page is busy."}"#,
     ] {
-        sink.message(SocketMessage::Text { text: text.into() });
+        sink.message(SocketMessage::Text(text.into()));
     }
     let header = br#"{"seq":7,"width":480,"height":360}"#;
     let mut bytes = u32::try_from(header.len()).unwrap().to_be_bytes().to_vec();
     bytes.extend_from_slice(header);
     let jpeg = [0xff, 0xd8, 0xff, 0xd9];
     bytes.extend_from_slice(&jpeg);
-    sink.message(SocketMessage::Binary { bytes });
+    sink.message(SocketMessage::Binary(bytes));
     harness.pump();
     let snapshot = recorder.last();
     assert_eq!(snapshot.control.unwrap().holder, ControlHolder::This);
@@ -208,10 +204,10 @@ fn chrome_stream_uses_one_session_socket_and_acknowledges_each_picture() {
     assert!(chrome.tab_controls);
     assert_eq!(lock(&recorder.user_notices)[0], "The page is busy.");
     assert_eq!(lock(&recorder.chrome)[0].jpeg, jpeg);
-    driver.chrome_tab(ChromeBrowserAction::Select { id: "b".into() });
-    driver.chrome_tab(ChromeBrowserAction::Close { id: "gone".into() });
+    driver.chrome_tab(ChromeBrowserAction::Select("b".into()));
+    driver.chrome_tab(ChromeBrowserAction::Close("gone".into()));
     driver.chrome_tab(ChromeBrowserAction::New);
-    driver.chrome_tab(ChromeBrowserAction::Close { id: "a".into() });
+    driver.chrome_tab(ChromeBrowserAction::Close("a".into()));
     harness.pump();
     let messages: Vec<serde_json::Value> = lock(&socket.sent)
         .iter()
@@ -270,8 +266,8 @@ fn an_attach_streams_video_takes_control_and_ends_with_the_tab() {
     assert_eq!(
         snapshot.viewport,
         Some(RemoteViewport {
-            width: 1280,
-            height: 800,
+            w: 1280,
+            h: 800,
             dpr: 1.0
         })
     );
@@ -349,8 +345,8 @@ fn an_attach_streams_video_takes_control_and_ends_with_the_tab() {
     assert!(
         driver
             .resize(RemoteViewport {
-                width: 10,
-                height: 10,
+                w: 10,
+                h: 10,
                 dpr: 1.0
             })
             .is_err()
@@ -467,9 +463,7 @@ fn attached(
 }
 
 fn host_text(body: &serde_json::Value) -> SocketMessage {
-    SocketMessage::Text {
-        text: body.to_string(),
-    }
+    SocketMessage::Text(body.to_string())
 }
 
 #[test]

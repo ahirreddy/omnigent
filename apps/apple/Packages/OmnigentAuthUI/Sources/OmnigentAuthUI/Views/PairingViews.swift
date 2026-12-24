@@ -13,31 +13,23 @@ public struct QRCodeTile: AuthContent {
   private let label: String
   private let image: CGImage?
 
-  /// Creates a white QR tile.
-  /// - Parameters:
-  ///   - text: The payload to encode.
-  ///   - label: The purpose announced by VoiceOver.
+  /// Creates a white QR tile encoding `text` with an accessibility `label`.
   public init(text: String, label: String) {
     self.label = label
     image = Self.render(text)
   }
 
-  /// The QR code on a white tile, so it scans in dark mode too.
+  /// Renders the QR code on a white tile so it scans in dark mode too.
   public func render(in view: AuthView) { add(to: view) }
 
   fileprivate func add(to view: AuthView, limit: CGFloat? = nil) {
     let tile = view.row(
       "qr", make: { QRImage(frame: .zero) },
-      height: { _, width in
-        min(limit ?? width, width)
-      })
+      height: { _, width in min(limit ?? width, width) })
     tile.show(image, label: label)
     tile.identify("pairing.qr-code")
   }
 
-  /// The QR image for `text`, at one pixel per module; `nil` when Core Image can't encode it.
-  /// - Parameter text: The text.
-  /// - Returns: The image.
   static func render(_ text: String) -> CGImage? {
     let filter = CIFilter.qrCodeGenerator()
     filter.message = Data(text.utf8)
@@ -47,7 +39,7 @@ public struct QRCodeTile: AuthContent {
   }
 }
 
-/// The code's modules stay crisp at any display scale, with a white border in every appearance.
+/// Keeps QR modules crisp at any display scale with a white border in every appearance.
 private final class QRImage: NativeLayoutView {
   private let tile = NativeLayoutView(frame: .zero)
   private let code = CALayer()
@@ -58,20 +50,9 @@ private final class QRImage: NativeLayoutView {
     addSubview(tile)
     failure.textColor = .darkGray
     failure.align(.center)
-    #if os(macOS)
-      tile.wantsLayer = true
-      tile.layer?.backgroundColor = NSColor.white.cgColor
-      tile.layer?.cornerRadius = 12
-      tile.layer?.addSublayer(code)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.image)
-    #else
-      tile.backgroundColor = .white
-      tile.layer.cornerRadius = 12
-      tile.layer.addSublayer(code)
-      isAccessibilityElement = true
-      accessibilityTraits = .image
-    #endif
+    tile.setSurface(background: .white, cornerRadius: 12, continuous: false)
+    tile.addSublayer(code)
+    configureAccessibility(role: .image, isElement: true)
     code.magnificationFilter = .nearest
     code.minificationFilter = .nearest
     tile.addSubview(failure)
@@ -80,12 +61,7 @@ private final class QRImage: NativeLayoutView {
   func show(_ image: CGImage?, label: String) {
     code.contents = image
     failure.isHidden = image != nil
-    let description = image == nil ? "The code could not be drawn." : label
-    #if os(macOS)
-      setAccessibilityLabel(description)
-    #else
-      accessibilityLabel = description
-    #endif
+    configureAccessibility(label: image == nil ? "The code could not be drawn." : label)
   }
 
   override func arrange(in rect: CGRect) {
@@ -99,15 +75,14 @@ private final class QRImage: NativeLayoutView {
   }
 }
 
-/// A pairing code for Settings › Phone.
+/// A pairing code view for Settings › Phone.
 public struct PairingQRCodeView: AuthContent {
   private let code: PairingCode
 
-  /// Creates the view.
-  /// - Parameter code: The code to show.
+  /// Creates a QR code view for `code`.
   public init(code: PairingCode) { self.code = code }
 
-  /// The server pairing code.
+  /// Displays the server pairing QR code.
   public func render(in view: AuthView) { add(to: view, limit: nil) }
 
   fileprivate func add(to view: AuthView, limit: CGFloat?) {
@@ -197,8 +172,7 @@ public struct PairingSettingsView: AuthContent {
       ).identify("pairing.no-servers")
     }
     if let sharing {
-      let controls = sharing(sharingServer ?? state.selected)
-      view.embed(controls, key: "pairing.sharing")
+      view.embed(sharing(sharingServer ?? state.selected), key: "pairing.sharing")
     }
   }
 
@@ -218,18 +192,13 @@ public struct PairingSettingsView: AuthContent {
   }
 }
 
-/// Asks before connecting to a scanned server: the host, prominently, and the full URL. A
-/// pairing code is never trusted on its own.
+/// Confirmation screen shown before connecting to a scanned server URL.
 public struct PairingConfirmationView: AuthContent {
   private let confirmation: PairingConfirmation
   private let connect: @MainActor () -> Void
   private let cancel: @MainActor () -> Void
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - confirmation: The validated code.
-  ///   - connect: Connects; the server then asks the user to sign in.
-  ///   - cancel: Leaves without connecting.
+  /// Creates the scanned-server confirmation screen.
   public init(
     confirmation: PairingConfirmation, connect: @escaping @MainActor () -> Void,
     cancel: @escaping @MainActor () -> Void
@@ -239,7 +208,7 @@ public struct PairingConfirmationView: AuthContent {
     self.cancel = cancel
   }
 
-  /// The confirmation.
+  /// Displays the host, full URL, optional loopback warning, and confirmation actions.
   public func render(in view: AuthView) {
     view.heading(
       "Connect to this server?", icon: "qrcode.viewfinder",
@@ -269,15 +238,7 @@ private extension AuthView {
         if let measuring = content as? any NativeMeasuring {
           return measuring.preferredSize(in: .init(width: width)).height
         }
-        #if os(macOS)
-          return max(content.fittingSize.height, content.intrinsicContentSize.height, 0)
-        #else
-          let size = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
-          return content.systemLayoutSizeFitting(
-            size, withHorizontalFittingPriority: .required,
-            verticalFittingPriority: .fittingSizeLevel
-          ).height
-        #endif
+        return content.measureFallbackHeight(width: width)
       })
     slot.content = content
   }
@@ -368,10 +329,10 @@ private extension AuthView {
 
   /// Saved Mac relay routes, including ones that need a new camera scan.
   public struct PairedMacsSection: AuthContent {
-    /// Creates the controls for this phone.
+    /// Creates the paired Macs section.
     public init() {}
 
-    /// The paired origins and their actions.
+    /// Displays paired origins with disconnect and forget actions.
     public func render(in view: AuthView) {
       guard let actions = view.options.phonePairingActions, !actions.servers.isEmpty else { return }
       view.label("paired", "Paired Mac connections", style: .headline)
@@ -397,8 +358,7 @@ private extension AuthView {
     }
   }
 
-  /// Scans a pairing code from the Mac's Settings › Phone with the camera, then confirms the
-  /// server before connecting. A direct pairing code can also be pasted.
+  /// Camera and paste-field sheet for scanning a Mac pairing code before connecting.
   public struct PairingScannerSheet: AuthContent {
     private let validator: ServerURLValidator
     private let connect: @MainActor (String) -> Void
@@ -421,10 +381,7 @@ private extension AuthView {
       }
     }
 
-    /// Creates the sheet.
-    /// - Parameters:
-    ///   - validator: The core's URL check.
-    ///   - connect: Connects to the confirmed, normalized server URL.
+    /// Creates the pairing scanner sheet.
     public init(validator: ServerURLValidator, connect: @escaping @MainActor (String) -> Void) {
       self.validator = validator
       self.connect = connect
@@ -465,7 +422,7 @@ private extension AuthView {
           }, cancel: reset
         ).render(in: view)
       } else {
-        view.cancelKey = close.action
+        view.registerCancelKey(close.action)
         scanner(in: view, state: state)
         pasteField(in: view, state: state)
       }

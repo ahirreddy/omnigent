@@ -6,11 +6,8 @@ internal import OWLProtocol
 final class MachSendRight {
   private(set) var name: mach_port_t
 
-  init(name: mach_port_t) {
-    self.name = name
-  }
+  init(name: mach_port_t) { self.name = name }
 
-  /// Transfers ownership to the caller.
   func take() -> mach_port_t {
     let taken = name
     name = mach_port_t(MACH_PORT_NULL)
@@ -19,14 +16,13 @@ final class MachSendRight {
 
   isolated deinit {
     if name != mach_port_t(MACH_PORT_NULL) {
-      _ = owl_port_release(name)  // A failed release only means the right is already gone.
+      _ = owl_port_release(name)
     }
   }
 }
 
 /// A message from the host, copied out of the Mach buffer.
 struct IncomingMessage {
-  /// Raw kind; may be a kind this client does not know.
   let kindValue: UInt16
   let request: UInt64
   let target: UInt64
@@ -34,14 +30,14 @@ struct IncomingMessage {
   let fields: WireDecoder
   let port: MachSendRight?
 
-  /// The kind, `nil` past the newest kind this client knows (the C enum accepts any number).
+  /// The kind, or `nil` past the newest kind this client knows.
   var kind: OWLMessageKind? {
     kindValue <= OWLMessageKind.agentDragIntercepted.rawValue
       ? OWLMessageKind(rawValue: kindValue) : nil
   }
 }
 
-/// The client end of the OWL channel. Delivers on the main queue.
+/// Client end of the OWL Mach channel, delivering events on the main queue.
 @safe final class HostChannel {
   enum Event {
     case message(IncomingMessage)
@@ -59,7 +55,6 @@ struct IncomingMessage {
     self.serviceName = serviceName
   }
 
-  /// Registers `serviceName` with launchd so the host can look it up.
   static func listen(serviceName: String) throws(WebLayerError) -> HostChannel {
     var raw: OpaquePointer?
     let result = unsafe owl_channel_create_listener(serviceName, &raw)
@@ -80,17 +75,14 @@ struct IncomingMessage {
     let sink = ChannelSink(channel: self)
     let context = unsafe Unmanaged.passRetained(sink).toOpaque()
     unsafe owl_channel_start(
-      handle, DispatchQueue.main, context, channelMessageThunk,
-      channelEventThunk)
+      handle, DispatchQueue.main, context, channelMessageThunk, channelEventThunk)
   }
 
-  /// Accepts only messages from `pid`.
   func expect(pid: pid_t) {
     guard let handle = unsafe handle else { return }
     unsafe owl_channel_set_expected_pid(handle, pid)
   }
 
-  /// Adopts the host's send right from Hello.
   func adoptPeer(_ right: MachSendRight) throws(WebLayerError) {
     guard let handle = unsafe handle else { throw .channelFailed("The channel is closed.") }
     let result = unsafe owl_channel_set_peer(handle, right.take())
@@ -115,14 +107,11 @@ struct IncomingMessage {
     }
   }
 
-  /// Messages from the host that this process has not read yet, or -1 when unknown. A count that
-  /// stays high means the app's main thread is not draining the channel.
   var receiveBacklog: Int64 {
     guard let handle = unsafe handle else { return -1 }
     return unsafe owl_channel_receive_backlog(handle)
   }
 
-  /// Stops delivery and releases the channel. Idempotent.
   func invalidate() {
     guard let handle = unsafe handle else { return }
     unsafe self.handle = nil
@@ -130,18 +119,12 @@ struct IncomingMessage {
     unsafe owl_channel_destroy(handle)
   }
 
-  fileprivate func deliver(_ event: Event) {
-    onEvent?(event)
-  }
+  fileprivate func deliver(_ event: Event) { onEvent?(event) }
 }
 
-/// Retained by the C channel until it reports cancellation.
 private final class ChannelSink {
   weak var channel: HostChannel?
-
-  init(channel: HostChannel) {
-    self.channel = channel
-  }
+  init(channel: HostChannel) { self.channel = channel }
 }
 
 private nonisolated func channelMessageThunk(
@@ -157,7 +140,6 @@ private nonisolated func channelMessageThunk(
   let request = unsafe message.pointee.request
   let target = unsafe message.pointee.target
   let major = unsafe message.pointee.protocol_major
-  // The address crosses into the main-actor closure as a plain integer.
   let address = UInt(bitPattern: context)
   MainActor.assumeIsolated {
     guard let context = unsafe UnsafeMutableRawPointer(bitPattern: address) else { return }
@@ -211,7 +193,7 @@ private nonisolated func channelEventThunk(
   }
 }
 
-/// Builds an OWL payload: a sequence of tagged fields (owl_protocol.h). Little-endian.
+/// Builds a little-endian tagged OWL payload (`owl_protocol.h`).
 nonisolated struct WireEncoder: Sendable {
   private(set) var bytes: [UInt8] = []
 
@@ -250,7 +232,7 @@ nonisolated struct WireEncoder: Sendable {
   }
 }
 
-/// Reads an OWL payload. Unknown tags are kept but ignored by callers (forward compatibility).
+/// Reads a tagged OWL payload while skipping unknown tags for forward compatibility.
 nonisolated struct WireDecoder: Sendable {
   private struct Field: Sendable {
     let type: UInt8
@@ -260,7 +242,6 @@ nonisolated struct WireDecoder: Sendable {
   private let bytes: [UInt8]
   private let fields: [UInt16: Field]
 
-  /// - Throws: `WebLayerError.channelFailed` when a field runs past the payload.
   init(_ bytes: [UInt8]) throws(WebLayerError) {
     var fields: [UInt16: Field] = [:]
     var offset = 0
@@ -282,25 +263,15 @@ nonisolated struct WireDecoder: Sendable {
     self.fields = fields
   }
 
-  func u64(_ tag: OWLField) -> UInt64? {
-    scalar(tag, .uInt64).map { Self.readU64($0) }
-  }
+  func u64(_ tag: OWLField) -> UInt64? { scalar(tag, .uInt64).map(Self.readU64) }
+  func i64(_ tag: OWLField) -> Int64? { scalar(tag, .int64).map { Int64(bitPattern: Self.readU64($0)) } }
+  func double(_ tag: OWLField) -> Double? { scalar(tag, .double).map { Double(bitPattern: Self.readU64($0)) } }
+  func url(_ tag: OWLField) -> URL? { string(tag).flatMap(URL.init(string:)) }
 
-  func i64(_ tag: OWLField) -> Int64? {
-    u64Bits(tag, .int64).map { Int64(bitPattern: $0) }
-  }
-
-  func double(_ tag: OWLField) -> Double? {
-    u64Bits(tag, .double).map { Double(bitPattern: $0) }
-  }
-
-  /// A boolean field, or `missing` when the field is absent or has another type.
   func bool(_ tag: OWLField, missing: Bool = false) -> Bool {
     guard let field = fields[tag.rawValue], field.type == OWLFieldType.bool.rawValue,
       field.range.count == 1
-    else {
-      return missing
-    }
+    else { return missing }
     return bytes[field.range.lowerBound] != 0
   }
 
@@ -308,7 +279,6 @@ nonisolated struct WireDecoder: Sendable {
     guard let field = fields[tag.rawValue], field.type == OWLFieldType.string.rawValue else {
       return nil
     }
-    // Invalid UTF-8 reads as a missing field.
     return String(bytes: bytes[field.range], encoding: .utf8)
   }
 
@@ -319,7 +289,6 @@ nonisolated struct WireDecoder: Sendable {
     return Data(bytes[field.range])
   }
 
-  /// A required field, or a typed error naming the message and field.
   func require<T>(_ value: T?, _ tag: OWLField, in kind: OWLMessageKind) throws(WebLayerError)
     -> T
   {
@@ -331,30 +300,16 @@ nonisolated struct WireDecoder: Sendable {
 
   private func scalar(_ tag: OWLField, _ type: OWLFieldType) -> ArraySlice<UInt8>? {
     guard let field = fields[tag.rawValue], field.type == type.rawValue, field.range.count == 8
-    else {
-      return nil
-    }
+    else { return nil }
     return bytes[field.range]
   }
 
-  private func u64Bits(_ tag: OWLField, _ type: OWLFieldType) -> UInt64? {
-    scalar(tag, type).map { Self.readU64($0) }
-  }
-
   private static func readU64(_ slice: ArraySlice<UInt8>) -> UInt64 {
-    var value: UInt64 = 0
-    for (shift, byte) in slice.enumerated() {
-      value |= UInt64(byte) << (8 * UInt64(shift))
-    }
-    return value
+    slice.enumerated().reduce(0) { $0 | UInt64($1.element) << (8 * UInt64($1.offset)) }
   }
 
   private static func readU32(_ bytes: [UInt8], at offset: Int) -> UInt32 {
-    var value: UInt32 = 0
-    for index in 0..<4 {
-      value |= UInt32(bytes[offset + index]) << (8 * UInt32(index))
-    }
-    return value
+    (0..<4).reduce(0) { $0 | UInt32(bytes[offset + $1]) << (8 * UInt32($1)) }
   }
 }
 
@@ -362,4 +317,16 @@ extension FixedWidthInteger {
   fileprivate nonisolated var littleEndianBytes: [UInt8] {
     (0..<(Self.bitWidth / 8)).map { UInt8(truncatingIfNeeded: self >> ($0 * 8)) }
   }
+}
+
+nonisolated extension Duration {
+  var seconds: Double { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
+  var milliseconds: Int64 {
+    components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000
+  }
+}
+
+nonisolated func randomHex(bytes count: Int) -> String {
+  var generator = SystemRandomNumberGenerator()
+  return (0..<count).map { _ in UInt8.random(in: 0...255, using: &generator).hexByte }.joined()
 }

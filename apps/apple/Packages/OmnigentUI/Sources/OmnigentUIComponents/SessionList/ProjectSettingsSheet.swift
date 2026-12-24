@@ -74,8 +74,7 @@ nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
     fromRepository || choices.first { $0.id == targetID }?.isSandbox == true
   }
 
-  /// Whether a Folder project names its host (the web saves the host only when the user picked
-  /// it or a working directory).
+  /// Whether a Folder project names its host.
   public var namesHost: Bool { targetChosen || createsFolder || !workspace.isEmpty }
 
   /// `parent` joined with a repository name, as the web's `joinPath`.
@@ -103,8 +102,7 @@ public struct ProjectCreationActions {
   /// Lists a host's folders, for Browse.
   public var browse:
     (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)?
-  /// The repository picker's state for the chosen repository: the caller's GitHub
-  /// repositories and their branches. `nil` keeps the URL and branch fields.
+  /// Repository picker state for the chosen repository; `nil` keeps URL and branch fields.
   public var repositoryPicker: (@MainActor ([SandboxRepoChoice]) -> SandboxRepositoriesState)?
   /// The picker's actions; the closure stores the chosen repository.
   public var repositoryPickerActions:
@@ -354,19 +352,13 @@ private final class RepositoryPickerSlot: NativeSlot {
 
 // MARK: - ProjectSettingsSheet
 
-/// A project's new-session defaults, as the web's Project settings dialog: host, working
-/// directory, random worktree and base branch, agent, and the agent's model and effort. Each
-/// is a starting point the new-session form fills in; "No default" stores nothing.
+/// New-session defaults for a project: host, working directory, worktree, and agent.
 public struct ProjectSettingsSheet {
   fileprivate let state: ProjectSettingsViewState
   @NativeValue fileprivate var draft: ProjectSettingsDraft
   fileprivate let actions: ProjectSettingsActions
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: Choices and load state.
-  ///   - draft: The fields.
-  ///   - actions: Save and Cancel.
+  /// Creates the project settings sheet.
   public init(
     state: ProjectSettingsViewState, draft: NativeValue<ProjectSettingsDraft>,
     actions: ProjectSettingsActions

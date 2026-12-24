@@ -39,71 +39,11 @@ use crate::host::{
     Clock, EntropySource, EventStreamTransport, ForeignEntropy, ForeignHttp, ForeignStore,
     HttpTransport, Scheduler, SecureStore, WebSocketTransport,
 };
+use crate::macros::session_methods;
 use crate::message_cache::MessageCache;
 use crate::runtime::{CoreTransport, Host, Sessions, post};
 
-/// How the server signs users in (`auth.mode` in the manifest).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AuthMode {
-    /// OIDC, including the native loopback sign-in.
-    Oidc,
-    /// Built-in username/password accounts.
-    Accounts,
-    /// Identity from a trusted reverse-proxy header.
-    Header,
-    /// An embedding app's own provider.
-    Custom,
-    /// No sign-in (`none`).
-    Unauthenticated,
-    /// A mode newer than this client; never treated as a known one.
-    Unknown {
-        /// The mode string as sent.
-        value: String,
-    },
-}
-
-/// What the client learned about a server before signing in.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ServerDiscovery {
-    /// The normalized server URL, mount path included.
-    pub base_url: String,
-    /// Operator display name; display only, never for trust decisions.
-    pub server_name: Option<String>,
-    /// Server package version; informational.
-    pub server_version: Option<String>,
-    /// Oldest client build the server supports; none means no floor.
-    pub min_client_version: Option<String>,
-    /// Absent when the server predates the manifest or its `auth` block.
-    pub auth_mode: Option<AuthMode>,
-    /// Private-use-scheme redirects the server accepts for native sign-in.
-    pub native_redirect_uris: Vec<String>,
-}
-
-impl From<core::AuthMode> for AuthMode {
-    fn from(mode: core::AuthMode) -> Self {
-        match mode {
-            core::AuthMode::Oidc => Self::Oidc,
-            core::AuthMode::Accounts => Self::Accounts,
-            core::AuthMode::Header => Self::Header,
-            core::AuthMode::Custom => Self::Custom,
-            core::AuthMode::None => Self::Unauthenticated,
-            core::AuthMode::Unknown { value } => Self::Unknown { value },
-        }
-    }
-}
-
-impl From<core::ServerDiscovery> for ServerDiscovery {
-    fn from(discovery: core::ServerDiscovery) -> Self {
-        Self {
-            base_url: discovery.base_url,
-            server_name: discovery.server_name,
-            server_version: discovery.server_version,
-            min_client_version: discovery.min_client_version,
-            auth_mode: discovery.auth_mode.map(Into::into),
-            native_redirect_uris: discovery.native_redirect_uris,
-        }
-    }
-}
+pub use omnigent_core::{AuthMode, ServerDiscovery};
 
 /// A sent message and the composer text to show after it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -610,12 +550,12 @@ impl Inner {
     async fn connect_demo(&self, generation: u64) -> Result<ConnectionPhase, CoreError> {
         let endpoint = core::demo::demo_endpoint().map_err(CoreError::from)?;
         let resolved = Resolved {
-            discovery: core::ServerDiscovery {
+            discovery: ServerDiscovery {
                 base_url: endpoint.base_url().to_owned(),
                 server_name: Some("Offline demo".to_owned()),
                 server_version: None,
                 min_client_version: None,
-                auth_mode: Some(core::AuthMode::None),
+                auth_mode: Some(AuthMode::None),
                 native_redirect_uris: Vec::new(),
             },
             endpoint,
@@ -1011,7 +951,7 @@ impl ClientCore {
             discovery: discovery.clone(),
             read_at_ms: self.inner.host.now_ms(),
         });
-        Ok(discovery.into())
+        Ok(discovery)
     }
 
     /// Connects to `server_url`: discovery, then a saved credential if there is one (OIDC grant,
@@ -1374,18 +1314,7 @@ impl ClientCore {
         text: String,
     ) -> Result<MessageSent, CoreError> {
         let sent = self.inner.sessions.send_message(&session_id, &text).await;
-        // A refused send's working state is gone by the time it answers.
-        self.events_published().await;
-        let sent = sent.map_err(CoreError::from)?;
-        if self.inner.demo.is_some() {
-            self.inner.post(Msg::DemoKick);
-        }
-        Ok(MessageSent {
-            queued: sent.submission.queued,
-            item_id: sent.submission.item_id,
-            pending_id: sent.submission.pending_id,
-            draft: sent.draft,
-        })
+        self.finish_send(sent).await
     }
 
     /// Sends like [`Self::send_message`], with the `@`-tagged workspace `paths` as marker lines
@@ -1406,48 +1335,7 @@ impl ClientCore {
             .sessions
             .send_message_mentioning(&session_id, &text, harness.as_deref(), &paths)
             .await;
-        self.events_published().await;
-        let sent = sent.map_err(CoreError::from)?;
-        if self.inner.demo.is_some() {
-            self.inner.post(Msg::DemoKick);
-        }
-        Ok(MessageSent {
-            queued: sent.submission.queued,
-            item_id: sent.submission.item_id,
-            pending_id: sent.submission.pending_id,
-            draft: sent.draft,
-        })
-    }
-
-    /// Cancels the session's active turn.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`].
-    pub async fn interrupt(&self, session_id: String) -> Result<(), CoreError> {
-        self.inner
-            .sessions
-            .interrupt(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Answers a decision card on the dedicated resolve route.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] (kind `Decision` when the answer does not fit the card).
-    pub async fn resolve_decision(
-        &self,
-        session_id: String,
-        decision_id: String,
-        response: DecisionResponse,
-    ) -> Result<(), CoreError> {
-        self.inner
-            .sessions
-            .resolve_decision(&session_id, &decision_id, &response.into())
-            .await
-            .map_err(CoreError::from)
+        self.finish_send(sent).await
     }
 
     /// The decisions `session_id` is waiting on now, read fresh from the server whether or not
@@ -1471,30 +1359,6 @@ impl ClientCore {
             .into_iter()
             .map(|decision| DecisionCard::from_core(decision, false))
             .collect())
-    }
-
-    /// The composer text the core tracks for `session_id`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected.
-    pub fn composer_text(&self, session_id: String) -> Result<String, CoreError> {
-        self.inner
-            .sessions
-            .composer_text(&session_id)
-            .map_err(CoreError::from)
-    }
-
-    /// Records the composer text, so a send that completes later keeps newer text.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected.
-    pub fn update_composer(&self, session_id: String, text: String) -> Result<(), CoreError> {
-        self.inner
-            .sessions
-            .update_composer(&session_id, &text)
-            .map_err(CoreError::from)
     }
 
     /// Stages a file in `session_id`'s draft; returns its id. Archives, Office documents and
@@ -1531,19 +1395,6 @@ impl ClientCore {
         self.inner
             .sessions
             .remove_attachment(&session_id, item)
-            .map_err(CoreError::from)
-    }
-
-    /// `session_id`'s staged files.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected.
-    pub fn attachment_draft(&self, session_id: String) -> Result<AttachmentDraft, CoreError> {
-        self.inner
-            .sessions
-            .attachment_draft(&session_id)
-            .map(Into::into)
             .map_err(CoreError::from)
     }
 
@@ -1610,37 +1461,41 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// The user reviewed an uncertain send; sending is allowed again. Returns whether anything
-    /// was blocked.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected.
-    pub fn acknowledge_uncertain_send(&self, session_id: String) -> Result<bool, CoreError> {
-        self.inner
-            .sessions
-            .acknowledge_uncertain_send(&session_id)
-            .map_err(CoreError::from)
-    }
-
-    /// Whether a send to `session_id` is in flight or awaiting review.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected.
-    pub fn is_send_blocked(&self, session_id: String) -> Result<bool, CoreError> {
-        self.inner
-            .sessions
-            .is_send_blocked(&session_id)
-            .map_err(CoreError::from)
-    }
-
     /// Stops every connection, sign-in and renewal, and the engine. The core is unusable
     /// afterwards.
     pub fn shutdown(&self) {
         self.inner.begin_generation();
         self.inner.post(Msg::Shutdown);
     }
+}
+
+session_methods! {
+    /// Cancels the session's active turn.
+    async fn interrupt(session_id: String) -> () => |s| s.interrupt(&session_id);
+    /// Answers a decision card on the dedicated resolve route.
+    async fn resolve_decision(
+        session_id: String,
+        decision_id: String,
+        response: DecisionResponse,
+    ) -> ()
+        => |s| async move {
+            let response = response.into();
+            s.resolve_decision(&session_id, &decision_id, &response).await
+        };
+    /// The composer text the core tracks for `session_id`.
+    fn composer_text(session_id: String) -> Result<String> => |s| s.composer_text(&session_id);
+    /// Records the composer text, so a send that completes later keeps newer text.
+    fn update_composer(session_id: String, text: String) -> Result<()>
+        => |s| s.update_composer(&session_id, &text);
+    /// `session_id`'s staged files.
+    fn attachment_draft(session_id: String) -> Result<AttachmentDraft>
+        => |s| s.attachment_draft(&session_id).map(Into::into);
+    /// The user reviewed an uncertain send; sending is allowed again.
+    fn acknowledge_uncertain_send(session_id: String) -> Result<bool>
+        => |s| s.acknowledge_uncertain_send(&session_id);
+    /// Whether a send to `session_id` is in flight or awaiting review.
+    fn is_send_blocked(session_id: String) -> Result<bool>
+        => |s| s.is_send_blocked(&session_id);
 }
 
 /// What a username and password are for: signing in, or creating the account first.
@@ -1744,6 +1599,19 @@ impl ClientCore {
     /// Whether this is the offline demo.
     pub(crate) fn is_demo(&self) -> bool {
         self.inner.demo.is_some()
+    }
+
+    /// Flushes events after a send, kicks the offline demo on success, and maps the receipt.
+    pub(crate) async fn finish_send(
+        &self,
+        result: Result<core::events::MessageSent, SessionError>,
+    ) -> Result<MessageSent, CoreError> {
+        self.events_published().await;
+        let sent = result.map_err(CoreError::from)?;
+        if self.is_demo() {
+            self.post(Msg::DemoKick);
+        }
+        Ok(sent.into())
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal assembly of every part")]

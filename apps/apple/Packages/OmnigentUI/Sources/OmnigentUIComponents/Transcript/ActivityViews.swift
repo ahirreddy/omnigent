@@ -160,11 +160,7 @@ struct ExpandableHeader {
   {
     let header = PressableContent(content, label: title, in: context) { isExpanded.value.toggle() }
     header.button.explain("Shows details")
-    #if os(macOS)
-      header.button.setAccessibilityValue(isExpanded.value ? "Expanded" : "Collapsed")
-    #else
-      header.button.accessibilityValue = isExpanded.value ? "Expanded" : "Collapsed"
-    #endif
+    header.button.configureAccessibility(value: isExpanded.value ? "Expanded" : "Collapsed")
     return header
   }
 }

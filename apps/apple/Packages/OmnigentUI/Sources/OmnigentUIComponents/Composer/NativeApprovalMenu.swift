@@ -220,13 +220,7 @@ struct NativeApprovalMenu {
         symbol = nil
       } else {
         text = (risk == .fullAccess ? Theme.warning : ThemeColor.primary).resolve(in: environment)
-        #if os(macOS)
-          font = .preferredFont(forTextStyle: .callout)
-        #else
-          let traits = UITraitCollection(
-            preferredContentSizeCategory: environment.dynamicTypeSize.category)
-          font = .preferredFont(forTextStyle: .callout, compatibleWith: traits)
-        #endif
+        font = environment.font(.callout)
         symbol = risk.systemImage
       }
       let symbolTint: ThemeColor
@@ -253,35 +247,34 @@ struct NativeApprovalMenu {
   }
 }
 
-#if os(macOS)
-  extension NativeApprovalMenu: NativeControlConfiguration {
-    typealias Coordinator = Void
+extension NativeApprovalMenu: NativeControlConfiguration {
+  typealias Coordinator = Void
+  #if os(macOS)
     typealias Control = MacApprovalMenuButton
-    func makeControl(context: Context) -> MacApprovalMenuButton {
-      MacApprovalMenuButton(frame: .zero)
-    }
+  #else
+    typealias Control = MobileApprovalMenuButton
+  #endif
 
-    func refresh(_ button: MacApprovalMenuButton, context: Context) {
-      button.source = self
-      button.locale = context.environment.locale
-      let enabled = context.environment.isEnabled && select != nil
-      if button.isEnabled != enabled { button.isEnabled = enabled }
-      button.show(Face(self, environment: context.environment))
-    }
+  func makeControl(context: Context) -> Control { Control(frame: .zero) }
 
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: MacApprovalMenuButton, context: Context
-    )
-      -> CGSize?
-    {
-      nsView.face?.size(nsView.intrinsicContentSize, proposal: proposal)
-    }
-
-    static func releaseControl(_ nsView: MacApprovalMenuButton, coordinator: ()) {
-      nsView.source = nil
-    }
+  func refresh(_ button: Control, context: Context) {
+    button.source = self
+    button.locale = context.environment.locale
+    let enabled = context.environment.isEnabled && select != nil
+    if button.isEnabled != enabled { button.isEnabled = enabled }
+    button.show(Face(self, environment: context.environment))
   }
 
+  func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
+    view.face?.size(view.intrinsicContentSize, proposal: proposal)
+  }
+
+  static func releaseControl(_ view: Control, coordinator: Void) {
+    view.source = nil
+  }
+}
+
+#if os(macOS)
   final class MacApprovalMenuButton: NSButton {
     var source: NativeApprovalMenu?
     var locale = Locale.current
@@ -309,10 +302,9 @@ struct NativeApprovalMenu {
       face = next
       font = next.font
       imagePosition = next.symbol == nil ? .noImage : .imageLeading
-      image = next.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
-        .withSymbolConfiguration(
-          .init(pointSize: next.font.pointSize, weight: .regular)
-            .applying(.init(paletteColors: [next.symbolColor])))
+      image = next.symbol.flatMap {
+        NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
+      }
       let title = NSMutableAttributedString(
         string: next.title, attributes: [.foregroundColor: next.text, .font: next.font])
       if next.touch,
@@ -326,10 +318,8 @@ struct NativeApprovalMenu {
         title.append(NSAttributedString(attachment: attachment))
       }
       attributedTitle = title
-      toolTip = next.help
-      setAccessibilityLabel(next.label)
-      setAccessibilityValue(next.value)
-      setAccessibilityHelp(next.help)
+      setToolTip(next.help)
+      configureAccessibility(label: next.label, value: next.value, help: next.help)
     }
 
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
@@ -367,47 +357,24 @@ struct NativeApprovalMenu {
       source?.choose(id)
     }
   }
-#endif
-
-#if os(iOS)
-  extension NativeApprovalMenu: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = MobileApprovalMenuButton
-    func makeControl(context: Context) -> MobileApprovalMenuButton {
-      let button = MobileApprovalMenuButton(type: .system)
-      button.showsMenuAsPrimaryAction = true
-      button.isPointerInteractionEnabled = true
-      button.accessibilityIdentifier = "composer-approval-mode"
-      button.menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { [weak button] complete in complete(button?.choices() ?? [])
-        }
-      ])
-      return button
-    }
-
-    func refresh(_ button: MobileApprovalMenuButton, context: Context) {
-      button.source = self
-      button.locale = context.environment.locale
-      let enabled = context.environment.isEnabled && select != nil
-      if button.isEnabled != enabled { button.isEnabled = enabled }
-      button.show(Face(self, environment: context.environment))
-    }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: MobileApprovalMenuButton, context: Context
-    ) -> CGSize? {
-      uiView.face?.size(uiView.intrinsicContentSize, proposal: proposal)
-    }
-
-    static func releaseControl(_ uiView: MobileApprovalMenuButton, coordinator: ()) {
-      uiView.source = nil
-    }
-  }
-
+#else
   final class MobileApprovalMenuButton: UIButton {
     var source: NativeApprovalMenu?
     var locale = Locale.current
     private(set) var face: NativeApprovalMenu.Face?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      showsMenuAsPrimaryAction = true
+      isPointerInteractionEnabled = true
+      identify("composer-approval-mode")
+      menu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { [weak self] complete in complete(self?.choices() ?? []) }
+      ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
 
     func show(_ next: NativeApprovalMenu.Face) {
       guard next != face else { return }
@@ -422,19 +389,15 @@ struct NativeApprovalMenu {
         return attributes
       }
       config.image = next.symbol.flatMap {
-        UIImage(systemName: $0)?.withTintColor(next.symbolColor, renderingMode: .alwaysOriginal)
+        NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
       }
       config.imagePadding = Theme.Spacing.extraSmall
-      config.preferredSymbolConfigurationForImage = .init(
-        pointSize: next.font.pointSize, weight: .regular)
       config.baseForegroundColor = next.text
       config.indicator = next.touch ? .popup : .none
       config.indicatorColorTransformer = .init { _ in .secondaryLabel }
       configuration = config
-      accessibilityLabel = next.label
-      accessibilityValue = next.value
-      accessibilityHint = next.help
-      toolTip = next.help
+      configureAccessibility(label: next.label, value: next.value, help: next.help)
+      setToolTip(next.help)
     }
 
     func choices() -> [UIMenuElement] {

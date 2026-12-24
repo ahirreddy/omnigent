@@ -10,61 +10,12 @@ import Synchronization
   import UIKit
 #endif
 
-#if os(macOS)
-  /// The platform's font and color, so a message's text builds the same on the Mac and on iOS.
-  typealias PlatformFont = NSFont
-  typealias PlatformColor = NSColor
-#else
-  typealias PlatformFont = UIFont
-  typealias PlatformColor = UIColor
-#endif
+/// The platform's font and color, so a message's text builds the same on the Mac and on iOS.
+typealias PlatformFont = NativeFont
+typealias PlatformColor = NativeColor
 
 /// What building a message's text needs from the platform's fonts, colors and symbols.
 nonisolated enum MessageTextPlatform {
-  /// `base` in its italic face, or `base` where it has none.
-  static func italic(_ base: PlatformFont) -> PlatformFont {
-    #if os(macOS)
-      NSFont(
-        descriptor: base.fontDescriptor.withSymbolicTraits(
-          base.fontDescriptor.symbolicTraits.union(.italic)), size: base.pointSize)
-        ?? base
-    #else
-      base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic))
-        .map { UIFont(descriptor: $0, size: base.pointSize) } ?? base
-    #endif
-  }
-
-  /// The system font's serif italic at `size`, which inline math is set in.
-  static func serifItalic(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
-    let base = PlatformFont.systemFont(ofSize: size, weight: weight)
-    #if os(macOS)
-      let serif = base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor
-      return NSFont(
-        descriptor: serif.withSymbolicTraits(serif.symbolicTraits.union(.italic)), size: size)
-        ?? base
-    #else
-      let serif = base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor
-      return serif.withSymbolicTraits(serif.symbolicTraits.union(.traitItalic)).map {
-        UIFont(descriptor: $0, size: size)
-      }
-        ?? base
-    #endif
-  }
-
-  /// The font of `family` at `size` and `weight`, or `nil` where it isn't installed.
-  static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
-    #if os(macOS)
-      let descriptor = NSFontDescriptor(fontAttributes: [.family: family])
-        .addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
-      return NSFont(descriptor: descriptor, size: size)
-    #else
-      let descriptor = UIFontDescriptor(fontAttributes: [.family: family])
-        .addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue]])
-      let font = UIFont(descriptor: descriptor, size: size)
-      return font.familyName == family ? font : nil
-    #endif
-  }
-
   /// The size of the caption text style, which a code block's language label is set in.
   static var captionSize: CGFloat {
     PlatformFont.preferredFont(forTextStyle: .caption1).pointSize
@@ -76,29 +27,6 @@ nonisolated enum MessageTextPlatform {
     var secondary: PlatformColor
     var tertiary: PlatformColor
     var separator: PlatformColor
-  }
-
-  @MainActor static func labelColors(isDark: Bool) -> LabelColors {
-    #if os(macOS)
-      let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-      func resolved(_ color: NSColor) -> NSColor {
-        var resolved = color
-        appearance?.performAsCurrentDrawingAppearance {
-          resolved = color.usingColorSpace(.sRGB) ?? color
-        }
-        return resolved
-      }
-      return LabelColors(
-        text: resolved(.labelColor), secondary: resolved(.secondaryLabelColor),
-        tertiary: resolved(.tertiaryLabelColor), separator: resolved(.separatorColor))
-    #else
-      let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
-      return LabelColors(
-        text: .label.resolvedColor(with: traits),
-        secondary: .secondaryLabel.resolvedColor(with: traits),
-        tertiary: .tertiaryLabel.resolvedColor(with: traits),
-        separator: .separator.resolvedColor(with: traits))
-    #endif
   }
 
   /// A template image tinted with `color`, preserving transparency.
@@ -117,20 +45,57 @@ nonisolated enum MessageTextPlatform {
     return context.makeImage()
   }
 
-  /// A clear image `size` points large: room in a line for something drawn behind the text.
-  static func clear(_ size: CGSize) -> PlatformImage {
-    #if os(macOS)
-      NSImage(size: size, flipped: false) { _ in true }
-    #else
-      UIGraphicsImageRenderer(size: size).image { _ in }
-    #endif
-  }
+  #if os(macOS)
+    private static func italicFont(
+      _ descriptor: NSFontDescriptor, size: CGFloat, fallback: NSFont
+    ) -> NSFont {
+      NSFont(
+        descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.italic)),
+        size: size) ?? fallback
+    }
 
-  /// A monochrome symbol with transparent cutouts.
-  static func symbol(
-    _ name: String, size: CGFloat, color: PlatformColor, description: String
-  ) -> PlatformImage? {
-    #if os(macOS)
+    /// `base` in its italic face, or `base` where it has none.
+    static func italic(_ base: PlatformFont) -> PlatformFont {
+      italicFont(base.fontDescriptor, size: base.pointSize, fallback: base)
+    }
+
+    /// The system font's serif italic at `size`, which inline math is set in.
+    static func serifItalic(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
+      let base = NSFont.systemFont(ofSize: size, weight: weight)
+      return italicFont(
+        base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: size, fallback: base)
+    }
+
+    /// The font of `family` at `size` and `weight`, or `nil` where it isn't installed.
+    static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
+      let descriptor = NSFontDescriptor(fontAttributes: [.family: family])
+        .addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
+      return NSFont(descriptor: descriptor, size: size)
+    }
+
+    @MainActor static func labelColors(isDark: Bool) -> LabelColors {
+      let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+      func resolved(_ color: NSColor) -> NSColor {
+        var resolved = color
+        appearance?.performAsCurrentDrawingAppearance {
+          resolved = color.usingColorSpace(.sRGB) ?? color
+        }
+        return resolved
+      }
+      return LabelColors(
+        text: resolved(.labelColor), secondary: resolved(.secondaryLabelColor),
+        tertiary: resolved(.tertiaryLabelColor), separator: resolved(.separatorColor))
+    }
+
+    /// A clear image `size` points large: room in a line for something drawn behind the text.
+    static func clear(_ size: CGSize) -> PlatformImage {
+      NSImage(size: size, flipped: false) { _ in true }
+    }
+
+    /// A monochrome symbol with transparent cutouts.
+    static func symbol(
+      _ name: String, size: CGFloat, color: PlatformColor, description: String
+    ) -> PlatformImage? {
       let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
       guard
         let symbol = NSImage(systemSymbolName: name, accessibilityDescription: description)?
@@ -144,7 +109,53 @@ nonisolated enum MessageTextPlatform {
       }
       image.accessibilityDescription = description
       return image
-    #else
+    }
+  #else
+    private static func italicFont(
+      _ descriptor: UIFontDescriptor, size: CGFloat, fallback: UIFont
+    ) -> UIFont {
+      descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic))
+        .map { UIFont(descriptor: $0, size: size) } ?? fallback
+    }
+
+    /// `base` in its italic face, or `base` where it has none.
+    static func italic(_ base: PlatformFont) -> PlatformFont {
+      italicFont(base.fontDescriptor, size: base.pointSize, fallback: base)
+    }
+
+    /// The system font's serif italic at `size`, which inline math is set in.
+    static func serifItalic(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
+      let base = UIFont.systemFont(ofSize: size, weight: weight)
+      return italicFont(
+        base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: size, fallback: base)
+    }
+
+    /// The font of `family` at `size` and `weight`, or `nil` where it isn't installed.
+    static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
+      let descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+        .addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue]])
+      let font = UIFont(descriptor: descriptor, size: size)
+      return font.familyName == family ? font : nil
+    }
+
+    @MainActor static func labelColors(isDark: Bool) -> LabelColors {
+      let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+      return LabelColors(
+        text: .label.resolvedColor(with: traits),
+        secondary: .secondaryLabel.resolvedColor(with: traits),
+        tertiary: .tertiaryLabel.resolvedColor(with: traits),
+        separator: .separator.resolvedColor(with: traits))
+    }
+
+    /// A clear image `size` points large: room in a line for something drawn behind the text.
+    static func clear(_ size: CGSize) -> PlatformImage {
+      UIGraphicsImageRenderer(size: size).image { _ in }
+    }
+
+    /// A monochrome symbol with transparent cutouts.
+    static func symbol(
+      _ name: String, size: CGFloat, color: PlatformColor, description: String
+    ) -> PlatformImage? {
       let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
       guard let symbol = UIImage(systemName: name, withConfiguration: configuration) else {
         return nil
@@ -153,8 +164,8 @@ nonisolated enum MessageTextPlatform {
       // Attachments also render off the main actor. UIKit owns the image’s accessibility state.
       if Thread.isMainThread { MainActor.assumeIsolated { image.accessibilityLabel = description } }
       return image
-    #endif
-  }
+    }
+  #endif
 }
 
 /// A snapshot of the code typography selected in Settings › Appearance.
@@ -476,10 +487,6 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   let endsOpen: Bool
 
   private static let serials = Atomic<UInt64>(0)
-  #if os(macOS)
-    /// Its text laid out off the main actor, for the first view that shows it.
-    private let prepared = Mutex<MessageTextPreparedLayout?>(nil)
-  #endif
 
   init(
     text: NSAttributedString, palette: MessageTextPalette, chrome: [Int: MessageTextChrome],
@@ -523,6 +530,9 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   }
 
   #if os(macOS)
+    /// Its text laid out off the main actor, for the first view that shows it.
+    private let prepared = Mutex<MessageTextPreparedLayout?>(nil)
+
     /// Keeps `layout` for the next view that shows this document.
     func offer(_ layout: MessageTextPreparedLayout) {
       prepared.withLock { $0 = layout }

@@ -328,13 +328,8 @@ struct ComposerControlParts {
     -> ComposerActionGroup
   {
     let showsExpand = !collapsed && context.layoutWidth == .regular
-    #if os(iOS)
-      let listening = SpeechDictation.shared.isListening
-    #else
-      let listening = false
-    #endif
     let dictate = pillDictate.map {
-      NativeComposerEditorButton(command: .dictate(listening: listening), action: $0)
+      NativeComposerEditorButton(command: .dictate(listening: composerIsDictating), action: $0)
     }
     let expand: NativeComposerEditorButton? =
       showsExpand || pill
@@ -564,8 +559,6 @@ struct ComposerSendRules {
   }
 
   /// Why `intent` cannot run now, or `nil`. A queued message takes the draft's files with it.
-  /// - Parameter intent: The intent.
-  /// - Returns: The reason.
   func blockedReason(for intent: ComposerSendIntent) -> String? {
     if let reason = sendBlockedReason { return reason }
     if state.isRunning, intent == .queue, !state.canQueueWhileRunning {

@@ -559,12 +559,6 @@ private final class CompletionPanel: NativeSlot {
   }
 }
 
-#if os(macOS)
-  typealias CompletionPlatformView = NSView
-#else
-  typealias CompletionPlatformView = UIView
-#endif
-
 /// Item indices also address native rows. A section label belongs to its first item.
 struct ComposerCompletionRows {
   typealias Item = ComposerCompletions.Item
@@ -576,12 +570,14 @@ struct ComposerCompletionRows {
   let attachFolder: ((Item) -> Void)?
   let pick: (Item) -> Void
 
+  #if os(macOS)
+    static let minimumButtonHeight: CGFloat = 24
+  #else
+    static let minimumButtonHeight: CGFloat = 44
+  #endif
+
   var buttonHeight: CGFloat {
-    #if os(macOS)
-      max(24, ceil(titleSize * 1.4) + 8)
-    #else
-      max(44, ceil(titleSize * 1.4) + 8)
-    #endif
+    max(Self.minimumButtonHeight, ceil(titleSize * 1.4) + 8)
   }
 
   func sectionHeight(at index: Int) -> CGFloat {
@@ -615,35 +611,6 @@ struct ComposerCompletionRows {
   }
 }
 
-struct CompletionCellLayout {
-  let labels: CompletionPlatformView
-  let symbol: CompletionPlatformView
-  let primary: CompletionPlatformView
-  let heading: CompletionPlatformView
-  let actions: CompletionPlatformView
-
-  func install(in parent: CompletionPlatformView, height: NSLayoutConstraint) {
-    for view in [labels, actions, heading] {
-      view.translatesAutoresizingMaskIntoConstraints = false
-    }
-    NSLayoutConstraint.activate([
-      symbol.widthAnchor.constraint(equalToConstant: 16),
-      labels.leadingAnchor.constraint(equalTo: primary.leadingAnchor),
-      labels.trailingAnchor.constraint(lessThanOrEqualTo: primary.trailingAnchor),
-      labels.centerYAnchor.constraint(equalTo: primary.centerYAnchor),
-      height,
-      actions.leadingAnchor.constraint(
-        equalTo: parent.leadingAnchor, constant: Theme.Spacing.medium),
-      actions.trailingAnchor.constraint(
-        equalTo: parent.trailingAnchor, constant: -Theme.Spacing.medium),
-      actions.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
-      heading.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
-      heading.trailingAnchor.constraint(lessThanOrEqualTo: actions.trailingAnchor),
-      heading.bottomAnchor.constraint(equalTo: actions.topAnchor, constant: -Theme.Spacing.tiny),
-    ])
-  }
-}
-
 struct NativeCompletionList: NativeControlConfiguration {
   let source: ComposerCompletionRows
 
@@ -661,11 +628,6 @@ final class NativeCompletionTable {
   private var source: ComposerCompletionRows?
 
   init() {
-    #if os(macOS)
-      let estimatedHeight: CGFloat = 24
-    #else
-      let estimatedHeight: CGFloat = 44
-    #endif
     let list = NativeListView<Int, Int>(style: .plain, scrolls: true)
     self.list = list
     list.selectionMode = .none
@@ -682,7 +644,8 @@ final class NativeCompletionTable {
         self?.source?.activate(index, attach: attach)
       }
     }
-    list.rowHeight = .measured(estimated: estimatedHeight) { [weak self] index, _ in
+    list.rowHeight = .measured(estimated: ComposerCompletionRows.minimumButtonHeight) {
+      [weak self] index, _ in
       guard let source = self?.source, source.items.indices.contains(index) else { return 0 }
       return source.buttonHeight + source.sectionHeight(at: index)
     }
@@ -721,37 +684,39 @@ final class NativeCompletionTable {
     override func hitTest(_ point: NSPoint) -> NSView? {
       super.hitTest(point) == nil ? nil : self
     }
+    static func makePrimary() -> CompletionButton { CompletionButton() }
+    static func makeAttach() -> CompletionButton { CompletionButton() }
+  }
+#else
+  private typealias CompletionButton = UIButton
+  extension UIButton {
+    fileprivate static func makePrimary() -> UIButton { UIButton(type: .custom) }
+    fileprivate static func makeAttach() -> UIButton { UIButton(type: .system) }
   }
 #endif
 
-final class CompletionRowView: NativeView {
-  #if os(macOS)
-    private let primary = CompletionButton()
-    private let attach = CompletionButton()
-    private let heading = NSTextField(labelWithString: "")
-    private let symbol = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
-    private lazy var primaryHeight = primary.heightAnchor.constraint(equalToConstant: 24)
-  #else
-    private let primary = UIButton(type: .custom)
-    private let attach = UIButton(type: .system)
-    private let heading = UILabel()
-    private let symbol = UIImageView()
-    private let titleLabel = UILabel()
-    private let detail = UILabel()
-    private lazy var primaryHeight = primary.heightAnchor.constraint(equalToConstant: 44)
-  #endif
+final class CompletionRowView: NativeLayoutView {
+  private let primary = CompletionButton.makePrimary()
+  private let attach = CompletionButton.makeAttach()
+  private let heading = NativeLabel("", secondary: true, lines: 1)
+  private let symbol = NativeIcon()
+  private let titleLabel = NativeLabel("", lines: 1)
+  private let detail = NativeLabel("", secondary: true, lines: 1)
+  private var rowButtonHeight: CGFloat = ComposerCompletionRows.minimumButtonHeight
   var activate: ((Bool) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    heading.isHeading = true
+    titleLabel.lineBreakMode = .byTruncatingMiddle
+    for view in [symbol, titleLabel, detail] as [NativeView] {
+      view.configureAccessibility(isElement: false)
+      view.disableTouchInteraction()
+      primary.addSubview(view)
+    }
     #if os(macOS)
-      setAccessibilityElement(false)
       primary.isBordered = false
       primary.title = ""
-      primary.wantsLayer = true
-      primary.layer?.cornerRadius = Theme.Radius.small
       primary.target = self
       primary.action = #selector(pick)
       attach.title = "Attach"
@@ -759,31 +724,10 @@ final class CompletionRowView: NativeView {
       attach.imagePosition = .imageLeading
       attach.bezelStyle = .rounded
       attach.controlSize = .small
-      attach.toolTip = "Attach the whole folder"
       attach.target = self
       attach.action = #selector(attachWhole)
-      heading.textColor = .secondaryLabelColor
-      heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-      symbol.contentTintColor = .secondaryLabelColor
-      detail.textColor = .secondaryLabelColor
-      titleLabel.lineBreakMode = .byTruncatingMiddle
-      detail.lineBreakMode = .byTruncatingTail
-      titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-      detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      let labels = NSStackView(views: [symbol, titleLabel, detail])
-      labels.orientation = .horizontal
-      labels.spacing = Theme.Spacing.small
-      labels.setAccessibilityElement(false)
-      for view in [symbol, titleLabel, detail] { view.setAccessibilityElement(false) }
-      primary.addSubview(labels)
-      let actions = NSStackView(views: [primary, attach])
-      actions.orientation = .horizontal
-      actions.distribution = .fill
-      actions.spacing = Theme.Spacing.extraSmall
     #else
       backgroundColor = .clear
-      isAccessibilityElement = false
-      primary.layer.cornerRadius = Theme.Radius.small
       primary.addTarget(self, action: #selector(pick), for: .touchUpInside)
       var config = UIButton.Configuration.tinted()
       config.title = "Attach"
@@ -792,37 +736,10 @@ final class CompletionRowView: NativeView {
       config.imagePadding = Theme.Spacing.extraSmall
       attach.configuration = config
       attach.addTarget(self, action: #selector(attachWhole), for: .touchUpInside)
-      heading.textColor = .secondaryLabel
-      heading.accessibilityTraits = .header
-      symbol.tintColor = .secondaryLabel
-      symbol.contentMode = .scaleAspectFit
-      titleLabel.lineBreakMode = .byTruncatingMiddle
-      detail.lineBreakMode = .byTruncatingTail
-      detail.textColor = .secondaryLabel
-      detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      let labels = UIStackView(arrangedSubviews: [symbol, titleLabel, detail])
-      labels.axis = .horizontal
-      labels.alignment = .center
-      labels.spacing = Theme.Spacing.small
-      labels.isUserInteractionEnabled = false
-      primary.addSubview(labels)
-      let actions = UIStackView(arrangedSubviews: [primary, attach])
-      actions.axis = .horizontal
-      actions.alignment = .center
-      actions.spacing = Theme.Spacing.extraSmall
     #endif
-    primary.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    attach.setContentHuggingPriority(.required, for: .horizontal)
-    attach.setContentCompressionResistancePriority(.required, for: .horizontal)
-    addSubview(heading)
-    addSubview(actions)
-    CompletionCellLayout(
-      labels: labels, symbol: symbol, primary: primary, heading: heading, actions: actions
-    ).install(in: self, height: primaryHeight)
+    attach.setToolTip("Attach the whole folder")
+    for view in [heading, primary, attach] as [NativeView] { addSubview(view) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   func show(_ source: ComposerCompletionRows, at index: Int) {
     let item = source.items[index]
@@ -830,46 +747,76 @@ final class CompletionRowView: NativeView {
     heading.isHidden = item.section == nil
     detail.isHidden = item.detail.isEmpty
     attach.isHidden = !item.isFolder || source.attachFolder == nil
-    primaryHeight.constant = source.buttonHeight
-    #if os(macOS)
-      heading.stringValue = item.section ?? ""
-      heading.font = .systemFont(ofSize: source.detailSize, weight: .medium)
-      titleLabel.font = .monospacedSystemFont(ofSize: source.titleSize, weight: .regular)
-      titleLabel.stringValue = item.title
-      detail.font = .systemFont(ofSize: source.detailSize)
-      detail.stringValue = item.detail
-      symbol.image = NSImage(systemSymbolName: item.systemImage, accessibilityDescription: nil)
-      primary.setAccessibilityLabel(spoken)
-      primary.setAccessibilityHelp(item.isFolder ? "Opens the folder" : nil)
-      primary.setAccessibilityIdentifier("composer-completion-\(item.id)")
-      attach.setAccessibilityLabel("Attach whole folder \(item.title)")
-      attach.setAccessibilityIdentifier("composer-completion-attach-\(item.id)")
-    #else
-      heading.text = item.section
-      heading.font = .systemFont(ofSize: source.detailSize, weight: .medium)
-      titleLabel.font = .monospacedSystemFont(ofSize: source.titleSize, weight: .regular)
-      titleLabel.text = item.title
-      detail.font = .systemFont(ofSize: source.detailSize)
-      detail.text = item.detail
-      symbol.image = UIImage(systemName: item.systemImage)
-      primary.accessibilityLabel = spoken
-      primary.accessibilityHint = item.isFolder ? "Opens the folder" : nil
-      primary.accessibilityIdentifier = "composer-completion-\(item.id)"
-      attach.accessibilityLabel = "Attach whole folder \(item.title)"
-      attach.accessibilityIdentifier = "composer-completion-attach-\(item.id)"
-    #endif
+    rowButtonHeight = source.buttonHeight
+    heading.value = item.section ?? ""
+    heading.font = .systemFont(ofSize: source.detailSize, weight: .medium)
+    titleLabel.font = .monospaced(size: source.titleSize)
+    titleLabel.value = item.title
+    detail.font = .systemFont(ofSize: source.detailSize)
+    detail.value = item.detail
+    symbol.show(symbol: item.systemImage)
+    primary.configureAccessibility(
+      id: "composer-completion-\(item.id)", label: spoken,
+      help: item.isFolder ? "Opens the folder" : nil)
+    attach.configureAccessibility(
+      id: "composer-completion-attach-\(item.id)", label: "Attach whole folder \(item.title)")
     setHighlighted(index == source.highlighted)
+    requestLayout()
   }
 
   func setHighlighted(_ selected: Bool) {
-    #if os(macOS)
-      primary.layer?.backgroundColor =
-        selected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.18).cgColor : nil
-      primary.setAccessibilitySelected(selected)
-    #else
-      primary.backgroundColor = selected ? .tertiarySystemFill : .clear
-      primary.accessibilityTraits = selected ? [.button, .selected] : .button
-    #endif
+    primary.setSurface(
+      background: selected ? .composerSelectionFill : .clear,
+      cornerRadius: Theme.Radius.small, continuous: false)
+    primary.configureAccessibility(role: .button, selected: selected)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let rtl = isLayoutRightToLeft
+    let margin = Theme.Spacing.medium
+    let contentWidth = max(0, rect.width - 2 * margin)
+    let actionTop = max(0, rect.height - rowButtonHeight)
+    let attachSize = attach.isHidden ? .zero : attach.contentSizeThatFits()
+    let attachGap = attach.isHidden ? 0 : Theme.Spacing.extraSmall
+    let primaryWidth = max(0, contentWidth - attachSize.width - attachGap)
+    func rowRect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+      CGRect(
+        x: rtl ? rect.width - leading - width : leading, y: top, width: width, height: height)
+    }
+    primary.place(in: rowRect(margin, actionTop, primaryWidth, rowButtonHeight))
+    if !attach.isHidden {
+      attach.place(
+        in: rowRect(
+          margin + primaryWidth + attachGap,
+          actionTop + floor((rowButtonHeight - attachSize.height) / 2),
+          attachSize.width, attachSize.height))
+    }
+    if !heading.isHidden {
+      let size = heading.contentSizeThatFits(width: contentWidth)
+      heading.place(
+        in: rowRect(margin, actionTop - Theme.Spacing.tiny - size.height, size.width, size.height))
+    }
+    let gap = Theme.Spacing.small
+    let symbolSize: CGFloat = 16
+    let innerHeight = primary.bounds.height
+    let innerWidth = primary.bounds.width
+    func innerRect(_ leading: CGFloat, _ height: CGFloat, _ width: CGFloat) -> CGRect {
+      CGRect(
+        x: rtl ? innerWidth - leading - width : leading,
+        y: floor((innerHeight - height) / 2), width: width, height: height)
+    }
+    symbol.place(in: innerRect(0, symbolSize, min(symbolSize, innerWidth)))
+    let afterSymbol = min(innerWidth, symbolSize + gap)
+    let remaining = max(0, innerWidth - afterSymbol)
+    let titleSize = titleLabel.contentSizeThatFits()
+    let titleWidth = min(remaining, titleSize.width)
+    titleLabel.place(in: innerRect(afterSymbol, titleSize.height, titleWidth))
+    if !detail.isHidden {
+      let detailLeading = afterSymbol + titleWidth + gap
+      let detailSize = detail.contentSizeThatFits()
+      detail.place(
+        in: innerRect(detailLeading, detailSize.height, max(0, innerWidth - detailLeading)))
+    }
   }
 
   @objc private func pick() { activate?(false) }

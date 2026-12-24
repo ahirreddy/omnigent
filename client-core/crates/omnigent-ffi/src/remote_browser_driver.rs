@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -15,10 +15,10 @@ use omnigent_protocol::remote_browser as wire;
 use super::{
     ImeInput, KeyInput, KeyframeReason, MouseInput, MouseKind, NavOp, RemoteBrowserCapabilities,
     RemoteBrowserCursor, RemoteBrowserListener, RemoteBrowserNotice, RemoteBrowserSettingsUpdate,
-    RemoteBrowserSnapshot, RemoteEditOp, RemoteRect, RemoteScrollMetrics, RemoteSelection,
-    RemoteViewport, RemoteViewportRequest, RemoteViewportScope, StillImage, StillKind, TouchInput,
-    invalid_input, mode_of,
+    RemoteBrowserSnapshot, RemoteEditOp, RemoteViewport, RemoteViewportRequest,
+    RemoteViewportScope, StillImage, StillKind, TouchInput, invalid_input, mode_of,
 };
+use crate::engine::lock;
 use crate::errors::CoreError;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
 use crate::runtime::{Host, Sessions, post};
@@ -55,11 +55,7 @@ struct VideoPipe {
 impl VideoPipe {
     /// Queues a frame; returns whether the queue overflowed and a keyframe is needed.
     fn push(&self, frame: core::VideoFrame) -> bool {
-        let outcome = self
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(frame);
+        let outcome = lock(&self.queue).push(frame);
         if !self.armed.swap(true, Ordering::AcqRel) {
             post(&self.wake, ());
         }
@@ -67,17 +63,11 @@ impl VideoPipe {
     }
 
     fn pop(&self) -> Option<core::VideoFrame> {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop()
+        lock(&self.queue).pop()
     }
 
     fn clear(&self) {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        lock(&self.queue).clear();
     }
 }
 
@@ -285,30 +275,16 @@ impl Loop {
                 return;
             }
         };
-        let (outbox, mut queued) = mpsc::unbounded::<SocketMessage>();
-        self.sockets.insert(
-            attempt,
-            Socket {
-                handle: Arc::clone(&handle),
-                outbox,
-            },
-        );
         let tx = self.tx.clone();
-        self.host.spawn(async move {
-            while let Some(message) = queued.next().await {
-                let sent = match message {
-                    SocketMessage::Text(text) => handle.send_text(text).await,
-                    SocketMessage::Binary(bytes) => handle.send_binary(bytes).await,
-                };
-                if let Err(error) = sent {
-                    post(
-                        &tx,
-                        Msg::Input(core::AttachInput::SendFailed { attempt, error }),
-                    );
-                    break;
-                }
-            }
-        });
+        let outbox = self
+            .host
+            .spawn_socket_writer(Arc::clone(&handle), move |error| {
+                post(
+                    &tx,
+                    Msg::Input(core::AttachInput::SendFailed { attempt, error }),
+                );
+            });
+        self.sockets.insert(attempt, Socket { handle, outbox });
     }
 }
 
@@ -338,33 +314,16 @@ fn snapshot(
         wants_control: machine.wants_control(),
         cursor: RemoteBrowserCursor { keyword, custom },
         text_input: tab.text_input.clone().into(),
-        viewport: tab.viewport.map(Into::into),
+        viewport: tab.viewport,
         viewport_scope: if tab.viewport_scope == wire::ViewportScope::Control {
             RemoteViewportScope::Control
         } else {
             RemoteViewportScope::Tab
         },
         mobile: tab.mobile.clone().into(),
-        agent_viewport: tab.agent_viewport.map(Into::into),
-        selection: tab.selection.map(|selection| RemoteSelection {
-            editable: selection.editable,
-            collapsed: selection.collapsed,
-            length: selection.length,
-            rect: selection.rect.map(|rect| RemoteRect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.w,
-                height: rect.h,
-            }),
-        }),
-        scroll: tab.scroll.map(|scroll| RemoteScrollMetrics {
-            x: scroll.x,
-            y: scroll.y,
-            content_width: scroll.content_w,
-            content_height: scroll.content_h,
-            viewport_width: scroll.viewport_w,
-            viewport_height: scroll.viewport_h,
-        }),
+        agent_viewport: tab.agent_viewport,
+        selection: tab.selection,
+        scroll: tab.scroll,
         capabilities: RemoteBrowserCapabilities {
             viewport_scope: tab.has_feature(wire::features::VIEWPORT_SCOPE),
             mobile_emulation: tab.has_feature(wire::features::MOBILE_EMULATION),
@@ -508,6 +467,17 @@ impl RemoteBrowserDriver {
     fn send(&self, input: core::AttachInput) {
         post(&self.tx, Msg::Input(input));
     }
+
+    fn send_validated<T>(
+        &self,
+        value: T,
+        validate: impl FnOnce(&T) -> Result<(), core::input::InputError>,
+        wrap: impl FnOnce(T) -> core::AttachInput,
+    ) -> Result<(), CoreError> {
+        validate(&value).map_err(|error| invalid_input(&error))?;
+        self.send(wrap(value));
+        Ok(())
+    }
 }
 
 #[uniffi::export]
@@ -519,12 +489,7 @@ impl RemoteBrowserDriver {
 
     /// Operates on the session's pages while attached for control.
     pub fn chrome_tab(&self, action: super::ChromeBrowserAction) {
-        use super::ChromeBrowserAction as Action;
-        self.send(core::AttachInput::ChromeTab(match action {
-            Action::New => core::ChromeTabAction::New,
-            Action::Select { id } => core::ChromeTabAction::Select(id),
-            Action::Close { id } => core::ChromeTabAction::Close(id),
-        }));
+        self.send(core::AttachInput::ChromeTab(action));
     }
 
     /// Detaches and closes the socket.
@@ -575,9 +540,7 @@ impl RemoteBrowserDriver {
             dx: wheel.then_some(input.dx),
             dy: wheel.then_some(input.dy),
         };
-        core::input::validate_mouse(&event).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Mouse(event));
-        Ok(())
+        self.send_validated(event, core::input::validate_mouse, core::AttachInput::Mouse)
     }
 
     /// Key input, resolved to DOM `code` and `key` here.
@@ -601,9 +564,7 @@ impl RemoteBrowserDriver {
             modifiers: input.modifiers,
             repeat: input.repeat,
         };
-        core::input::validate_key(&event).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Key(event));
-        Ok(())
+        self.send_validated(event, core::input::validate_key, core::AttachInput::Key)
     }
 
     /// IME composition and commit.
@@ -618,9 +579,7 @@ impl RemoteBrowserDriver {
             selection: input.selection,
             replacement: input.replacement,
         };
-        core::input::validate_ime(&event).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Ime(event));
-        Ok(())
+        self.send_validated(event, core::input::validate_ime, core::AttachInput::Ime)
     }
 
     /// Navigation (needs control).
@@ -631,9 +590,7 @@ impl RemoteBrowserDriver {
     /// `about:` URL.
     pub fn nav(&self, op: NavOp, url: Option<String>) -> Result<(), CoreError> {
         let command = wire::NavCommand { op: op.into(), url };
-        core::input::validate_nav(&command).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Nav(command));
-        Ok(())
+        self.send_validated(command, core::input::validate_nav, core::AttachInput::Nav)
     }
 
     /// "Fit to window" (needs control). Attaching never resizes.
@@ -642,10 +599,11 @@ impl RemoteBrowserDriver {
     ///
     /// [`CoreError::RemoteBrowser`] (`InvalidInput`) outside 200–3840 px or DPR 1–3.
     pub fn resize(&self, viewport: RemoteViewport) -> Result<(), CoreError> {
-        let viewport: wire::Viewport = viewport.into();
-        core::input::validate_viewport(&viewport).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Resize(viewport));
-        Ok(())
+        self.send_validated(
+            viewport,
+            core::input::validate_viewport,
+            core::AttachInput::Resize,
+        )
     }
 
     /// The viewport this client wants while it holds control (protocol v1.1), or `None` for
@@ -657,7 +615,7 @@ impl RemoteBrowserDriver {
     /// [`CoreError::RemoteBrowser`] (`InvalidInput`) outside 200–3840 px or DPR 1–3.
     pub fn set_viewport(&self, request: Option<RemoteViewportRequest>) -> Result<(), CoreError> {
         let request = request.map(|request| core::ViewportRequest {
-            viewport: request.viewport.into(),
+            viewport: request.viewport,
             mobile: request.mobile.into(),
         });
         if let Some(request) = &request {
@@ -679,9 +637,7 @@ impl RemoteBrowserDriver {
             op: op.into(),
             text,
         };
-        core::input::validate_edit(&command).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Edit(command));
-        Ok(())
+        self.send_validated(command, core::input::validate_edit, core::AttachInput::Edit)
     }
 
     /// One touch point (needs control and a v1.1 host).
@@ -700,9 +656,7 @@ impl RemoteBrowserDriver {
             pressure: input.pressure,
             modifiers: input.modifiers,
         };
-        core::input::validate_touch(&event).map_err(|error| invalid_input(&error))?;
-        self.send(core::AttachInput::Touch(event));
-        Ok(())
+        self.send_validated(event, core::input::validate_touch, core::AttachInput::Touch)
     }
 
     /// Takes control (control mode only); kept across reconnects until released.

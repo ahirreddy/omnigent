@@ -16,11 +16,7 @@ nonisolated public struct ExecutionLogItem: Hashable, Sendable {
   /// The item indented.
   public var pretty: String
 
-  /// Creates an item.
-  /// - Parameters:
-  ///   - id: Its id.
-  ///   - compact: One line.
-  ///   - pretty: Indented.
+  /// Creates an execution log item.
   public init(id: String?, compact: String, pretty: String) {
     self.id = id
     self.compact = compact
@@ -35,10 +31,7 @@ nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   /// Where the next page starts; `nil` on the last.
   public var next: String?
 
-  /// Creates a page.
-  /// - Parameters:
-  ///   - items: The items.
-  ///   - next: The next page's start.
+  /// Creates a page of execution log items.
   public init(items: [ExecutionLogItem], next: String?) {
     self.items = items
     self.next = next
@@ -56,11 +49,7 @@ public struct ExecutionLogSource {
     /// The session itself, not a sub-agent.
     public var isMain: Bool
 
-    /// Creates a session.
-    /// - Parameters:
-    ///   - id: Its id.
-    ///   - title: Its title.
-    ///   - isMain: The session itself.
+    /// Creates a log session descriptor.
     public init(id: String, title: String, isMain: Bool) {
       self.id = id
       self.title = title
@@ -78,12 +67,7 @@ public struct ExecutionLogSource {
   /// stored items.
   public var stream: (@MainActor (String, UInt64?) -> [ExecutionStreamEvent])?
 
-  /// Creates a source.
-  /// - Parameters:
-  ///   - sessions: The session and its sub-agents.
-  ///   - read: Reads a page.
-  ///   - isRunning: The agent is working.
-  ///   - stream: Reads the live stream's events.
+  /// Creates an execution log source.
   public init(
     sessions: [Session],
     read: @escaping @MainActor (String, String?) async -> Result<ExecutionLogPage, LogReadFailure>,
@@ -102,8 +86,7 @@ nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   /// What to show.
   public var message: String
 
-  /// Creates a failure.
-  /// - Parameter message: What to show.
+  /// Creates a log read failure.
   public init(message: String) { self.message = message }
 }
 
@@ -281,13 +264,13 @@ final class ExecutionLogList: NativeSlot {
   var more: (() -> Void)?
   var hasMore = false
 
-  private static var collapsedHeight: CGFloat {
-    #if os(macOS)
-      30
-    #else
-      44
-    #endif
-  }
+  #if os(macOS)
+    private static let collapsedHeight: CGFloat = 30
+    private func configurePlatformList() {}
+  #else
+    private static let collapsedHeight: CGFloat = 44
+    private func configurePlatformList() { list.showsSeparators = true }
+  #endif
 
   init(stream: Bool, in context: NativeViewContext) {
     self.stream = stream
@@ -297,9 +280,7 @@ final class ExecutionLogList: NativeSlot {
     list.selectionMode = .none
     list.highlightStyle = .none
     list.allowsInnerControlFocus = true
-    #if os(iOS)
-      list.showsSeparators = true
-    #endif
+    configurePlatformList()
     list.rowHeight = .measured(estimated: Self.collapsedHeight) { [weak self] number, width in
       self?.height(for: number, width: width) ?? Self.collapsedHeight
     }
@@ -391,16 +372,7 @@ final class ExecutionLogList: NativeSlot {
     let column = NativeStack(.vertical)
     column.append(action, fixed: Self.collapsedHeight)
     if expanded {
-      #if os(macOS)
-        let detail = contentLabel(entry.pretty, font: font, selectable: true)
-      #else
-        let detail = UITextView()
-        detail.isScrollEnabled = false
-        detail.isEditable = false
-        detail.backgroundColor = .clear
-        detail.font = font
-        detail.text = entry.pretty
-      #endif
+      let detail = NativeSelectableText(entry.pretty, font: font)
       column.append(
         NativeStack(.vertical, insets: .init(horizontal: 18, vertical: 4), views: [detail]))
     }
@@ -434,12 +406,7 @@ nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable
   /// Its place in the log.
   public var id: UInt64 { index }
 
-  /// Creates an event.
-  /// - Parameters:
-  ///   - index: Its place in the log.
-  ///   - receivedAt: When it arrived.
-  ///   - compact: One line.
-  ///   - pretty: Indented.
+  /// Creates a stream log event.
   public init(index: UInt64, receivedAt: Date, compact: String, pretty: String) {
     self.index = index
     self.receivedAt = receivedAt

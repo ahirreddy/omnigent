@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -8,7 +9,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The native cells on both platforms consume the same row data and actions.
+/// Row data and actions shared by both platform session cells.
 @MainActor
 struct SessionRow {
   let session: SessionSummary
@@ -17,38 +18,25 @@ struct SessionRow {
   let attention: Int
   let details: Set<SessionRowDetail>
   var project: SessionProject?
-  /// Whether the harness's mark leads the row, and in which colors (``isActive(_:info:)``).
   var harnessIcon = HarnessIconStyle.hidden
-  /// The time the row's age is counted from; `nil` follows the clock.
+  /// Timestamp reference; `nil` tracks the live clock.
   let now: Date?
   let menu: SessionRowMenu
   var creatorLookup: SessionCreatorLookup?
-  /// Selecting sessions: the row shows a check mark instead of its hover buttons.
   var isSelecting = false
-  /// Checked while selecting sessions.
   var isChecked = false
-  /// The title being edited in place, after a double-click.
   var inlineRename: InlineRename?
-  /// Starts editing the title in place; `nil` when it cannot be renamed here.
-  /// Double-tap on iOS. On the Mac a tap gesture here would take the row's click from the list,
-  /// so the list starts the rename (`SidebarView.renameOnDoubleClick`).
   var beginInlineRename: (() -> Void)?
-  /// How it sits in its session family: a head's chevron fills its gutter, a nested row sits a
-  /// step in.
   var family = SessionRowFamily.standalone
-  /// Its tooltip's family line: "Nested sessions: 2" or "Nested in: Lead".
   var familyDetail: String?
   var standaloneSelection = false
 
-  /// The component catalog renders a single row without a list or a live subscription.
   var standaloneSource: SidebarSessionSource {
     SidebarSessionSource(
       selected: standaloneSelection, drag: .init(id: session.id, payload: nil, joinsNest: false),
       snapshot: SidebarRowContent(session: session), row: { _ in self }, drop: { _, _ in false })
   }
 
-  /// Whether the session is alive for its harness mark: a turn runs or waits on the user, or its
-  /// sandbox is launching or up. An archived session never is.
   static func isActive(_ session: SessionSummary, info: SessionRowInfo) -> Bool {
     guard !session.isArchived else { return false }
     switch session.attention {
@@ -68,53 +56,22 @@ struct SessionRow {
       return (kind, value)
     }
   }
-
 }
 
-/// A title edited in place: Return or leaving the field saves it, Escape cancels.
+/// Inline title edit state: Return or focus loss commits, Escape cancels.
 struct InlineRename {
-  /// The text being edited.
   let text: NativeValue<String>
-  /// Saves the trimmed title (nothing for an empty or unchanged one).
   let commit: () -> Void
-  /// Abandons the edit.
   let cancel: () -> Void
 }
 
-#if os(macOS)
-  extension SessionRow: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = MacSidebarSessionCell
-    func makeControl(context: Context) -> MacSidebarSessionCell {
-      MacSidebarSessionCell()
-    }
-
-    func refresh(_ cell: MacSidebarSessionCell, context: Context) {
-      cell.show(standaloneSource, id: .session(session.id), environment: context.environment)
-    }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control cell: MacSidebarSessionCell, context: Context
-    )
-      -> CGSize?
-    {
-      let height = cell.face.intrinsicContentSize.height
-      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cell.fittingSize.width
-      return CGSize(width: width, height: height)
-    }
-  }
-#endif
-
-/// The pink "Needs you" capsule, with the request count when there is more than one.
+/// "Needs you" capsule, including the request count when greater than one.
 struct NeedsYouCapsule {
   static let title: LocalizedStringResource = "Needs you"
   static let verticalPadding: CGFloat = 1.5
   let requests: Int
-  /// Shows its own tooltip. Inside a button, the button shows ``help(requests:)`` instead: on the
-  /// Mac a tooltip takes the clicks on what it covers.
   var showsHelp = true
 
-  /// The tooltip.
   static func help(requests: Int) -> String {
     requests > 1 ? "\(requests) requests need your response" : "Needs your response"
   }
@@ -125,7 +82,7 @@ struct NeedsYouCapsule {
   }
 }
 
-/// The web's short relative time: `now`, `5m`, `3h`, `2d`, `1w`, `2mo`, `1y`.
+/// Compact relative time: `now`, `5m`, `3h`, `2d`, `1w`, `2mo`, `1y`.
 nonisolated enum RelativeTime {
   static func short(_ date: Date, now: Date) -> String {
     let seconds = max(0, now.timeIntervalSince(date))
@@ -246,6 +203,409 @@ extension SessionRow {
   }
 }
 
+// MARK: - SessionActivityContent & SidebarActivityView
+
+/// Resolved trailing activity or quiet status rendered identically across sidebar rows and headers.
+enum SessionActivityContent: Equatable {
+  struct Badge: Equatable {
+    let title: String
+    let count: String?
+    let text: NativeColor
+    let fill: NativeColor
+    let surface: NativeColor
+    let fontSize: CGFloat
+    let bold: Bool
+  }
+
+  case badge(Badge)
+  case working(animates: Bool, tint: NativeColor, fontSize: CGFloat)
+  case symbol(String, tint: NativeColor, fontSize: CGFloat)
+  case unread(NativeColor)
+  case age(String, fontSize: CGFloat, bold: Bool)
+  case none
+
+  init(_ row: SessionRow, now: Date, in context: NativeViewContext) {
+    if let marker = row.activityMarker {
+      self.init(marker: marker, in: context)
+      return
+    }
+    let captionSize = context.font(.caption1).pointSize
+    let bold = context.legibilityWeight == .bold
+    switch row.quietIndicator {
+    case .unread: self.init(marker: .unread, in: context)
+    case .disconnected: self.init(marker: row.info.disconnectedMarker, in: context)
+    case .draft: self = .symbol("pencil", tint: .secondaryLabel, fontSize: captionSize)
+    case .muted: self = .symbol("bell.slash", tint: .secondaryLabel, fontSize: captionSize)
+    case .age:
+      self = .age(
+        RelativeTime.short(row.session.updatedDate, now: now), fontSize: captionSize, bold: bold)
+    case .none: self = .none
+    }
+  }
+
+  init(marker: SidebarMarker, in context: NativeViewContext, allowMotion: Bool = true) {
+    let captionSize = context.font(.caption1).pointSize
+    let workTint = SidebarActivityView.platformWorkTint(in: context)
+    let badgeStyle = SidebarActivityView.platformBadgeStyle(in: context)
+    switch marker {
+    case .needsYou(let requests):
+      var title = NeedsYouCapsule.title
+      title.locale = context.locale
+      self = .badge(
+        .init(
+          title: String(localized: title),
+          count: requests > 1 ? requests.formatted(.number.locale(context.locale)) : nil,
+          text: Theme.attention.resolve(in: context),
+          fill: ThemeColor.attentionFill.resolve(in: context),
+          surface: ThemeColor.surface.resolve(in: context),
+          fontSize: badgeStyle.fontSize, bold: badgeStyle.bold))
+    case .working:
+      let animates =
+        allowMotion && !context.accessibilityReduceMotion && context.appearsActive
+        && context.windowIsActive
+      self = .working(animates: animates, tint: workTint, fontSize: captionSize)
+    case .background:
+      self = .symbol("terminal", tint: workTint, fontSize: captionSize)
+    case .failed:
+      self = .symbol(
+        SidebarActivityView.platformFailedSymbol, tint: Theme.failure.resolve(in: context),
+        fontSize: captionSize)
+    case .unread:
+      self = .unread(Theme.unread.resolve(in: context))
+    case .disconnected:
+      self = .symbol(
+        SidebarMarker.disconnectedSymbol, tint: .secondaryLabel, fontSize: captionSize)
+    case .sandboxOff:
+      self = .symbol(
+        SidebarMarker.disconnectedSymbol,
+        tint: marker.disconnectedTint(contrast: context.colorSchemeContrast).resolved(in: context),
+        fontSize: captionSize)
+    }
+  }
+
+  var isEmpty: Bool { self == .none }
+}
+
+/// Cross-platform trailing activity indicator (Needs you pill, spinner, symbol, unread dot, or age).
+final class SidebarActivityView: NativeLayoutView {
+  let symbol = NativeIcon()
+  let ageLabel = NativeLabel("", lines: 1)
+  private var pill: RequestBadgeView?
+  private var unreadDot: NativeView?
+  private var spinner: NativeSpinner?
+  private(set) var marker: SidebarMarker?
+  private(set) var content = SessionActivityContent.none
+  private(set) var idealSize = CGSize.zero
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    configureAccessibility(isElement: false)
+    symbol.configureAccessibility(isElement: false)
+    ageLabel.configureAccessibility(isElement: false)
+    ageLabel.textColor = .secondaryLabel
+    ageLabel.align(.center)
+    configurePlatformViews()
+    addSubview(symbol)
+    addSubview(ageLabel)
+    symbol.isHidden = true
+    ageLabel.isHidden = true
+    attachmentDidChange = { [weak self] _ in self?.refreshMotion() }
+  }
+
+  var isEmpty: Bool { content.isEmpty }
+
+  func show(
+    _ marker: SidebarMarker, in context: NativeViewContext, help: String? = nil,
+    allowMotion: Bool = true
+  ) {
+    show(
+      SessionActivityContent(marker: marker, in: context, allowMotion: allowMotion),
+      marker: marker, help: help)
+  }
+
+  func show(
+    _ next: SessionActivityContent, marker: SidebarMarker? = nil, help: String? = nil
+  ) {
+    setToolTip(help)
+    self.marker = marker
+    guard next != content else { return }
+    content = next
+    applyContent(next)
+  }
+
+  /// Updates the displayed relative age without rebuilding surrounding indicator state.
+  @discardableResult
+  func updateAgeText(_ text: String) -> Bool {
+    guard case .age(let previous, let fontSize, let bold) = content, previous != text else {
+      return false
+    }
+    content = .age(text, fontSize: fontSize, bold: bold)
+    ageLabel.value = text
+    updateIdealSize()
+    requestLayout()
+    return true
+  }
+
+  private func applyContent(_ next: SessionActivityContent) {
+    symbol.isHidden = true
+    ageLabel.isHidden = true
+    pill?.isHidden = true
+    unreadDot?.isHidden = true
+    switch next {
+    case .badge(let badge):
+      let view = pill ?? RequestBadgeView(frame: .zero)
+      if pill == nil {
+        pill = view
+        addSubview(view)
+      }
+      view.show(badge)
+      view.isHidden = false
+    case .working(_, let tint, let fontSize):
+      showSymbol("progress.indicator", tint: tint, fontSize: fontSize)
+    case .symbol(let name, let tint, let fontSize):
+      showSymbol(name, tint: tint, fontSize: fontSize)
+    case .unread(let tint):
+      let dot = unreadDot ?? NativeView(frame: .zero)
+      if unreadDot == nil {
+        dot.configureAccessibility(isElement: false)
+        unreadDot = dot
+        addSubview(dot)
+      }
+      let radius = Self.unreadDiameter / 2
+      dot.setSurface(background: tint, cornerRadius: radius, continuous: false)
+      dot.isHidden = false
+    case .age(let text, let fontSize, let bold):
+      ageLabel.font = .monospacedDigit(size: fontSize, weight: bold ? .semibold : .regular)
+      ageLabel.value = text
+      ageLabel.isHidden = false
+    case .none: break
+    }
+    refreshMotion()
+    updateIdealSize()
+    invalidateMeasurement()
+  }
+
+  private func showSymbol(_ name: String, tint: NativeColor, fontSize: CGFloat) {
+    symbol.show(symbol: name, pointSize: Self.platformSymbolPointSize(fontSize), tintColor: tint)
+    symbol.isHidden = false
+  }
+
+  private func updateIdealSize() {
+    switch content {
+    case .badge:
+      idealSize = pill?.preferredSize(in: .init()) ?? .zero
+    case .age:
+      let size = ageLabel.intrinsicContentSize
+      idealSize = CGSize(
+        width: max(Self.platformAgeMinWidth, ceil(size.width)), height: ceil(size.height))
+    case .unread:
+      let side = Self.platformUnreadBoxSide
+      idealSize = CGSize(width: side, height: side)
+    case .symbol, .working:
+      idealSize = platformSymbolIdealSize()
+    case .none:
+      idealSize = .zero
+    }
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { idealSize }
+
+  override func arrange(in rect: CGRect) {
+    if let pill, !pill.isHidden { pill.place(in: rect) }
+    if !ageLabel.isHidden { ageLabel.place(in: rect) }
+    if let unreadDot, !unreadDot.isHidden {
+      let side = min(Self.unreadDiameter, rect.width, rect.height)
+      unreadDot.place(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
+    }
+    let frame = Self.platformSymbolFrame(in: rect)
+    if !symbol.isHidden { symbol.place(in: frame) }
+    if let spinner {
+      let side = min(frame.width, frame.height)
+      spinner.place(
+        x: frame.midX - side / 2, y: frame.midY - side / 2, width: side, height: side)
+    }
+  }
+
+  static func symbolFrame(in slot: CGRect, unread: Bool) -> CGRect {
+    let side = min(unread ? 9 : 14, slot.width, slot.height)
+    return CGRect(x: slot.midX - side / 2, y: slot.midY - side / 2, width: side, height: side)
+  }
+
+  @objc fileprivate func refreshMotion() {
+    if shouldAnimate {
+      symbol.isHidden = true
+      let indicator = spinner ?? NativeSpinner(size: .mini, spinning: true)
+      if spinner == nil {
+        indicator.configureAccessibility(isElement: false)
+        spinner = indicator
+        addSubview(indicator)
+        requestLayout()
+      }
+      indicator.isHidden = false
+      indicator.isSpinning = true
+    } else if let spinner {
+      spinner.isSpinning = false
+      spinner.removeFromSuperview()
+      self.spinner = nil
+      if case .working = content { symbol.isHidden = false }
+    }
+  }
+
+  #if os(macOS)
+    fileprivate static let platformFailedSymbol = "exclamationmark.circle.fill"
+    private static let unreadDiameter: CGFloat = 9
+    private static let platformAgeMinWidth = Theme.Control.icon
+    private static let platformUnreadBoxSide = Theme.Control.icon
+
+    fileprivate static func platformWorkTint(in context: NativeViewContext) -> NativeColor {
+      Theme.success.resolve(in: context)
+    }
+
+    fileprivate static func platformBadgeStyle(in context: NativeViewContext) -> (
+      fontSize: CGFloat, bold: Bool
+    ) {
+      (NativeFont.preferredFont(forTextStyle: .caption2).pointSize, false)
+    }
+
+    private static func platformSymbolPointSize(_ fontSize: CGFloat) -> CGFloat? { nil }
+
+    private static func platformSymbolFrame(in rect: CGRect) -> CGRect {
+      symbolFrame(in: rect, unread: false)
+    }
+
+    private func platformSymbolIdealSize() -> CGSize {
+      CGSize(width: Theme.Control.icon, height: Theme.Control.icon)
+    }
+
+    private func configurePlatformViews() {
+      symbol.imageScaling = .scaleProportionallyDown
+    }
+
+    private var shouldAnimate: Bool {
+      guard case .working(true, _, _) = content else { return false }
+      return unsafe window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      super.viewWillMove(toWindow: newWindow)
+      let notice = NSWindow.didChangeOcclusionStateNotification
+      NotificationCenter.default.removeObserver(self, name: notice, object: nil)
+      if let newWindow {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(refreshMotion), name: notice, object: newWindow)
+      }
+    }
+
+    override func viewDidHide() {
+      super.viewDidHide()
+      refreshMotion()
+    }
+
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      refreshMotion()
+    }
+  #else
+    fileprivate static let platformFailedSymbol = "exclamationmark.circle"
+    private static let unreadDiameter: CGFloat = 6
+    private static let platformAgeMinWidth: CGFloat = 0
+    private static let platformUnreadBoxSide: CGFloat = 6
+
+    fileprivate static func platformWorkTint(in context: NativeViewContext) -> NativeColor {
+      .secondaryLabel
+    }
+
+    fileprivate static func platformBadgeStyle(in context: NativeViewContext) -> (
+      fontSize: CGFloat, bold: Bool
+    ) {
+      (context.font(.caption2).pointSize, context.legibilityWeight == .bold)
+    }
+
+    private static func platformSymbolPointSize(_ fontSize: CGFloat) -> CGFloat? { fontSize }
+
+    private static func platformSymbolFrame(in rect: CGRect) -> CGRect { rect }
+
+    private func platformSymbolIdealSize() -> CGSize {
+      let size = symbol.intrinsicContentSize
+      return CGSize(width: ceil(max(0, size.width)), height: ceil(max(0, size.height)))
+    }
+
+    private func configurePlatformViews() {
+      isUserInteractionEnabled = false
+      symbol.setContentHuggingPriority(.required, for: .horizontal)
+      symbol.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    private var shouldAnimate: Bool {
+      guard case .working(true, _, _) = content else { return false }
+      return isAttachedToWindow && !isHidden
+    }
+  #endif
+}
+
+private final class RequestBadgeView: NativeLayoutView {
+  private let fill = NativeView(frame: .zero)
+  private let title = NativeLabel("", lines: 1)
+  private let count = NativeLabel("", lines: 1)
+  private var badge: SessionActivityContent.Badge?
+  private var size = CGSize.zero
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    for view in [fill, title, count] as [NativeView] {
+      view.configureAccessibility(isElement: false)
+      addSubview(view)
+    }
+  }
+
+  func show(_ next: SessionActivityContent.Badge) {
+    badge = next
+    let weight: NativeFontWeight = next.bold ? .bold : .semibold
+    title.font = .systemFont(ofSize: next.fontSize, weight: weight)
+    count.font = .monospacedDigit(size: next.fontSize, weight: weight)
+    title.value = next.title
+    count.value = next.count ?? ""
+    count.isHidden = next.count == nil
+    title.textColor = next.text
+    count.textColor = next.text
+    let titleSize = title.intrinsicContentSize
+    let countSize = count.isHidden ? .zero : count.intrinsicContentSize
+    let width =
+      ceil(titleSize.width) + (count.isHidden ? 0 : Theme.Spacing.tiny + ceil(countSize.width))
+    size = CGSize(
+      width: ceil(width + Theme.Spacing.small * 2),
+      height: ceil(max(titleSize.height, countSize.height) + NeedsYouCapsule.verticalPadding * 2))
+    requestLayout()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size }
+
+  override func arrange(in rect: CGRect) {
+    let radius = rect.height / 2
+    if let badge {
+      setSurface(background: badge.surface, cornerRadius: radius, continuous: false)
+      fill.setSurface(background: badge.fill, cornerRadius: radius, continuous: false)
+    }
+    fill.place(in: rect)
+    let titleSize = title.intrinsicContentSize
+    let titleWidth = ceil(titleSize.width)
+    let titleHeight = ceil(titleSize.height)
+    let rtl = isLayoutRightToLeft
+    let titleStart = Theme.Spacing.small
+    title.place(
+      x: rtl ? rect.maxX - titleStart - titleWidth : rect.minX + titleStart,
+      y: floor(rect.midY - titleHeight / 2), width: titleWidth, height: titleHeight)
+    guard !count.isHidden else { return }
+    let countSize = count.intrinsicContentSize
+    let countWidth = ceil(countSize.width)
+    let countHeight = ceil(countSize.height)
+    let countStart = titleStart + titleWidth + Theme.Spacing.tiny
+    count.place(
+      x: rtl ? rect.maxX - countStart - countWidth : rect.minX + countStart,
+      y: floor(rect.midY - countHeight / 2), width: countWidth, height: countHeight)
+  }
+}
+
 // MARK: - SessionCreatorTooltip
 
 /// Reads metadata through the active connection, scoped to this account’s current access.
@@ -275,5 +635,36 @@ extension SessionCreatorLookup {
   @MainActor func title(afterHover request: Request) async -> String? {
     do { try await Task.sleep(for: .milliseconds(200)) } catch { return nil }
     return await read(request.creator)
+  }
+}
+
+/// Manages hover-triggered creator session title lookups across platform session rows.
+@MainActor final class SidebarCreatorTracker {
+  private var active: SidebarCreatorTooltip?
+  private(set) var title: String?
+
+  @discardableResult func clear() -> Bool {
+    guard active != nil || title != nil else { return false }
+    active = nil
+    title = nil
+    return true
+  }
+
+  func update(for row: SessionRow, hovered: Bool, onChange: @escaping @MainActor () -> Void) {
+    guard let lookup = row.creatorLookup,
+      let request = lookup.request(
+        for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered)
+    else {
+      if clear() { onChange() }
+      return
+    }
+    guard active?.request != request else { return }
+    title = "…"
+    onChange()
+    active = SidebarCreatorTooltip(request, lookup: lookup) { [weak self] resolved in
+      guard let self, self.active?.request == request else { return }
+      self.title = resolved
+      onChange()
+    }
   }
 }

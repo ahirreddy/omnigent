@@ -102,12 +102,7 @@ final class TranscriptReadingPosition {
     case arrive
   }
 
-  /// A read of older history ended, before or after its rows reach the list. Jump to top keeps
-  /// reading while pages add rows and more remain; a failed or empty page ends it where it is.
-  /// - Parameters:
-  ///   - sourceTop: The first loaded row now.
-  ///   - hasMore: Older history remains and can be read.
-  /// - Returns: What to do next.
+  /// Resolves what jump-to-top should do next after an older-history page read ends.
   func pageEnded(sourceTop: String?, hasMore: Bool) -> PageOutcome {
     let added = sourceTop != topBeforePage
     if !added {
@@ -197,9 +192,6 @@ final class ScrollTopTracker {
     scrolledUp = false
   }
 
-  /// Reads the last offset into ``isAtTop``: while scrolling, when a scroll ends, and when the
-  /// pointer reaches the top band.
-  /// - Returns: Whether the transcript is at its top.
   @discardableResult
   private func updateIsAtTop() -> Bool {
     let atTop = ScrollTopReveal.isAtTop(lastOffset, wasAtTop: isAtTop)
@@ -286,9 +278,7 @@ nonisolated struct TranscriptFollow: Equatable {
   /// The pill's look now.
   var pill: Pill { Pill(isShown: showsJumpToLatest, hasUnseenOutput: hasUnseenOutput) }
 
-  /// The scroll phase changed.
-  /// - Parameter isUserScrolling: The user is dragging, interacting or decelerating.
-  /// - Returns: Whether to scroll to the newest row now.
+  /// Updates scroll phase and returns whether to catch up to the newest row now.
   mutating func scrollPhaseChanged(isUserScrolling: Bool) -> Bool {
     let ended = self.isUserScrolling && !isUserScrolling
     self.isUserScrolling = isUserScrolling
@@ -299,8 +289,7 @@ nonisolated struct TranscriptFollow: Equatable {
     return follows && catchUp
   }
 
-  /// The scroll geometry changed, from a user scroll or from content growing.
-  /// - Parameter isNearBottom: The visible bottom is near the content's end.
+  /// Updates bottom proximity from a user scroll or content growth.
   mutating func geometryChanged(isNearBottom: Bool) {
     self.isNearBottom = isNearBottom
     // Growth below a still reader is not the reader moving: only a user scroll changes the mode.
@@ -314,8 +303,7 @@ nonisolated struct TranscriptFollow: Equatable {
     }
   }
 
-  /// New output arrived.
-  /// - Returns: Whether to scroll to the newest row now.
+  /// Records new output and returns whether to scroll to the newest row now.
   mutating func contentChanged() -> Bool {
     guard follows else {
       hasUnseenOutput = true
@@ -398,8 +386,6 @@ nonisolated struct FollowedHeights {
     return !wasReached && !wasStart
   }
 
-  /// Keeps `height` in `list`, dropping expired entries.
-  /// - Returns: Whether it was there already.
   private static func remember(_ height: CGFloat, in list: inout [Recent], at now: Date) -> Bool {
     list.removeAll { now.timeIntervalSince($0.seen) > memory }
     if let index = list.firstIndex(where: { abs($0.height - height) < 1 }) {
@@ -508,12 +494,7 @@ nonisolated struct LayoutScrollBudget: Equatable, CustomStringConvertible {
     lastChange = now
   }
 
-  /// Takes one scroll from the budget.
-  /// - Parameters:
-  ///   - keepsBottom: The scroll keeps a reader at the bottom, so one refused only for this
-  ///     turn is owed when the turn ends, and one refused with the budget spent when layout rests.
-  ///   - now: The time of the scroll.
-  /// - Returns: Whether to scroll.
+  /// Takes one scroll from the budget, recording owed or rest-deferred bottom scrolls.
   mutating func spend(keepsBottom: Bool, at now: Date = Date()) -> Bool {
     layoutChanged(at: now)
     guard remaining > 0 else {
@@ -545,8 +526,7 @@ nonisolated struct LayoutScrollBudget: Equatable, CustomStringConvertible {
     return max(0, limits.quiet - now.timeIntervalSince(lastChange))
   }
 
-  /// The main thread got back to its run loop.
-  /// - Returns: Whether a scroll to the bottom is owed from the turn that ended.
+  /// Resets the per-turn count and returns whether a bottom scroll is owed.
   mutating func turnEnded() -> Bool {
     spentThisTurn = 0
     let owed = owesBottom
@@ -721,11 +701,10 @@ nonisolated struct LayoutScrollBudget: Equatable, CustomStringConvertible {
         down: closest.down, shown: closest.shown, part: closest.part)
     }
   }
-#endif
+#else
 
-// MARK: - TranscriptQuotePicker
+  // MARK: - TranscriptQuotePicker
 
-#if os(iOS)
   /// One native text selection spanning neighboring messages, independent of collection cell reuse.
   @MainActor
   final class TranscriptQuotePicker: UIViewController, UITextViewDelegate {

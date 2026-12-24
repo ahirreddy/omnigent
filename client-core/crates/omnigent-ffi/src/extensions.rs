@@ -11,7 +11,7 @@ pub use omnigent_core::extensions::{
 use serde_json::Value;
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::session_methods;
 
 /// A message from an extension's page.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -90,34 +90,16 @@ fn result_value(result_json: &str) -> Result<Value, ExtensionHostFault> {
     })
 }
 
+session_methods! {
+    /// The enabled extensions; a server without extensions has none.
+    async fn extensions() -> Vec<Extension> => |s| s.extensions();
+    /// Reads one of extension `extension_id`'s bundle assets.
+    async fn extension_asset(extension_id: String, url: String) -> ExtensionAsset
+        => |s| s.extension_asset(&extension_id, &url);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// The enabled extensions; a server without extensions has none.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn extensions(&self) -> Result<Vec<Extension>, CoreError> {
-        self.sessions().extensions().await.map_err(CoreError::from)
-    }
-
-    /// Reads one of extension `extension_id`'s bundle assets.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidInput` for a URL that is not one of its assets, the read
-    /// errors and `MalformedResponse`.
-    pub async fn extension_asset(
-        &self,
-        extension_id: String,
-        url: String,
-    ) -> Result<ExtensionAsset, CoreError> {
-        self.sessions()
-            .extension_asset(&extension_id, &url)
-            .await
-            .map_err(CoreError::from)
-    }
-
     /// A page of the caller's top-level, unarchived sessions for `sessions.listPage`.
     ///
     /// # Errors
@@ -207,80 +189,37 @@ fn param<T>(
     Ok(parse(parsed(params_json.as_deref()).as_ref())?)
 }
 
-/// `navigation.openSession` and `sessions.pullRequest`: the session id.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams`.
-#[uniffi::export]
-pub fn extension_session_id(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    param(params_json, core::session_id_param)
+macro_rules! extension_param_fns {
+    ($( $(#[$meta:meta])* $name:ident -> $ret:ty : $parser:path; )+) => {
+        $(
+            $(#[$meta])*
+            ///
+            /// # Errors
+            ///
+            /// Returns [`ExtensionHostFault`] for invalid parameters.
+            #[uniffi::export]
+            pub fn $name(params_json: Option<String>) -> Result<$ret, ExtensionHostFault> {
+                param(params_json, $parser)
+            }
+        )+
+    };
 }
 
-/// `navigation.openNewSession`: the project to start in, if any.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams`.
-#[uniffi::export]
-pub fn extension_new_session_project(
-    params_json: Option<String>,
-) -> Result<Option<String>, ExtensionHostFault> {
-    param(params_json, core::new_session_project_param)
-}
-
-/// `navigation.openExternal`: the URL, which the host opens only if it handed it out.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] for parameters without a URL.
-#[uniffi::export]
-pub fn extension_external_url(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    param(params_json, core::external_url_param)
-}
-
-/// `projects.create`: the trimmed name.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams`.
-#[uniffi::export]
-pub fn extension_project_name(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    param(params_json, core::project_name_param)
-}
-
-/// `storage.user.get` and `storage.user.delete`: the key.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams` or `InvalidKey`.
-#[uniffi::export]
-pub fn extension_storage_key(params_json: Option<String>) -> Result<String, ExtensionHostFault> {
-    param(params_json, core::storage_key_param)
-}
-
-/// `storage.user.set`: the key and value.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams`, `InvalidKey`, `InvalidValue` or `QuotaExceeded`.
-#[uniffi::export]
-pub fn extension_storage_write(
-    params_json: Option<String>,
-) -> Result<ExtensionStorageWrite, ExtensionHostFault> {
-    param(params_json, core::storage_write_param)
-}
-
-/// `sessions.listPage` and `sessions.getCached`: the page asked for.
-///
-/// # Errors
-///
-/// [`ExtensionHostFault`] `InvalidParams`.
-#[uniffi::export]
-pub fn extension_session_page_request(
-    params_json: Option<String>,
-) -> Result<ExtensionSessionPageRequest, ExtensionHostFault> {
-    param(params_json, core::session_page_request)
+extension_param_fns! {
+    /// `navigation.openSession` and `sessions.pullRequest`: the session id.
+    extension_session_id -> String : core::session_id_param;
+    /// `navigation.openNewSession`: the project to start in, if any.
+    extension_new_session_project -> Option<String> : core::new_session_project_param;
+    /// `navigation.openExternal`: the URL, which the host opens only if it handed it out.
+    extension_external_url -> String : core::external_url_param;
+    /// `projects.create`: the trimmed name.
+    extension_project_name -> String : core::project_name_param;
+    /// `storage.user.get` and `storage.user.delete`: the key.
+    extension_storage_key -> String : core::storage_key_param;
+    /// `storage.user.set`: the key and value.
+    extension_storage_write -> ExtensionStorageWrite : core::storage_write_param;
+    /// `sessions.listPage` and `sessions.getCached`: the page asked for.
+    extension_session_page_request -> ExtensionSessionPageRequest : core::session_page_request;
 }
 
 /// `sessions.listPage`'s answer as JSON.

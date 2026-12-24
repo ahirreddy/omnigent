@@ -41,8 +41,7 @@
       coordinator.attach(collection)
       let content = MacOverviewSheetContent(scroll: scroll)
       content.search.delegate = coordinator
-      content.done.target = coordinator
-      content.done.action = #selector(Coordinator.finish)
+      content.done.onPress = { [weak coordinator] in coordinator?.finish() }
       return content
     }
 
@@ -314,17 +313,20 @@
   }
 
   final class MacOverviewCard: NSView, NSGestureRecognizerDelegate {
-    private let icon = MacTabFaceIcon()
-    private let auxiliaryIcon = NSImageView()
-    private let name = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
-    private let pin = NSImageView()
-    private let check = NSImageView()
-    private let status = MacTabStatusViews()
-    private let close = NSButton()
+    private let icon = TabFaceIcon(frame: .zero)
+    private let auxiliaryIcon = NativeIcon()
+    private let name = NativeLabel(lines: 1)
+    private let detail = NativeLabel(
+      font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+    private let pin = NativeIcon(
+      symbol: "pin.fill", pointSize: 10, tintColor: .secondaryLabelColor)
+    private let check = NativeIcon(symbol: "checkmark", pointSize: 12, tintColor: .labelColor)
+    private let status = TabStatusMarkView(frame: .zero)
+    private let close = NativeButton(
+      "", symbol: "xmark", id: nil, iconOnly: true)
     private var acceptsPress = false
     private var closable = false
-    private var tracking: NSTrackingArea?
+    private var hoverTracker: NativeHoverTracker?
     private var hovered = false
     private var revealed = false
     private var fullRow = false
@@ -332,25 +334,16 @@
     var closeTab: () -> Void = {}
     var tabMenu: () -> NSMenu? = { nil }
 
-    @objc var drawnText: String { name.stringValue + "\t" + detail.stringValue }
+    @objc var drawnText: String { name.value + "\t" + detail.value }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      name.lineBreakMode = .byTruncatingTail
-      detail.lineBreakMode = .byTruncatingTail
-      detail.font = .preferredFont(forTextStyle: .caption1)
-      detail.textColor = .secondaryLabelColor
-      pin.image = MacTabFaceView.symbol("pin.fill", size: 10)
-      pin.contentTintColor = .secondaryLabelColor
-      check.image = MacTabFaceView.symbol("checkmark", size: 12)
-      close.image = MacTabFaceView.symbol("xmark", size: 10, weight: .semibold)
-      close.isBordered = false
-      close.title = ""
-      close.imagePosition = .imageOnly
-      close.target = self
-      close.action = #selector(closePressed)
-      close.toolTip = String(localized: "Close Tab")
-      for child in [icon, auxiliaryIcon, name, detail, pin, check, status.image] {
+      close.image = NativeImage.symbol("xmark", pointSize: 10, weight: .semibold)
+      close.setHelp(String(localized: "Close Tab"))
+      close.onPress = { [weak self] in
+        if self?.closable == true { self?.closeTab() }
+      }
+      for child in [icon, auxiliaryIcon, name, detail, pin, check, status] as [NativeView] {
         child.setAccessibilityElement(false)
         addSubview(child)
       }
@@ -360,6 +353,10 @@
       click.delegate = self
       addGestureRecognizer(click)
       setAccessibilityElement(true)
+      hoverTracker = onHover { [weak self] inside in
+        self?.hovered = inside
+        self?.refreshClose()
+      }
     }
 
     @available(*, unavailable)
@@ -376,7 +373,7 @@
       closable = false
       fullRow = false
       acceptsPress = true
-      detail.stringValue = ""
+      detail.value = ""
       switch row {
       case .tab(let tab):
         fullRow = true
@@ -384,10 +381,9 @@
         isPinned = tab.isPinned
         badge = tab.status
         closable = tab.isClosable
-        detail.stringValue = TabOverviewSheet.detail(tab)
+        detail.value = TabOverviewSheet.detail(tab)
         icon.show(tab, selected: isSelected, environment: environment)
-        close.setAccessibilityIdentifier("tab-overview-close-\(tab.id)")
-        close.setAccessibilityLabel("Close \(tab.displayTitle)")
+        close.identify("tab-overview-close-\(tab.id)", label: "Close \(tab.displayTitle)")
       case .newTab: symbol = "plus"
       case .reopen: symbol = "arrow.uturn.backward"
       case .closed(let tab):
@@ -397,26 +393,24 @@
         heading = true
         acceptsPress = false
       }
-      name.stringValue = row.title
+      name.value = row.title
       name.font =
         heading ? .preferredFont(forTextStyle: .headline) : .preferredFont(forTextStyle: .body)
-      name.textColor = heading ? .secondaryLabelColor : .labelColor
+      name.isSecondary = heading
       auxiliaryIcon.isHidden = symbol == nil
-      if let symbol { auxiliaryIcon.image = MacTabFaceView.symbol(symbol, size: 13) }
+      if let symbol { auxiliaryIcon.image = NativeImage.symbol(symbol, pointSize: 13) }
       icon.isHidden = !fullRow
       detail.isHidden = !fullRow
       pin.isHidden = !isPinned
       check.isHidden = !isSelected
-      status.show(badge, in: self, environment: environment)
+      status.show(badge, environment: environment)
       setAccessibilityCustomActions(closable ? [closeAction] : [])
       refreshClose()
-      setAccessibilityIdentifier(row.identifier)
-      setAccessibilityRole(
-        heading ? .init(rawValue: "AXHeading") : acceptsPress ? .button : .staticText)
-      setAccessibilityLabel(
-        [row.title, fullRow ? detail.stringValue : nil, isPinned ? "Pinned" : nil]
-          .compactMap(\.self).joined(separator: ", "))
-      setAccessibilitySelected(isSelected)
+      configureAccessibility(
+        id: row.identifier,
+        label: [row.title, fullRow ? detail.value : nil, isPinned ? "Pinned" : nil]
+          .compactMap(\.self).joined(separator: ", "),
+        role: heading ? .header : (acceptsPress ? .button : .staticText), selected: isSelected)
       needsLayout = true
     }
 
@@ -426,7 +420,7 @@
       tabMenu = { nil }
       hovered = false
       resetSwipe()
-      status.show(.none, in: self, environment: .init())
+      status.show(.none, environment: .init())
     }
 
     func revealClose(_ reveal: Bool) {
@@ -449,7 +443,6 @@
     }
 
     @objc private func pressed() { if acceptsPress { activate() } }
-    @objc private func closePressed() { if closable { closeTab() } }
 
     override func accessibilityPerformPress() -> Bool {
       guard acceptsPress else { return false }
@@ -473,25 +466,6 @@
         && (close.isHidden || !close.frame.contains(convert(event.locationInWindow, from: nil)))
     }
 
-    override func updateTrackingAreas() {
-      super.updateTrackingAreas()
-      if let tracking { removeTrackingArea(tracking) }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
-        owner: self)
-      tracking = area
-      addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-      hovered = true
-      refreshClose()
-    }
-    override func mouseExited(with event: NSEvent) {
-      hovered = false
-      refreshClose()
-    }
-
     override func layout() {
       super.layout()
       let rtl = userInterfaceLayoutDirection == .rightToLeft
@@ -509,19 +483,11 @@
       let leading = !fullRow && auxiliaryIcon.isHidden ? 8 : 8 + iconSize + Theme.Spacing.medium
       var trailing = bounds.width - 8
       for (view, size) in [
-        (close as NSView, CGFloat(22)), (check, 14), (status.image, status.width), (pin, 12),
-      ] {
-        if view === status.image {
-          if size > 0 {
-            trailing -= size
-            status.layout(in: slot(trailing, size, size))
-            trailing -= 6
-          }
-        } else if !view.isHidden {
-          trailing -= size
-          view.frame = slot(trailing, size, size)
-          trailing -= 6
-        }
+        (close as NSView, CGFloat(22)), (check, 14), (status, status.preferredWidth), (pin, 12),
+      ] where !view.isHidden && size > 0 {
+        trailing -= size
+        view.frame = slot(trailing, size, size)
+        trailing -= 6
       }
       let width = max(0, trailing - leading)
       let nameHeight = name.intrinsicContentSize.height
@@ -533,180 +499,67 @@
 
   // MARK: - MacOverviewSheetContent
 
-  final class MacOverviewSheetContent: NSView {
+  final class MacOverviewSheetContent: NativeLayoutView {
     let search = NSSearchField()
-    let done = NSButton(title: "", target: nil, action: nil)
-    let empty = NSStackView()
-    private let title = NSTextField(labelWithString: "")
-    private let noTabs = NSTextField(labelWithString: "")
-    private let hint = NSTextField(wrappingLabelWithString: "")
+    let done = NativeButton("", role: .primary, id: "tab-overview-done")
+    let empty = NativeStack(.vertical, spacing: 6, alignment: .center)
+    private let scroll: NSScrollView
+    private let title = NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1)
+    private let noTabs = NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1)
+    private let hint = NativeLabel(secondary: true, lines: 0)
     private var locale: Locale?
 
     init(scroll: NSScrollView) {
+      self.scroll = scroll
       super.init(frame: .zero)
-      title.font = .preferredFont(forTextStyle: .headline, options: [:])
-      noTabs.font = title.font
-      hint.alignment = .center
-      hint.textColor = .secondaryLabelColor
-      let symbol = NSImageView(
-        image: NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
-          ?? NSImage())
-      symbol.contentTintColor = .secondaryLabelColor
-      symbol.symbolConfiguration = .init(pointSize: 24, weight: .regular)
-      for label in [symbol, noTabs, hint] { empty.addArrangedSubview(label) }
-      empty.orientation = .vertical
-      empty.alignment = .centerX
-      setAccessibilityElement(true)
-      setAccessibilityIdentifier("tab-overview-sheet")
-      setAccessibilityRole(.group)
-      search.setAccessibilityIdentifier("tab-overview-search")
-      search.sendsSearchStringImmediately = true
-      done.setAccessibilityIdentifier("tab-overview-done")
-      done.bezelStyle = .rounded
-      done.keyEquivalent = "\r"
-      for child in [title, search, scroll, empty, done] {
-        child.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(child)
-      }
-      NSLayoutConstraint.activate([
-        title.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-        title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-        search.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8),
-        search.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-        search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-        scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
-        scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-        scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-        scroll.bottomAnchor.constraint(equalTo: done.topAnchor, constant: -8),
-        done.trailingAnchor.constraint(equalTo: search.trailingAnchor),
-        done.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-        empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-        empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-        empty.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
+      hint.align(.center)
+      empty.setViews([
+        NativeIcon(symbol: "square.on.square", pointSize: 24, tintColor: .secondaryLabelColor),
+        noTabs, hint,
       ])
+      configureAccessibility(id: "tab-overview-sheet", role: .group, isElement: true)
+      search.identify("tab-overview-search")
+      search.sendsSearchStringImmediately = true
+      for child in [title, search, scroll, empty, done] as [NSView] { addSubview(child) }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    override func arrange(in rect: CGRect) {
+      let inset: CGFloat = 16
+      let inner = max(0, rect.width - 2 * inset)
+      let titleHeight = title.height(for: inner)
+      let searchHeight = max(22, search.fittingSize.height)
+      let doneSize = done.fittingSize
+      let rtl = isLayoutRightToLeft
+      title.place(x: inset, y: inset, width: inner, height: titleHeight)
+      search.place(x: inset, y: title.frame.maxY + 8, width: inner, height: searchHeight)
+      let doneY = max(search.frame.maxY + 8, rect.maxY - 12 - doneSize.height)
+      let doneX = rtl ? inset : rect.maxX - inset - doneSize.width
+      done.place(x: doneX, y: doneY, width: doneSize.width, height: doneSize.height)
+      let scrollTop = search.frame.maxY + 8
+      let scrollHeight = max(0, doneY - 8 - scrollTop)
+      scroll.place(x: rect.minX, y: scrollTop, width: rect.width, height: scrollHeight)
+      let emptyWidth = max(0, rect.width - 2 * inset)
+      let emptySize = empty.preferredSize(in: .init(width: emptyWidth))
+      empty.place(
+        x: scroll.frame.midX - emptySize.width / 2, y: scroll.frame.midY - emptySize.height / 2,
+        width: emptySize.width, height: emptySize.height)
+    }
 
     func localize(_ locale: Locale) {
       guard self.locale != locale else { return }
       self.locale = locale
-      title.stringValue = String(localized: "Tabs", locale: locale)
-      noTabs.stringValue = String(localized: "No Tabs", locale: locale)
-      hint.stringValue = String(
+      title.value = String(localized: "Tabs", locale: locale)
+      noTabs.value = String(localized: "No Tabs", locale: locale)
+      hint.value = String(
         localized: "Open a session from the sidebar, or start a new tab.", locale: locale)
-      done.title = String(localized: "Done", locale: locale)
+      done.setTitle(String(localized: "Done", locale: locale))
       let prompt = String(localized: "Search tabs", locale: locale)
       search.placeholderString = prompt
       search.setAccessibilityLabel(prompt)
+      requestLayout()
     }
 
     override func cancelOperation(_ sender: Any?) { done.performClick(sender) }
-  }
-
-  // MARK: - MacTabOverviewMenu
-
-  struct MacTabOverviewMenu: NativeControlConfiguration {
-    let state: TabsState
-    let actions: TabActions
-    let showAll: () -> Void
-
-    typealias Coordinator = Void
-    typealias Control = Button
-    func makeControl(context: Context) -> Button { Button(frame: .zero, pullsDown: true) }
-
-    func refresh(_ button: Button, context: Context) {
-      button.configure(self, locale: context.environment.locale)
-    }
-
-    final class Button: NSPopUpButton, NSMenuDelegate {
-      private var overview: MacTabOverviewMenu?
-      private var needsItems = true
-      private var locale = Locale.current
-
-      override init(frame: NSRect, pullsDown flag: Bool) {
-        super.init(frame: frame, pullsDown: flag)
-        configureTabMenuFace("chevron.down", size: 12, weight: .semibold, id: "tab-overview")
-        menu?.delegate = self
-      }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-      func configure(_ overview: MacTabOverviewMenu, locale: Locale) {
-        let count = overview.state.tabs.count
-        if self.overview?.state.tabs.count != count || self.locale != locale {
-          let label = String(localized: "Tab overview, \(count) tabs", locale: locale)
-          toolTip = String(localized: "Search and switch tabs", locale: locale)
-          setAccessibilityLabel(label)
-          cell?.setAccessibilityLabel(label)
-        }
-        self.locale = locale
-        self.overview = overview
-        needsItems = true
-      }
-
-      func menuNeedsUpdate(_ menu: NSMenu) {
-        guard needsItems, let overview else { return }
-        needsItems = false
-        // A pull-down reserves its first item for the button face.
-        while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
-        for tab in overview.state.tabs {
-          let item = append(
-            tab.displayTitle, tab.kind.systemImage, #selector(selectTab(_:)), to: menu)
-          item.representedObject = tab.id
-          item.state = tab.id == overview.state.selectedID ? .on : .off
-        }
-        if !overview.state.tabs.isEmpty { menu.addItem(.separator()) }
-        _ = append(
-          String(localized: "Show All Tabs", locale: locale), "square.grid.2x2",
-          #selector(openOverview), to: menu)
-        if overview.actions.reopenClosed != nil {
-          _ = append(
-            String(localized: "Reopen Closed Tab", locale: locale), "arrow.uturn.backward",
-            #selector(reopenClosed), to: menu)
-        }
-        if !overview.state.recentlyClosed.isEmpty {
-          menu.addItem(.separator())
-          menu.addItem(.sectionHeader(title: String(localized: "Recently Closed", locale: locale)))
-          for tab in overview.state.recentlyClosed.prefix(8) {
-            let item = append(
-              tab.displayTitle, tab.kind.systemImage, #selector(reopenTab(_:)), to: menu)
-            item.representedObject = tab.id
-            item.setAccessibilityIdentifier("reopen-tab-\(tab.id)")
-            item.isEnabled = overview.actions.reopenTab != nil
-          }
-        }
-      }
-
-      private func append(_ title: String, _ symbol: String, _ action: Selector, to menu: NSMenu)
-        -> NSMenuItem
-      {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        menu.addItem(item)
-        return item
-      }
-
-      @objc private func selectTab(_ item: NSMenuItem) {
-        guard let overview, let id = item.representedObject as? String,
-          overview.state.tabs.contains(where: { $0.id == id })
-        else { return }
-        overview.actions.select(id)
-      }
-
-      @objc private func reopenTab(_ item: NSMenuItem) {
-        guard let overview, let id = item.representedObject as? String,
-          overview.state.recentlyClosed.contains(where: { $0.id == id })
-        else { return }
-        overview.actions.reopenTab?(id)
-      }
-
-      @objc private func openOverview() { overview?.showAll() }
-      @objc private func reopenClosed() { overview?.actions.reopenClosed?() }
-    }
   }
 
   // MARK: - MacAttachedPanel

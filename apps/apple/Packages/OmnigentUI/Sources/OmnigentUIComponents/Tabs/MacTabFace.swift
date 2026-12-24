@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentCoreFFI
   import OmnigentPlatform
-  import QuartzCore
 
   /// The passive face of a strip tab. The enclosing tab owns clicks, focus, menus and dragging.
   struct MacTabFace: NativeControlConfiguration, Equatable {
@@ -14,7 +13,7 @@
 
     typealias Coordinator = Void
     typealias Control = MacTabFaceView
-    func makeControl(context: Context) -> MacTabFaceView { MacTabFaceView() }
+    func makeControl(context: Context) -> MacTabFaceView { MacTabFaceView(frame: .zero) }
 
     func refresh(_ view: MacTabFaceView, context: Context) {
       view.show(self, environment: context.environment)
@@ -27,28 +26,22 @@
     }
   }
 
-  final class MacTabFaceView: NSView {
-    private let title = NSTextField(labelWithString: "")
-    private let icon = MacTabFaceIcon()
-    private var audio: NSImageView?
-    private let mark = MacTabStatusViews()
-    private var statusWidth: CGFloat { mark.width }
+  final class MacTabFaceView: NativeLayoutView {
+    private let title = NativeLabel(lines: 1)
+    private let icon = TabFaceIcon(frame: .zero)
+    private var audio: NativeIcon?
+    private let mark = TabStatusMarkView(frame: .zero)
+    private var statusWidth: CGFloat { mark.preferredWidth }
 
     override init(frame: NSRect) {
       super.init(frame: frame)
       clipsToBounds = false
-      title.lineBreakMode = .byTruncatingTail
       title.usesSingleLineMode = true
-      title.maximumNumberOfLines = 1
-      for child in [icon, title, mark.image] {
+      for child in [icon, title, mark] as [NativeView] {
         addSubview(child)
         child.setAccessibilityElement(false)
       }
-      setAccessibilityElement(false)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -57,7 +50,7 @@
       if face.showsIcon { icon.show(face.tab, selected: face.selected, environment: environment) }
       title.isHidden = face.tab.isPinned
       if !face.tab.isPinned {
-        if title.stringValue != face.tab.displayTitle { title.stringValue = face.tab.displayTitle }
+        title.value = face.tab.displayTitle
         let font = NSFont.systemFont(
           ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize,
           weight: face.selected || face.shown ? .medium : .regular)
@@ -65,152 +58,52 @@
         title.textColor = face.selected ? .labelColor : .secondaryLabelColor
       }
       if audio == nil, face.marks.audio {
-        let speaker = NSImageView()
-        speaker.image = Self.symbol("speaker.wave.2.fill", size: 10)
-        speaker.contentTintColor = .secondaryLabelColor
-        speaker.setAccessibilityElement(false)
+        let speaker = NativeIcon(
+          symbol: "speaker.wave.2.fill", pointSize: 10, tintColor: .secondaryLabelColor)
         addSubview(speaker)
         audio = speaker
       }
       audio?.isHidden = !face.marks.audio
-      mark.show(face.marks.status, in: self, environment: environment)
-      needsLayout = true
+      mark.show(face.marks.status, environment: environment)
+      requestLayout()
     }
 
-    override func layout() {
-      super.layout()
+    override func arrange(in rect: CGRect) {
       let spacing = Theme.Spacing.small - 2
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
+      let rtl = isLayoutRightToLeft
       func slot(_ offset: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
         NSRect(
-          x: rtl ? bounds.width - offset - width : offset,
-          y: ((bounds.height - height) / 2).rounded(),
+          x: rtl ? rect.width - offset - width : offset,
+          y: ((rect.height - height) / 2).rounded(),
           width: width, height: height)
       }
       var leading: CGFloat = 0
-      var trailing = bounds.width
+      var trailing = rect.width
       if !icon.isHidden {
         let size = Theme.Control.icon
-        icon.frame = slot(0, width: size, height: size)
+        icon.place(in: slot(0, width: size, height: size))
         leading += size + spacing
       }
       if statusWidth > 0 {
         trailing -= statusWidth
-        let statusSlot = slot(trailing, width: statusWidth, height: statusWidth)
-        mark.layout(in: statusSlot)
+        mark.place(in: slot(trailing, width: statusWidth, height: statusWidth))
       }
       if let audio, !audio.isHidden {
         if statusWidth > 0 { trailing -= Theme.Spacing.extraSmall }
         trailing -= 13
-        audio.frame = slot(trailing, width: 13, height: 13)
+        audio.place(in: slot(trailing, width: 13, height: 13))
       }
       if !title.isHidden {
         if statusWidth > 0 || audio?.isHidden == false { trailing -= spacing }
-        title.frame = slot(
-          leading, width: max(0, trailing - leading),
-          height: title.intrinsicContentSize.height)
+        title.place(
+          in: slot(
+            leading, width: max(0, trailing - leading), height: title.intrinsicContentSize.height))
       }
     }
 
     static func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSImage?
     {
-      NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: size, weight: weight))
-    }
-
-  }
-
-  // MARK: - MacTabFaceIcon
-
-  /// Keeps the decoded favicon when a tab changes its status, focus, or hover state.
-  final class MacTabFaceIcon: NSView {
-    private let symbol = NSImageView()
-    private struct Marks {
-      let pinned = NSView()
-      let profile = NSView()
-      let agent = NSImageView()
-
-      init(in icon: NSView) {
-        for child in [pinned, agent, profile] {
-          icon.addSubview(child)
-          child.setAccessibilityElement(false)
-          child.wantsLayer = true
-        }
-        pinned.layer?.cornerRadius = 3
-        profile.layer?.cornerRadius = 3
-        profile.layer?.borderWidth = 1
-        agent.layer?.cornerRadius = 5.5
-        agent.layer?.borderWidth = 0.5
-      }
-    }
-
-    private var marks: Marks?
-    private var data: Data?
-    private var favicon: NSImage?
-    private var lastKind: TabKind?
-    private var lastControl: TabAgentControl?
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      clipsToBounds = false
-      symbol.imageScaling = .scaleProportionallyUpOrDown
-      addSubview(symbol)
-      symbol.setAccessibilityElement(false)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
-      let newIcon = data != tab.favicon
-      if newIcon {
-        data = tab.favicon
-        favicon = data.flatMap(NSImage.init(data:))
-      }
-      if newIcon || lastKind != tab.kind {
-        symbol.image =
-          favicon ?? MacTabFaceView.symbol(tab.kind.systemImage, size: 12, weight: .medium)
-        lastKind = tab.kind
-      }
-      symbol.contentTintColor =
-        favicon == nil ? (selected ? .labelColor : .secondaryLabelColor) : nil
-      let dot = tab.isPinned ? tab.status.pinnedDotColor : nil
-      if marks == nil, dot != nil || tab.profileColor != nil || tab.agentControl != nil {
-        marks = Marks(in: self)
-        needsLayout = true
-      }
-      guard let marks else { return }
-      let surface = ThemeColor.surface.resolve(in: environment).cgColor
-      marks.pinned.isHidden = dot == nil
-      marks.pinned.layer?.backgroundColor =
-        dot?.resolve(in: environment).cgColor
-      marks.profile.isHidden = tab.profileColor == nil
-      marks.profile.layer?.backgroundColor = tab.profileColor?.resolved(in: environment).cgColor
-      marks.profile.layer?.borderColor = surface
-      marks.agent.isHidden = tab.agentControl == nil
-      if let control = tab.agentControl {
-        if control != lastControl {
-          marks.agent.image = MacTabFaceView.symbol(control.badgeSymbol, size: 7, weight: .bold)
-        }
-        marks.agent.contentTintColor = control == .active ? .white : .secondaryLabelColor
-        marks.agent.layer?.backgroundColor =
-          control == .active
-          ? NativeColor.systemAccent.resolved(in: environment).cgColor : surface
-        marks.agent.layer?.borderColor = NSColor.separatorColor.cgColor
-      }
-      lastControl = tab.agentControl
-    }
-
-    override func layout() {
-      super.layout()
-      symbol.frame = bounds
-      guard let marks else { return }
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      marks.pinned.frame = NSRect(
-        x: rtl ? -3 : bounds.maxX - 3, y: bounds.maxY - 4, width: 6, height: 6)
-      marks.profile.frame = NSRect(x: rtl ? -3 : bounds.maxX - 3, y: -2, width: 6, height: 6)
-      marks.agent.frame = NSRect(
-        x: rtl ? bounds.maxX - 7 : -4, y: bounds.maxY - 8, width: 11, height: 11)
+      NativeImage.symbol(name, pointSize: size, weight: weight)
     }
   }
 
@@ -218,7 +111,7 @@
 
   @MainActor
   final class MacTabInlineControls: NSObject {
-    private(set) var mode: MacTabModeButtons?
+    private(set) var mode: TabModeSwitchView?
     private(set) var close: MacTabCloseButton?
     var setCloseHovered: ((Bool) -> Void)?
     private lazy var closeButton: MacTabCloseButton = {
@@ -237,22 +130,19 @@
       self.strip = strip
     }
 
-    func update(
-      tab: TabItemState, environment: NativeViewContext, in owner: NSView
-    ) {
+    func update(tab: TabItemState, environment: NativeViewContext, in owner: NSView) {
       tabID = tab.id
       tabTitle = tab.displayTitle
       hoverColor = ThemeColor.hover.resolve(in: environment)
       close?.show(title: tabTitle, id: tabID, hoverColor: hoverColor)
       if !tab.isPinned, let value = tab.viewMode, strip?.actions?.setViewMode != nil {
-        let buttons: MacTabModeButtons
-        if let mode {
-          buttons = mode
-        } else {
-          buttons = MacTabModeButtons { [weak self] side in
+        let buttons =
+          mode
+          ?? TabModeSwitchView { [weak self] side in
             guard let self else { return }
             self.strip?.actions?.setViewMode?(self.tabID, side)
           }
+        if mode == nil {
           mode = buttons
           owner.addSubview(buttons)
           updateAccessibility(on: owner)
@@ -297,20 +187,18 @@
     private var displayedID: String?
     private var hovered = false
     private var hoverColor = NSColor.clear
+    private var hoverTracker: NativeHoverTracker?
 
     init() {
       super.init(frame: .zero)
       title = ""
       isBordered = false
       imagePosition = .imageOnly
-      image = MacTabFaceView.symbol("xmark", size: 10, weight: .bold)
+      image = NativeImage.symbol("xmark", pointSize: 10, weight: .bold)
       contentTintColor = .secondaryLabelColor
       toolTip = TabCloseButton.help
       setAccessibilityHelp(TabCloseButton.help)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited], owner: self
-        ))
+      hoverTracker = onHover { [weak self] inside in self?.setHovered(inside) }
     }
 
     @available(*, unavailable)
@@ -334,8 +222,7 @@
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let hit = super.hitTest(point) else { return nil }
       let local = convert(point, from: unsafe superview)
-      let radius = bounds.width / 2
-      return hypot(local.x - bounds.midX, local.y - bounds.midY) <= radius ? hit : nil
+      return hypot(local.x - bounds.midX, local.y - bounds.midY) <= bounds.width / 2 ? hit : nil
     }
 
     override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
@@ -348,16 +235,6 @@
       super.draw(dirtyRect)
     }
 
-    override func mouseEntered(with event: NSEvent) {
-      super.mouseEntered(with: event)
-      setHovered(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-      super.mouseExited(with: event)
-      clearHover()
-    }
-
     func clearHover() { setHovered(false) }
 
     private func setHovered(_ value: Bool) {
@@ -368,209 +245,207 @@
     }
   }
 
-  // MARK: - MacTabModeButtons
+  // MARK: - TabHoverCard.Card & TitlebarMenuClickView
 
-  final class MacTabModeButtons: NSView {
-    private let chat = NSButton()
-    private let terminal = NSButton()
-    private let pill = CALayer()
-    private var selected: SessionViewMode?
-    private var accent = NSColor.clear
-    private var background = NSColor.clear
-    private let choose: (SessionViewMode) -> Void
+  extension TabHoverCard {
+    /// A pointer preview. Its tab exposes the same information to VoiceOver.
+    final class Card: NativeLayoutView {
+      private let material = NativeBlurSurface(style: .popover, cornerRadius: 8)
+      private let icon = NativeIcon()
+      private let labels = MacTabHoverLabels()
+      private var symbol: String?
 
-    init(choose: @escaping (SessionViewMode) -> Void) {
-      self.choose = choose
-      super.init(frame: .zero)
-      wantsLayer = true
-      layer?.cornerRadius = TabViewModeSwitch.radius + 1
-      layer?.cornerCurve = .continuous
-      pill.cornerCurve = .continuous
-      pill.cornerRadius = TabViewModeSwitch.radius
-      pill.borderWidth = 1
-      layer?.addSublayer(pill)
-      configure(chat, side: .chat)
-      configure(terminal, side: .terminal)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityLabel(TabViewModeSwitch.label)
-      setAccessibilityIdentifier(TabViewModeSwitch.groupIdentifier)
-      setAccessibilityChildren([chat, terminal])
-    }
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+      override var acceptsFirstResponder: Bool { false }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    private func configure(_ button: NSButton, side: SessionViewMode) {
-      button.title = ""
-      button.isBordered = false
-      button.wantsLayer = true
-      button.imagePosition = .imageOnly
-      button.target = self
-      button.action = #selector(chooseSide(_:))
-      button.toolTip = TabViewModeSwitch.help(side)
-      button.setAccessibilityHelp(button.toolTip)
-      button.setAccessibilityLabel(side.title)
-      button.setAccessibilityIdentifier(TabViewModeSwitch.identifier(side))
-      addSubview(button)
-    }
-
-    func show(_ mode: SessionViewMode, environment: NativeViewContext, hoverColor: NSColor) {
-      let tint = environment.controlAccent
-      let selectionChanged = selected != mode
-      let tintChanged = tint != accent
-      if hoverColor != background {
-        background = hoverColor
-        layer?.backgroundColor = hoverColor.cgColor
+      init(details: TabHoverDetails) {
+        super.init(frame: .zero)
+        material.effectView.layer?.borderWidth = 1
+        addSubview(material)
+        addSubview(icon)
+        addSubview(labels)
+        setAccessibilityChildren([])
+        applyBorder()
+        show(details)
       }
-      guard selectionChanged || tintChanged else { return }
-      let animated =
-        selected != nil && selectionChanged && Theme.Motion.isEnabled
-        && !environment.accessibilityReduceMotion
-      selected = mode
-      accent = tint
-      for (button, side) in [(chat, SessionViewMode.chat), (terminal, .terminal)] {
-        let chosen = mode == side
-        if selectionChanged {
-          button.image = MacTabFaceView.symbol(
-            side.systemImage, size: 12, weight: chosen ? .semibold : .regular)
-          button.setAccessibilitySelected(chosen)
-          button.setAccessibilityValue(chosen ? TabViewModeSwitch.shown : "")
+
+      override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBorder()
+        labels.needsDisplay = true
+      }
+
+      private func applyBorder() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+          material.effectView.layer?.borderColor = NSColor.separatorColor.cgColor
         }
-        button.contentTintColor = chosen ? .labelColor : .secondaryLabelColor
       }
-      if tintChanged {
-        pill.backgroundColor = tint.withAlphaComponent(0.24).cgColor
-        pill.borderColor = tint.withAlphaComponent(0.40).cgColor
+
+      func show(_ details: TabHoverDetails) {
+        if symbol != details.symbol {
+          symbol = details.symbol
+          icon.image = NSImage(systemSymbolName: details.symbol, accessibilityDescription: nil)
+        }
+        labels.show([details.title, details.context] + details.details)
       }
-      if selectionChanged { positionPill(animated: animated) }
-    }
 
-    @objc private func chooseSide(_ sender: NSButton) {
-      choose(sender === chat ? .chat : .terminal)
-    }
+      func fit(in availableWidth: CGFloat) {
+        let inset: CGFloat = 14
+        let width = max(0, min(284, availableWidth))
+        let textWidth = max(0, width - 2 * inset)
+        let symbolWidth = min(16, textWidth)
+        let rtl = isLayoutRightToLeft
+        let size = labels.measure(width: textWidth, symbolWidth: symbolWidth, rtl: rtl)
+        labels.place(x: inset, y: inset, width: size.width, height: size.height)
+        icon.place(
+          x: rtl ? width - inset - symbolWidth : inset, y: inset, width: symbolWidth,
+          height: symbolWidth)
+        let cardSize = CGSize(width: width, height: size.height + 2 * inset)
+        if frame.size != cardSize { setFrameSize(cardSize) }
+        material.place(in: bounds.insetBy(dx: 4, dy: 4))
+      }
 
-    override func layout() {
-      super.layout()
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      chat.frame = Self.frame(for: .chat, in: bounds, rightToLeft: rtl)
-      terminal.frame = Self.frame(for: .terminal, in: bounds, rightToLeft: rtl)
-      positionPill(animated: false)
-    }
-
-    static func frame(for side: SessionViewMode, in bounds: CGRect, rightToLeft: Bool) -> CGRect {
-      let size = TabViewModeSwitch.side
-      let leading = (side == .chat) != rightToLeft
-      return CGRect(
-        x: leading ? bounds.minX + 1 : bounds.maxX - size.width - 1,
-        y: bounds.midY - size.height / 2, width: size.width, height: size.height)
-    }
-
-    private func positionPill(animated: Bool) {
-      guard let selected else { return }
-      let frame = selected == .chat ? chat.frame : terminal.frame
-      guard !frame.isEmpty && pill.frame != frame else { return }
-      CATransaction.begin()
-      CATransaction.setDisableActions(!animated)
-      CATransaction.setAnimationDuration(0.16)
-      CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-      pill.frame = frame
-      CATransaction.commit()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      let hit = super.hitTest(point)
-      return hit === self ? nil : hit
+      override func arrange(in rect: CGRect) {}
     }
   }
 
-  // MARK: - MacTabStatusViews
+  final class MacTabHoverLabels: NSView {
+    private struct Line {
+      var value: NSAttributedString
+      var frame = CGRect.zero
+      var measuredWidth: CGFloat?
+      var height: CGFloat = 0
+    }
 
-  /// Native tab activity marks shared by strip faces and overview items.
-  final class MacTabStatusViews {
-    let image = NSImageView()
-    private var spinner: NSProgressIndicator?
-    private var live: LoopingLayerHost?
-    private(set) var width: CGFloat = 0
-    private var lastMark: TabStatus?
+    private var lines: [Line] = []
+    private var paragraph = NSParagraphStyle.default
+    private let styles: [NSFont.TextStyle] = [.headline, .subheadline, .caption1]
 
-    private func showActivity(_ mark: TabStatus, in parent: NSView, environment: NativeViewContext)
-    {
-      if mark == .terminalActivity {
-        let host = live ?? LoopingLayerHost()
-        if live == nil {
-          parent.addSubview(host)
-          live = host
+    override var isFlipped: Bool { true }
+    @objc var drawnText: String { lines.map { $0.value.string }.joined(separator: "\n") }
+    var titleFrame: CGRect { lines.first?.frame ?? .zero }
+
+    func show(_ strings: [String]) {
+      while lines.count > strings.count { setNeedsDisplay(lines.removeLast().frame) }
+      for (index, string) in strings.enumerated() {
+        if index < lines.count, lines[index].value.string == string { continue }
+        let font = NSFont.preferredFont(forTextStyle: styles[min(index, styles.count - 1)])
+        let color: NSColor = index < 2 ? .labelColor : .secondaryLabelColor
+        let value = NSAttributedString(
+          string: string,
+          attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+        if index == lines.count {
+          lines.append(Line(value: value))
+        } else {
+          setNeedsDisplay(lines[index].frame)
+          lines[index].value = value
+          lines[index].measuredWidth = nil
         }
-        let shape = LoopingShape.dot(diameter: 7)
-        host.configure(
-          shape: shape, motion: .fade(low: 0.3, duration: 0.7),
-          colors: LoopingColors(Theme.running, for: shape, in: environment),
-          isAnimating: !environment.accessibilityReduceMotion && environment.appearsActive
-            && environment.windowIsActive)
-      } else if let live {
-        live.removeFromSuperview()
-        self.live = nil
-      }
-      let spinning = mark == .running || mark == .loading
-      if spinning && spinner == nil {
-        let indicator = NSProgressIndicator()
-        indicator.style = .spinning
-        indicator.controlSize = .mini
-        indicator.isDisplayedWhenStopped = false
-        parent.addSubview(indicator)
-        indicator.startAnimation(nil)
-        spinner = indicator
-      } else if !spinning, let spinner {
-        spinner.stopAnimation(nil)
-        spinner.removeFromSuperview()
-        self.spinner = nil
       }
     }
 
-    func show(_ mark: TabStatus, in parent: NSView, environment: NativeViewContext) {
-      showActivity(mark, in: parent, environment: environment)
-      image.isHidden = spinner != nil || mark == .terminalActivity || mark == .none
-      switch mark {
-      case .needsYou:
-        if lastMark != mark {
-          image.image = MacTabFaceView.symbol("hand.raised.fill", size: 11)
+    func measure(width: CGFloat, symbolWidth: CGFloat, rtl: Bool) -> CGSize {
+      let alignment: NSTextAlignment = rtl ? .right : .left
+      if paragraph.alignment != alignment {
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        paragraph = style
+        for index in lines.indices {
+          let text = NSMutableAttributedString(attributedString: lines[index].value)
+          text.addAttribute(
+            .paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+          lines[index].value = text
+          lines[index].measuredWidth = nil
         }
-        image.contentTintColor = Theme.attention.resolve(in: environment)
-        width = 12
-      case .unread:
-        if lastMark != mark { image.image = Self.dot }
-        image.contentTintColor = Theme.unread.resolve(in: environment)
-        width = 12
-      case .failed, .exited:
-        if lastMark != mark {
-          image.image = MacTabFaceView.symbol(
-            mark == .failed ? "exclamationmark.triangle.fill" : "stop.circle", size: 10)
-        }
-        image.contentTintColor =
-          mark == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabelColor
-        width = 12
-      case .running, .loading: width = 12
-      case .terminalActivity: width = 12
-      case .none: width = 0
+        needsDisplay = true
       }
-      lastMark = mark
+      var top: CGFloat = 0
+      for index in lines.indices {
+        let leading = index == 0 ? min(width, symbolWidth + 6) : 0
+        let available = width - leading
+        if lines[index].measuredWidth != available {
+          let measured = lines[index].value.boundingRect(
+            with: CGSize(width: available, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading])
+          lines[index].height = ceil(measured.height)
+          lines[index].measuredWidth = available
+        }
+        let height = max(index == 0 ? symbolWidth : 0, lines[index].height)
+        let rect = CGRect(x: rtl ? 0 : leading, y: top, width: available, height: height)
+        if lines[index].frame != rect {
+          setNeedsDisplay(lines[index].frame)
+          lines[index].frame = rect
+          setNeedsDisplay(rect)
+        }
+        top += height + 4
+      }
+      return CGSize(width: width, height: max(0, top - 4))
     }
 
-    func layout(in frame: NSRect) {
-      image.frame = frame
-      spinner?.frame = frame
-      live?.frame = CGRect(x: frame.midX - 3.5, y: frame.midY - 3.5, width: 7, height: 7)
+    override func draw(_ dirtyRect: NSRect) {
+      for line in lines where line.frame.intersects(dirtyRect) {
+        line.value.draw(with: line.frame, options: [.usesLineFragmentOrigin, .usesFontLeading])
+      }
+    }
+  }
+
+  /// Shows a menu for a secondary click inside its visible frame. It takes no clicks itself.
+  final class TitlebarMenuClickView: NSView {
+    var makeMenu: (@MainActor () -> NSMenu)?
+    var menuAtPoint: ((NSPoint) -> (@MainActor () -> NSMenu)?)?
+    /// Shows the menu at a point of this view. Replaced in tests, which have no menu tracking.
+    var present: @MainActor (NSMenu, NSPoint, NSView) -> Void = { menu, point, view in
+      menu.popUp(positioning: nil, at: point, in: view)
+    }
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      stop()
+      guard unsafe window != nil else { return }
+      let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+      monitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+        // coverage:off the monitor sees only real clicks; the tab menu flow
+        self?.takes(event) == true ? nil : event
+        // coverage:on
+      }
     }
 
-    private static let dot: NSImage = {
-      let image = NSImage(size: NSSize(width: 7, height: 7), flipped: false) { rect in
-        NSColor.black.setFill()
-        NSBezierPath(ovalIn: rect).fill()
-        return true
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func stop() {
+      if let monitor { NSEvent.removeMonitor(monitor) }
+      monitor = nil
+    }
+
+    func menuBuilder(at point: NSPoint) -> (@MainActor () -> NSMenu)? {
+      menuAtPoint?(point) ?? makeMenu
+    }
+
+    /// Shows the menu when `event` is a secondary click on this view.
+    func takes(_ event: NSEvent) -> Bool {
+      guard let window = unsafe window, event.window === window,
+        !isHiddenOrHasHiddenAncestor
+      else { return false }
+      let point = convert(event.locationInWindow, from: nil)
+      guard
+        Self.isMenuClick(
+          isRightButton: event.type == .rightMouseDown, modifiers: event.modifierFlags,
+          isInside: visibleRect.contains(point)), let makeMenu = menuBuilder(at: point)
+      else { return false }
+      // After the monitor returns: the menu tracks the mouse in a loop of its own.
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        present(makeMenu(), point, self)
       }
-      image.isTemplate = true
-      return image
-    }()
+      return true
+    }
+
+    /// A right click, or a Control-click, inside the view.
+    static func isMenuClick(
+      isRightButton: Bool, modifiers: NSEvent.ModifierFlags, isInside: Bool
+    ) -> Bool {
+      isInside && (isRightButton || modifiers.contains(.control))
+    }
   }
 #endif

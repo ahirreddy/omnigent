@@ -24,6 +24,21 @@ enum AuthMetrics {
   static let sectionSpacing: CGFloat = 18
   static let radius: CGFloat = 12
   static let fieldSpacing: CGFloat = 6
+  #if os(macOS)
+    static let minControlHeight: CGFloat = 0
+    static let oneLineRowHeight: CGFloat = 36
+    static let twoLineRowHeight: CGFloat = 48
+    static let hoversToRevealActions = true
+    static let usesNativeLowercasing = false
+    static let fieldBackground: NativeColor = .textBackgroundColor
+  #else
+    static let minControlHeight: CGFloat = 44
+    static let oneLineRowHeight: CGFloat = 48
+    static let twoLineRowHeight: CGFloat = 54
+    static let hoversToRevealActions = false
+    static let usesNativeLowercasing = true
+    static let fieldBackground: NativeColor = .systemBackground
+  #endif
 }
 
 /// A screen can create a native view or refresh one without replacing its editing controls.
@@ -49,9 +64,9 @@ extension AuthContent {
 
 /// Settings inherited from the window or sheet that presents an authentication screen.
 public struct AuthViewOptions {
-  /// The default uses the available horizontal size class.
+  /// Horizontal layout override options.
   public enum Width { case automatic, compact, regular }
-  /// The default follows the host's native layout direction.
+  /// Layout direction override options.
   public enum Direction { case automatic, leftToRight, rightToLeft }
 
   /// Whether authentication controls accept input.
@@ -63,13 +78,7 @@ public struct AuthViewOptions {
   /// Locale used to format authentication messages.
   public var locale = Locale.current
   /// Opens an external link using the host application's URL handler.
-  public var openURL: @MainActor (URL) -> Void = { url in
-    #if os(macOS)
-      NSWorkspace.shared.open(url)
-    #else
-      UIApplication.shared.open(url)
-    #endif
-  }
+  public var openURL: @MainActor (URL) -> Void = { NativeViewContext().openURL($0) }
   #if os(macOS)
     /// Tint for authentication actions on macOS.
     public var accent = NSColor.controlAccentColor
@@ -89,41 +98,23 @@ struct AuthLayout {
   let rtl: Bool
   let isEnabled: Bool
   let locale: Locale
-  #if os(macOS)
-    let accent: NSColor
-  #endif
+  let accent: NativeColor
 
   init(_ view: AuthView) {
     let options = view.options
     isEnabled = options.isEnabled
     locale = options.locale
+    rtl =
+      options.direction == .rightToLeft
+      || (options.direction == .automatic && view.isLayoutRightToLeft)
     #if os(macOS)
       compact = options.width == .compact
-      rtl =
-        options.direction == .rightToLeft
-        || (options.direction == .automatic && view.userInterfaceLayoutDirection == .rightToLeft)
       accent = options.accent
     #else
       compact =
         options.width == .compact
         || (options.width == .automatic && view.traitCollection.horizontalSizeClass != .regular)
-      rtl =
-        options.direction == .rightToLeft
-        || (options.direction == .automatic
-          && view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
-    #endif
-  }
-}
-
-extension NativeView {
-  func applyDirection(_ rtl: Bool) {
-    #if os(macOS)
-      let direction: NSUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
-      if userInterfaceLayoutDirection != direction { userInterfaceLayoutDirection = direction }
-    #else
-      let attribute: UISemanticContentAttribute =
-        rtl ? .forceRightToLeft : .forceLeftToRight
-      if semanticContentAttribute != attribute { semanticContentAttribute = attribute }
+      accent = view.tintColor
     #endif
   }
 }
@@ -161,14 +152,7 @@ public final class AuthView: NativeLayoutView {
     self.options = options
     pane = NativeScrollPane(content: document, centersShortContent: true)
     super.init(frame: .zero)
-    #if os(iOS)
-      pane.scrollView.alwaysBounceVertical = false
-      pane.scrollView.keyboardDismissMode = .interactive
-      registerForTraitChanges([
-        UITraitHorizontalSizeClass.self, UITraitLayoutDirection.self,
-        UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self,
-      ]) { (view: Self, _) in view.refresh() }
-    #endif
+    configurePlatformScrollPane()
     addSubview(pane)
   }
 
@@ -186,10 +170,7 @@ public final class AuthView: NativeLayoutView {
     preferredWidth = AuthMetrics.cardWidth
     presentation = nil
     identify(nil)
-    #if os(iOS)
-      cancelKey = nil
-      primaryKey = nil
-    #endif
+    resetKeys()
     populate(self)
     for old in available.values { old.removeFromSuperview() }
     for row in document.rows { document.display(row.view, when: true) }
@@ -264,27 +245,12 @@ public final class AuthView: NativeLayoutView {
 
   public override func arrange(in rect: CGRect) {
     syncPaneMetrics()
-    #if os(iOS)
-      let keyboard = keyboardLayoutGuide.layoutFrame
-      var viewport = rect
-      if !keyboard.isEmpty, keyboard.intersects(rect) {
-        viewport.size.height = max(1, keyboard.minY - rect.minY)
-      }
-      pane.place(in: viewport)
-      pane.scrollView.isScrollEnabled = pane.scrollView.contentSize.height > viewport.height
-      if let field = activeField, field.isFirstResponder {
-        let frame = field.convert(field.bounds, to: pane.scrollView).insetBy(dx: 0, dy: -16)
-        pane.scrollView.scrollRectToVisible(frame, animated: false)
-      }
-    #else
-      pane.place(in: rect)
-    #endif
+    arrangePlatformPane(in: rect)
   }
 
   #if os(iOS)
     var cancelKey: (@MainActor () -> Void)?
     var primaryKey: (@MainActor () -> Void)?
-
     private weak var activeField: UITextField?
 
     func focus(on field: UITextField) {
@@ -374,15 +340,6 @@ extension AuthView {
     return label
   }
 
-  func authFont(_ style: NativeFont.TextStyle, weight: NativeFont.Weight = .regular) -> NativeFont {
-    #if os(macOS)
-      let font = NSFont.preferredFont(forTextStyle: style)
-    #else
-      let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection)
-    #endif
-    return weight == .regular ? font : .systemFont(ofSize: font.pointSize, weight: weight)
-  }
-
   func selectable(
     _ key: String, _ text: String, font: NativeFont, label: String? = nil,
     gap: CGFloat = AuthMetrics.fieldSpacing
@@ -398,10 +355,7 @@ extension AuthView {
   @discardableResult
   func fieldMessage(_ key: String, _ text: String, error: Bool) -> NativeLabel {
     let detail = label(key, text, style: .caption1, secondary: !error, gap: AuthMetrics.fieldSpacing)
-    detail.identify(key)
-    #if os(macOS)
-      detail.cell?.setAccessibilityIdentifier(key)
-    #endif
+    detail.identifyField(key)
     if error { detail.textColor = .systemRed }
     return detail
   }
@@ -430,12 +384,10 @@ extension AuthView {
       key, gap: gap, make: { AuthButtons(frame: .zero) },
       height: { $0.height(at: $1) })
     controls.update(models, context: context, fill: fill, centered: centered)
-    #if os(iOS)
-      for model in models where model.enabled && !model.isBusy {
-        if model.kind == .cancel { cancelKey = model.action }
-        if model.kind == .primary { primaryKey = model.action }
-      }
-    #endif
+    for model in models where model.enabled && !model.isBusy {
+      if model.kind == .cancel { registerCancelKey(model.action) }
+      if model.kind == .primary { registerPrimaryKey(model.action) }
+    }
     return controls
   }
 
@@ -447,86 +399,339 @@ extension AuthView {
     _ key: String, label: String, choices: [String], selected: Int, enabled: Bool = true,
     change: @escaping @MainActor (Int) -> Void
   ) {
-    let button = row(
-      key, gap: 6, make: { NativeMenuButton() },
+    let picker: NativeChoicePicker = row(
+      key, gap: 6,
+      make: {
+        let control = NativeChoicePicker(label: label, id: key)
+        control.applyLargePickerStyle()
+        return control
+      },
       height: { control, width in
-        #if os(macOS)
-          ceil(control.intrinsicContentSize.height)
-        #else
-          max(44, control.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        #endif
+        max(AuthMetrics.minControlHeight, ceil(control.contentSizeThatFits(width: width).height))
       })
-    button.isEnabled = enabled && options.isEnabled
-    button.show(choices[selected], symbol: "")
-    #if os(macOS)
-      button.controlSize = .large
-    #else
-      var style = UIButton.Configuration.gray()
-      style.title = choices[selected]
-      style.image = UIImage(systemName: "chevron.up.chevron.down")
-      style.imagePlacement = .trailing
-      style.imagePadding = 6
-      button.configuration = style
-    #endif
-    button.identify(key, label: label)
-    button.items = { [weak button] in
-      choices.enumerated().map { index, title in
-        NativeMenuItem(title: title, isSelected: selected == index) {
-          guard button?.isEnabled == true else { return }
-          change(index)
-        }
+    picker.isEnabled = enabled && options.isEnabled
+    picker.identify(key, label: label)
+    if picker.items.map(\.title) != choices {
+      picker.items = choices.enumerated().map { index, title in
+        NativeMenuItem(title: title, identifier: "\(index)")
       }
+    }
+    picker.selectedID = "\(selected)"
+    picker.onSelect = { [weak picker] id in
+      guard picker?.isEnabled == true, let index = Int(id) else { return }
+      change(index)
     }
   }
 }
 
+// MARK: - Platform Bridge Helpers
+
+#if os(macOS)
+  extension AuthView {
+    func authFont(_ style: NativeFont.TextStyle, weight: NativeFont.Weight = .regular) -> NativeFont {
+      let font = NSFont.preferredFont(forTextStyle: style)
+      return weight == .regular ? font : .systemFont(ofSize: font.pointSize, weight: weight)
+    }
+
+    func registerCancelKey(_ action: @escaping @MainActor () -> Void) {}
+    func registerPrimaryKey(_ action: @escaping @MainActor () -> Void) {}
+    func resetKeys() {}
+    func configurePlatformScrollPane() {}
+    func arrangePlatformPane(in rect: CGRect) { pane.place(in: rect) }
+  }
+
+  extension NativeView {
+    func applyDirection(_ rtl: Bool) {
+      let direction: NSUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+      if userInterfaceLayoutDirection != direction { userInterfaceLayoutDirection = direction }
+    }
+
+    func hideFromAccessibility() {
+      configureAccessibility(isElement: false)
+      (self as? NSControl)?.cell?.setAccessibilityElement(false)
+    }
+
+    func addSublayer(_ sublayer: CALayer) {
+      wantsLayer = true
+      layer?.addSublayer(sublayer)
+    }
+
+    func setStaticContextMenu(_ items: [NativeMenuItem]) {
+      menu = items.isEmpty ? nil : NativeMenu.makeNSMenu(items)
+    }
+
+    func setAccessibilityCustomAction(name: String?, perform: @escaping @MainActor () -> Bool) {
+      let actions: [NSAccessibilityCustomAction] =
+        name.map { [NSAccessibilityCustomAction(name: $0, handler: perform)] } ?? []
+      setAccessibilityCustomActions(actions)
+      (self as? NSControl)?.cell?.setAccessibilityCustomActions(actions)
+    }
+
+    func setBannerAccessibility(label: String?, children: [NativeView]) {
+      setAccessibilityLabel(label)
+      setAccessibilityChildren(children)
+    }
+
+    func measureFallbackHeight(width: CGFloat) -> CGFloat {
+      max(fittingSize.height, intrinsicContentSize.height, 0)
+    }
+  }
+
+  extension NativeLabel {
+    func identifyField(_ id: String) {
+      identify(id)
+      cell?.setAccessibilityIdentifier(id)
+    }
+  }
+
+  extension NativeTextField {
+    func configureAuthField(key: String) { textField.cell?.setAccessibilityIdentifier(key) }
+    func updateAuthField(next: Bool, host: AuthView) {}
+
+    func focusWhenAttached() {
+      guard let window = unsafe window, window.firstResponder === window else { return }
+      window.initialFirstResponder = textField
+      if window.isKeyWindow { window.makeFirstResponder(textField) }
+    }
+
+    func replacePreservingLowercasedSelection(_ lower: String, raw: String) {
+      guard let editor = textField.currentEditor() else {
+        replace(lower)
+        return
+      }
+      let selection = editor.selectedRange
+      func offset(_ end: Int) -> Int {
+        String(decoding: raw.utf16.prefix(end), as: UTF16.self).lowercased().utf16.count
+      }
+      let start = offset(selection.location)
+      replace(
+        lower, selection: NSRange(location: start, length: offset(NSMaxRange(selection)) - start))
+    }
+  }
+
+  extension NativeSelectableText {
+    var innerTextControl: NativeView { textField }
+  }
+
+  extension NativeChoicePicker {
+    func applyLargePickerStyle() { controlSize = .large }
+  }
+
+  extension NativeMenuButton {
+    func makeTransparentOverlay() {
+      isBordered = false
+      imagePosition = .noImage
+      (cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+      item(at: 0)?.title = ""
+      item(at: 0)?.image = nil
+    }
+
+    func applyChooserStyle(accent: NativeColor) {
+      isBordered = true
+      controlSize = .large
+      bezelColor = accent
+      (cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+    }
+  }
+
+  extension NativeButton {
+    func setTint(_ color: NativeColor) { contentTintColor = color }
+
+    func applySmallSecondaryChrome(title: String, symbol: String) { controlSize = .small }
+
+    func applyInlineLinkFont(_ font: NativeFont) {
+      configureAccessibility(role: .link)
+      attributedTitle = NSAttributedString(
+        string: title, attributes: [.foregroundColor: NSColor.linkColor, .font: font])
+    }
+
+    func applyAuthChrome(_ model: AuthButton) {
+      controlSize = model.kind == .link ? .small : .large
+    }
+
+    func authSize(at width: CGFloat) -> CGSize {
+      let intrinsic = intrinsicContentSize
+      return CGSize(width: min(width, ceil(intrinsic.width) + 12), height: ceil(intrinsic.height))
+    }
+  }
+#else
+  extension AuthView {
+    func authFont(_ style: NativeFont.TextStyle, weight: NativeFont.Weight = .regular) -> NativeFont {
+      let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection)
+      return weight == .regular ? font : .systemFont(ofSize: font.pointSize, weight: weight)
+    }
+
+    func registerCancelKey(_ action: @escaping @MainActor () -> Void) { cancelKey = action }
+    func registerPrimaryKey(_ action: @escaping @MainActor () -> Void) { primaryKey = action }
+
+    func resetKeys() {
+      cancelKey = nil
+      primaryKey = nil
+    }
+
+    func configurePlatformScrollPane() {
+      pane.scrollView.alwaysBounceVertical = false
+      pane.scrollView.keyboardDismissMode = .interactive
+      registerForTraitChanges([
+        UITraitHorizontalSizeClass.self, UITraitLayoutDirection.self,
+        UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self,
+      ]) { (view: Self, _) in view.refresh() }
+    }
+
+    func arrangePlatformPane(in rect: CGRect) {
+      let keyboard = keyboardLayoutGuide.layoutFrame
+      var viewport = rect
+      if !keyboard.isEmpty, keyboard.intersects(rect) {
+        viewport.size.height = max(1, keyboard.minY - rect.minY)
+      }
+      pane.place(in: viewport)
+      pane.scrollView.isScrollEnabled = pane.scrollView.contentSize.height > viewport.height
+      if let field = activeField, field.isFirstResponder {
+        let frame = field.convert(field.bounds, to: pane.scrollView).insetBy(dx: 0, dy: -16)
+        pane.scrollView.scrollRectToVisible(frame, animated: false)
+      }
+    }
+  }
+
+  extension NativeView {
+    func applyDirection(_ rtl: Bool) {
+      let attribute: UISemanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+      if semanticContentAttribute != attribute { semanticContentAttribute = attribute }
+    }
+
+    func hideFromAccessibility() {
+      configureAccessibility(isElement: false)
+      isUserInteractionEnabled = false
+    }
+
+    func addSublayer(_ sublayer: CALayer) { layer.addSublayer(sublayer) }
+
+    func setStaticContextMenu(_ items: [NativeMenuItem]) { attachContextMenu { items } }
+
+    func setAccessibilityCustomAction(name: String?, perform: @escaping @MainActor () -> Bool) {
+      accessibilityCustomActions = name.map { title in
+        [UIAccessibilityCustomAction(name: title) { _ in perform() }]
+      }
+    }
+
+    func setBannerAccessibility(label: String?, children: [NativeView]) {}
+
+    func measureFallbackHeight(width: CGFloat) -> CGFloat {
+      let size = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
+      return systemLayoutSizeFitting(
+        size, withHorizontalFittingPriority: .required,
+        verticalFittingPriority: .fittingSizeLevel
+      ).height
+    }
+  }
+
+  extension NativeLabel {
+    func identifyField(_ id: String) { identify(id) }
+  }
+
+  extension NativeTextField {
+    func configureAuthField(key: String) { textField.clearButtonMode = .whileEditing }
+
+    func updateAuthField(next: Bool, host: AuthView) {
+      let desiredFont = host.authFont(.body)
+      if font != desiredFont { font = desiredFont }
+      textField.returnKeyType = next ? .next : .go
+      began = { [weak host, weak self] in
+        if let self { host?.focus(on: self.textField) }
+      }
+    }
+
+    func focusWhenAttached() {
+      Task { @MainActor [weak self] in
+        guard let self, self.isAttachedToWindow, self.isEnabled else { return }
+        self.focus()
+      }
+    }
+
+    func replacePreservingLowercasedSelection(_ lower: String, raw: String) { replace(lower) }
+  }
+
+  extension NativeSelectableText {
+    var innerTextControl: NativeView { textView }
+  }
+
+  extension NativeChoicePicker {
+    func applyLargePickerStyle() {
+      var style = UIButton.Configuration.gray()
+      style.indicator = .popup
+      configuration = style
+    }
+  }
+
+  extension NativeMenuButton {
+    func makeTransparentOverlay() { isPointerInteractionEnabled = true }
+
+    func applyChooserStyle(accent: NativeColor) {
+      var style = UIButton.Configuration.gray()
+      style.image = UIImage(systemName: "chevron.down")
+      style.buttonSize = .large
+      configuration = style
+    }
+  }
+
+  extension NativeButton {
+    func setTint(_ color: NativeColor) {
+      tintColor = color
+      configuration?.baseForegroundColor = color
+    }
+
+    func applySmallSecondaryChrome(title: String, symbol: String) {
+      var style = UIButton.Configuration.gray()
+      style.title = title
+      style.image = UIImage(systemName: symbol)
+      style.imagePadding = 6
+      style.buttonSize = .small
+      configuration = style
+    }
+
+    func applyInlineLinkFont(_ font: NativeFont) { configureAccessibility(role: .link) }
+
+    func applyAuthChrome(_ model: AuthButton) {
+      if model.kind == .secondary {
+        var style = UIButton.Configuration.gray()
+        style.title = model.title
+        style.image = model.icon.flatMap { UIImage(systemName: $0) }
+        style.showsActivityIndicator = model.isBusy
+        configuration = style
+      }
+      configuration?.titleLineBreakMode = .byWordWrapping
+      configuration?.imagePadding = 6
+      configuration?.buttonSize = model.kind == .link ? .small : .large
+      accessibilityHint = model.help
+    }
+
+    func authSize(at width: CGFloat) -> CGSize {
+      let size = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+      return CGSize(width: min(width, ceil(size.width)), height: max(44, ceil(size.height)))
+    }
+  }
+#endif
+
+// MARK: - Shared Auth Subviews
+
 private final class AuthBadge: NativeLayoutView {
   private let symbol = NativeIcon()
-  #if os(macOS)
-    private let spinner = NSProgressIndicator()
-  #else
-    private let spinner = UIActivityIndicatorView(style: .large)
-  #endif
+  private let spinner = NativeSpinner(size: .regular, spinning: false)
   private var rtl = false
-  private var showsProgress = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      spinner.style = .spinning
-      spinner.controlSize = .large
-    #endif
     addSubview(spinner)
     addSubview(symbol)
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      self.updateAnimation(attached: attached)
-    }
   }
 
   func show(_ title: String, icon: String, progress: Bool, rtl: Bool) {
     self.rtl = rtl
-    showsProgress = progress
     symbol.isHidden = progress
-    spinner.isHidden = !progress
+    spinner.isSpinning = progress
     symbol.show(symbol: icon, pointSize: 30)
-    #if os(macOS)
-      spinner.setAccessibilityLabel(title)
-    #else
-      spinner.accessibilityLabel = title
-      spinner.isAccessibilityElement = progress
-    #endif
-    updateAnimation(attached: true)
+    spinner.configureAccessibility(label: title, isElement: progress)
     requestLayout()
-  }
-
-  private func updateAnimation(attached: Bool) {
-    let animate = showsProgress && attached
-    #if os(macOS)
-      if animate { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-    #else
-      if animate { spinner.startAnimating() } else { spinner.stopAnimating() }
-    #endif
   }
 
   override func arrange(in rect: CGRect) {
@@ -539,23 +744,11 @@ private final class AuthBadge: NativeLayoutView {
 private final class AuthStatus: NativeLayoutView {
   private let stack = NativeStack(.horizontal, spacing: 8, alignment: .center)
   private let text = NativeLabel("", secondary: true)
-  #if os(macOS)
-    private let spinner = NSProgressIndicator()
-  #else
-    private let spinner = UIActivityIndicatorView(style: .medium)
-  #endif
+  private let spinner = NativeSpinner(size: .small, spinning: true)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      spinner.style = .spinning
-      spinner.controlSize = .small
-      spinner.setAccessibilityElement(false)
-      spinner.startAnimation(nil)
-    #else
-      spinner.isAccessibilityElement = false
-      spinner.startAnimating()
-    #endif
+    spinner.configureAccessibility(isElement: false)
     stack.append(spinner, fixed: 20)
     stack.append(text, share: 1)
     addSubview(stack)
@@ -593,15 +786,8 @@ private final class ServerSummary: NativeCardView {
     row.append(symbol, fixed: 32)
     row.append(labels, share: 1)
     content = row
-    identify("auth.server-summary")
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
-      for field in [name, detail] { field.setAccessibilityElement(false) }
-    #else
-      isAccessibilityElement = true
-      for field in [name, detail] { field.isAccessibilityElement = false }
-    #endif
+    configureAccessibility(id: "auth.server-summary", role: .staticText, isElement: true)
+    for field in [name, detail] { field.configureAccessibility(isElement: false) }
   }
 
   func show(_ server: ServerIdentity, in host: AuthView) {
@@ -620,12 +806,7 @@ private final class ServerSummary: NativeCardView {
     detail.value = description
     detail.align(rtl ? .right : .left)
     for view in [self, row, labels] as [NativeView] { view.applyDirection(rtl) }
-    let label = "Server \(server.displayName), \(description)"
-    #if os(macOS)
-      setAccessibilityLabel(label)
-    #else
-      accessibilityLabel = label
-    #endif
+    configureAccessibility(label: "Server \(server.displayName), \(description)")
     invalidateMeasurement()
   }
 
@@ -669,36 +850,10 @@ extension NativeButton {
     isEnabled = context.isEnabled && model.enabled
     setSymbol(model.icon)
     isBusy = model.isBusy
-    let accessible = model.label ?? model.title
-    identify(model.identifier, label: accessible)
+    identify(model.identifier, label: model.label ?? model.title)
     applyDirection(context.rtl)
-    #if os(macOS)
-      controlSize = model.kind == .link ? .small : .large
-      toolTip = model.help
-    #else
-      if model.kind == .secondary {
-        var style = UIButton.Configuration.gray()
-        style.title = model.title
-        style.image = model.icon.flatMap { UIImage(systemName: $0) }
-        style.showsActivityIndicator = model.isBusy
-        configuration = style
-      }
-      configuration?.titleLineBreakMode = .byWordWrapping
-      configuration?.imagePadding = 6
-      configuration?.buttonSize = model.kind == .link ? .small : .large
-      toolTip = model.help
-      accessibilityHint = model.help
-    #endif
-  }
-
-  func authSize(at width: CGFloat) -> CGSize {
-    #if os(macOS)
-      let intrinsic = intrinsicContentSize
-      return CGSize(width: min(width, ceil(intrinsic.width) + 12), height: ceil(intrinsic.height))
-    #else
-      let size = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-      return CGSize(width: min(width, ceil(size.width)), height: max(44, ceil(size.height)))
-    #endif
+    setToolTip(model.help)
+    applyAuthChrome(model)
   }
 }
 

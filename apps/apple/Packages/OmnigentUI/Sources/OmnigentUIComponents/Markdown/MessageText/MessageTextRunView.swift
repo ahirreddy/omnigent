@@ -315,34 +315,21 @@
   /// Where ranges of a run's text land, laid out as its raster lays it out: for VoiceOver's
   /// frames, made only when it asks.
   struct MessageTextRunFrames {
+    private let storage: NSTextContentStorage
     private let manager: NSTextLayoutManager
     private let topInset: CGFloat
 
     init(_ run: MessageTextRun, width: CGFloat) {
-      let storage = NSTextContentStorage()
-      manager = NSTextLayoutManager()
-      storage.addTextLayoutManager(manager)
-      let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
-      container.lineFragmentPadding = 0
-      manager.textContainer = container
-      storage.textStorage?.setAttributedString(run.text(for: width))
+      let stack = MessageTextKit2.makeStack(text: run.text(for: width), width: width)
+      storage = stack.storage
+      manager = stack.manager
       manager.ensureLayout(for: manager.documentRange)
       topInset = run.topInset
     }
 
     /// The union of `range`'s line segments, in the run view's coordinates.
     func frame(of range: NSRange) -> CGRect {
-      guard let content = manager.textContentManager,
-        let start = content.location(content.documentRange.location, offsetBy: range.location),
-        let end = content.location(start, offsetBy: range.length),
-        let textRange = NSTextRange(location: start, end: end)
-      else { return .zero }
-      var union: CGRect?
-      manager.enumerateTextSegments(in: textRange, type: .standard) { _, frame, _, _ in
-        union = union?.union(frame) ?? frame
-        return true
-      }
-      return (union ?? .zero).offsetBy(dx: 0, dy: topInset)
+      (MessageTextKit2.boundingRect(of: range, in: manager) ?? .zero).offsetBy(dx: 0, dy: topInset)
     }
   }
 
@@ -420,8 +407,7 @@
       wrapButton.show(wrapped: true, symbol: .init(pointSize: palette.style.ramp.body)) { _ in
         unwrap()
       }
-      downloadButton.accessibilityLabel = "Download code"
-      downloadButton.accessibilityIdentifier = "markdown.code.download"
+      downloadButton.configureAccessibility(id: "markdown.code.download", label: "Download code")
       downloadButton.addTarget(self, action: #selector(download), for: .primaryActionTriggered)
       copyButton.addTarget(self, action: #selector(copyCode), for: .primaryActionTriggered)
       for button in [wrapButton, downloadButton, copyButton] { addSubview(button) }
@@ -556,9 +542,8 @@
       super.init(frame: .zero)
       for control in MarkdownTableControl.allCases {
         let button = UIButton(type: .system)
-        button.accessibilityLabel = control.label
-        button.accessibilityIdentifier = control.identifier
-        button.addInteraction(UIToolTipInteraction(defaultToolTip: control.label))
+        button.configureAccessibility(id: control.identifier, label: control.label)
+        button.setToolTip(control.label)
         if control == .expand {
           button.addAction(
             UIAction { [weak self] _ in self?.expand() }, for: .primaryActionTriggered)

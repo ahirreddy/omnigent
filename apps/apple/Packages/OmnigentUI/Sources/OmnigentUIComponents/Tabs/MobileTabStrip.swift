@@ -1,7 +1,18 @@
 #if os(iOS)
+  import CoreTransferable
   import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
+
+  extension TabReorderDrag {
+    @MainActor func dragItem() -> UIDragItem {
+      let provider = NSItemProvider()
+      provider.register(self)
+      let item = UIDragItem(itemProvider: provider)
+      item.localObject = self
+      return item
+    }
+  }
 
   struct MobileTabStripGroup {
     let section: TabStripSection
@@ -21,8 +32,7 @@
     private var measuredWidth: CGFloat?
     private var revealSelection = false
     private var didReveal = false
-    private let fade = CAGradientLayer()
-    private var fadedEdges: UIRectEdge = []
+    private let fade = TabOverflowFadeMask(width: TabOverflowFade.width)
     private typealias Source = UICollectionViewDiffableDataSource<Int, String>
     private lazy var source = Source(collectionView: self) { [weak self] list, path, id in
       let cell = list.dequeueReusableCell(withReuseIdentifier: "Tab", for: path)
@@ -47,8 +57,6 @@
       dropDelegate = self
       register(MobileTabStripCell.self, forCellWithReuseIdentifier: "Tab")
       _ = source
-      fade.startPoint = CGPoint(x: 0, y: 0.5)
-      fade.endPoint = CGPoint(x: 1, y: 0.5)
       let open = UITapGestureRecognizer(target: self, action: #selector(doubleTap))
       open.numberOfTapsRequired = 2
       open.delegate = self
@@ -172,35 +180,7 @@
       .commands(copy: environment.copyWithConfirmation)
     }
 
-    private func updateFade() {
-      guard isScrollEnabled, bounds.width > 0 else {
-        if layer.mask != nil { layer.mask = nil }
-        return
-      }
-      let left = bounds.minX > 1
-      let right = bounds.maxX < contentSize.width - 1
-      guard left || right else {
-        if layer.mask != nil { layer.mask = nil }
-        return
-      }
-      let edges: UIRectEdge = left ? (right ? [.left, .right] : .left) : .right
-      let resized = fade.bounds.width != bounds.width
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      if fade.frame != bounds { fade.frame = bounds }
-      if resized {
-        let edge = min(0.5, TabOverflowFade.width / bounds.width)
-        fade.locations = [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
-      }
-      if fadedEdges != edges {
-        let solid = UIColor.black.cgColor
-        let clear = UIColor.clear.cgColor
-        fade.colors = [left ? clear : solid, solid, solid, right ? clear : solid]
-        fadedEdges = edges
-      }
-      if layer.mask !== fade { layer.mask = fade }
-      CATransaction.commit()
-    }
+    private func updateFade() { fade.update(self) }
 
     @objc private func doubleTap() { group?.section.actions.newTab() }
 
@@ -214,86 +194,6 @@
     }
   }
 
-  // MARK: - MobileTabStripSection
-
-  struct MobileTabStripSection: NativeControlConfiguration {
-    let section: TabStripSection
-
-    typealias Coordinator = Void
-    typealias Control = MobileTabStripSectionView
-    func makeControl(context: Context) -> MobileTabStripSectionView { MobileTabStripSectionView() }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: MobileTabStripSectionView, context: Context
-    ) -> CGSize? {
-      CGSize(width: proposal.width ?? uiView.bounds.width, height: TabMetrics.height)
-    }
-
-    func refresh(_ view: MobileTabStripSectionView, context: Context) {
-      view.update(section, environment: context.environment)
-    }
-  }
-
-  final class MobileTabStripSectionView: UIView {
-    private let scope = UUID()
-    private let scrolling = MobileTabStripList()
-    private var pinned: MobileTabStripList?
-    private let divider = UIView()
-    private var placement: TabStripSectionLayout?
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      divider.backgroundColor = .separator
-      divider.isUserInteractionEnabled = false
-      divider.isHidden = true
-      addSubview(divider)
-      addSubview(scrolling)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func update(_ section: TabStripSection, environment: NativeViewContext) {
-      let pins = section.tabs.filter(\.isPinned)
-      let next = TabStripSectionLayout(
-        pinnedCount: pins.count, rightToLeft: environment.layoutDirection == .rightToLeft,
-        dividerWidth: 1 / max(1, environment.displayScale))
-      if placement != next {
-        placement = next
-        semanticContentAttribute = next.rightToLeft ? .forceRightToLeft : .forceLeftToRight
-        divider.isHidden = pins.isEmpty
-        setNeedsLayout()
-      }
-      if pins.isEmpty {
-        pinned?.removeFromSuperview()
-        pinned = nil
-      } else {
-        let list = pinned ?? MobileTabStripList()
-        if pinned == nil {
-          insertSubview(list, belowSubview: divider)
-          pinned = list
-        }
-        list.update(
-          .init(section: section, tabs: pins, scope: scope, pinned: true), environment: environment)
-      }
-      scrolling.update(
-        .init(
-          section: section,
-          tabs: pins.isEmpty ? section.tabs : section.tabs.filter { !$0.isPinned },
-          scope: scope, pinned: false),
-        environment: environment)
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      guard let frames = placement?.frames(in: bounds) else { return }
-      if let pinned {
-        if pinned.frame != frames.pinned { pinned.frame = frames.pinned }
-        if divider.frame != frames.divider { divider.frame = frames.divider }
-      }
-      if scrolling.frame != frames.scrolling { scrolling.frame = frames.scrolling }
-    }
-  }
-
   // MARK: - MobileTabStripCell
 
   final class MobileTabStripCell: UICollectionViewCell {
@@ -303,10 +203,10 @@
     }
     private let select = TouchPrimaryActionButton(type: .custom)
     private var close: TouchPrimaryActionButton?
-    private let icon = MobileTabIcon(frame: .zero)
-    private let title = UILabel()
+    private let icon = TabFaceIcon(frame: .zero)
+    private let title = NativeLabel(lines: 1)
     private var decorations: Decorations?
-    private var modes: MobileTabModeSwitch?
+    private var modes: TabModeSwitchView?
     var perform: ((String, Action) -> Void)?
     var commands: ((String) -> [TabMenuEntry.Item])?
     private var hovered = false
@@ -314,18 +214,14 @@
     private var environment = NativeViewContext()
 
     private struct Decorations {
-      let pane = UILabel()
-      let audio = UIImageView(image: UIImage(systemName: "speaker.wave.2.fill"))
-      let status = MobileTabStripMarks(frame: .zero)
+      let pane = NativeLabel(font: .monospacedDigit(size: 11, weight: .semibold), lines: 1)
+      let audio = NativeIcon(symbol: "speaker.wave.2.fill", tintColor: .secondaryLabel)
+      let status = TabStatusMarkView(frame: .zero)
 
       init(in content: UIView) {
-        pane.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        pane.textAlignment = .center
-        pane.layer.cornerRadius = 3
+        pane.align(.center)
+        pane.setSurface(background: .quaternarySystemFill, cornerRadius: 3, continuous: false)
         pane.clipsToBounds = true
-        pane.backgroundColor = .quaternarySystemFill
-        audio.contentMode = .scaleAspectFit
-        audio.tintColor = .secondaryLabel
         for view in [pane, audio, status] as [UIView] {
           view.isUserInteractionEnabled = false
           view.isAccessibilityElement = false
@@ -334,7 +230,7 @@
       }
 
       func show(number: Int?, marks: TabFaceMarks, in environment: NativeViewContext) {
-        pane.text = number.map(String.init)
+        pane.value = number.map(String.init) ?? ""
         pane.isHidden = number == nil
         audio.isHidden = !marks.audio
         status.show(marks.status, environment: environment)
@@ -426,19 +322,16 @@
       guard display != next else { return }
       if tab.id != display?.tab.id { hovered = false }
       display = next
-      icon.apply(tab, selected: selected, environment: environment)
-      title.text = tab.displayTitle
+      icon.show(tab, selected: selected, environment: environment)
+      title.value = tab.displayTitle
       title.isHidden = tab.isPinned
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: environment.dynamicTypeSize.category)
-      let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
-      title.font = .systemFont(ofSize: size, weight: selected || shown ? .medium : .regular)
+      title.font = environment.font(.callout, weight: selected || shown ? .medium : .regular)
       title.textColor = selected ? .label : .secondaryLabel
       select.toolTip = next.help
-      select.accessibilityLabel = TabItemView.accessibilityLabel(tab)
-      select.accessibilityValue = TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown)
-      select.accessibilityIdentifier = "tab-\(tab.kind.rawValue)-\(tab.id)"
-      select.accessibilityTraits = selected ? [.button, .selected] : [.button]
+      select.configureAccessibility(
+        id: "tab-\(tab.kind.rawValue)-\(tab.id)", label: TabItemView.accessibilityLabel(tab),
+        value: TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown), role: .button,
+        selected: selected)
       showModes(!tab.isPinned && offersModes ? tab.viewMode : nil)
       updateMarks()
     }
@@ -497,15 +390,17 @@
       let surface =
         display.compact
         ? UIColor.secondarySystemFill : ThemeColor.surface.resolve(in: environment)
-      select.backgroundColor = hovered ? ThemeColor.hover.resolve(in: environment) : .clear
-      contentView.backgroundColor =
-        display.selected ? surface : display.shown ? surface.withAlphaComponent(0.5) : .clear
-      select.layer.cornerRadius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
-      contentView.layer.cornerRadius = select.layer.cornerRadius
+      let radius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
+      select.setSurface(
+        background: hovered ? ThemeColor.hover.resolve(in: environment) : .clear,
+        cornerRadius: radius, continuous: false)
       let border = ThemeColor.border.resolve(in: environment)
-      contentView.layer.borderColor =
-        (display.shown ? border.withAlphaComponent(0.6) : border).cgColor
-      contentView.layer.borderWidth = display.selected || display.shown ? 0.5 : 0
+      contentView.setSurface(
+        background: display.selected
+          ? surface : (display.shown ? surface.withAlphaComponent(0.5) : .clear),
+        border: display.shown ? border.withAlphaComponent(0.6) : border,
+        borderWidth: display.selected || display.shown ? 0.5 : 0, cornerRadius: radius,
+        continuous: false)
       var elements: [UIView] = [select]
       if let modes, !modes.isHidden { elements += modes.accessibilityButtons }
       if let close, !close.isHidden { elements.append(close) }
@@ -566,11 +461,11 @@
   // MARK: - MobileTabStripControls
 
   final class MobileTabStripControls: NativeLayoutView {
-    private let primary = NativeSlot()
-    private let pane = NativeSlot()
-    private let overview = NativeSlot()
-    private let issue = UIImageView(image: UIImage(systemName: "exclamationmark.triangle"))
-    private let more = NativeSlot()
+    private let primary = NativeSlot(frame: .zero)
+    private let pane = NativeSlot(frame: .zero)
+    private let overview = NativeSlot(frame: .zero)
+    private let issue = NativeIcon(symbol: "exclamationmark.triangle")
+    private let more = NativeSlot(frame: .zero)
     private var primaryKind: Primary?
     private var rtl = false
 
@@ -579,9 +474,7 @@
     override init(frame: CGRect) {
       super.init(frame: frame)
       for view in [primary, pane, overview, more] { addSubview(view) }
-      issue.isAccessibilityElement = true
-      issue.accessibilityIdentifier = "tab-issue"
-      issue.contentMode = .scaleAspectFit
+      issue.configureAccessibility(id: "tab-issue", isElement: true)
       addSubview(issue)
     }
 
@@ -794,77 +687,49 @@
     }
   }
 
-  // MARK: - MobileTabStripMarks
+  // MARK: - MobileNewTabMenu
 
-  final class MobileTabStripMarks: UIView {
-    private let glyph = UIImageView()
-    private var activity: UIActivityIndicatorView?
-    private var pulse: LoopingLayerHost?
+  struct MobileNewTabMenu: NativeControlConfiguration {
+    let entries: () -> [TabMenuEntry]
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      isUserInteractionEnabled = false
-      isAccessibilityElement = false
-      glyph.contentMode = .scaleAspectFit
-      addSubview(glyph)
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ status: TabStatus, environment: NativeViewContext) {
-      let isBusy = status == .running || status == .loading
-      isHidden = status == .none
-      if isBusy && !environment.accessibilityReduceMotion {
-        let spinner = activity ?? UIActivityIndicatorView(style: .medium)
-        if activity == nil {
-          addSubview(spinner)
-          activity = spinner
+    typealias Coordinator = Void
+    typealias Control = Button
+    func makeControl(context: Context) -> Button {
+      let button = Button(type: .system)
+      button.setImage(NativeImage.symbol("plus", pointSize: 13, weight: .medium), for: .normal)
+      button.tintColor = .secondaryLabel
+      button.accessibilityIdentifier = "tab-new"
+      button.showsMenuAsPrimaryAction = true
+      button.isPointerInteractionEnabled = true
+      button.menu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { [weak button] complete in
+          complete(button?.menuElements() ?? [])
         }
-        spinner.startAnimating()
-      } else {
-        activity?.removeFromSuperview()
-        activity = nil
-      }
-      let isDot =
-        status == .terminalActivity || status == .unread || status == .needsYou
-        || (isBusy && activity == nil)
-      if isDot {
-        let host = pulse ?? LoopingLayerHost()
-        if pulse == nil {
-          addSubview(host)
-          pulse = host
-        }
-        let shape = LoopingShape.dot(diameter: 7)
-        let color =
-          status == .needsYou ? Theme.attention : (status == .unread ? Theme.unread : Theme.running)
-        host.configure(
-          shape: shape, motion: .fade(low: 0.3, duration: 0.7),
-          colors: LoopingColors(color, for: shape, in: environment),
-          isAnimating: status == .terminalActivity && environment.appearsActive
-            && !environment.accessibilityReduceMotion)
-      } else {
-        pulse?.removeFromSuperview()
-        pulse = nil
-      }
-      let name = status == .failed ? "exclamationmark.triangle.fill" : "stop.circle"
-      glyph.isHidden = status != .failed && status != .exited
-      if !glyph.isHidden {
-        glyph.image = UIImage(
-          systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10))
-        glyph.tintColor =
-          status == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabel
-      }
-      setNeedsLayout()
+      ])
+      return button
     }
 
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      glyph.frame = bounds
-      pulse?.frame = bounds
-      if let activity {
-        activity.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        activity.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+    func measure(_ proposal: ControlSizeLimit, control uiView: Button, context: Context) -> CGSize?
+    {
+      CGSize(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget)
+    }
+
+    func refresh(_ button: Button, context: Context) {
+      button.entries = entries
+      button.isEnabled = context.environment.isEnabled
+      button.accessibilityLabel = String(localized: "New tab", locale: context.environment.locale)
+    }
+
+    final class Button: UIButton {
+      var entries: () -> [TabMenuEntry] = { [] }
+
+      override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        performPrimaryAction()
+        return true
       }
+
+      func menuElements() -> [UIMenuElement] { MobileTabMenu.elements(entries()) }
     }
   }
 #endif

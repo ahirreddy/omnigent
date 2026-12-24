@@ -3,16 +3,7 @@ internal import Foundation
 internal import Synchronization
 internal import os
 
-/// Shares Chromium's one DevTools pipe among several agent connections, and keeps each inside
-/// its scope (an Omnigent session's tabs).
-///
-/// Message ids are renumbered upstream and restored on the way back. A CDP session belongs to the
-/// connection that attached it (its child sessions too), and only that connection sees its
-/// traffic. The multiplexer runs target discovery itself and shows each connection only the
-/// targets in its scope, plus popups they opened. A connection may attach only to those, and
-/// methods that reach the whole profile (the cookie jar, cache, downloads, passkeys, the browser
-/// itself) are refused; the runner's proxy enforces the same rules (`policy.py`), so this is
-/// the second line.
+/// Shares Chromium's DevTools pipe among scoped agent connections and refuses profile-wide methods.
 nonisolated final class DevToolsMultiplexer: Sendable {
   typealias ClientID = UInt64
 
@@ -80,28 +71,18 @@ nonisolated final class DevToolsMultiplexer: Sendable {
   /// The app's own requests (`appRequest`) waiting for their replies, by upstream id.
   private let appWaiters = Mutex<[Int: CheckedContinuation<Data, any Error>]>([:])
 
-  /// Creates a multiplexer.
-  /// - Parameter sendUpstream: Writes one message to Chromium's pipe.
   init(sendUpstream: @escaping @Sendable (Data) -> Void) {
     self.sendUpstream = sendUpstream
   }
 
-  /// Turns on target discovery upstream. Call once, when the first agent arrives.
   func start() {
     state.withLock { state in
       internalCommand(&state, "Target.setDiscoverTargets", ["discover": true])
     }
   }
 
-  /// How many agent connections are open.
   var clientCount: Int { state.withLock { $0.clients.count } }
 
-  /// Adds a connection limited to `scope`.
-  /// - Parameters:
-  ///   - scope: Whose targets it may use, e.g. an Omnigent session id.
-  ///   - send: Delivers one message to the connection.
-  ///   - close: Closes the connection, when the browser goes away.
-  /// - Returns: The connection's id.
   func addClient(
     scope: String, send: @escaping @Sendable (Data) -> Void,
     close: @escaping @Sendable () -> Void
@@ -367,21 +348,23 @@ nonisolated extension DevToolsMultiplexer {
   }
 
   static func reply(_ client: Client, _ requestID: Int, _ session: String?, result: [String: Any]) {
-    var message: [String: Any] = ["id": requestID, "result": result]
-    if let session { message["sessionId"] = session }
-    if let encoded = Self.data(message) { client.send(encoded) }
+    sendReply(client, requestID, session, key: "result", value: result)
   }
 
   static func reply(_ client: Client, _ requestID: Int, _ session: String?, error: String) {
-    var message: [String: Any] = ["id": requestID, "error": ["code": -32_000, "message": error]]
+    sendReply(client, requestID, session, key: "error", value: ["code": -32_000, "message": error])
+  }
+
+  private static func sendReply(
+    _ client: Client, _ requestID: Int, _ session: String?, key: String, value: [String: Any]
+  ) {
+    var message: [String: Any] = ["id": requestID, key: value]
     if let session { message["sessionId"] = session }
     if let encoded = Self.data(message) { client.send(encoded) }
   }
 
-  /// The JSON object in `data`; empty when it holds none.
   static func object(_ data: Data) -> [String: Any] {
-    let parsed = try? JSONSerialization.jsonObject(with: data)
-    return parsed as? [String: Any] ?? [:]
+    (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
   }
 
   static func data(_ object: [String: Any]) -> Data? {
@@ -391,31 +374,33 @@ nonisolated extension DevToolsMultiplexer {
 
 /// Why one of the app's own DevTools requests got no reply.
 nonisolated enum AppRequestError: Error, Equatable {
-  /// The browser's pipe closed first.
   case browserGone
-  /// Chromium answered with something that is not a JSON object.
   case malformedReply
-  /// No reply within the time allowed.
   case timedOut
 }
 
 // MARK: The multiplexer's and the app's own requests
 
 nonisolated extension DevToolsMultiplexer {
-  /// Sends a request of the multiplexer's own, whose reply nobody reads (failures are logged).
+  private static func requestData(
+    id: Int, method: String, params: [String: Any], session: String?
+  ) -> Data? {
+    var message: [String: Any] = ["id": id, "method": method, "params": params]
+    if let session { message["sessionId"] = session }
+    return Self.data(message)
+  }
+
   private func internalCommand(
     _ state: inout State, _ method: String, _ params: [String: Any], session: String? = nil
   ) {
     let upstreamID = state.nextUpstreamID
     state.nextUpstreamID += 1
-    var message: [String: Any] = ["id": upstreamID, "method": method, "params": params]
-    if let session { message["sessionId"] = session }
-    guard let data = Self.data(message) else { return }
+    guard let data = Self.requestData(id: upstreamID, method: method, params: params, session: session)
+    else { return }
     state.pending[upstreamID] = Pending(client: nil, originalID: 0, attachTarget: nil)
     sendUpstream(data)
   }
 
-  /// Fails every app request still waiting: the browser is gone.
   private func failAppRequests() {
     let waiters = appWaiters.withLock { waiters in
       defer { waiters = [:] }
@@ -424,15 +409,6 @@ nonisolated extension DevToolsMultiplexer {
     for waiter in waiters { waiter.resume(throwing: AppRequestError.browserGone) }
   }
 
-  /// Sends one DevTools request on the app's behalf, outside every agent's scope, and returns
-  /// Chromium's reply (`result` or `error`).
-  /// - Parameters:
-  ///   - method: The method.
-  ///   - params: Its parameters.
-  ///   - session: A session the app attached, or nil for the browser.
-  ///   - timeout: How long to wait for the reply.
-  /// - Returns: The reply object.
-  /// - Throws: `AppRequestError` when there is no reply.
   func appRequest(
     _ method: String, _ params: [String: Any] = [:], session: String? = nil,
     timeout: Duration = .seconds(10)
@@ -441,9 +417,8 @@ nonisolated extension DevToolsMultiplexer {
       defer { state.nextUpstreamID += 1 }
       return state.nextUpstreamID
     }
-    var message: [String: Any] = ["id": id, "method": method, "params": params]
-    if let session { message["sessionId"] = session }
-    guard let data = Self.data(message) else { throw AppRequestError.malformedReply }
+    guard let data = Self.requestData(id: id, method: method, params: params, session: session)
+    else { throw AppRequestError.malformedReply }
     let attachTarget = method == "Target.attachToTarget" ? params["targetId"] as? String : nil
     let reply: Data = try await withCheckedThrowingContinuation { continuation in
       appWaiters.withLock { $0[id] = continuation }
@@ -456,7 +431,7 @@ nonisolated extension DevToolsMultiplexer {
         do {
           try await Task.sleep(for: timeout)
         } catch {
-          return  // Never cancelled; nothing to expire.
+          return
         }
         self?.expireAppRequest(id)
       }
@@ -464,20 +439,14 @@ nonisolated extension DevToolsMultiplexer {
     return Self.object(reply)
   }
 
-  /// Fails a request that is still waiting.
   private func expireAppRequest(_ id: Int) {
     guard let waiter = appWaiters.withLock({ $0.removeValue(forKey: id) }) else { return }
     state.withLock { _ = $0.pending.removeValue(forKey: id) }
     waiter.resume(throwing: AppRequestError.timedOut)
   }
-  // MARK: Extensions
-  // Keeps agents out of browser extensions unless the user allows it. An extension's pages,
-  // frames and content-script worlds hold its privileges (every site's cookies, its storage, its
-  // service worker), so an agent driving a tab could borrow them. With the shield up an agent
-  // cannot attach to or keep using an extension page or frame, navigate to one, see a content
-  // script's world, or name an execution context it was not shown as a page world.
 
-  /// Whether `url` is an extension's page or resource.
+  // MARK: Extensions
+
   private static func isExtensionURL(_ url: String?) -> Bool {
     url?.lowercased().hasPrefix("chrome-extension:") == true
   }
@@ -927,12 +896,7 @@ extension Session {
     devTools = bridge
   }
 
-  /// Opens the agent DevTools gate if needed and returns `scope`'s endpoint. The endpoint's path
-  /// holds a secret: hand it only to `scope`'s owner and never log it.
-  /// - Parameter scope: Whose tabs the connection may use, e.g. an Omnigent session id.
-  /// - Returns: The endpoint.
-  /// - Throws: `.notReady` before Chromium runs, `.devToolsFailed` when this session was started
-  ///   without `agentDevTools` or no loopback port can be opened.
+  /// Opens the agent DevTools gate if needed and returns `scope`'s secret endpoint.
   public func agentDevToolsEndpoint(scope: String) async throws(WebLayerError)
     -> AgentDevToolsEndpoint
   {

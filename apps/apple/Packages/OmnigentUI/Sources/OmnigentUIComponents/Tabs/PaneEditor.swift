@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentPlatform
 
@@ -11,11 +12,6 @@ import OmnigentPlatform
 final class PaneEditorView: NativeLayoutView {
   private static let swapOptionID = "\u{0}swap"
   private static let newTabOptionID = "\u{0}new-tab"
-  #if os(macOS)
-    private static let partnerPickerID = "arrange-partner"
-  #else
-    private static let partnerPickerID = "arrange-split-partner"
-  #endif
 
   var dismiss: (((() -> Void)?) -> Void)?
   var closeOverride: ((String) -> Void)?
@@ -53,7 +49,7 @@ final class PaneEditorView: NativeLayoutView {
   private let right = NativeButton("", symbol: "rectangle.split.2x1", id: "arrange-split-right")
   private let down = NativeButton("", symbol: "rectangle.split.1x2", id: "arrange-split-down")
   private let placementPicker = NativeChoicePicker(id: "arrange-placement")
-  private let partnerPicker = NativeChoicePicker(id: PaneEditorView.partnerPickerID)
+  private let partnerPicker = NativeChoicePicker(id: TabPlatform.partnerPickerID)
   private var presetButtons: [PaneArrangement: NativeButton] = [:]
 
   override init(frame: CGRect) {
@@ -137,11 +133,8 @@ final class PaneEditorView: NativeLayoutView {
   func show(_ source: PaneArrangerButton, in environment: NativeViewContext) {
     self.source = source
     self.environment = environment
-    #if os(iOS)
-      semanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      isUserInteractionEnabled = environment.isEnabled
-    #endif
+    setLayoutDirectionRTL(environment.isRightToLeft)
+    setInteractionEnabled(environment.isEnabled)
     if let moveSource, !source.layout.keys.contains(moveSource) { self.moveSource = nil }
     if let partner, !source.available.contains(where: { $0.id == partner }) { self.partner = nil }
     refresh()
@@ -153,9 +146,7 @@ final class PaneEditorView: NativeLayoutView {
     let isMoving = moveSource != nil
 
     heading.value = text("Arrange Panes")
-    #if os(macOS)
-      unsafe window?.title = heading.value
-    #endif
+    setWindowTitle(heading.value)
     done.setTitle(text("Done"))
 
     presetsRow.isHidden = count < 2
@@ -270,17 +261,13 @@ final class PaneEditorView: NativeLayoutView {
     moveSource = source?.focused
     placement = nil
     refresh()
-    #if os(iOS)
-      unsafe UIAccessibility.post(notification: .layoutChanged, argument: placementPicker)
-    #endif
+    announceLayoutChange(focusing: placementPicker)
   }
 
   private func cancelMove() {
     moveSource = nil
     refresh()
-    #if os(iOS)
-      unsafe UIAccessibility.post(notification: .layoutChanged, argument: move)
-    #endif
+    announceLayoutChange(focusing: move)
   }
 
   private func choose(_ id: String) {
@@ -339,7 +326,7 @@ private final class PanePreviewSlot: NativeLayoutView {
     }
 
     final class Panel: NSPanel {
-      let editor = PaneEditorView()
+      let editor = PaneEditorView(frame: .zero)
 
       init() {
         super.init(

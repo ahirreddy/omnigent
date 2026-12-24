@@ -2,14 +2,10 @@ import Foundation
 
 #if os(macOS)
   public import AppKit
-#else
-  public import UIKit
-#endif
-
-#if os(macOS)
   /// Event flags used by AppKit for menu key equivalents.
   public typealias ShortcutModifiers = NSEvent.ModifierFlags
 #else
+  public import UIKit
   /// Modifier flags used by UIKit keyboard commands.
   public typealias ShortcutModifiers = UIKeyModifierFlags
 
@@ -134,11 +130,7 @@ public enum AppShortcuts {
   /// The next session in the sidebar.
   public static let nextSession = AppShortcut(.downArrow, modifiers: [.command, .control])
 
-  /// The sidebar's session at a position, 0-based; 9 is the tenth (the 0 key). Command-digit
-  /// selects tabs, so these take Control-Command-digit (the web's browser build moves them off
-  /// it too).
-  /// - Parameter index: The position, 0 to 9.
-  /// - Returns: Control-Command and the digit.
+  /// The sidebar's session at 0-based `index` (0–9, with 9 mapping to key 0): Control-Command-digit.
   public static func sidebarSession(_ index: Int) -> AppShortcut {
     AppShortcut(
       ShortcutKey(Character("\((index + 1) % 10)")), modifiers: [.command, .control])
@@ -203,9 +195,7 @@ public enum AppShortcuts {
   /// The right panel's content search.
   public static let searchWorkspace = AppShortcut("f", modifiers: [.command, .shift])
 
-  /// The right panel's tab at a position, 0-based.
-  /// - Parameter index: The position.
-  /// - Returns: Option-Command and the 1-based digit.
+  /// The right panel's tab at 0-based `index` (Option-Command and the 1-based digit).
   public static func rightPanelTab(_ index: Int) -> AppShortcut {
     AppShortcut(ShortcutKey(Character("\(index + 1)")), modifiers: [.command, .option])
   }
@@ -243,9 +233,7 @@ public enum AppShortcuts {
   /// Focus the next pane of a split Terminal view, with the web's Option-Shift-Command-].
   public static let nextPane = AppShortcut("}", modifiers: [.command, .option])
 
-  /// The tab at a position, 0-based; 8 is the last tab.
-  /// - Parameter index: The position.
-  /// - Returns: Command and the 1-based digit.
+  /// The tab at 0-based `index` (Command and 1-based digit; 8 selects the last tab).
   public static func selectTab(_ index: Int) -> AppShortcut {
     AppShortcut(ShortcutKey(Character("\(index + 1)")), modifiers: .command)
   }
@@ -275,9 +263,7 @@ public enum AppShortcuts {
 
   // MARK: Text
 
-  /// How a shortcut reads in the menu bar: modifiers in the system order, then the key.
-  /// - Parameter shortcut: The shortcut.
-  /// - Returns: For example "⌥⌘R" or "⌃Tab".
+  /// How a shortcut reads in the menu bar: modifiers in system order, then the key (e.g. "⌥⌘R").
   public static func text(_ shortcut: AppShortcut) -> String {
     let unshifted = shiftedKeys[shortcut.key.character]
     let modifiers = shortcut.modifiers
@@ -292,9 +278,7 @@ public enum AppShortcuts {
   /// Keys bound by their shifted character, which the menu bar shows as Shift and the key.
   private static let shiftedKeys: [Character: String] = ["{": "[", "}": "]", "|": "\\"]
 
-  /// The key's name or glyph.
-  /// - Parameter key: The key.
-  /// - Returns: For example "Return", "↑" or "K".
+  /// The key's display name or glyph (e.g. "Return", "↑", "K").
   public static func keyName(_ key: ShortcutKey) -> String {
     switch key {
     case .return: "Return"

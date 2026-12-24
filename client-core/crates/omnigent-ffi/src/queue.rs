@@ -2,11 +2,12 @@
 //! quote blocks.
 
 use omnigent_core::attachments::{HoldId, UploadFile};
+pub use omnigent_core::events::{HarnessQueue, HarnessQueueItem};
 pub use omnigent_core::reply_draft::{ReplyDraft, ReplyQuote};
 
 use crate::client::{ClientCore, DraftAttachment, MessageSent};
-use crate::engine::Msg;
 use crate::errors::CoreError;
+use crate::macros::session_methods;
 
 /// The composer's files, taken out of its draft to go with a queued message.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -24,26 +25,6 @@ pub struct NativeSubmissionModes {
     pub can_queue: bool,
     /// The harness accepts immediate steering.
     pub can_steer: bool,
-}
-
-/// A message currently in the harness queue.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HarnessQueueItem {
-    /// Stable row identity within this session.
-    pub id: String,
-    /// Message preview.
-    pub text: String,
-    /// A promotion handle scoped to the observed state.
-    pub action: Option<String>,
-}
-
-/// The runner's live queue.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HarnessQueue {
-    /// Whether promotion affects all items or one.
-    pub scope: String,
-    /// Messages in native queue order.
-    pub items: Vec<HarnessQueueItem>,
 }
 
 /// A file a message from outside the composer carries (a design tool's screenshot).
@@ -74,6 +55,42 @@ pub fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft {
 pub fn reply_draft_removing(draft: ReplyDraft, index: u32) -> ReplyDraft {
     let index = usize::try_from(index).unwrap_or(usize::MAX);
     draft.removing(index)
+}
+
+session_methods! {
+    /// Puts a queued message's files back in `session_id`'s composer.
+    fn restore_held_attachments(session_id: String, hold: u64) -> Result<()>
+        => |s| s.restore_held_attachments(&session_id, HoldId::new(hold));
+    /// Forgets a removed queued message's files.
+    fn discard_held_attachments(session_id: String, hold: u64) -> Result<()>
+        => |s| s.discard_held_attachments(&session_id, HoldId::new(hold));
+    /// Releases an uncertain send when its exact receipt arrived over the stream or in history.
+    #[must_use]
+    fn confirm_received_send(session_id: String) -> bool
+        => |s| s.confirm_received_send(&session_id);
+    /// Reads messages still held by the running harness.
+    async fn harness_queue(session_id: String) -> Option<HarnessQueue>
+        => |s| s.harness_queue(&session_id);
+    /// Promotes the original queued input.
+    async fn start_harness_queue(session_id: String, action: String) -> ()
+        => |s| s.start_harness_queue(&session_id, &action);
+    /// Sends held composer contents to the harness's own queue or live turn.
+    async fn submit_native_message(
+        session_id: String,
+        text: String,
+        hold: Option<u64>,
+        harness: Option<String>,
+        paths: Vec<String>,
+        queue_after_turn: bool,
+    ) -> MessageSent
+        => publish into |_this, s| s.submit_native_message(
+            &session_id,
+            &text,
+            hold.map(HoldId::new),
+            harness.as_deref(),
+            &paths,
+            queue_after_turn,
+        );
 }
 
 #[uniffi::export]
@@ -134,77 +151,6 @@ impl ClientCore {
         }))
     }
 
-    /// Puts a queued message's files back in `session_id`'s composer.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: no such hold, being sent, or no room in the draft.
-    pub fn restore_held_attachments(&self, session_id: String, hold: u64) -> Result<(), CoreError> {
-        self.sessions()
-            .restore_held_attachments(&session_id, HoldId::new(hold))
-            .map_err(CoreError::from)
-    }
-
-    /// Forgets a removed queued message's files.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: no such hold, or being sent.
-    pub fn discard_held_attachments(&self, session_id: String, hold: u64) -> Result<(), CoreError> {
-        self.sessions()
-            .discard_held_attachments(&session_id, HoldId::new(hold))
-            .map_err(CoreError::from)
-    }
-
-    /// Releases an uncertain send when its exact receipt arrived over the stream or in history.
-    #[must_use]
-    pub fn confirm_received_send(&self, session_id: String) -> bool {
-        self.sessions().confirm_received_send(&session_id)
-    }
-
-    /// Reads messages still held by the running harness.
-    ///
-    /// # Errors
-    ///
-    /// Returns a session error if the queue could not be read.
-    pub async fn harness_queue(
-        &self,
-        session_id: String,
-    ) -> Result<Option<HarnessQueue>, CoreError> {
-        Ok(self
-            .sessions()
-            .harness_queue(&session_id)
-            .await?
-            .map(|queue| HarnessQueue {
-                scope: queue.scope,
-                items: queue
-                    .items
-                    .into_iter()
-                    .map(|row| HarnessQueueItem {
-                        id: row.id,
-                        text: row.text,
-                        action: row.action,
-                    })
-                    .collect(),
-            }))
-    }
-
-    /// Promotes the original queued input.
-    ///
-    /// # Errors
-    ///
-    /// Returns a session error if the queue changed or the host refused.
-    pub async fn start_harness_queue(
-        &self,
-        session_id: String,
-        action: String,
-    ) -> Result<(), CoreError> {
-        Ok(self
-            .sessions()
-            .start_harness_queue(&session_id, &action)
-            .await?)
-    }
-
     /// Reads the live terminal's supported submission modes.
     ///
     /// # Errors
@@ -219,35 +165,6 @@ impl ClientCore {
             can_queue,
             can_steer,
         })
-    }
-
-    /// Sends held composer contents to the harness's own queue or live turn.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]; check `delivery_uncertain`.
-    pub async fn submit_native_message(
-        &self,
-        session_id: String,
-        text: String,
-        hold: Option<u64>,
-        harness: Option<String>,
-        paths: Vec<String>,
-        queue_after_turn: bool,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .sessions()
-            .submit_native_message(
-                &session_id,
-                &text,
-                hold.map(HoldId::new),
-                harness.as_deref(),
-                &paths,
-                queue_after_turn,
-            )
-            .await;
-        self.events_published().await;
-        Ok(sent?.into())
     }
 
     /// Sends a queued message: `text` with the files of `hold` and the `@`-tagged `paths` ahead
@@ -274,12 +191,6 @@ impl ClientCore {
                 &paths,
             )
             .await;
-        // A refused send's working state is gone by the time it answers.
-        self.events_published().await;
-        let sent = sent.map_err(CoreError::from)?;
-        if self.is_demo() {
-            self.post(Msg::DemoKick);
-        }
-        Ok(sent.into())
+        self.finish_send(sent).await
     }
 }

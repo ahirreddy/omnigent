@@ -413,9 +413,7 @@ struct QueuedMessageButton {
       let title = kind.title(in: locale)
       let coordinator = context.coordinator
       coordinator.press = press
-      let traits = UITraitCollection(
-        preferredContentSizeCategory: context.environment.dynamicTypeSize.category)
-      let size = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
+      let size = context.environment.font(.subheadline).pointSize
       if coordinator.kind != kind || coordinator.fontSize != size
         || button.configuration?.title != title
       {
@@ -434,11 +432,9 @@ struct QueuedMessageButton {
         coordinator.kind = kind
         coordinator.fontSize = size
       }
-      button.accessibilityLabel = title
-      button.accessibilityIdentifier = kind.identifier(for: messageID)
       let hint = kind.help(running: running, locale: locale)
-      button.accessibilityHint = hint
-      button.toolTip = hint
+      button.configureAccessibility(id: kind.identifier(for: messageID), label: title, help: hint)
+      button.setToolTip(hint)
       if button.isEnabled != context.environment.isEnabled {
         button.isEnabled = context.environment.isEnabled
       }
@@ -459,12 +455,6 @@ final class QueuedMessageHandle: NativeSlot {
   private weak var queueStack: NativeStack?
   private let change: (CGPoint?, Bool) -> Void
 
-  #if os(macOS)
-    private typealias Drag = NSPanGestureRecognizer
-  #else
-    private typealias Drag = UIPanGestureRecognizer
-  #endif
-
   init(in queueStack: NativeStack, change: @escaping (CGPoint?, Bool) -> Void) {
     self.queueStack = queueStack
     self.change = change
@@ -472,13 +462,13 @@ final class QueuedMessageHandle: NativeSlot {
     content = SizedContent(contentIcon("line.3.horizontal", size: 13), width: 24, height: 24)
     explain("Drag to reorder")
     describeContent("Reorder")
-    addGestureRecognizer(Drag(target: self, action: #selector(dragged(_:))))
+    addGestureRecognizer(ComposerPanGesture(target: self, action: #selector(dragged(_:))))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  @objc private func dragged(_ gesture: Drag) {
+  @objc private func dragged(_ gesture: ComposerPanGesture) {
     guard let queueStack else { return }
     switch gesture.state {
     case .began, .changed: change(gesture.location(in: queueStack), false)

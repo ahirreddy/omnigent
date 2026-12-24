@@ -3,6 +3,7 @@
 //! Capabilities, members, default policies, sharing, archived sessions, the MCP registry,
 //! provider connections, password change and local session import.
 
+pub use omnigent_core::import_review::{ImportReview, ImportReviewHarness};
 use omnigent_core::server_admin::{self as core, McpService as CoreMcpService};
 pub use omnigent_core::server_admin::{
     DefaultPolicy as DefaultPolicyRecord, ImportResult as ImportResultRecord,
@@ -12,7 +13,7 @@ pub use omnigent_core::server_admin::{
 pub use omnigent_core::user_settings::SessionTitleInstructions as SessionTitleInstructionsRecord;
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, map_vec, session_methods};
 use crate::sessions::SessionSummary;
 
 /// What the server offers and the caller may manage. Missing fields mean unsupported.
@@ -63,25 +64,20 @@ pub struct ServerSettingsInfo {
 
 impl From<core::ServerSettingsInfo> for ServerSettingsInfo {
     fn from(info: core::ServerSettingsInfo) -> Self {
-        Self {
-            admin_view: info.offers_admin_view(),
-            admin_view_on: !info.admin_view_off,
-            user_id: info.user_id,
-            // With the admin view off, an admin has their own access, so no Admin panes show.
-            is_admin: info.is_admin && !info.admin_view_off,
-            single_user: info.single_user,
-            accounts_enabled: info.accounts_enabled,
-            mcp_registry: info.mcp_registry,
-            connections: info.connections,
-            archive_worktree_cleanup: info.archive_worktree_cleanup,
-            has_login_session: info.has_login_session,
-            custom_agents: info.custom_agents,
-            agent_detail: info.agent_detail,
-            agent_config_edit: info.agent_config_edit,
-            session_title_instructions: info.session_title_instructions,
-            nested_agents: info.nested_agents,
-            advisor: info.advisor,
-        }
+        let admin_view = info.offers_admin_view();
+        map_struct!(info => Self {
+            same: [
+                user_id, single_user, accounts_enabled, mcp_registry, connections,
+                archive_worktree_cleanup, has_login_session, custom_agents, agent_detail,
+                agent_config_edit, session_title_instructions, nested_agents, advisor,
+            ],
+            set: {
+                admin_view: admin_view,
+                admin_view_on: !info.admin_view_off,
+                // With the admin view off, an admin has their own access, so no Admin panes show.
+                is_admin: info.is_admin && !info.admin_view_off,
+            },
+        })
     }
 }
 
@@ -151,10 +147,29 @@ pub struct ArchivedSessionPage {
     pub next_cursor: Option<String>,
 }
 
+impl From<omnigent_core::creation::CreationHost> for ImportHostRecord {
+    fn from(host: omnigent_core::creation::CreationHost) -> Self {
+        Self {
+            host_id: host.host_id,
+            name: host.name,
+        }
+    }
+}
+
 impl From<omnigent_core::sessions::SessionPage> for ArchivedSessionPage {
     fn from(page: omnigent_core::sessions::SessionPage) -> Self {
         Self {
-            sessions: page.sessions.into_iter().map(Into::into).collect(),
+            sessions: map_vec(page.sessions),
+            next_cursor: page.next_cursor,
+        }
+    }
+}
+
+impl From<omnigent_core::sessions::ArchivedProjectMemberships> for ArchivedProjectMembershipPage {
+    fn from(page: omnigent_core::sessions::ArchivedProjectMemberships) -> Self {
+        Self {
+            labels: page.labels.into_iter().collect(),
+            ids: page.ids.into_iter().collect(),
             next_cursor: page.next_cursor,
         }
     }
@@ -205,337 +220,86 @@ impl ClientCore {
     pub fn set_admin_view(&self, enabled: bool) {
         crate::engine::lock(&self.inner.auth).admin_view_off = !enabled;
     }
+}
 
+session_methods! {
     /// What the server offers and the caller may manage.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn server_settings_info(&self) -> Result<ServerSettingsInfo, CoreError> {
-        self.sessions()
-            .server_settings_info()
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn server_settings_info() -> ServerSettingsInfo => into |s| s.server_settings_info();
     /// The caller's title instructions.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn session_title_instructions(
-        &self,
-    ) -> Result<SessionTitleInstructionsRecord, CoreError> {
-        self.sessions()
-            .session_title_instructions()
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn session_title_instructions() -> SessionTitleInstructionsRecord
+        => |s| s.session_title_instructions();
     /// Saves the caller's title instructions, trimmed; blank or `None` clears them.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` over the server's limit; the write errors.
-    pub async fn save_session_title_instructions(
-        &self,
+    async fn save_session_title_instructions(
         instructions: Option<String>,
-    ) -> Result<SessionTitleInstructionsRecord, CoreError> {
-        self.sessions()
-            .save_session_title_instructions(instructions.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> SessionTitleInstructionsRecord
+        => |s| s.save_session_title_instructions(instructions.as_deref());
     /// Every account (admins only).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Forbidden` for a non-admin; the read errors.
-    pub async fn server_members(&self) -> Result<Vec<ServerMemberRecord>, CoreError> {
-        self.sessions().members().await.map_err(CoreError::from)
-    }
-
+    async fn server_members() -> Vec<ServerMemberRecord> => |s| s.members();
     /// Removes an account.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` with the server's reason; the write errors.
-    pub async fn remove_server_member(&self, user_id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .remove_member(&user_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn remove_server_member(user_id: String) -> () => |s| s.remove_member(&user_id);
     /// Resets an account's password; returns the new one, shown once.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn reset_server_member_password(&self, user_id: String) -> Result<String, CoreError> {
-        self.sessions()
-            .reset_member_password(&user_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn reset_server_member_password(user_id: String) -> String
+        => |s| s.reset_member_password(&user_id);
     /// Changes the caller's password.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for a short or empty password; `Unauthorized` for a
-    /// wrong current password; the write errors.
-    pub async fn change_password(&self, current: String, new: String) -> Result<(), CoreError> {
-        self.sessions()
-            .change_password(&current, &new)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn change_password(current: String, new: String) -> ()
+        => |s| s.change_password(&current, &new);
     /// Server-wide default policies.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn default_policies(&self) -> Result<Vec<DefaultPolicyRecord>, CoreError> {
-        self.sessions()
-            .default_policies()
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn default_policies() -> Vec<DefaultPolicyRecord> => |s| s.default_policies();
     /// Turns a default policy on or off.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn set_default_policy_enabled(
-        &self,
+    async fn set_default_policy_enabled(
         policy_id: String,
         enabled: bool,
-    ) -> Result<DefaultPolicyRecord, CoreError> {
-        self.sessions()
-            .set_default_policy_enabled(&policy_id, enabled)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> DefaultPolicyRecord => |s| s.set_default_policy_enabled(&policy_id, enabled);
     /// Deletes a default policy.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn delete_default_policy(&self, policy_id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .delete_default_policy(&policy_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn delete_default_policy(policy_id: String) -> ()
+        => |s| s.delete_default_policy(&policy_id);
     /// Server-wide sharing (admins only).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Forbidden` for a non-admin; the read errors.
-    pub async fn sharing_settings(&self) -> Result<SharingSettingsRecord, CoreError> {
-        self.sessions()
-            .sharing_settings()
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn sharing_settings() -> SharingSettingsRecord => |s| s.sharing_settings();
     /// Changes sharing and returns the new settings.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for an empty update; `Forbidden` for a setting the
-    /// deployment manages; the write errors.
-    pub async fn update_sharing(
-        &self,
-        update: SharingUpdateRecord,
-    ) -> Result<SharingSettingsRecord, CoreError> {
-        self.sessions()
-            .update_sharing(&update)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn update_sharing(update: SharingUpdateRecord) -> SharingSettingsRecord
+        => |s| s.update_sharing(&update);
     /// One page of archived sessions.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidPageLimit`, `InvalidPagination`; the read errors.
-    pub async fn archived_sessions(
-        &self,
-        after: Option<String>,
-        limit: u32,
-    ) -> Result<ArchivedSessionPage, CoreError> {
-        self.sessions()
-            .archived_session_page(after.as_deref(), limit)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn archived_sessions(after: Option<String>, limit: u32) -> ArchivedSessionPage
+        => into |s| s.archived_session_page(after.as_deref(), limit);
     /// An owner-scoped archive page, with active and unrelated rows removed.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::archived_sessions`].
-    pub async fn archived_sessions_in_project(
-        &self,
+    async fn archived_sessions_in_project(
         project: crate::sessions::ProjectSummary,
         after: Option<String>,
         limit: u32,
-    ) -> Result<ArchivedSessionPage, CoreError> {
-        self.sessions()
-            .archived_project_page(&project, after.as_deref(), limit)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    ) -> ArchivedSessionPage => into |s| s.archived_project_page(&project, after.as_deref(), limit);
     /// Archived project memberships from one page of the discovery scan.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::archived_sessions`].
-    pub async fn archived_project_memberships(
-        &self,
+    async fn archived_project_memberships(
         after: Option<String>,
         limit: u32,
-    ) -> Result<ArchivedProjectMembershipPage, CoreError> {
-        self.sessions()
-            .archived_project_memberships(after.as_deref(), limit)
-            .await
-            .map(|page| ArchivedProjectMembershipPage {
-                labels: page.labels.into_iter().collect(),
-                ids: page.ids.into_iter().collect(),
-                next_cursor: page.next_cursor,
-            })
-            .map_err(CoreError::from)
-    }
-
+    ) -> ArchivedProjectMembershipPage
+        => into |s| s.archived_project_memberships(after.as_deref(), limit);
     /// Every MCP registry service the caller may use.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn mcp_services(&self) -> Result<Vec<McpServiceRecord>, CoreError> {
-        self.sessions()
-            .mcp_services()
-            .await
-            .map(|services| services.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
+    async fn mcp_services() -> Vec<McpServiceRecord> => vec |s| s.mcp_services();
     /// Connects an MCP service with a personal token.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for an empty or spaced token; the write errors.
-    pub async fn connect_mcp_service(
-        &self,
-        service_id: String,
-        token: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .connect_mcp_service(&service_id, &token)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn connect_mcp_service(service_id: String, token: String) -> ()
+        => |s| s.connect_mcp_service(&service_id, &token);
     /// Disconnects the caller's account from an MCP service.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn disconnect_mcp_service(&self, service_id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .disconnect_mcp_service(&service_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn disconnect_mcp_service(service_id: String) -> ()
+        => |s| s.disconnect_mcp_service(&service_id);
     /// Lists an MCP service's tools over the caller's account.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` with the server's reason; the write errors.
-    pub async fn test_mcp_service(&self, service_id: String) -> Result<Vec<String>, CoreError> {
-        self.sessions()
-            .test_mcp_service(&service_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn test_mcp_service(service_id: String) -> Vec<String>
+        => |s| s.test_mcp_service(&service_id);
     /// The caller's account connection to `provider`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` for an unknown provider; the read errors.
-    pub async fn provider_connection(
-        &self,
-        provider: String,
-    ) -> Result<ProviderConnectionRecord, CoreError> {
-        self.sessions()
-            .provider_connection(&provider)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn provider_connection(provider: String) -> ProviderConnectionRecord
+        => |s| s.provider_connection(&provider);
     /// Removes the caller's account connection to `provider`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn disconnect_provider(&self, provider: String) -> Result<(), CoreError> {
-        self.sessions()
-            .disconnect_provider(&provider)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn disconnect_provider(provider: String) -> () => |s| s.disconnect_provider(&provider);
     /// Online hosts that can import their local sessions.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn import_hosts(&self) -> Result<Vec<ImportHostRecord>, CoreError> {
-        self.sessions()
-            .import_hosts()
-            .await
-            .map(|hosts| {
-                hosts
-                    .into_iter()
-                    .map(|host| ImportHostRecord {
-                        host_id: host.host_id,
-                        name: host.name,
-                    })
-                    .collect()
-            })
-            .map_err(CoreError::from)
-    }
-
-    /// Imports up to `limit` recent local sessions of `source` from `host_id`, or with
-    /// `session_id` that one harness session (`source` must then name one harness).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `InvalidPageLimit`, `Rejected` for a bad
-    /// session id; the write errors.
-    pub async fn import_local_sessions(
-        &self,
+    async fn import_hosts() -> Vec<ImportHostRecord> => vec |s| s.import_hosts();
+    /// Imports up to `limit` recent local sessions of `source` from `host_id`.
+    async fn import_local_sessions(
         host_id: String,
         source: String,
         limit: u32,
         session_id: Option<String>,
-    ) -> Result<ImportResultRecord, CoreError> {
-        self.sessions()
-            .import_local_sessions(&host_id, &source, limit, session_id.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
+    ) -> ImportResultRecord
+        => |s| s.import_local_sessions(&host_id, &source, limit, session_id.as_deref());
+    /// What `host_id`'s Claude Code, Codex and Cursor carry over.
+    async fn import_review(host_id: String) -> ImportReview
+        => |s| s.import_review(&host_id);
 }

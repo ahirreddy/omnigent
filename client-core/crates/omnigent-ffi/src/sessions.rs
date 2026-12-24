@@ -19,6 +19,7 @@ use crate::client::ClientCore;
 use crate::configuration::SessionConfiguration;
 use crate::engine::Msg;
 use crate::errors::CoreError;
+use crate::macros::{map_struct, map_vec, session_methods};
 
 /// Pending requests carried by another session on behalf of this one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -215,51 +216,44 @@ pub enum SessionListChange {
 
 impl From<CoreSummary> for SessionSummary {
     fn from(summary: CoreSummary) -> Self {
+        let reported_unseen = omnigent_core::read_state::reported_unseen(&summary);
+        let can_rename = summary.can_rename();
+        let is_nested_member = summary.is_nested_member();
+        let can_pin = summary.can_pin() && !is_nested_member;
+        let can_archive = summary.can_archive();
+        let can_stop = summary.is_stoppable();
+        map_struct!(summary => Self {
+            same: [
+                id, title, preview, status, pending_requests, background_work_running, blocked_on,
+                is_read_only, updated_at, workspace, agent_name, is_pinned, pin_stamp, is_muted,
+                is_archived, permission_level, failure_message, terminal_first, created_at, owner,
+                project_id, project_label, comments_count, created_by_session_id,
+                client_create_token, automation_source_id, family, pull_request,
+                pull_requests_synced, is_automation_run, archived_at,
+            ],
+            opt_into: [goal_observation, configuration],
+            set: {
+                reported_unseen: reported_unseen,
+                can_rename: can_rename,
+                can_pin: can_pin,
+                is_nested_member: is_nested_member,
+                can_archive: can_archive,
+                can_stop: can_stop,
+                pending_mirrors: summary
+                    .pending_mirrors
+                    .into_iter()
+                    .map(|(session_id, count)| MirroredRequestCount { session_id, count })
+                    .collect(),
+            },
+        })
+    }
+}
+
+impl From<omnigent_core::session_search::SessionSearchPage> for SessionSearchPage {
+    fn from(page: omnigent_core::session_search::SessionSearchPage) -> Self {
         Self {
-            reported_unseen: omnigent_core::read_state::reported_unseen(&summary),
-            can_rename: summary.can_rename(),
-            can_pin: summary.can_pin() && !summary.is_nested_member(),
-            is_nested_member: summary.is_nested_member(),
-            can_archive: summary.can_archive(),
-            can_stop: summary.is_stoppable(),
-            goal_observation: summary.goal_observation.map(Into::into),
-            id: summary.id,
-            title: summary.title,
-            preview: summary.preview,
-            status: summary.status,
-            pending_requests: summary.pending_requests,
-            pending_mirrors: summary
-                .pending_mirrors
-                .into_iter()
-                .map(|(session_id, count)| MirroredRequestCount { session_id, count })
-                .collect(),
-            background_work_running: summary.background_work_running,
-            blocked_on: summary.blocked_on,
-            is_read_only: summary.is_read_only,
-            updated_at: summary.updated_at,
-            workspace: summary.workspace,
-            agent_name: summary.agent_name,
-            is_pinned: summary.is_pinned,
-            pin_stamp: summary.pin_stamp,
-            is_muted: summary.is_muted,
-            is_archived: summary.is_archived,
-            permission_level: summary.permission_level,
-            failure_message: summary.failure_message,
-            configuration: summary.configuration.map(Into::into),
-            terminal_first: summary.terminal_first,
-            created_at: summary.created_at,
-            owner: summary.owner,
-            project_id: summary.project_id,
-            project_label: summary.project_label,
-            comments_count: summary.comments_count,
-            created_by_session_id: summary.created_by_session_id,
-            client_create_token: summary.client_create_token,
-            automation_source_id: summary.automation_source_id,
-            family: summary.family,
-            pull_request: summary.pull_request,
-            pull_requests_synced: summary.pull_requests_synced,
-            is_automation_run: summary.is_automation_run,
-            archived_at: summary.archived_at,
+            sessions: map_vec(page.sessions),
+            next_cursor: page.next_cursor,
         }
     }
 }
@@ -443,36 +437,59 @@ impl ClientCore {
     }
 }
 
+session_methods! {
+    /// Renames, pins or archives `session_id` after a fresh permission check.
+    async fn edit_session(session_id: String, change: SessionChange) -> SessionSummary
+        => publish into |this, s| s.edit_session(&session_id, this.core_change(change));
+    /// Ends the session's live process (`stop_session`); the transcript stays.
+    async fn stop_session(session_id: String) -> () => |s| s.stop_session(&session_id);
+    /// Deletes the session and its history (owner); it leaves the list.
+    async fn delete_session(session_id: String) -> () => publish |_this, s| s.delete_session(&session_id);
+    /// Deletes the session and, with `delete_branch`, its worktree and local git branch.
+    async fn delete_session_with_branch(session_id: String, delete_branch: bool) -> ()
+        => publish |_this, s| s.delete_session_with_branch(&session_id, delete_branch);
+    /// Leaves a session shared with the caller; it leaves the list.
+    async fn leave_session(session_id: String) -> () => publish |_this, s| s.leave_session(&session_id);
+    /// The caller's projects in display order.
+    async fn projects() -> Vec<ProjectSummary> => |s| s.projects();
+    /// Creates an empty project.
+    async fn create_project(name: String) -> ProjectSummary => |s| s.create_project(&name);
+    /// Renames a project (promoting a label-only one) and re-files its members.
+    async fn rename_project(project: ProjectSummary, name: String) -> ProjectSummary
+        => publish |_this, s| s.rename_project(&project, &name);
+    /// Deletes a project after archiving and unfiling its members.
+    async fn delete_project(project: ProjectSummary) -> ()
+        => publish |_this, s| s.delete_project(&project);
+    /// How many of a project's sessions, archived included, have an agent still working.
+    async fn project_working_sessions(project: ProjectSummary) -> u32
+        => |s| s.project_working_sessions(&project);
+    /// Up to `limit` sessions whose title or message content matches `query`.
+    async fn search_sessions(
+        query: String,
+        in_messages: bool,
+        limit: u32,
+    ) -> Vec<SessionSummary> => vec |s| s.search_sessions(
+        &query,
+        if in_messages { SearchScope::Content } else { SearchScope::Title },
+        limit,
+    );
+    /// Recent updated sessions for the command palette, including archived ones.
+    async fn recent_palette_sessions(limit: u32) -> Vec<SessionSummary>
+        => vec |s| s.recent_palette_sessions(limit);
+    /// The page after `after` of up to `limit` unarchived sessions whose title matches `query`.
+    async fn search_session_titles(
+        query: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> SessionSearchPage
+        => into |s| s.search_session_page(&query, SearchScope::Title, false, after.as_deref(), limit);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// Renames, pins or archives `session_id` after a fresh permission check. The updated
-    /// summary is returned and also published as a `SessionListChanged` upsert.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` and `InvalidTitle` before any write;
-    /// `ReadOnly` without the permission; `InvalidInput` for a pin or move of a nested family
-    /// member (its representative carries the family); `DeliveryUncertain` for an unreadable
-    /// acknowledgement; the read and write errors.
-    pub async fn edit_session(
-        &self,
-        session_id: String,
-        change: SessionChange,
-    ) -> Result<SessionSummary, CoreError> {
-        let edited = self
-            .sessions()
-            .edit_session(&session_id, self.core_change(change))
-            .await;
-        self.events_published().await;
-        edited.map(Into::into).map_err(CoreError::from)
-    }
-
     /// Edits several sessions at once (archiving a selection): every row changes in one
     /// `SessionListChanged` upsert before any request, then the writes run side by side.
     /// Returns the edits that were not saved, in the order given; each put its own row back.
-    /// A nested family member moves with its representative's move (no write of its own); a
-    /// selection where one is moved without its representative has every move refused (see
-    /// `sessions_can_move_together`).
     pub async fn edit_sessions(&self, edits: Vec<SessionEdit>) -> Vec<SessionEditFailure> {
         let (ids, edits): (Vec<String>, Vec<_>) = edits
             .into_iter()
@@ -493,189 +510,6 @@ impl ClientCore {
             })
             .collect()
     }
-
-    /// Ends the session's live process (`stop_session`); the transcript stays.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `ReadOnly` below edit permission; the read and write errors.
-    pub async fn stop_session(&self, session_id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .stop_session(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Deletes the session and its history (owner); it leaves the list.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `ReadOnly` without owner permission; the read and write errors.
-    pub async fn delete_session(&self, session_id: String) -> Result<(), CoreError> {
-        let deleted = self.sessions().delete_session(&session_id).await;
-        self.events_published().await;
-        deleted.map_err(CoreError::from)
-    }
-
-    /// Deletes the session and, with `delete_branch`, its worktree and local git branch
-    /// (irreversible).
-    ///
-    /// # Errors
-    ///
-    /// As `delete_session`.
-    pub async fn delete_session_with_branch(
-        &self,
-        session_id: String,
-        delete_branch: bool,
-    ) -> Result<(), CoreError> {
-        let deleted = self
-            .sessions()
-            .delete_session_with_branch(&session_id, delete_branch)
-            .await;
-        self.events_published().await;
-        deleted.map_err(CoreError::from)
-    }
-
-    /// Leaves a session shared with the caller; it leaves the list.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn leave_session(&self, session_id: String) -> Result<(), CoreError> {
-        let left = self.sessions().leave_session(&session_id).await;
-        self.events_published().await;
-        left.map_err(CoreError::from)
-    }
-
-    /// The caller's projects in display order.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors (`HttpStatus` 404 on a server without projects).
-    pub async fn projects(&self) -> Result<Vec<ProjectSummary>, CoreError> {
-        self.sessions().projects().await.map_err(CoreError::from)
-    }
-
-    /// Creates an empty project.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidTitle` for an empty or long name; `Rejected` for a name
-    /// in use; the write errors.
-    pub async fn create_project(&self, name: String) -> Result<ProjectSummary, CoreError> {
-        self.sessions()
-            .create_project(&name)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Renames a project (promoting a label-only one) and re-files its members; it answers once
-    /// the re-filed rows are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidTitle`; the read and write errors.
-    pub async fn rename_project(
-        &self,
-        project: ProjectSummary,
-        name: String,
-    ) -> Result<ProjectSummary, CoreError> {
-        let renamed = self.sessions().rename_project(&project, &name).await;
-        self.events_published().await;
-        renamed.map_err(CoreError::from)
-    }
-
-    /// Deletes a project after archiving and unfiling its members (never deleting them); it
-    /// answers once the members' rows are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read and write errors; the first member failure, with the
-    /// project kept.
-    pub async fn delete_project(&self, project: ProjectSummary) -> Result<(), CoreError> {
-        let deleted = self.sessions().delete_project(&project).await;
-        self.events_published().await;
-        deleted.map_err(CoreError::from)
-    }
-
-    /// How many of a project's sessions, archived included, have an agent still working:
-    /// deleting the project stops them, so the app asks first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn project_working_sessions(
-        &self,
-        project: ProjectSummary,
-    ) -> Result<u32, CoreError> {
-        self.sessions()
-            .project_working_sessions(&project)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Up to `limit` sessions whose title (or, with `in_messages`, message content) matches
-    /// `query`, archived included. Content matches carry the snippet as their preview.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn search_sessions(
-        &self,
-        query: String,
-        in_messages: bool,
-        limit: u32,
-    ) -> Result<Vec<SessionSummary>, CoreError> {
-        let scope = if in_messages {
-            SearchScope::Content
-        } else {
-            SearchScope::Title
-        };
-        self.sessions()
-            .search_sessions(&query, scope, limit)
-            .await
-            .map(|found| found.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// Recent updated sessions for the command palette, including archived ones.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors.
-    pub async fn recent_palette_sessions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<SessionSummary>, CoreError> {
-        self.sessions()
-            .recent_palette_sessions(limit)
-            .await
-            .map(|rows| rows.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// The page after `after` (the first when `None`) of up to `limit` sessions not archived
-    /// whose title matches `query`, most recent first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidPagination` and the read errors.
-    pub async fn search_session_titles(
-        &self,
-        query: String,
-        after: Option<String>,
-        limit: u32,
-    ) -> Result<SessionSearchPage, CoreError> {
-        let page = self
-            .sessions()
-            .search_session_page(&query, SearchScope::Title, false, after.as_deref(), limit)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(SessionSearchPage {
-            sessions: page.sessions.into_iter().map(Into::into).collect(),
-            next_cursor: page.next_cursor,
-        })
-    }
 }
 
 /// One page of a session search.
@@ -685,4 +519,20 @@ pub struct SessionSearchPage {
     pub sessions: Vec<SessionSummary>,
     /// The `after` cursor of the next page; `None` on the last.
     pub next_cursor: Option<String>,
+}
+
+pub use omnigent_core::session_attention::{AttentionState, AttentionTotals, SessionAttention};
+
+/// The attention of `session`; `is_unread` is the host's read state.
+#[uniffi::export]
+pub fn session_attention(session: SessionSummary, is_unread: bool) -> SessionAttention {
+    SessionAttention::of(&CoreSummary::from(&session), is_unread)
+}
+
+/// The totals over `sessions`; `unread_ids` are the sessions the host considers unread.
+#[uniffi::export]
+pub fn attention_totals(sessions: Vec<SessionSummary>, unread_ids: Vec<String>) -> AttentionTotals {
+    let unread: std::collections::HashSet<String> = unread_ids.into_iter().collect();
+    let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
+    AttentionTotals::of(&core, |id| unread.contains(id))
 }

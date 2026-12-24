@@ -7,12 +7,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The connect screen: a server URL field with validation, the organization's servers (marked as
-/// managed), and recent servers with whether each answers.
-///
-/// Return in the field, or the default Connect button, connects. Picking a server connects to it;
-/// picking this Mac's stopped local install starts it. Recent servers can be forgotten from their
-/// context menu or the trailing button.
+/// Server connect screen with URL validation, managed servers, and probed recents.
 public struct ServerPickerView: AuthContent {
   private static let heading = String(localized: "Join your team")
   private static let subtitle = String(
@@ -28,17 +23,7 @@ public struct ServerPickerView: AuthContent {
   private let join: (@MainActor (String) -> Void)?
   private let startLocal: (@MainActor () -> Void)?
 
-  /// Creates the picker.
-  /// - Parameters:
-  ///   - directory: The servers to offer.
-  ///   - prefill: The URL to start with (kept on cancel and failure).
-  ///   - banner: A notice or the last connection failure.
-  ///   - validator: Checks the typed URL with the core's normalizer.
-  ///   - actions: The store's actions.
-  ///   - localSetup: This Mac's local setup, when it has one.
-  ///   - back: Back to the landing, when the flow has one.
-  ///   - join: Joins a server; by default ``AuthActions/connect``.
-  ///   - startLocal: Starts this Mac's local install, when it can.
+  /// Creates the server picker screen.
   public init(
     directory: ServerDirectory, prefill: String, banner: AuthBanner?,
     validator: ServerURLValidator, actions: AuthActions, localSetup: LocalSetupState? = nil,
@@ -187,11 +172,7 @@ private struct ServerPickerContent {
           enabled: view.context.isEnabled, rtl: view.context.rtl, host: view)
       }
     }
-    #if os(macOS)
-      state.isAttached = unsafe field.window != nil
-    #else
-      state.isAttached = field.window != nil
-    #endif
+    state.isAttached = field.isAttachedToWindow
     let existingAttachment = field.attachmentDidChange
     field.attachmentDidChange = { attached in
       existingAttachment?(attached)
@@ -207,13 +188,12 @@ private struct ServerPickerContent {
           title: String(localized: "Back"), kind: .cancel, identifier: "auth.back", action: back))
     }
     #if os(iOS)
-      let scan: @MainActor () -> Void = { [weak view] in
-        if let view { presentScanner(in: view) }
-      }
       actionButtons.append(
         AuthButton(
-          title: String(localized: "Scan Pairing Code"), identifier: "auth.scan-pairing-code",
-          action: scan))
+          title: String(localized: "Scan Pairing Code"), identifier: "auth.scan-pairing-code"
+        ) { [weak view] in
+          if let view { presentScanner(in: view) }
+        })
     #endif
     actionButtons.append(
       AuthButton(
@@ -304,12 +284,7 @@ private final class ServerURLHintRow: NativeLayoutView {
     let rtl = host.context.rtl
     applyDirection(rtl)
     stack.applyDirection(rtl)
-    let color: NativeColor
-    #if os(macOS)
-      color = isError ? .systemRed : .secondaryLabelColor
-    #else
-      color = isError ? .systemRed : .secondaryLabel
-    #endif
+    let color: NativeColor = isError ? .systemRed : .secondaryLabel
     icon.show(
       symbol: isError ? "exclamationmark.circle.fill" : "arrow.right.circle", pointSize: 12,
       tintColor: color)
@@ -317,11 +292,7 @@ private final class ServerURLHintRow: NativeLayoutView {
     label.textColor = color
     label.value = text
     label.align(rtl ? .right : .left)
-    let id = isError ? "auth.url-error" : "auth.url-hint"
-    label.identify(id)
-    #if os(macOS)
-      label.cell?.setAccessibilityIdentifier(id)
-    #endif
+    label.identifyField(isError ? "auth.url-error" : "auth.url-hint")
     invalidateMeasurement()
   }
 
@@ -331,7 +302,7 @@ private final class ServerURLHintRow: NativeLayoutView {
   }
 }
 
-/// Display and accessibility text for the same server choice on both platforms.
+/// Display and accessibility text for one server row.
 private struct ServerPickerOption: Equatable {
   let title: String
   let subtitle: String?
@@ -370,7 +341,7 @@ private struct ServerPickerOption: Equatable {
   }
 }
 
-/// A titled card listing retained server rows, keeping focus across status updates and reorders.
+/// Titled card listing retained server rows, keeping focus across status updates and reorders.
 private final class ServerPickerSection: NativeLayoutView {
   private let heading = NativeLabel("", secondary: true, lines: 1)
   private let card = NativeCardView(cornerRadius: AuthMetrics.radius, borderWidth: 0.5)
@@ -425,9 +396,7 @@ private final class ServerPickerSection: NativeLayoutView {
     let headingHeight = heading.height(for: width)
     let cardHeight = card.contentSizeThatFits(width: width).height
     let footerHeight = footer.isHidden ? 0 : 6 + footer.height(for: width)
-    return CGSize(
-      width: width,
-      height: headingHeight + 6 + cardHeight + footerHeight)
+    return CGSize(width: width, height: headingHeight + 6 + cardHeight + footerHeight)
   }
 
   override func arrange(in rect: CGRect) {
@@ -444,26 +413,12 @@ private final class ServerPickerSection: NativeLayoutView {
   }
 }
 
-/// Cross-platform server row with hover-reveal forget on macOS and trailing forget + context menu on iOS.
-private final class ServerPickerRow: NativeLayoutView {
+/// Cross-platform server row with hover-reveal forget on macOS and context menu on both platforms.
+private final class ServerPickerRow: NativeCardView {
   var choose: (() -> Void)?
   var forget: (() -> Void)?
 
-  #if os(macOS)
-    private let primary = ChoiceButton()
-    private var trackingArea: NSTrackingArea?
-    private var hovered = false
-    private lazy var forgetAccessibilityAction = NSAccessibilityCustomAction(
-      name: String(localized: "Forget Server")
-    ) { [weak self] in
-      guard let self, self.primary.isEnabled, let forget = self.forget else { return false }
-      forget()
-      return true
-    }
-  #else
-    private let primary = UIButton(type: .system)
-  #endif
-
+  private let primary = NativeButton("", role: .link, iconOnly: true)
   private let icon = NativeIcon(pointSize: 16)
   private let titleLabel = NativeLabel("", lines: 1)
   private let badgeLabel = NativeLabel("", lines: 1)
@@ -473,57 +428,49 @@ private final class ServerPickerRow: NativeLayoutView {
   private let managedPill: NativeCardView
   private let forgetButton = NativeButton(
     "", symbol: "xmark.circle.fill", role: .link, id: "auth.forget-server", iconOnly: true)
+  private var hoverTracker: NativeHoverTracker?
+  private var hovered = false
   private var option: ServerPickerOption?
   private var rtl = false
 
-  override init(frame: CGRect) {
+  init(frame: CGRect) {
     badgePill = NativeCardView(
       cornerRadius: 4, borderWidth: 0, insets: ContentInsets(horizontal: 5, vertical: 1),
       content: badgeLabel)
     managedPill = NativeCardView(
       cornerRadius: 7, borderWidth: 0, insets: ContentInsets(horizontal: 6, vertical: 2),
       content: managedLabel)
-    super.init(frame: frame)
+    super.init(cornerRadius: 0, borderWidth: 0)
+    fillColor = .clear
+    borderColor = .clear
     titleLabel.lineBreakMode = .byTruncatingTail
     subtitleLabel.lineBreakMode = .byTruncatingMiddle
     managedLabel.align(.center)
-    #if os(macOS)
-      wantsLayer = true
-      primary.title = ""
-      primary.isBordered = false
-      primary.setButtonType(.momentaryPushIn)
-      primary.target = self
-      primary.action = #selector(selectServer)
-      primary.owner = self
-      badgePill.fillColor = .quaternaryLabelColor
-      managedPill.fillColor = .quaternaryLabelColor
-      forgetButton.contentTintColor = .tertiaryLabelColor
-      forgetButton.isHidden = true
-      for decorative in [titleLabel, badgeLabel, subtitleLabel, managedLabel] {
-        decorative.setAccessibilityElement(false)
-        decorative.cell?.setAccessibilityElement(false)
-      }
-    #else
-      primary.addTarget(self, action: #selector(selectServer), for: .primaryActionTriggered)
-      primary.isPointerInteractionEnabled = true
-      badgePill.fillColor = .quaternarySystemFill
-      managedPill.fillColor = .quaternarySystemFill
-      forgetButton.tintColor = .tertiaryLabel
-      forgetButton.configuration?.baseForegroundColor = .tertiaryLabel
-      for decorative in [icon, titleLabel, badgePill, badgeLabel, subtitleLabel, managedPill, managedLabel]
-        as [UIView]
-      {
-        decorative.isUserInteractionEnabled = false
-        decorative.isAccessibilityElement = false
-      }
-      addInteraction(UIContextMenuInteraction(delegate: self))
-    #endif
+    badgePill.fillColor = .quaternaryFill
+    managedPill.fillColor = .quaternaryFill
+    forgetButton.setTint(.tertiaryLabel)
+    forgetButton.isHidden = AuthMetrics.hoversToRevealActions
     forgetButton.onPress = { [weak self] in self?.performForget() }
     forgetButton.setHelp(String(localized: "Forget this server"))
-    for child in [primary, icon, titleLabel, badgePill, subtitleLabel, managedPill, forgetButton]
+    primary.onPress = { [weak self] in self?.selectServer() }
+    for decorative in [
+      icon, titleLabel, badgePill, badgeLabel, subtitleLabel, managedPill, managedLabel,
+    ] as [NativeView] {
+      decorative.hideFromAccessibility()
+    }
+    // Primary sits above decorative labels so clicks hit it directly; forgetButton sits on top.
+    for child in [icon, titleLabel, badgePill, subtitleLabel, managedPill, primary, forgetButton]
       as [NativeView]
     {
       addSubview(child)
+    }
+    if AuthMetrics.hoversToRevealActions {
+      hoverTracker = onHover { [weak self] inside in
+        guard let self else { return }
+        self.hovered = inside
+        self.syncForgetVisibility()
+        self.fillColor = inside ? NativeColor.primaryLabel.withAlphaComponent(0.05) : .clear
+      }
     }
   }
 
@@ -547,46 +494,41 @@ private final class ServerPickerRow: NativeLayoutView {
       badgePill.isHidden = value.badge == nil
       subtitleLabel.value = value.subtitle ?? ""
       subtitleLabel.isHidden = value.subtitle == nil
-      subtitleLabel.textColor =
-        value.subtitleIsError ? .systemRed : secondaryColor
+      subtitleLabel.textColor = value.subtitleIsError ? .systemRed : .secondaryLabel
       managedPill.isHidden = !value.isManaged
-      primary.identify(value.identifier, label: value.accessibilityLabel)
+      primary.configureAccessibility(
+        id: value.identifier, label: value.accessibilityLabel,
+        help: String(localized: "Connects to this server"))
       forgetButton.identify("auth.forget-server", label: "Forget \(value.title)")
-      #if os(macOS)
-        if value.isManaged {
-          primary.setAccessibilityCustomActions([])
-          primary.cell?.setAccessibilityCustomActions([])
-          forgetButton.isHidden = true
-        } else {
-          primary.setAccessibilityCustomActions([forgetAccessibilityAction])
-          primary.cell?.setAccessibilityCustomActions([forgetAccessibilityAction])
-          forgetButton.isHidden = !hovered
-        }
-        primary.setAccessibilityHelp(String(localized: "Connects to this server"))
-      #endif
+      primary.setAccessibilityCustomAction(
+        name: value.isManaged ? nil : String(localized: "Forget Server")
+      ) { [weak self] in
+        guard let self, self.primary.isEnabled, let forget = self.forget else { return false }
+        forget()
+        return true
+      }
     }
-    #if os(iOS)
-      forgetButton.isHidden = value.isManaged || forget == nil
-    #endif
-    icon.alphaValueCompat = enabled ? 1 : 0.5
+    let canForget = !value.isManaged && forget != nil && enabled
+    primary.setStaticContextMenu(
+      canForget
+        ? [
+          NativeMenuItem(
+            title: String(localized: "Forget Server"), symbol: "trash", isDestructive: true
+          ) { [weak self] in self?.performForget() }
+        ] : [])
+    syncForgetVisibility()
+    icon.setOpacity(enabled ? 1 : 0.5)
     invalidateMeasurement()
   }
 
-  private var secondaryColor: NativeColor {
-    #if os(macOS)
-      .secondaryLabelColor
-    #else
-      .secondaryLabel
-    #endif
+  private func syncForgetVisibility() {
+    let canForget = option?.isManaged == false && forget != nil
+    forgetButton.isHidden = !canForget || (AuthMetrics.hoversToRevealActions && !hovered)
   }
 
   private var rowHeight: CGFloat {
     let hasSecondLine = option?.subtitle != nil || option?.badge != nil
-    #if os(macOS)
-      return hasSecondLine ? 48 : 36
-    #else
-      return hasSecondLine ? 54 : 48
-    #endif
+    return hasSecondLine ? AuthMetrics.twoLineRowHeight : AuthMetrics.oneLineRowHeight
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -596,15 +538,15 @@ private final class ServerPickerRow: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     let width = rect.width
     let height = rect.height
-    #if os(macOS)
-      let trailingControlWidth: CGFloat = 20
+    let trailingControlWidth: CGFloat =
+      AuthMetrics.hoversToRevealActions ? 20 : (forgetButton.isHidden ? 0 : 44)
+    if AuthMetrics.hoversToRevealActions {
       primary.place(in: rect)
-    #else
-      let trailingControlWidth: CGFloat = forgetButton.isHidden ? 0 : 44
+    } else {
       primary.place(
         x: rtl ? trailingControlWidth : 0, y: 0,
         width: max(0, width - trailingControlWidth), height: height)
-    #endif
+    }
 
     icon.place(x: rtl ? width - 30 : 12, y: (height - 18) / 2, width: 18, height: 18)
 
@@ -651,18 +593,16 @@ private final class ServerPickerRow: NativeLayoutView {
         y: floor((height - managedSize.height) / 2),
         width: managedSize.width, height: managedSize.height)
     }
-    #if os(macOS)
+    if AuthMetrics.hoversToRevealActions {
       forgetButton.place(x: rtl ? 12 : width - 30, y: (height - 18) / 2, width: 18, height: 18)
-    #else
-      if !forgetButton.isHidden {
-        forgetButton.place(
-          x: rtl ? 0 : width - trailingControlWidth, y: 0,
-          width: trailingControlWidth, height: height)
-      }
-    #endif
+    } else if !forgetButton.isHidden {
+      forgetButton.place(
+        x: rtl ? 0 : width - trailingControlWidth, y: 0,
+        width: trailingControlWidth, height: height)
+    }
   }
 
-  @objc private func selectServer() {
+  private func selectServer() {
     guard primary.isEnabled else { return }
     choose?()
   }
@@ -670,100 +610,5 @@ private final class ServerPickerRow: NativeLayoutView {
   private func performForget() {
     guard primary.isEnabled else { return }
     forget?()
-  }
-
-  #if os(macOS)
-    override func updateTrackingAreas() {
-      super.updateTrackingAreas()
-      guard trackingArea == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
-        owner: self)
-      trackingArea = area
-      addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-      hovered = true
-      if option?.isManaged == false && forget != nil { forgetButton.isHidden = false }
-      updateHoverFill()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-      hovered = false
-      forgetButton.isHidden = true
-      updateHoverFill()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      updateHoverFill()
-    }
-
-    private func updateHoverFill() {
-      effectiveAppearance.performAsCurrentDrawingAppearance {
-        layer?.backgroundColor =
-          hovered ? NSColor.labelColor.withAlphaComponent(0.05).cgColor : nil
-      }
-    }
-
-    override func hitTest(_ point: CGPoint) -> NSView? {
-      guard super.hitTest(point) != nil else { return nil }
-      let location = unsafe convert(point, from: superview)
-      if !forgetButton.isHidden, forgetButton.frame.contains(location) { return forgetButton }
-      return primary
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-      guard option?.isManaged == false, forget != nil, primary.isEnabled else { return nil }
-      let menu = NSMenu()
-      menu.addItem(
-        .action(title: String(localized: "Forget Server"), symbol: "trash") { [weak self] in
-          self?.performForget()
-        })
-      return menu
-    }
-
-    private final class ChoiceButton: NSButton {
-      weak var owner: ServerPickerRow?
-      override func menu(for event: NSEvent) -> NSMenu? { owner?.menu(for: event) }
-    }
-  #endif
-}
-
-#if os(iOS)
-  extension ServerPickerRow: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction,
-      configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      guard option?.isManaged == false, forget != nil, primary.isEnabled else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-        let item = UIAction(
-          title: String(localized: "Forget Server"), image: UIImage(systemName: "trash"),
-          attributes: .destructive
-        ) { [weak self] _ in self?.performForget() }
-        return UIMenu(children: [item])
-      }
-    }
-  }
-#endif
-
-extension NativeView {
-  fileprivate var alphaValueCompat: CGFloat {
-    get {
-      #if os(macOS)
-        alphaValue
-      #else
-        alpha
-      #endif
-    }
-    set {
-      #if os(macOS)
-        alphaValue = newValue
-      #else
-        alpha = newValue
-      #endif
-    }
   }
 }

@@ -9,47 +9,27 @@
 use std::sync::Arc;
 
 use omnigent_core::remote_browser as core;
+pub use omnigent_core::remote_browser::viewport::match_view as remote_viewport_mobile;
 pub use omnigent_core::remote_browser::{
     BrowserBackend as RemoteBrowserBackend, BrowserProfile as RemoteBrowserProfile,
     BrowserTab as RemoteBrowserTab, ChromePage as ChromeBrowserPage,
-    ChromeState as ChromeBrowserState, ClosedReason as RemoteBrowserClosedReason,
-    CursorImage as RemoteCursorImage, ParameterSets as H264ParameterSets,
-    Placement as RemotePlacement, VideoFrame,
+    ChromeState as ChromeBrowserState, ChromeTabAction as ChromeBrowserAction,
+    ClosedReason as RemoteBrowserClosedReason, CursorImage as RemoteCursorImage,
+    ParameterSets as H264ParameterSets, Placement as RemotePlacement, VideoFrame,
+    fit_to_window as remote_viewport_fit, place as remote_viewport_placement,
 };
 use omnigent_protocol::remote_browser as wire;
 pub use omnigent_protocol::remote_browser::{
     CreatedBy as TabCreator, DialogKind as RemoteDialogKind, DialogOpened as RemoteBrowserDialog,
     Handoff as RemoteBrowserHandoff, NavState as RemoteBrowserNav, Owner as ControlOwner,
+    Rect as RemoteRect, ScrollMetrics as RemoteScrollMetrics, SelectionState as RemoteSelection,
     Stats as RemoteBrowserStats, TabClosedReason as RemoteTabClosedReason, TextRange as ImeRange,
+    Viewport as RemoteViewport,
 };
 
 use crate::client::ClientCore;
 use crate::errors::{CoreError, error_kind_map};
-
-/// Implements `From<$From> for $To` for unit enums with matching variant names.
-macro_rules! enum_map {
-    ($From:path => $To:path { $( $Variant:ident ),+ $(,)? }) => {
-        impl From<$From> for $To {
-            fn from(value: $From) -> Self {
-                use $From as Src;
-                match value {
-                    $( Src::$Variant => Self::$Variant, )+
-                }
-            }
-        }
-    };
-    ($From:path => $To:path { $( $Variant:ident ),+ $(,)? ; fallback: $Fallback:ident }) => {
-        impl From<$From> for $To {
-            fn from(value: $From) -> Self {
-                use $From as Src;
-                match value {
-                    $( Src::$Variant => Self::$Variant, )+
-                    Src::$Fallback | Src::Unknown { .. } => Self::$Fallback,
-                }
-            }
-        }
-    };
-}
+use crate::macros::{mirror_enum, session_methods};
 
 error_kind_map! {
     /// [`core::RemoteBrowserError`]'s variants, plus `InvalidInput` for input rejected before
@@ -95,16 +75,10 @@ fn invalid_input(error: &core::InputError) -> CoreError {
     }
 }
 
-/// How an attach connects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteBrowserMode {
-    /// Watch only (read access).
-    View,
-    /// May take control (session owner).
-    Control,
+mirror_enum! {
+    /// How an attach connects.
+    pub enum RemoteBrowserMode => wire::AttachMode { View, Control }
 }
-
-enum_map!(RemoteBrowserMode => wire::AttachMode { View, Control });
 
 fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
     if *mode == wire::AttachMode::Control {
@@ -193,38 +167,12 @@ pub struct RemoteBrowserCursor {
     pub custom: Option<RemoteCursorImage>,
 }
 
-/// The focused field's keyboard mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TextInputKind {
-    /// Nothing editable is focused.
-    None,
-    /// Plain text (also any mode newer than this client).
-    Text,
-    /// Telephone number.
-    Tel,
-    /// URL.
-    Url,
-    /// Email.
-    Email,
-    /// Integer.
-    Numeric,
-    /// Decimal.
-    Decimal,
-    /// Search.
-    Search,
-}
-
-/// A rectangle in viewport CSS px.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteRect {
-    /// Left.
-    pub x: f64,
-    /// Top.
-    pub y: f64,
-    /// Width.
-    pub width: f64,
-    /// Height.
-    pub height: f64,
+mirror_enum! {
+    /// The focused field's keyboard mode.
+    pub enum TextInputKind <= wire::TextInputMode {
+        None, Text, Tel, Url, Email, Numeric, Decimal, Search;
+        fallback: Text
+    }
 }
 
 /// Text input state.
@@ -236,49 +184,11 @@ pub struct RemoteBrowserTextInput {
     pub caret: Option<RemoteRect>,
 }
 
-enum_map!(wire::TextInputMode => TextInputKind { None, Tel, Url, Email, Numeric, Decimal, Search; fallback: Text });
-
 impl From<wire::TextInputUpdate> for RemoteBrowserTextInput {
     fn from(input: wire::TextInputUpdate) -> Self {
         Self {
             mode: input.mode.into(),
-            caret: input.caret_rect.map(|rect| RemoteRect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.w,
-                height: rect.h,
-            }),
-        }
-    }
-}
-
-/// The tab's viewport.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteViewport {
-    /// Width, CSS px.
-    pub width: u32,
-    /// Height, CSS px.
-    pub height: u32,
-    /// Device pixel ratio.
-    pub dpr: f64,
-}
-
-impl From<wire::Viewport> for RemoteViewport {
-    fn from(viewport: wire::Viewport) -> Self {
-        Self {
-            width: viewport.w,
-            height: viewport.h,
-            dpr: viewport.dpr,
-        }
-    }
-}
-
-impl From<RemoteViewport> for wire::Viewport {
-    fn from(viewport: RemoteViewport) -> Self {
-        Self {
-            w: viewport.width,
-            h: viewport.height,
-            dpr: viewport.dpr,
+            caret: input.caret_rect,
         }
     }
 }
@@ -292,19 +202,13 @@ pub enum RemoteViewportScope {
     Control,
 }
 
-/// Mobile emulation (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteMobileEmulation {
-    /// A desktop page (also any value newer than this client).
-    Off,
-    /// Mobile layout: the meta viewport, overlay scroll bars and touch support.
-    Layout,
-    /// Mobile layout and a mobile user agent ("Request Mobile Website").
-    Site,
+mirror_enum! {
+    /// Mobile emulation (protocol v1.1).
+    pub enum RemoteMobileEmulation <=> wire::MobileEmulation {
+        Off, Layout, Site;
+        fallback: Off
+    }
 }
-
-enum_map!(RemoteMobileEmulation => wire::MobileEmulation { Off, Layout, Site });
-enum_map!(wire::MobileEmulation => RemoteMobileEmulation { Layout, Site; fallback: Off });
 
 /// The viewport this client wants while it holds control (protocol v1.1).
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -313,36 +217,6 @@ pub struct RemoteViewportRequest {
     pub viewport: RemoteViewport,
     /// Mobile emulation.
     pub mobile: RemoteMobileEmulation,
-}
-
-/// The page's selection or caret (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteSelection {
-    /// The focus is an editable field.
-    pub editable: bool,
-    /// Nothing is selected.
-    pub collapsed: bool,
-    /// Selected UTF-16 code units.
-    pub length: u32,
-    /// The selection (or focused field) in viewport CSS px.
-    pub rect: Option<RemoteRect>,
-}
-
-/// The main frame's scroll position and sizes in CSS px (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct RemoteScrollMetrics {
-    /// Horizontal offset.
-    pub x: f64,
-    /// Vertical offset.
-    pub y: f64,
-    /// Content width.
-    pub content_width: f64,
-    /// Content height.
-    pub content_height: f64,
-    /// Layout viewport width.
-    pub viewport_width: f64,
-    /// Layout viewport height.
-    pub viewport_height: f64,
 }
 
 /// The protocol v1.1 features the host announced.
@@ -366,38 +240,14 @@ pub struct RemoteBrowserCapabilities {
     pub touch: bool,
 }
 
-/// An edit command (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum RemoteEditOp {
-    /// Copy; the text arrives through `on_clipboard`.
-    Copy,
-    /// Cut; the text arrives through `on_clipboard`.
-    Cut,
-    /// Paste `text`.
-    Paste,
-    /// Select all.
-    SelectAll,
-    /// Undo.
-    Undo,
-    /// Redo.
-    Redo,
-    /// Delete the selection.
-    Delete,
+mirror_enum! {
+    /// An edit command (protocol v1.1).
+    pub enum RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete }
 }
 
-enum_map!(RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete });
-
-/// A touch point's phase (protocol v1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum TouchKind {
-    /// Down.
-    Start,
-    /// Moved.
-    Move,
-    /// Up.
-    End,
-    /// Cancelled.
-    Cancel,
+mirror_enum! {
+    /// A touch point's phase (protocol v1.1).
+    pub enum TouchKind => wire::TouchKind { Start, Move, End, Cancel }
 }
 
 /// One touch point in viewport CSS px (protocol v1.1).
@@ -419,26 +269,14 @@ pub struct TouchInput {
     pub modifiers: u32,
 }
 
-/// Encode quality.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StreamQuality {
-    /// Half the default bitrate.
-    Low,
-    /// The default (also any value newer than this client).
-    Medium,
-    /// Twice the default bitrate.
-    High,
+mirror_enum! {
+    /// Encode quality.
+    pub enum StreamQuality <=> wire::Quality { Low, Medium, High; fallback: Medium }
 }
 
-/// Stream codec preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StreamCodec {
-    /// The host picks (also any value newer than this client).
-    Auto,
-    /// H.264.
-    H264,
-    /// JPEG frames (low power).
-    Jpeg,
+mirror_enum! {
+    /// Stream codec preference.
+    pub enum StreamCodec <=> wire::CodecPreference { Auto, H264, Jpeg; fallback: Auto }
 }
 
 /// Effective stream settings.
@@ -453,11 +291,6 @@ pub struct RemoteBrowserSettings {
     /// Codec.
     pub codec: StreamCodec,
 }
-
-enum_map!(StreamQuality => wire::Quality { Low, Medium, High });
-enum_map!(wire::Quality => StreamQuality { Low, High; fallback: Medium });
-enum_map!(StreamCodec => wire::CodecPreference { Auto, H264, Jpeg });
-enum_map!(wire::CodecPreference => StreamCodec { H264, Jpeg; fallback: Auto });
 
 impl From<wire::Settings> for RemoteBrowserSettings {
     fn from(settings: wire::Settings) -> Self {
@@ -657,23 +490,6 @@ pub trait SandboxChromeTransport: Send + Sync {
     ) -> Result<Arc<dyn crate::host::WebSocketHandle>, crate::http::TransportError>;
 }
 
-/// A user operation on the host's Chrome pages.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ChromeBrowserAction {
-    /// Open a blank page.
-    New,
-    /// Show this page.
-    Select {
-        /// The page's opaque identifier.
-        id: String,
-    },
-    /// Close this page.
-    Close {
-        /// The page's opaque identifier.
-        id: String,
-    },
-}
-
 /// A self-contained frame from headless Chrome.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChromeBrowserFrame {
@@ -733,13 +549,9 @@ pub struct RemoteBrowserSnapshot {
     pub dialogs: Vec<RemoteBrowserDialog>,
 }
 
-/// Which JPEG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum StillKind {
-    /// Full viewport.
-    Still,
-    /// At most 320 px wide.
-    Thumbnail,
+mirror_enum! {
+    /// Which JPEG.
+    pub enum StillKind => wire::StillKind { Still, Thumbnail }
 }
 
 /// A JPEG from the host.
@@ -753,43 +565,19 @@ pub struct StillImage {
     pub jpeg: Vec<u8>,
 }
 
-/// Why the renderer asks for a keyframe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum KeyframeReason {
-    /// The decoder failed.
-    DecoderError,
-    /// The renderer flushed (iOS background, a dropped frame).
-    Flush,
-    /// A frame was missing.
-    Gap,
-    /// The user asked.
-    User,
+mirror_enum! {
+    /// Why the renderer asks for a keyframe.
+    pub enum KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User }
 }
 
-/// A mouse event's kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum MouseKind {
-    /// Pointer moved (coalesced).
-    Move,
-    /// Button pressed.
-    Down,
-    /// Button released.
-    Up,
-    /// Scroll (coalesced, deltas summed).
-    Wheel,
-    /// The pointer left the view.
-    Leave,
+mirror_enum! {
+    /// A mouse event's kind.
+    pub enum MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave }
 }
 
-/// A mouse button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum MouseButton {
-    /// Primary.
-    Left,
-    /// Middle.
-    Middle,
-    /// Secondary.
-    Right,
+mirror_enum! {
+    /// A mouse button.
+    pub enum MouseButton => wire::MouseButton { Left, Middle, Right }
 }
 
 /// Mouse input in viewport CSS px. `modifiers` uses the protocol bits: 1 shift, 2 ctrl, 4 alt,
@@ -814,15 +602,9 @@ pub struct MouseInput {
     pub dy: f64,
 }
 
-/// A key event's kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum KeyKind {
-    /// Key down.
-    RawKeyDown,
-    /// Key up.
-    KeyUp,
-    /// Text produced by a key press.
-    Char,
+mirror_enum! {
+    /// A key event's kind.
+    pub enum KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char }
 }
 
 /// Key input. Rust resolves the DOM `code` from `code`, else `mac_key_code`, else `hid_usage`,
@@ -848,17 +630,9 @@ pub struct KeyInput {
     pub repeat: bool,
 }
 
-/// An IME operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum ImeOp {
-    /// Replace the marked text.
-    SetComposition,
-    /// Commit text.
-    Commit,
-    /// Finish composing, keeping the marked text.
-    Finish,
-    /// Cancel composing.
-    Cancel,
+mirror_enum! {
+    /// An IME operation.
+    pub enum ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel }
 }
 
 /// IME input.
@@ -874,50 +648,9 @@ pub struct ImeInput {
     pub replacement: Option<ImeRange>,
 }
 
-/// A navigation command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum NavOp {
-    /// Load a URL.
-    Navigate,
-    /// Back.
-    Back,
-    /// Forward.
-    Forward,
-    /// Reload.
-    Reload,
-    /// Stop.
-    Stop,
-}
-
-enum_map!(StillKind => wire::StillKind { Still, Thumbnail });
-enum_map!(KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User });
-enum_map!(MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave });
-enum_map!(MouseButton => wire::MouseButton { Left, Middle, Right });
-enum_map!(KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char });
-enum_map!(ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel });
-enum_map!(NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop });
-enum_map!(TouchKind => wire::TouchKind { Start, Move, End, Cancel });
-
-/// Aspect-fits `viewport` into a view; `None` for an empty view.
-#[must_use]
-#[uniffi::export]
-pub fn remote_viewport_placement(
-    viewport: RemoteViewport,
-    view_width: f64,
-    view_height: f64,
-) -> Option<RemotePlacement> {
-    core::place(&viewport.into(), view_width, view_height)
-}
-
-/// The viewport "Fit to window" requests for a view of this size (DPR 2 for sharp text).
-#[must_use]
-#[uniffi::export]
-pub fn remote_viewport_fit(
-    view_width: f64,
-    view_height: f64,
-    sharp_text: bool,
-) -> Option<RemoteViewport> {
-    core::fit_to_window(view_width, view_height, sharp_text).map(Into::into)
+mirror_enum! {
+    /// A navigation command.
+    pub enum NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop }
 }
 
 /// The DOM `code` of a macOS virtual key code.
@@ -970,52 +703,37 @@ mod driver;
 
 pub use driver::RemoteBrowserDriver;
 
-/// The viewport "Mobile size" asks for: the view in points at the screen's scale (DPR 1–3),
-/// or `None` when the view is smaller than the protocol's 200 px minimum.
-#[must_use]
-#[uniffi::export]
-pub fn remote_viewport_mobile(
-    view_width: f64,
-    view_height: f64,
-    screen_scale: f64,
-) -> Option<RemoteViewport> {
-    core::viewport::match_view(view_width, view_height, screen_scale).map(Into::into)
+session_methods! {
+    /// Every remote browser tab of `session_id`, oldest first.
+    async fn list_remote_browsers(session_id: String) -> Vec<RemoteBrowserTab>
+        => err(remote_browser_error) |s| s.list_remote_browsers(&session_id);
+    /// Opens a remote browser tab at `url` (or a blank page) in `profile` (or `default`).
+    async fn create_remote_browser(
+        session_id: String,
+        url: Option<String>,
+        profile: Option<String>,
+    ) -> RemoteBrowserTab
+        => err(remote_browser_error) |s| s.create_remote_browser(&session_id, url.as_deref(), profile.as_deref());
+    /// The browser profiles on `session_id`'s machine (`default` only on older servers).
+    async fn list_remote_browser_profiles(session_id: String) -> Vec<RemoteBrowserProfile>
+        => err(remote_browser_error) |s| s.list_remote_browser_profiles(&session_id);
+    /// Whether the server offers remote browser tabs.
+    async fn remote_browsers_offered() -> bool => |s| s.remote_browsers_offered();
+    /// The server's preferred remote browser protocol, if supported.
+    async fn remote_browser_backend() -> Option<RemoteBrowserBackend> => |s| s.remote_browser_backend();
+    /// Online managed hosts, for the Sandbox browser option.
+    async fn sandbox_chrome_host_ids(provider: String) -> Vec<String>
+        => |s| s.sandbox_chrome_host_ids(&provider);
+    /// Check the session and resolve its Sandbox on the authenticated Mac before each launch.
+    async fn sandbox_chrome_host(
+        session_id: String,
+        account_id: String,
+        provider: String,
+    ) -> Option<String> => |s| s.sandbox_chrome_host(&session_id, &account_id, &provider);
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// Every remote browser tab of `session_id`, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::RemoteBrowser`].
-    pub async fn list_remote_browsers(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<RemoteBrowserTab>, CoreError> {
-        self.sessions()
-            .list_remote_browsers(&session_id)
-            .await
-            .map_err(remote_browser_error)
-    }
-
-    /// Opens a remote browser tab at `url` (or a blank page) in `profile` (or `default`).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::RemoteBrowser`]; kind `BrowserUnavailable` when the machine has no host.
-    pub async fn create_remote_browser(
-        &self,
-        session_id: String,
-        url: Option<String>,
-        profile: Option<String>,
-    ) -> Result<RemoteBrowserTab, CoreError> {
-        self.sessions()
-            .create_remote_browser(&session_id, url.as_deref(), profile.as_deref())
-            .await
-            .map_err(remote_browser_error)
-    }
-
     /// Closes a remote browser tab. Returns `false` when it was already gone.
     ///
     /// # Errors
@@ -1031,74 +749,6 @@ impl ClientCore {
             .await
             .map(|outcome| outcome == core::DeleteOutcome::Deleted)
             .map_err(remote_browser_error)
-    }
-
-    /// The browser profiles on `session_id`'s machine (`default` only on older servers).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::RemoteBrowser`].
-    pub async fn list_remote_browser_profiles(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<RemoteBrowserProfile>, CoreError> {
-        self.sessions()
-            .list_remote_browser_profiles(&session_id)
-            .await
-            .map_err(remote_browser_error)
-    }
-
-    /// Whether the server offers remote browser tabs.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn remote_browsers_offered(&self) -> Result<bool, CoreError> {
-        self.sessions()
-            .remote_browsers_offered()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The server's preferred remote browser protocol, if supported.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] on a failed or malformed server info read.
-    pub async fn remote_browser_backend(&self) -> Result<Option<RemoteBrowserBackend>, CoreError> {
-        self.sessions()
-            .remote_browser_backend()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Online managed hosts, for the Sandbox browser option.
-    ///
-    /// # Errors
-    ///
-    /// The host list could not be read.
-    pub async fn sandbox_chrome_host_ids(
-        &self,
-        provider: String,
-    ) -> Result<Vec<String>, CoreError> {
-        Ok(self.sessions().sandbox_chrome_host_ids(&provider).await?)
-    }
-
-    /// Check the session and resolve its Sandbox on the authenticated Mac before each launch.
-    ///
-    /// # Errors
-    ///
-    /// The account changed or a server read failed.
-    pub async fn sandbox_chrome_host(
-        &self,
-        session_id: String,
-        account_id: String,
-        provider: String,
-    ) -> Result<Option<String>, CoreError> {
-        Ok(self
-            .sessions()
-            .sandbox_chrome_host(&session_id, &account_id, &provider)
-            .await?)
     }
 
     /// A private, session-scoped Sandbox Chrome viewer.

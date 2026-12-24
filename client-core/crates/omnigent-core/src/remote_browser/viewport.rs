@@ -27,6 +27,7 @@ pub struct Placement {
 /// Aspect-fits `viewport` into a `view_width` × `view_height` view, centred. `None` for an empty
 /// view or viewport.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_placement"))]
 pub fn place(viewport: &Viewport, view_width: f64, view_height: f64) -> Option<Placement> {
     let (w, h) = (f64::from(viewport.w), f64::from(viewport.h));
     if !(view_width.is_finite() && view_height.is_finite())
@@ -72,6 +73,7 @@ impl Placement {
 /// The viewport "Fit to window" requests for a view of `view_width` × `view_height` points: the
 /// view size in CSS px, clamped to the protocol bounds, at DPR 1, or 2 for "sharp text".
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_fit"))]
 pub fn fit_to_window(view_width: f64, view_height: f64, sharp_text: bool) -> Option<Viewport> {
     if !(view_width.is_finite() && view_height.is_finite()) || view_width < 1.0 || view_height < 1.0
     {
@@ -97,6 +99,7 @@ pub fn fit_to_window(view_width: f64, view_height: f64, sharp_text: bool) -> Opt
 /// under 200 points, such as a landscape phone with the keyboard up, gets a slightly larger
 /// page, letterboxed.
 #[must_use]
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_mobile"))]
 pub fn match_view(view_width: f64, view_height: f64, screen_scale: f64) -> Option<Viewport> {
     if !screen_scale.is_finite() {
         return None;

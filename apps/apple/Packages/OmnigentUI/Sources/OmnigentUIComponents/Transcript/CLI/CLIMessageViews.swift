@@ -81,12 +81,7 @@ struct CLIUserBand: Equatable {
         band.fade(0.7)
         return NativeStack(.vertical, spacing: Theme.Spacing.extraSmall, views: [band, actions])
       }
-      #if os(macOS)
-        return CLIActionOverlay(band, buttons: actions)
-      #else
-        return values.messageActionsRevealed
-          ? NativeStack(.vertical, views: [band, actions]) : band
-      #endif
+      return attachCLIActions(actions, to: band, in: values)
     }
     host.describeContent(speaker)
     return host.named("message-\(row.id)")
@@ -152,12 +147,7 @@ struct CLIAssistantBlock: Equatable {
       let actions = MessageActionRow(
         row: row, actions: values.conversationActions, timestamp: decoration.timestamp, focus: focus
       ).makeView(in: values)
-      #if os(macOS)
-        return CLIActionOverlay(body, buttons: actions)
-      #else
-        if values.messageActionsRevealed { stack.append(actions) }
-        return body
-      #endif
+      return attachCLIActions(actions, to: body, appendingTo: stack, in: values)
     }.named("message-\(row.id)")
   }
 }
@@ -337,12 +327,19 @@ struct CLITouchActionsButton {
   }
 }
 
-extension NativeView {
-  func cliActions(
-    _ actions: [CLIAction], trailingClearance: CGFloat = 0, in context: NativeViewContext
+#if os(macOS)
+  private func attachCLIActions(
+    _ actions: NativeView, to body: NativeView, appendingTo stack: NativeStack? = nil,
+    in values: NativeViewContext
   ) -> NativeView {
-    guard !actions.isEmpty else { return self }
-    #if os(macOS)
+    CLIActionOverlay(body, buttons: actions)
+  }
+
+  extension NativeView {
+    func cliActions(
+      _ actions: [CLIAction], trailingClearance: CGFloat = 0, in context: NativeViewContext
+    ) -> NativeView {
+      guard !actions.isEmpty else { return self }
       let controls = NativeStack(
         .horizontal, spacing: Theme.Spacing.tiny,
         insets: .init(horizontal: Theme.Spacing.extraSmall, vertical: 0))
@@ -361,45 +358,37 @@ extension NativeView {
         self, actions: actions, buttons: controls, trailingClearance: trailingClearance)
       view.hidesUntilFocused = true
       return view
-    #else
-      let stack = NativeStack(.horizontal, alignment: .start)
-      stack.append(self, share: 1)
-      stack.append(
-        CLITouchActionsButton(actions: actions).makeView(in: context), fixed: Theme.Control.target)
-      return ContentMenuHost(stack) { _ in actions.map(\.entry) }
-    #endif
-  }
-}
-
-final class CLIActionOverlay: ContentMenuHost {
-  private let buttons: NativeView
-  private let trailingClearance: CGFloat
-
-  init(
-    _ body: NativeView, actions: [CLIAction] = [], buttons: NativeView,
-    trailingClearance: CGFloat = 0
-  ) {
-    self.buttons = buttons
-    self.trailingClearance = trailingClearance
-    super.init(body) { _ in actions.map(\.entry) }
-    addSubview(buttons)
+    }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  override func arrange(in rect: CGRect) {
-    super.arrange(in: rect)
-    let fit = buttons.contentSizeThatFits(width: max(0, rect.width - trailingClearance))
-    buttons.place(
-      in: CGRect(
-        x: isLayoutRightToLeft
-          ? rect.minX + trailingClearance : rect.maxX - fit.width - trailingClearance,
-        y: rect.minY, width: fit.width, height: fit.height))
-  }
-
-  #if os(macOS)
+  final class CLIActionOverlay: ContentMenuHost {
+    private let buttons: NativeView
+    private let trailingClearance: CGFloat
     var hidesUntilFocused = false { didSet { buttons.isHidden = hidesUntilFocused } }
+
+    init(
+      _ body: NativeView, actions: [CLIAction] = [], buttons: NativeView,
+      trailingClearance: CGFloat = 0
+    ) {
+      self.buttons = buttons
+      self.trailingClearance = trailingClearance
+      super.init(body) { _ in actions.map(\.entry) }
+      addSubview(buttons)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func arrange(in rect: CGRect) {
+      super.arrange(in: rect)
+      let fit = buttons.contentSizeThatFits(width: max(0, rect.width - trailingClearance))
+      buttons.place(
+        in: CGRect(
+          x: isLayoutRightToLeft
+            ? rect.minX + trailingClearance : rect.maxX - fit.width - trailingClearance,
+          y: rect.minY, width: fit.width, height: fit.height))
+    }
+
     override var acceptsFirstResponder: Bool { hidesUntilFocused }
     override func becomeFirstResponder() -> Bool {
       buttons.isHidden = false
@@ -415,5 +404,30 @@ final class CLIActionOverlay: ContentMenuHost {
       }
       return true
     }
-  #endif
-}
+  }
+#else
+  private func attachCLIActions(
+    _ actions: NativeView, to body: NativeView, appendingTo stack: NativeStack? = nil,
+    in values: NativeViewContext
+  ) -> NativeView {
+    guard values.messageActionsRevealed else { return body }
+    if let stack {
+      stack.append(actions)
+      return body
+    }
+    return NativeStack(.vertical, views: [body, actions])
+  }
+
+  extension NativeView {
+    func cliActions(
+      _ actions: [CLIAction], trailingClearance: CGFloat = 0, in context: NativeViewContext
+    ) -> NativeView {
+      guard !actions.isEmpty else { return self }
+      let stack = NativeStack(.horizontal, alignment: .start)
+      stack.append(self, share: 1)
+      stack.append(
+        CLITouchActionsButton(actions: actions).makeView(in: context), fixed: Theme.Control.target)
+      return ContentMenuHost(stack) { _ in actions.map(\.entry) }
+    }
+  }
+#endif

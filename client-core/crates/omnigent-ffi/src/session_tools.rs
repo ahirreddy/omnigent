@@ -2,12 +2,16 @@
 //!
 //! The rules are `omnigent_core::session_tools`'s.
 
+use omnigent_core::session_mcp as mcp_core;
+pub use omnigent_core::session_mcp::{
+    McpAccount, McpLive as McpLiveState, McpPanel, McpPanelRow, McpSignIn,
+};
 use omnigent_core::session_tools as core;
 pub use omnigent_core::session_tools::GoalControl;
 
 use crate::client::ClientCore;
 use crate::creation::FirstMessage;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// How a side chat's first message reaches an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -171,15 +175,11 @@ pub struct SessionGoal {
 
 impl From<core::SessionGoal> for SessionGoal {
     fn from(goal: core::SessionGoal) -> Self {
-        Self {
-            can_pause: goal.can_pause(),
-            can_resume: goal.can_resume(),
-            objective: goal.objective,
-            status: goal.status,
-            token_budget: goal.token_budget,
-            tokens_used: goal.tokens_used,
-            time_used_seconds: goal.time_used_seconds,
-        }
+        let (can_pause, can_resume) = (goal.can_pause(), goal.can_resume());
+        map_struct!(goal => Self {
+            same: [objective, status, token_budget, tokens_used, time_used_seconds],
+            set: { can_pause: can_pause, can_resume: can_resume },
+        })
     }
 }
 
@@ -209,137 +209,65 @@ pub fn goal_control(
     )
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Side chats visible to this viewer in the parent session's workspace.
-    ///
-    /// # Errors
-    ///
-    /// Returns the session read error.
-    pub async fn list_side_chats(&self, session_id: String) -> Result<Vec<String>, CoreError> {
-        self.sessions()
-            .list_side_chats(&session_id)
-            .await
-            .map_err(Into::into)
-    }
-
-    /// Sends a new side chat's first message, `text`, the way the harness of `session_id` takes
-    /// it: by forking on the server and sending to the fork (a failed first message is reported
-    /// in the result once the side chat exists), or by asking the session's own agent to fork.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `EmptyMessage`, the read and write errors,
-    /// `ExecutionUnavailable` when the session's runner is gone, `DeliveryUncertain` when the
-    /// fork may exist or the agent may have been asked, and for an agent that forks itself
-    /// `StreamNotReady`, `HostOffline`, `MessageDenied` and the server's refusal.
-    pub async fn start_side_chat(
-        &self,
+    async fn list_side_chats(session_id: String) -> Vec<String>
+        => |s| s.list_side_chats(&session_id);
+    /// Sends a new side chat's first message, `text`, the way the harness of `session_id` takes it.
+    async fn start_side_chat(
         session_id: String,
         harness: Option<String>,
         text: String,
         model_override: Option<String>,
         reasoning_effort: Option<String>,
-    ) -> Result<StartedSideChat, CoreError> {
-        let config = omnigent_core::session_tools::SideChatConfig {
-            model_override,
-            reasoning_effort,
+    ) -> StartedSideChat
+        => into |s| async move {
+            let config = core::SideChatConfig { model_override, reasoning_effort };
+            s.start_side_chat(&session_id, harness.as_deref(), &text, &config).await
         };
-        self.sessions()
-            .start_side_chat(&session_id, harness.as_deref(), &text, &config)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
     /// Turns Codex plan mode on or off. Returns whether it is on afterwards.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors and `DeliveryUncertain`.
-    pub async fn set_plan_mode(&self, session_id: String, on: bool) -> Result<bool, CoreError> {
-        self.sessions()
-            .set_plan_mode(&session_id, on)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn set_plan_mode(session_id: String, on: bool) -> bool
+        => |s| s.set_plan_mode(&session_id, on);
     /// The session's goal, or `None` when it has none.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn session_goal(&self, session_id: String) -> Result<Option<SessionGoal>, CoreError> {
-        self.sessions()
-            .session_goal(&session_id)
-            .await
-            .map(|goal| goal.map(Into::into))
-            .map_err(CoreError::from)
-    }
-
+    async fn session_goal(session_id: String) -> Option<SessionGoal>
+        => opt |s| s.session_goal(&session_id);
     /// Reads the native goal interactively or in the background, preserving ambiguous results.
-    ///
-    /// # Errors
-    ///
-    /// Returns a session error if the harness is unavailable or its response is malformed.
-    pub async fn refresh_session_goal(
-        &self,
-        session_id: String,
-        strict: bool,
-    ) -> Result<Option<SessionGoal>, CoreError> {
-        self.sessions()
-            .refresh_session_goal(&session_id, strict)
-            .await
-            .map(|goal| goal.map(Into::into))
-            .map_err(CoreError::from)
-    }
-
-    /// Sets the goal: `objective`, the token cap (`None` clears it) and, when given, whether it
-    /// runs or waits paused.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `EmptyMessage` for a blank objective, the write errors.
-    pub async fn set_session_goal(
-        &self,
+    async fn refresh_session_goal(session_id: String, strict: bool) -> Option<SessionGoal>
+        => opt |s| s.refresh_session_goal(&session_id, strict);
+    /// Sets the goal: `objective`, the token cap (`None` clears it) and whether it runs or pauses.
+    async fn set_session_goal(
         session_id: String,
         objective: String,
         token_budget: Option<u64>,
         active: Option<bool>,
-    ) -> Result<Option<SessionGoal>, CoreError> {
-        self.sessions()
-            .set_session_goal(&session_id, &objective, token_budget, active)
-            .await
-            .map(|goal| goal.map(Into::into))
-            .map_err(CoreError::from)
-    }
-
+    ) -> Option<SessionGoal>
+        => opt |s| s.set_session_goal(&session_id, &objective, token_budget, active);
     /// Pauses (`false`) or resumes (`true`) the goal.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn set_session_goal_active(
-        &self,
-        session_id: String,
-        active: bool,
-    ) -> Result<Option<SessionGoal>, CoreError> {
-        self.sessions()
-            .set_session_goal_active(&session_id, active)
-            .await
-            .map(|goal| goal.map(Into::into))
-            .map_err(CoreError::from)
-    }
-
+    async fn set_session_goal_active(session_id: String, active: bool) -> Option<SessionGoal>
+        => opt |s| s.set_session_goal_active(&session_id, active);
     /// Clears the goal. Returns whether there was one.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn clear_session_goal(&self, session_id: String) -> Result<bool, CoreError> {
-        self.sessions()
-            .clear_session_goal(&session_id)
+    async fn clear_session_goal(session_id: String) -> bool
+        => |s| s.clear_session_goal(&session_id);
+    /// The `/mcp` panel for `session_id`, whose agent, harness and routing host are as given.
+    async fn session_mcp_panel(
+        session_id: String,
+        agent_id: Option<String>,
+        harness: Option<String>,
+        host_id: Option<String>,
+    ) -> McpPanel
+        => |s| async move {
+            s.session_mcp_panel(mcp_core::McpPanelSession {
+                session_id: &session_id,
+                agent_id: agent_id.as_deref(),
+                harness: harness.as_deref(),
+                host_id: host_id.as_deref(),
+            })
             .await
-            .map_err(CoreError::from)
-    }
+        };
+    /// Tells `session_id`'s terminal that its `/btw` answer was closed here.
+    async fn dismiss_quick_answer(session_id: String) -> ()
+        => |s| s.dismiss_quick_answer(&session_id);
+    /// Reconnects `session_id`'s live MCP server `name`; the harness's reason when it refused.
+    async fn reconnect_live_mcp_server(session_id: String, name: String) -> Option<String>
+        => |s| s.reconnect_live_mcp_server(&session_id, &name);
 }

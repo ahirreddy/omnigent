@@ -158,7 +158,7 @@ final class MarkdownWarmup {
       if MessageTextPrewarm.isEnabled {
         MessageTextPrewarm.shared.offer(text)
       }
-    #elseif os(iOS)
+    #else
       MessageTextRunPrewarm.answers.offer(text)
     #endif
   }

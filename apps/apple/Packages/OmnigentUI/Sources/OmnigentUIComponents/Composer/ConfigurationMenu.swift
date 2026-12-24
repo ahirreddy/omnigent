@@ -532,9 +532,9 @@ struct SmartRoutingToggle {
       let warning: NSColor?
     }
     private var face: Face?
-    private let model = NSTextField(labelWithString: "")
-    private let effort = NSTextField(labelWithString: "")
-    private var indicator: NSView?
+    private let model = NativeLabel("", lines: 1)
+    private let effort = NativeLabel("", secondary: true, lines: 1)
+    private var indicator: NativeView?
     private var maximumModelWidth: CGFloat = .infinity
     private var spacing: CGFloat = 0
     private var inset: CGSize = .zero
@@ -552,17 +552,14 @@ struct SmartRoutingToggle {
       target = self
       action = #selector(openMenu)
       setAccessibilityRole(.popUpButton)
-      setAccessibilityIdentifier("composer-configuration")
       cell?.setAccessibilityRole(.popUpButton)
-      cell?.setAccessibilityIdentifier("composer-configuration")
+      identify("composer-configuration")
       model.lineBreakMode = .byTruncatingMiddle
       for label in [model, effort] {
-        label.maximumNumberOfLines = 1
-        label.setAccessibilityElement(false)
+        label.configureAccessibility(isElement: false)
         label.cell?.setAccessibilityElement(false)
         addSubview(label)
       }
-      effort.textColor = .secondaryLabelColor
     }
 
     @available(*, unavailable)
@@ -655,33 +652,25 @@ struct SmartRoutingToggle {
 
     private func updateIndicator(applying: Bool, warningColor: NSColor?) {
       if applying {
-        guard !(indicator is NSProgressIndicator) else { return }
-        let progress = NSProgressIndicator()
-        progress.style = .spinning
-        progress.controlSize = .mini
-        progress.startAnimation(nil)
-        replaceIndicator(progress)
+        if !(indicator is NativeSpinner) { replaceIndicator(NativeSpinner(size: .mini)) }
       } else if let warningColor {
-        let warning = indicator as? NSImageView ?? NSImageView()
-        if warning !== indicator {
-          warning.image = NSImage(
-            systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
-          replaceIndicator(warning)
-        }
-        warning.contentTintColor = warningColor
+        let warning = indicator as? NativeIcon ?? NativeIcon()
+        warning.scaleDown()
+        warning.show(symbol: "exclamationmark.triangle.fill", tintColor: warningColor)
+        if warning !== indicator { replaceIndicator(warning) }
       } else if indicator != nil {
         replaceIndicator(nil)
       }
     }
 
-    private func replaceIndicator(_ view: NSView?) {
+    private func replaceIndicator(_ view: NativeView?) {
       indicator?.removeFromSuperview()
       indicator = view
       if let view {
-        view.setAccessibilityElement(false)
+        view.configureAccessibility(isElement: false)
         addSubview(view)
       }
-      needsLayout = true
+      requestLayout()
     }
 
     var maximumFooterWidth: CGFloat {

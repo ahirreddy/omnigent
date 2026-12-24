@@ -112,6 +112,7 @@ impl TokenSet {
 /// On Apple, `namespace` selects the Keychain service and `account` is the item's account
 /// attribute. Hosts must keep items device-only (never synced).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SecureStoreKey {
     /// Which flow owns the item, e.g. [`SecureStoreKey::OIDC_NAMESPACE`].
     pub namespace: String,
@@ -138,6 +139,7 @@ impl SecureStoreKey {
 
 /// Why the host's secure store failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 pub enum SecureStoreError {
     /// The store cannot be read right now, typically because the device is locked.
     Unavailable {
@@ -161,6 +163,15 @@ impl fmt::Display for SecureStoreError {
 }
 
 impl std::error::Error for SecureStoreError {}
+
+#[cfg(feature = "uniffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for SecureStoreError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Other {
+            message: format!("unexpected secure store error: {}", error.reason),
+        }
+    }
+}
 
 /// Host secure storage of byte values.
 ///

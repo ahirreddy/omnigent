@@ -371,10 +371,17 @@ pub mod modifiers {
 
 /// The tab's viewport in CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "RemoteViewport")
+)]
 pub struct Viewport {
     /// Width.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "width"))]
     pub w: u32,
     /// Height.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "height"))]
     pub h: u32,
     /// Device pixel ratio.
     pub dpr: f64,
@@ -382,14 +389,21 @@ pub struct Viewport {
 
 /// A rectangle in viewport CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "RemoteRect")
+)]
 pub struct Rect {
     /// Left.
     pub x: f64,
     /// Top.
     pub y: f64,
     /// Width.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "width"))]
     pub w: f64,
     /// Height.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "height"))]
     pub h: f64,
 }
 
@@ -466,6 +480,11 @@ pub struct ClipboardText {
 
 /// `selection` (v1.1): the page's selection or caret.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "RemoteSelection")
+)]
 pub struct SelectionState {
     /// The focus is an editable field.
     pub editable: bool,
@@ -480,18 +499,27 @@ pub struct SelectionState {
 
 /// `scroll` (v1.1): the main frame's scroll offset and sizes, CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "RemoteScrollMetrics")
+)]
 pub struct ScrollMetrics {
     /// Horizontal offset.
     pub x: f64,
     /// Vertical offset.
     pub y: f64,
     /// Content width.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "content_width"))]
     pub content_w: f64,
     /// Content height.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "content_height"))]
     pub content_h: f64,
     /// Layout viewport width.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "viewport_width"))]
     pub viewport_w: f64,
     /// Layout viewport height.
+    #[cfg_attr(feature = "uniffi", uniffi(name = "viewport_height"))]
     pub viewport_h: f64,
 }
 

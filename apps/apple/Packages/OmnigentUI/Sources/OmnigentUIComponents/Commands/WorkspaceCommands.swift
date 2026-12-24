@@ -130,12 +130,7 @@ public final class PalettePresentation {
 
   #if DEBUG
     private func installHooks(on view: NativeView?) {
-      #if os(macOS)
-        let previous = unsafe hooks.superview
-      #else
-        let previous = hooks.superview
-      #endif
-      guard previous !== view else { return }
+      guard hooks.contentParent !== view else { return }
       hooks.removeFromSuperview()
       view?.addSubview(hooks)
     }
@@ -274,17 +269,7 @@ public struct SessionCommandActions {
   /// A pending request's Approve owns Command-Return, so Send Message shows no shortcut.
   public var approveOwnsCommandReturn = false
 
-  /// Creates command actions.
-  /// - Parameters:
-  ///   - send: Send.
-  ///   - interrupt: Stop.
-  ///   - jumpToLatest: Scroll to latest.
-  ///   - focusComposer: Focus the composer.
-  ///   - toggleInspector: Toggle the inspector.
-  ///   - previousSession: Previous session.
-  ///   - nextSession: Next session.
-  ///   - toggleViewMode: Switch chat and terminal.
-  ///   - openChanges: Open the Changes tab.
+  /// Creates conversation command actions.
   public init(
     send: (@MainActor () -> Void)? = nil, interrupt: (@MainActor () -> Void)? = nil,
     jumpToLatest: (@MainActor () -> Void)? = nil, focusComposer: (@MainActor () -> Void)? = nil,

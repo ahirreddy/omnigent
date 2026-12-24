@@ -2,17 +2,22 @@
 //! a store applies in order (see `omnigent_core::reducer::apply_row_ops`).
 
 pub use omnigent_core::agent_info::AgentInfo;
+pub use omnigent_core::execution_logs::{
+    RawItem as RawSessionItem, RawItemsPage as RawSessionItemsPage,
+};
 pub use omnigent_core::recovery::FailureRecovery;
 use omnigent_core::reducer as core;
 pub use omnigent_core::reducer::{
     ActivityKind, Attachment, AttachmentKind, DetailSection, EventSection, ReportedValue, RowRole,
     TurnStatus,
 };
+pub use omnigent_core::stream_log::StreamLogEntry as StreamLogEvent;
 pub use omnigent_protocol::question_reply::QuestionReply;
 pub use omnigent_protocol::sessions::StartupDelivery;
 
 use crate::client::ClientCore;
-use crate::sandbox_state::{SandboxLaunch, SandboxProfileName};
+use crate::macros::{map_struct, session_methods};
+use crate::sandbox::{SandboxLaunch, SandboxProfileName};
 
 /// The typed presentation of a non-text row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -217,39 +222,25 @@ pub struct TranscriptChange {
 
 impl From<core::Activity> for Activity {
     fn from(activity: core::Activity) -> Self {
-        Self {
-            is_failure: activity.is_failure(),
-            recovery: activity.recovery(),
-            kind: activity.kind,
-            title: activity.title,
-            summary: activity.summary,
-            status: activity.status,
-            details: activity.details,
-        }
+        let (is_failure, recovery) = (activity.is_failure(), activity.recovery());
+        map_struct!(activity => Self {
+            same: [kind, title, summary, status, details],
+            set: { is_failure: is_failure, recovery: recovery },
+        })
     }
 }
 
 impl From<core::Row> for Row {
     fn from(row: core::Row) -> Self {
-        Self {
-            is_ephemeral: row.is_ephemeral(),
-            is_activity_only: row.is_activity_only(),
-            id: row.id,
-            role: row.role,
-            text: row.text,
-            is_streaming: row.is_streaming,
-            activity: row.activity.map(Into::into),
-            attachments: row.attachments,
-            call_id: row.call_id,
-            response_id: row.response_id,
-            interrupted: row.interrupted,
-            author: row.author,
-            agent: row.agent,
-            created_at: row.created_at,
-            origin_session_id: row.origin_session_id,
-            startup_delivery: row.startup_delivery,
-            question_replies: row.question_replies,
-        }
+        let (is_ephemeral, is_activity_only) = (row.is_ephemeral(), row.is_activity_only());
+        map_struct!(row => Self {
+            same: [
+                id, role, text, is_streaming, attachments, call_id, response_id, interrupted,
+                author, agent, created_at, origin_session_id, startup_delivery, question_replies,
+            ],
+            opt_into: [activity],
+            set: { is_ephemeral: is_ephemeral, is_activity_only: is_activity_only },
+        })
     }
 }
 
@@ -271,67 +262,50 @@ impl From<core::RowOp> for RowOp {
 
 impl From<omnigent_protocol::sessions::NativeModelOption> for ModelOption {
     fn from(option: omnigent_protocol::sessions::NativeModelOption) -> Self {
-        Self {
-            id: option.id,
-            model: option.model,
-            display_name: option.display_name,
-            default_reasoning_effort: option.default_reasoning_effort,
-            supported_reasoning_efforts: option
-                .supported_reasoning_efforts
-                .into_iter()
-                .map(|effort| effort.reasoning_effort)
-                .collect(),
-            is_default: option.is_default.unwrap_or(false),
-            hidden: option.hidden.unwrap_or(false),
-        }
+        map_struct!(option => Self {
+            same: [id, model, display_name, default_reasoning_effort],
+            set: {
+                supported_reasoning_efforts: option
+                    .supported_reasoning_efforts
+                    .into_iter()
+                    .map(|effort| effort.reasoning_effort)
+                    .collect(),
+                is_default: option.is_default.unwrap_or(false),
+                hidden: option.hidden.unwrap_or(false),
+            },
+        })
     }
 }
 
 impl From<core::SessionSettings> for SessionSettings {
     fn from(settings: core::SessionSettings) -> Self {
-        Self {
-            agent_id: settings.agent_id,
-            harness: settings.harness,
-            wrapper: settings.wrapper,
-            model_override: settings.model_override,
-            base_model: settings.base_model,
-            reasoning_effort: settings.reasoning_effort,
-            reported_reasoning_effort: settings.reported_reasoning_effort,
-            model_options: settings.model_options.into_iter().map(Into::into).collect(),
-            host_id: settings.host_id,
-            host_online: settings.host_online,
-            runner_online: settings.runner_online,
-            runner_bound: settings.runner_bound,
-            host_resumable: settings.host_resumable,
-            parent_id: settings.parent_id,
-            side_chat_source_id: settings.side_chat_source_id,
-            routing_mode: settings.routing_mode,
-            side_chat_allowed: settings.side_chat_allowed,
-            sandbox_profile: settings.sandbox_profile,
-            is_side_chat: settings.is_side_chat,
-            closed: settings.closed,
-        }
+        map_struct!(settings => Self {
+            same: [
+                agent_id, harness, wrapper, model_override, base_model, reasoning_effort,
+                reported_reasoning_effort, host_id, host_online, runner_online, runner_bound,
+                host_resumable, parent_id, side_chat_source_id, routing_mode, side_chat_allowed,
+                sandbox_profile, is_side_chat, closed,
+            ],
+            vec_into: [model_options],
+        })
     }
 }
 
 impl From<core::SessionHeader> for SessionHeader {
     fn from(header: core::SessionHeader) -> Self {
-        Self {
-            goal_observation: header.goal_observation.map(Into::into),
-            id: header.id,
-            title: header.title,
-            status: header.status,
-            read_only: header.read_only,
-            archived: header.archived,
-            permission_level: header.permission_level,
-            workspace_files_allowed: header
-                .workspace_file_access
-                .map(|access| access.editor || access.shared),
-            failure_message: header.failure_message,
-            settings: header.settings.map(Into::into),
-            is_placeholder: header.metadata_revision.is_none(),
-            sandbox_launch: header.sandbox_launch,
-        }
+        map_struct!(header => Self {
+            same: [
+                id, title, status, read_only, archived, permission_level, failure_message,
+                sandbox_launch,
+            ],
+            opt_into: [goal_observation, settings],
+            set: {
+                workspace_files_allowed: header
+                    .workspace_file_access
+                    .map(|access| access.editor || access.shared),
+                is_placeholder: header.metadata_revision.is_none(),
+            },
+        })
     }
 }
 
@@ -400,56 +374,24 @@ pub fn apply_row_ops(
     Ok(rows)
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// `session_id`'s metadata and full history as JSON Lines, in the web's export format.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::errors::CoreError::Session`]: the read errors, `MalformedResponse` and
-    /// `InvalidPagination`.
-    pub async fn export_transcript(
-        &self,
+    async fn export_transcript(session_id: String) -> String
+        => |s| s.export_transcript(&session_id);
+    /// The Agent info of `session_id`, whose agent is `agent_id`.
+    async fn agent_info(session_id: String, agent_id: String) -> AgentInfo
+        => |s| s.agent_info(&session_id, &agent_id);
+    /// Recovers `session_id`'s failed turn as `recovery` says.
+    async fn recover_turn(session_id: String, recovery: FailureRecovery) -> bool
+        => |s| s.recover_turn(&session_id, recovery);
+    /// A page of `session_id`'s items as raw JSON, oldest first, starting after `after`.
+    async fn raw_session_items(
         session_id: String,
-    ) -> Result<String, crate::errors::CoreError> {
-        self.sessions()
-            .export_transcript(&session_id)
-            .await
-            .map_err(crate::errors::CoreError::from)
-    }
-
-    /// The Agent info of `session_id`, whose agent is `agent_id`: its MCP servers and the
-    /// policies the session runs under.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::errors::CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn agent_info(
-        &self,
-        session_id: String,
-        agent_id: String,
-    ) -> Result<AgentInfo, crate::errors::CoreError> {
-        self.sessions()
-            .agent_info(&session_id, &agent_id)
-            .await
-            .map_err(crate::errors::CoreError::from)
-    }
-
-    /// Recovers `session_id`'s failed turn as `recovery` says (the error card's Retry). Returns
-    /// whether anything was recovered; resuming a connected runner does nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::errors::CoreError::Session`]: the preflight and write errors, `MessageDenied`
-    /// and `DeliveryUncertain`.
-    pub async fn recover_turn(
-        &self,
-        session_id: String,
-        recovery: FailureRecovery,
-    ) -> Result<bool, crate::errors::CoreError> {
-        self.sessions()
-            .recover_turn(&session_id, recovery)
-            .await
-            .map_err(crate::errors::CoreError::from)
-    }
+        after: Option<String>,
+    ) -> RawSessionItemsPage
+        => |s| s.raw_session_items(&session_id, after.as_deref());
+    /// The events kept from `session_id`'s open stream, oldest first.
+    #[must_use]
+    fn session_stream_log(session_id: String, after: Option<u64>) -> Vec<StreamLogEvent>
+        => |s| s.stream_log(&session_id, after);
 }

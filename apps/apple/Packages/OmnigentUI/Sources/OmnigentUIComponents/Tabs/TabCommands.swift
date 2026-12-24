@@ -69,21 +69,7 @@ public struct TabCommandActions {
     return count >= 1
   }
 
-  /// Creates the actions.
-  /// - Parameters:
-  ///   - newTab: New tab.
-  ///   - closeTab: Close tab.
-  ///   - reopenClosedTab: Reopen closed tab.
-  ///   - selectTab: Select by position.
-  ///   - selectNextTab: Next tab.
-  ///   - selectPreviousTab: Previous tab.
-  ///   - togglePinned: Pin or unpin.
-  ///   - duplicateTab: Duplicate.
-  ///   - moveTabToNewWindow: Tear off.
-  ///   - showAllTabs: The overview.
-  ///   - openBrowser: Browser tab.
-  ///   - toggleTerminal: Terminal and chat.
-  ///   - count: Open tabs.
+  /// Creates tab command actions.
   public init(
     newTab: @escaping @MainActor () -> Void = {}, closeTab: (@MainActor () -> Void)? = nil,
     reopenClosedTab: (@MainActor () -> Void)? = nil,
@@ -138,8 +124,7 @@ public struct PageBackAction {
   /// Goes back within the page.
   public let perform: @MainActor () -> Void
 
-  /// Creates the action.
-  /// - Parameter perform: Goes back within the page.
+  /// Creates a page-local Back action.
   public init(_ perform: @escaping @MainActor () -> Void) {
     self.perform = perform
   }
@@ -431,12 +416,7 @@ public final class TabDragTracker {
     return share > 1 - Self.edgeShare ? .trailing : nil
   }
 
-  /// The drag moved.
-  /// - Parameters:
-  ///   - id: The tab.
-  ///   - pane: Its pane, in a split window.
-  ///   - location: The pointer in global coordinates, or `nil` while it is over the strip.
-  ///   - section: The other pane, while the pointer is over that pane's section of the strip.
+  /// Updates the active drag target and global pointer location.
   func update(id: String, pane: TabPane?, location: CGPoint?, section: TabPane? = nil) {
     if draggedID != id { draggedID = id }
     if draggedPane != pane { draggedPane = pane }
@@ -464,29 +444,7 @@ nonisolated enum TabDropPayload {
   }
 }
 
-#if os(iOS)
-
-  /// Only one strip or overview accepts a reorder, even when two windows show the same session.
-  nonisolated struct TabReorderDrag: Codable, Transferable {
-    let scope: UUID
-    let tab: String
-
-    static var transferRepresentation: some TransferRepresentation {
-      CodableRepresentation(contentType: UTType(exportedAs: "ai.omnigent.tab-overview-card"))
-        .visibility(.ownProcess)
-      ProxyRepresentation(exporting: { (drag: Self) in TabDropPayload.text(for: drag.tab) })
-        .visibility(.ownProcess)
-    }
-
-    static func source(in items: [Self], scope: UUID) -> String? {
-      guard items.count == 1, let item = items.first, item.scope == scope else { return nil }
-      return item.tab
-    }
-  }
-
-#endif
-
-// MARK: - TabHoverCard
+// MARK: - TabHoverCard & TabReorderDrag
 
 extension TabItemView {
   /// The selected tab includes the live session status in its tooltip.
@@ -500,7 +458,6 @@ extension TabItemView {
 }
 
 #if os(macOS)
-
   /// The strip's pointer preview. Only metadata already available to the tab is displayed.
   struct TabHoverDetails: Equatable {
     let title: String
@@ -613,20 +570,32 @@ extension TabItemView {
         card = nil
       }
     }
+  }
+#else
+  /// Only one strip or overview accepts a reorder, even when two windows show the same session.
+  nonisolated struct TabReorderDrag: Codable, Transferable {
+    let scope: UUID
+    let tab: String
 
+    static var transferRepresentation: some TransferRepresentation {
+      CodableRepresentation(contentType: UTType(exportedAs: "ai.omnigent.tab-overview-card"))
+        .visibility(.ownProcess)
+      ProxyRepresentation(exporting: { (drag: Self) in TabDropPayload.text(for: drag.tab) })
+        .visibility(.ownProcess)
+    }
+
+    static func source(in items: [Self], scope: UUID) -> String? {
+      guard items.count == 1, let item = items.first, item.scope == scope else { return nil }
+      return item.tab
+    }
   }
 #endif
 
 // MARK: - TabItemView
 
 enum TabMetrics {
-  #if os(macOS)
-    static let height: CGFloat = 30
-    static let stripHeight: CGFloat = 38
-  #else
-    static let height: CGFloat = 34
-    static let stripHeight: CGFloat = 44
-  #endif
+  static let height: CGFloat = TabPlatform.tabBarHeight
+  static let stripHeight: CGFloat = TabPlatform.tabStripHeight
   static let pinnedWidth: CGFloat = 38
 
   static func pinnedGroupWidth(count: Int) -> CGFloat {
@@ -653,10 +622,7 @@ enum TabMetrics {
 
 /// Accessibility metadata shared by the desktop and touch controls.
 enum TabItemView {
-  /// The tab's name for VoiceOver: its title, then the agent's badge, so the badge is heard
-  /// with the tab.
-  /// - Parameter tab: The tab.
-  /// - Returns: The text.
+  /// The tab's VoiceOver label including pane number and agent control badge.
   static func accessibilityLabel(_ tab: TabItemState) -> String {
     var parts = [tab.displayTitle]
     if let number = tab.paneNumber { parts.insert("Pane \(number)", at: 0) }
@@ -664,11 +630,7 @@ enum TabItemView {
     return parts.joined(separator: ", ")
   }
 
-  /// What VoiceOver reads after the title.
-  /// - Parameters:
-  ///   - tab: The tab.
-  ///   - isVisibleInOtherPane: The split window's other pane shows it.
-  /// - Returns: The text.
+  /// The tab's VoiceOver value describing kind, pane, status, and indicators.
   static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
     var parts = [tab.kind.label]
     if tab.paneNumber == nil, let pane = tab.pane {

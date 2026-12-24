@@ -744,12 +744,7 @@ struct TurnSegmentView: Equatable {
   private let actions: ConversationActions
   private let scrollToLatestRequest: Int
 
-  /// Creates the transcript.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - actions: Host actions.
-  ///   - scrollToLatestRequest: Increment to scroll to the newest row (for example from a menu
-  ///     command).
+  /// Creates a transcript view for `state`.
   public init(
     state: ConversationViewState, actions: ConversationActions = ConversationActions(),
     scrollToLatestRequest: Int = 0
@@ -758,13 +753,6 @@ struct TurnSegmentView: Equatable {
       state: state, liveRows: nil, actions: actions, scrollToLatestRequest: scrollToLatestRequest)
   }
 
-  /// Creates the transcript.
-  /// - Parameters:
-  ///   - state: The conversation.
-  ///   - liveRows: Reads the rows inside the row list, so a row change re-renders only the list;
-  ///     `nil` uses `state.rows`.
-  ///   - actions: Host actions.
-  ///   - scrollToLatestRequest: Increment to scroll to the newest row.
   init(
     state: ConversationViewState, liveRows: LiveTranscriptRows?, actions: ConversationActions,
     scrollToLatestRequest: Int
@@ -822,10 +810,7 @@ final class TranscriptEnvironmentRelay {
   /// The actions ``publish(_:)`` last returned.
   private(set) var actions = ConversationActions()
 
-  /// The actions to put in the environment: the last value while the same actions exist, with
-  /// closures that call `actions`'.
-  /// - Parameter actions: The current actions.
-  /// - Returns: The stable actions.
+  /// Publishes stable forwarding actions for the environment.
   func publish(_ actions: ConversationActions) -> ConversationActions {
     openLink = actions.openURL
     self.actions = relay.publish(actions) ?? actions

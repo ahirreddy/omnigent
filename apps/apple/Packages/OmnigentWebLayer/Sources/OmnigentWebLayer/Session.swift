@@ -5,27 +5,22 @@ internal import OWLProtocol
 public import Observation
 internal import os
 
-/// The OWL client's connection to one web host process: launches it asynchronously, performs
-/// the versioned handshake, supervises it with a watchdog, and restarts it on request. Owns every
-/// `Profile` and `WebView` and re-creates them in a restarted host.
+/// The OWL client's connection to one web host process, owning its profiles and views.
 @Observable
 public final class Session {
   /// Start-up settings.
   public let configuration: SessionConfiguration
   /// Current lifecycle state.
   public internal(set) var state: SessionState = .idle
-  /// The most recent non-fatal channel or protocol problem (unknown messages, rejected senders).
+  /// Most recent non-fatal channel or protocol problem.
   public internal(set) var lastProtocolError: WebLayerError?
   /// Every download any view in this session started.
   public let downloads = WebDownloadList()
-  /// The most recent freeze diagnostics, oldest first, as they were written to the log: the
-  /// client's own lines and the host's (`from=host`). See DESIGN.md, "Freeze diagnostics".
+  /// Most recent freeze diagnostic lines (client and host), oldest first.
   @ObservationIgnored public internal(set) var freezeLines: [String] = []
-  /// Unpacked extension folders each host launch loads, starting as the configuration's. A
-  /// change takes effect at the next launch, e.g. `restart()`.
+  /// Unpacked extension folders loaded on the next host launch.
   @ObservationIgnored public var extensionDirectories: [URL]
-  /// Whether agents may reach browser extensions (their pages, frames and content-script
-  /// worlds) through the DevTools gate. Off by default; see `DevToolsMultiplexer`.
+  /// Whether agents may reach browser extensions through the DevTools gate.
   @ObservationIgnored public var agentsMayUseExtensions = false {
     didSet { devTools?.multiplexer.setAllowsExtensions(agentsMayUseExtensions) }
   }
@@ -82,14 +77,12 @@ public final class Session {
     return false
   }
 
-  /// Whether the running host projects browser UI (prompts, downloads, popups, IME, drag and
-  /// drop): protocol 1.1 or later. Older hosts deny those requests themselves.
+  /// Whether the running host projects browser UI (protocol 1.1 or later).
   public var supportsBrowserUI: Bool {
     isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_PROMPTS)
   }
 
-  /// Whether the running host reports browsing state (favicons, navigation history, audible
-  /// state) and takes mute and hard reload: protocol 1.2 or later.
+  /// Whether the running host supports browsing state, mute, and hard reload (protocol 1.2+).
   public var supportsBrowsing: Bool {
     isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_BROWSING)
   }
@@ -100,8 +93,7 @@ public final class Session {
     return nil
   }
 
-  /// Launches the host and returns immediately; `state` reports progress. Restarts a failed or
-  /// crashed host. Does nothing while launching or ready.
+  /// Launches or restarts the host asynchronously; no-op while launching or ready.
   public func start() {
     switch state {
     case .launching, .ready:
@@ -122,8 +114,7 @@ public final class Session {
     launch()
   }
 
-  /// Asks the host to exit, waits up to `shutdownGrace`, then kills it. Blocks the caller for at
-  /// most that long; called automatically when the app terminates.
+  /// Asks the host to exit, waits up to `shutdownGrace`, then kills it.
   public func shutdown() {
     guard let process else {
       state = .stopped
@@ -152,8 +143,7 @@ public final class Session {
     }
   }
 
-  /// Polls until the host is ready.
-  /// - Throws: The launch failure, or `.hostTimedOut` after `timeout`.
+  /// Polls until the host is ready, throwing launch errors or `.hostTimedOut`.
   public func waitUntilReady(timeout: Duration = .seconds(60)) async throws(WebLayerError) {
     let deadline = ContinuousClock.now + timeout
     while try !launchFinished() {
@@ -168,8 +158,6 @@ public final class Session {
     }
   }
 
-  /// Whether the host is ready, false while it launches.
-  /// - Throws: The launch failure, or `.notReady` when no launch is under way.
   private func launchFinished() throws(WebLayerError) -> Bool {
     switch state {
     case .ready: true
@@ -195,8 +183,7 @@ public final class Session {
     return profile
   }
 
-  /// A fresh in-memory profile isolated from every other profile, for example for one logged-out
-  /// agent run. Close it when done to free its storage.
+  /// A fresh isolated in-memory profile; close it when done to free storage.
   public func makeEphemeralProfile(label: String = "agent") -> Profile {
     profile(identifier: "\(label):\(UUID().uuidString)", persistence: .ephemeral)
   }
@@ -322,7 +309,7 @@ extension Session {
       Logger.session.error("CALayerHost is unavailable; using the IOSurface rendering path.")
       requestedMode = .ioSurface
     }
-    token = Self.randomToken()
+    token = randomHex(bytes: 16)
     do throws(WebLayerError) {
       try spawn(executable: executable, generation: generation)
     } catch {
@@ -383,19 +370,11 @@ extension Session {
     }
   }
 
-  private static func randomToken() -> String {
-    var generator = SystemRandomNumberGenerator()
-    return (0..<16).map { _ in UInt8.random(in: 0...255, using: &generator).hexByte }.joined()
-  }
-
   func schedule(
     after delay: Duration, generation: Int, repeats: Bool = false,
     _ action: @escaping @MainActor (Session) -> Void
   ) {
-    let interval =
-      Double(delay.components.seconds)
-      + Double(delay.components.attoseconds) / 1e18
-    let timer = Timer(timeInterval: interval, repeats: repeats) { [weak self] fired in
+    let timer = Timer(timeInterval: delay.seconds, repeats: repeats) { [weak self] fired in
       let firedID = ObjectIdentifier(fired)
       MainActor.assumeIsolated {
         guard let self else { return }
@@ -679,17 +658,12 @@ extension Session {
     }
   }
   // MARK: Extensions
-  // Chrome extensions (protocol 1.7). The host loads `extensionDirectories` at launch; the rest
-  // of Chrome's extension UI (commands, actions) has no browser window to live in, so the app
-  // drives it over DevTools. See DESIGN.md, "Extensions (protocol 1.7)".
 
   /// Whether the running host loads extensions: protocol 1.7 or later.
   public var supportsExtensions: Bool {
     isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS)
   }
 
-  /// HelloAck's ExtensionPaths: `extensionDirectories` as a JSON list, or nil when there are
-  /// none or the host predates 1.7.
   private func extensionPathsJSON() -> String? {
     let paths = extensionDirectories.map(\.path)
     guard !paths.isEmpty, hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS) else { return nil }
@@ -702,15 +676,7 @@ extension Session {
     }
   }
 
-  /// Fires an extension's keyboard command the way Chrome's shortcut does: dispatches
-  /// `chrome.commands.onCommand` in the extension's service worker in `view`'s profile, starting
-  /// the worker if it sleeps. Chrome passes the active tab too; it is left out, because
-  /// `chrome.tabs` does not know these views.
-  /// - Parameters:
-  ///   - command: The command's name in the manifest.
-  ///   - extensionID: The extension.
-  ///   - view: A view in the profile whose copy of the extension runs it.
-  /// - Throws: `.devToolsFailed` when the worker cannot be reached or the dispatch throws.
+  /// Dispatches `chrome.commands.onCommand` in an extension's service worker for `view`'s profile.
   public func dispatchExtensionCommand(_ command: String, extensionID: String, in view: WebView)
     async throws(WebLayerError)
   {
@@ -847,9 +813,7 @@ extension Session {
     }
   }
   // MARK: Popups
-  // Views the host creates on its own initiative (protocol 1.1).
 
-  /// The host created a view for a page's window.open, target=_blank or modified link click.
   private func adoptPopup(_ message: IncomingMessage) {
     let fields = message.fields
     guard let openerID = fields.u64(.openerID), let opener = views[openerID],
@@ -863,7 +827,7 @@ extension Session {
       }
       return
     }
-    let url = fields.string(.URL).flatMap(URL.init(string:))
+    let url = fields.url(.URL)
     let popup = WebView(profile: opener.profile, id: message.target, initialURL: url)
     popup.opener = opener
     popup.status = .creating
@@ -882,11 +846,9 @@ extension Session {
         userGesture: fields.bool(.userGesture), frameName: fields.string(.frameName) ?? "",
         requestedSize: requested))
   }
-  // MARK: Storage
-  // Removing a persistent profile's storage. The host may still write to a context it is
-  // releasing, so the directory is removed now and again before the next host starts.
 
-  /// The file listing storage keys whose directories are removed at the next launch.
+  // MARK: Storage
+
   var pendingDeletionsURL: URL {
     configuration.rootCacheURL.appending(path: "pending-profile-deletions.json")
   }
@@ -902,11 +864,7 @@ extension Session {
     profilesByKey["\(persistence == .persistent ? "p" : "e"):\(identifier)"]
   }
 
-  /// Closes the persistent profile `identifier` (and its views) and deletes its cookies, storage
-  /// and cache from disk. The host releases the profile asynchronously and may still be writing
-  /// to it, so the directory is also queued and removed before the next host starts.
-  /// - Returns: Whether the directory is gone now; otherwise the next launch removes it.
-  /// - Throws: `.invalidArgument` when the queue of pending deletions cannot be written.
+  /// Closes the persistent profile `identifier` and deletes (or queues deletion of) its storage.
   @discardableResult
   public func deletePersistentStorage(identifier: String) throws(WebLayerError) -> Bool {
     existingProfile(identifier: identifier, persistence: .persistent)?.close()

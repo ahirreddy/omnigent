@@ -7,7 +7,7 @@ pub use omnigent_core::proactive_agent::{
 };
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// Whether the advisor runs for the caller, and who may change that.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -28,14 +28,11 @@ pub struct AdvisorSettingsRecord {
 
 impl From<AdvisorSettings> for AdvisorSettingsRecord {
     fn from(settings: AdvisorSettings) -> Self {
-        Self {
-            shows_on: settings.shows_on(),
-            workspace_enabled: settings.workspace_enabled,
-            user_enabled: settings.user_enabled,
-            enabled: settings.enabled,
-            can_manage_workspace: settings.can_manage_workspace,
-            agent_id: settings.agent_id,
-        }
+        let shows_on = settings.shows_on();
+        map_struct!(settings => Self {
+            same: [workspace_enabled, user_enabled, enabled, can_manage_workspace, agent_id],
+            set: { shows_on: shows_on },
+        })
     }
 }
 
@@ -64,76 +61,23 @@ pub fn advisor_name() -> String {
     core::ADVISOR_NAME.to_owned()
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// The caller's advisor settings.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors (`404` where the server doesn't offer it).
-    pub async fn advisor_settings(&self) -> Result<AdvisorSettingsRecord, CoreError> {
-        self.sessions()
-            .advisor_settings()
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn advisor_settings() -> AdvisorSettingsRecord
+        => into |s| s.advisor_settings();
     /// Turns the advisor on or off for the caller or the workspace.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Forbidden` for the workspace without admin rights; the write
-    /// errors.
-    pub async fn set_advisor_enabled(
-        &self,
+    async fn set_advisor_enabled(
         scope: AdvisorScopeRecord,
         enabled: bool,
-    ) -> Result<AdvisorSettingsRecord, CoreError> {
-        self.sessions()
-            .set_advisor_enabled(scope, enabled)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    ) -> AdvisorSettingsRecord
+        => into |s| s.set_advisor_enabled(scope, enabled);
     /// The advisor's prompt (admins).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Forbidden` for a non-admin; the read errors.
-    pub async fn advisor_prompt(&self) -> Result<AdvisorPromptRecord, CoreError> {
-        self.sessions()
-            .advisor_prompt()
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn advisor_prompt() -> AdvisorPromptRecord
+        => |s| s.advisor_prompt();
     /// Replaces the advisor's prompt; `nil` or blank restores the built-in one.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` over the server's limit; the write errors.
-    pub async fn save_advisor_prompt(
-        &self,
-        prompt: Option<String>,
-    ) -> Result<AdvisorPromptRecord, CoreError> {
-        self.sessions()
-            .save_advisor_prompt(prompt.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn save_advisor_prompt(prompt: Option<String>) -> AdvisorPromptRecord
+        => |s| s.save_advisor_prompt(prompt.as_deref());
     /// Starts advisor runs now for `users` (`["*"]` is everyone with it on).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for a list the server refuses; the write errors.
-    pub async fn run_advisor(&self, users: Vec<String>) -> Result<AdvisorRunsRecord, CoreError> {
-        self.sessions()
-            .run_advisor(&users)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+    async fn run_advisor(users: Vec<String>) -> AdvisorRunsRecord
+        => into |s| s.run_advisor(&users);
 }

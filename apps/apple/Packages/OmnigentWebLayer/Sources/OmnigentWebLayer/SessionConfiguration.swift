@@ -3,12 +3,11 @@ public import Foundation
 internal import OWLProtocol
 public import Observation
 
-/// How the host delivers pixels to the client. See DESIGN.md, "Rendering".
+/// How the host delivers pixels to the client.
 nonisolated public enum RenderMode: String, Sendable, Hashable, CaseIterable {
-  /// The host draws into its own CAContext; the client embeds it with the private CALayerHost.
+  /// Host draws into its own CAContext embedded via `CALayerHost`.
   case remoteLayer
-  /// The host sends each frame's IOSurface over the channel; the client sets it as layer
-  /// contents. Public API only.
+  /// Host sends each frame's `IOSurface` over the channel using public APIs.
   case ioSurface
 
   var wireValue: OWLRenderMode { self == .remoteLayer ? .remoteLayer : .ioSurface }
@@ -18,50 +17,47 @@ nonisolated public enum RenderMode: String, Sendable, Hashable, CaseIterable {
   }
 }
 
-/// Start-up and supervision settings for the web host.
+/// Start-up and supervision settings for the Chromium web host.
 nonisolated public struct SessionConfiguration: Sendable, Hashable {
   /// Name of the host bundle and executable.
   public static let hostAppName = "Omnigent Web Host"
 
-  /// The `Omnigent Web Host.app` bundle to launch.
+  /// Bundled `Omnigent Web Host.app` URL to launch.
   public var hostAppURL: URL
-  /// App-private directory holding every persistent Chromium profile.
+  /// App-private directory storing persistent Chromium profiles.
   public var rootCacheURL: URL
-  /// Preferred rendering path. Falls back to `.ioSurface` when the private API is missing.
+  /// Preferred rendering path; falls back to `.ioSurface` when `CALayerHost` is absent.
   public var renderMode: RenderMode
-  /// Chrome remote debugging port; 0 disables it. Unauthenticated: any local process can
-  /// attach, so apps leave it closed and use `agentDevTools`.
+  /// Unauthenticated Chrome remote debugging port (0 disables).
   public var remoteDebuggingPort: Int
-  /// Gives agents DevTools through a pipe only this app holds, behind the loopback gate that
-  /// `Session.agentDevToolsEndpoint(scope:)` opens on demand.
+  /// Enables pipe-backed agent DevTools behind `Session.agentDevToolsEndpoint(scope:)`.
   public var agentDevTools: Bool
-  /// How long the agent DevTools gate stays open with no connection.
+  /// Idle duration before the loopback DevTools gate closes automatically.
   public var agentDevToolsIdleTimeout: Duration
-  /// Uses Chromium's mock keychain so unsigned rebuilds do not trigger Keychain prompts.
+  /// Uses Chromium's mock keychain to avoid Keychain prompts on unsigned builds.
   public var useMockKeychain: Bool
-  /// Keychain service for Chromium's cookie-encryption key.
+  /// Keychain service name for Chromium's cookie-encryption key.
   public var keychainServiceName: String?
-  /// UI locale for Chromium, for example "en-US".
+  /// UI locale for Chromium (for example `"en-US"`).
   public var locale: String?
-  /// Disables Chromium's helper-process sandbox. Only for diagnosing sandbox failures.
+  /// Disables Chromium's helper-process sandbox (diagnostic use only).
   public var disableSandbox: Bool
-  /// Time allowed from spawn to the host's Hello.
+  /// Maximum time from spawn to host Hello.
   public var handshakeTimeout: Duration
-  /// Time allowed from spawn to Chromium being ready.
+  /// Maximum time from spawn to Chromium Ready.
   public var readyTimeout: Duration
   /// Interval between watchdog pings.
   public var pingInterval: Duration
-  /// A ping unanswered for this long marks the host as hung; it is killed.
+  /// Unanswered ping duration before terminating a hung host.
   public var hangTimeout: Duration
-  /// Time the host gets to exit after a shutdown request before it is killed.
+  /// Grace period for host shutdown before SIGKILL.
   public var shutdownGrace: Duration
-  /// Time a request (evaluate, snapshot, DevTools call) may take before it fails.
+  /// Timeout for evaluate, snapshot, and DevTools requests.
   public var requestTimeout: Duration
-  /// Unpacked Chrome extension folders the host loads at start-up into every persistent
-  /// profile. Ephemeral profiles get none. Changing it takes effect at the next start.
+  /// Unpacked Chrome extension directories loaded into persistent profiles at start-up.
   public var extensionDirectories: [URL] = []
 
-  /// Creates a configuration.
+  /// Creates a web host session configuration.
   public init(
     hostAppURL: URL,
     rootCacheURL: URL,
@@ -91,16 +87,14 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
     requestTimeout = .seconds(30)
   }
 
-  /// The host bundle inside `bundle`'s `Contents/Helpers`.
+  /// Resolves the host bundle inside `bundle`'s `Contents/Helpers`.
   public static func bundledHostURL(in bundle: Bundle = .main) -> URL {
     bundle.bundleURL
       .appending(path: "Contents/Helpers", directoryHint: .isDirectory)
       .appending(path: "\(hostAppName).app", directoryHint: .isDirectory)
   }
 
-  /// Defaults derived from `bundle`: the bundled host, profiles under
-  /// `Application Support/<bundle id>/Chromium`, and a bundle-specific Keychain service. Debug
-  /// builds use the mock keychain.
+  /// Standard configuration derived from `bundle` using Application Support storage.
   public static func standard(bundle: Bundle = .main) -> Self {
     let bundleID = bundle.bundleIdentifier ?? "ai.omnigent.weblayer"
     let root = URL.applicationSupportDirectory
@@ -123,44 +117,44 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
   }
 }
 
-/// What the client knows about a running host.
+/// Runtime metadata reported by an active Chromium web host.
 nonisolated public struct HostInfo: Sendable, Hashable {
   /// Host process ID.
   public let pid: pid_t
-  /// CEF version the host was built with.
+  /// CEF version bundled with the host.
   public let cefVersion: String
   /// Chromium version.
   public let chromiumVersion: String
-  /// Protocol version the host speaks, "major.minor".
+  /// Negotiated protocol version (`"major.minor"`).
   public let protocolVersion: String
-  /// The rendering path in effect.
+  /// Active rendering mode.
   public let renderMode: RenderMode
-  /// From `start()` to the process being spawned.
+  /// Duration from `start()` to process spawn.
   public let spawnDuration: Duration
-  /// From `start()` to the handshake.
+  /// Duration from `start()` to Hello handshake.
   public let helloDuration: Duration
-  /// From `start()` to Chromium being ready.
+  /// Duration from `start()` to Chromium Ready.
   public let readyDuration: Duration
-  /// The host's own measurement from its launch to Chromium being ready.
+  /// Host-reported initialization time in milliseconds.
   public let hostInitMilliseconds: UInt64
 }
 
-/// Lifecycle of the web host.
+/// Lifecycle state of the Chromium web host.
 nonisolated public enum SessionState: Sendable, Hashable {
   /// Not started.
   case idle
-  /// Spawned; waiting for the handshake and for Chromium to initialize.
+  /// Spawned and waiting for handshake and Chromium initialization.
   case launching
-  /// Chromium is running.
+  /// Chromium is ready.
   case ready(HostInfo)
-  /// The host could not start. `start()` tries again.
+  /// Startup failed; `start()` retries.
   case failed(WebLayerError)
-  /// The host was running and then exited or hung. `start()` restarts it.
+  /// Running host exited or hung; `start()` restarts it.
   case crashed(WebLayerError)
   /// Shut down on request.
   case stopped
 
-  /// The error behind `.failed` or `.crashed`.
+  /// Underlying error for `.failed` or `.crashed`.
   public var error: WebLayerError? {
     switch self {
     case .failed(let error), .crashed(let error): error
@@ -169,27 +163,26 @@ nonisolated public enum SessionState: Sendable, Hashable {
   }
 }
 
-/// Per-profile browser state in the host: cookies, storage and cache. Views in one profile share
-/// them; different profiles are isolated. Backed by one `CefRequestContext` in the host.
+/// Per-profile browser storage context (`CefRequestContext`) isolating cookies and cache.
 @Observable
 public final class Profile {
-  /// How long profile data lives.
+  /// Storage persistence mode for a browser profile.
   public enum Persistence: Sendable, Hashable {
-    /// On disk under the session's root cache directory, kept across launches.
+    /// Stored on disk under the session's root cache directory.
     case persistent
-    /// In memory in the host; gone when the profile closes or the host restarts.
+    /// Kept in memory and discarded on close or host restart.
     case ephemeral
   }
 
-  /// Session-unique ID used on the wire.
+  /// Session-unique wire identifier.
   public let id: UInt64
-  /// Caller-chosen identity, for example a server ID.
+  /// Caller-chosen profile identity.
   public let identifier: String
-  /// Whether data survives relaunch.
+  /// Storage persistence mode.
   public let persistence: Persistence
-  /// The most recent host error for this profile, such as a failed context creation.
+  /// Most recent host error reported for this profile.
   public internal(set) var lastError: WebLayerError?
-  /// Whether `close()` was called.
+  /// Whether `close()` has been called.
   public private(set) var isClosed = false
 
   @ObservationIgnored let session: Session
@@ -201,32 +194,25 @@ public final class Profile {
     self.persistence = persistence
   }
 
-  /// Filesystem-safe directory key derived from the identifier: the first 16 bytes of its
-  /// SHA-256, hex encoded.
-  public var storageKey: String {
-    Self.storageKey(for: identifier)
-  }
+  /// Filesystem-safe hex key derived from the first 16 bytes of `SHA256(identifier)`.
+  public var storageKey: String { Self.storageKey(for: identifier) }
 
-  /// Creates a view in this profile. It appears once the host is ready.
+  /// Creates and registers a `WebView` backed by this profile.
   public func makeWebView(initialURL: URL? = nil) -> WebView {
     let view = WebView(profile: self, id: session.allocateID(), initialURL: initialURL)
     session.register(view)
     return view
   }
 
-  /// Closes every view in this profile and releases its storage in the host. Ephemeral data is
-  /// discarded.
+  /// Closes every view in this profile and releases its host context.
   public func close() {
     guard !isClosed else { return }
     isClosed = true
-    for view in session.views.values where view.profile === self {
-      view.close()
-    }
+    for view in session.views.values where view.profile === self { view.close() }
     session.remove(self)
   }
 }
 
-/// The first 16 bytes of SHA-256, hex encoded.
 nonisolated enum SHA256Digest16 {
   static func hex(_ text: String) -> String {
     SHA256.hash(data: Data(text.utf8)).prefix(16).map(\.hexByte).joined()
@@ -234,70 +220,68 @@ nonisolated enum SHA256Digest16 {
 }
 
 extension UInt8 {
-  /// Two lowercase hex digits.
   nonisolated var hexByte: String {
     let digits = String(self, radix: 16)
     return digits.count == 1 ? "0" + digits : digits
   }
 }
 
-/// Every failure the web layer reports. Errors reach the caller or the UI; none are dropped.
+/// Errors reported by the web layer to callers and UI observers.
 nonisolated public enum WebLayerError: Error, Hashable, Sendable {
-  /// The host app is missing from the bundle.
+  /// Host app bundle is missing.
   case hostNotBundled(path: String)
-  /// The host process could not be spawned.
+  /// Host process failed to spawn.
   case launchFailed(String)
-  /// The Mach channel could not be created or used.
+  /// Mach IPC channel error.
   case channelFailed(String)
-  /// The host connected but the handshake was invalid.
+  /// Host handshake validation failed.
   case handshakeFailed(String)
-  /// Client and host speak incompatible protocol major versions.
+  /// Client and host protocol major versions do not match.
   case protocolMismatch(host: String, client: String)
-  /// The host could not initialize Chromium.
+  /// Host failed to initialize Chromium.
   case hostInitializationFailed(String)
-  /// The host did not reach a start-up milestone in time.
+  /// Host missed a startup or request deadline.
   case hostTimedOut(phase: String, seconds: Double)
-  /// The host process exited while in use.
+  /// Host process exited unexpectedly.
   case hostExited(status: Int32, reason: String)
-  /// The host stopped answering pings and was terminated.
+  /// Host missed watchdog pings and was terminated.
   case hostUnresponsive(seconds: Double)
-  /// The host reported an error for a request or view.
+  /// Host returned a structured error code for a request or object.
   case hostError(code: UInt64, message: String)
-  /// The session or view is not ready for this request yet.
+  /// Session or view is not ready yet.
   case notReady
-  /// The view was closed.
+  /// Target view was closed.
   case viewClosed
-  /// A main-frame navigation failed.
+  /// Main-frame navigation failed.
   case navigationFailed(url: URL?, code: Int, message: String)
-  /// A navigation was superseded or stopped.
+  /// Navigation was cancelled or superseded.
   case navigationCancelled(url: URL?)
-  /// The page's renderer process exited; the text says how. Reloading the view starts a new one.
+  /// Page renderer process terminated unexpectedly.
   case rendererTerminated(String)
-  /// Script evaluation threw.
+  /// JavaScript evaluation threw an exception.
   case scriptFailed(String)
-  /// Script evaluation returned a value with no `WebScriptValue` equivalent.
+  /// Script returned a value without a `WebScriptValue` representation.
   case unsupportedScriptResult(String)
-  /// A DevTools Protocol call failed.
+  /// Chrome DevTools Protocol call failed.
   case devToolsFailed(method: String, message: String)
-  /// Capturing the page failed.
+  /// Page snapshot capture failed.
   case snapshotFailed(String)
-  /// The page tried to download a file; downloads are not supported yet.
+  /// Page download was blocked.
   case downloadBlocked(url: URL?)
-  /// The page asked for UI the web layer does not project yet (dialogs, permission prompts,
-  /// file choosers). The request was denied.
+  /// Unsupported browser UI or feature request was blocked.
   case featureBlocked(feature: String, detail: String)
-  /// The chosen rendering path cannot work on this system.
+  /// Requested rendering path is unavailable.
   case renderingUnavailable(String)
-  /// A caller passed an invalid argument.
+  /// Caller supplied an invalid argument.
   case invalidArgument(String)
-  /// The view's navigation rules stopped a navigation (protocol 1.1).
+  /// Declarative navigation rules blocked a navigation (protocol 1.1).
   case navigationBlocked(url: URL?, reason: String)
-  /// The popup policy stopped a window.open or target=_blank (protocol 1.1).
+  /// Popup policy blocked a new window (protocol 1.1).
   case popupBlocked(url: URL?, reason: String)
-  /// The prompt was already answered or withdrawn (protocol 1.1).
+  /// Prompt was already answered or withdrawn (protocol 1.1).
   case promptFinished(String)
 
-  /// Whether restarting the host can fix the error.
+  /// Whether restarting the host can recover from this error.
   public var isRecoverableByRestart: Bool {
     switch self {
     case .hostExited, .hostUnresponsive, .hostTimedOut, .channelFailed, .hostInitializationFailed:
@@ -307,7 +291,7 @@ nonisolated public enum WebLayerError: Error, Hashable, Sendable {
     }
   }
 
-  /// Whether the error only reflects a superseded or stopped navigation.
+  /// Whether this error represents a cancelled or superseded navigation.
   public var isCancellation: Bool {
     if case .navigationCancelled = self { return true }
     return false
@@ -373,22 +357,17 @@ extension WebLayerError: LocalizedError {
     }
   }
 
-  /// `seconds` for a sentence, however long it claims to be.
   private static func wholeSeconds(_ seconds: Double) -> String {
     Int(exactly: seconds.rounded()).map(String.init) ?? "\(seconds)"
   }
 }
 
-/// How a page's renderer process ended, as the host reports it, put into words.
+/// Formats Chromium renderer termination status and wait code into user-facing text.
 nonisolated struct RendererTermination {
-  /// Chromium's termination status (`cef_termination_status_t`).
   let status: Int64
-  /// The process's wait status: the signal that ended it, or its exit code in the next byte.
   let code: Int64
-  /// The host's own text, which is usually only the code again.
   let hostMessage: String
 
-  /// One or two sentences naming how the process ended.
   var summary: String {
     let sentence =
       switch status {
@@ -400,11 +379,9 @@ nonisolated struct RendererTermination {
       case 5: "It failed a code integrity check."
       default: "It ended with unrecognised status \(status) (code \(code))."
       }
-    let addsNothing = hostMessage.isEmpty || hostMessage == "\(code)"
-    return addsNothing ? sentence : "\(sentence) \(hostMessage)"
+    return (hostMessage.isEmpty || hostMessage == "\(code)") ? sentence : "\(sentence) \(hostMessage)"
   }
 
-  /// The wait status in words: the signal that ended the process, or its exit code.
   private var ending: String {
     let signal = code & 0x7f
     guard signal != 0 else { return "exit code \((code >> 8) & 0xff)" }
@@ -412,7 +389,6 @@ nonisolated struct RendererTermination {
     return "signal \(signal): \(meaning)"
   }
 
-  /// What the signals a renderer usually dies of mean for the person reading the error.
   private static let signalMeanings: [Int64: String] = [
     4: "an illegal instruction",
     5: "out of memory or a failed internal check",

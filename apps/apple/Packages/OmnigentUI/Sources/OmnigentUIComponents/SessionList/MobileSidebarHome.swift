@@ -391,11 +391,7 @@
         }
       }
       if self.backgroundConfiguration != fill { self.backgroundConfiguration = fill }
-      if selected {
-        self.accessibilityTraits.insert(.selected)
-      } else {
-        self.accessibilityTraits.remove(.selected)
-      }
+      configureAccessibility(selected: selected)
     }
 
     func showNavigation(_ model: SidebarNavigationSource, environment: NativeViewContext) {
@@ -509,9 +505,7 @@
     }
 
     fileprivate func updateFooter(_ environment: NativeViewContext) {
-      let direction: UISemanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if semanticContentAttribute != direction { semanticContentAttribute = direction }
+      applyDirection(environment)
       let size = environment.dynamicTypeSize.category
       if traitCollection.preferredContentSizeCategory != size {
         traitOverrides.preferredContentSizeCategory = size
@@ -521,14 +515,46 @@
     }
   }
 
+  extension UIView {
+    func applyDirection(_ environment: NativeViewContext) {
+      let direction: UISemanticContentAttribute =
+        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      if semanticContentAttribute != direction { semanticContentAttribute = direction }
+    }
+  }
+
+  extension UIMenu {
+    static func deferred(_ children: @escaping @MainActor () -> [UIMenuElement]) -> UIMenu {
+      UIMenu(children: [UIDeferredMenuElement.uncached { complete in complete(children()) }])
+    }
+  }
+
+  extension UITableViewCell {
+    func pinToContentView(
+      _ view: UIView, leading: CGFloat, trailing: CGFloat, top: CGFloat = 0, bottom: CGFloat = 0,
+      minHeight: CGFloat? = nil
+    ) {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      contentView.addSubview(view)
+      var constraints = [
+        view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: leading),
+        view.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -trailing),
+        view.topAnchor.constraint(equalTo: contentView.topAnchor, constant: top),
+        view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -bottom),
+      ]
+      if let minHeight {
+        constraints.append(view.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight))
+      }
+      NSLayoutConstraint.activate(constraints)
+    }
+  }
+
   final class MobileSidebarPagingCell: UITableViewCell {
     private let search = TouchPrimaryActionButton(configuration: .plain())
     private let more = TouchPrimaryActionButton(configuration: .plain())
     private var commands = SidebarPagingCommands()
     private var displaying = false
-    private var appeared = false
-    private var lastRead: Int?
-    private var pending: Task<Void, Never>?
+    private let paging = SidebarPagingTracker()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -555,13 +581,7 @@
       let searchChanged = (self.commands.search == nil) != (commands.search == nil)
       self.commands = commands
       let page = commands.nextPage
-      if previous?.scope != page?.scope || previous?.autoLoads !== page?.autoLoads {
-        resetAppearance()
-      } else if page?.shouldContinue(wasLoading: previous?.isLoading == true, lastRead: lastRead)
-        == true
-      {
-        appeared = false
-      }
+      paging.transition(from: previous, to: page)
       updateFooter(environment)
       search.isHidden = commands.search == nil
       search.isEnabled = environment.isEnabled && !search.isHidden
@@ -594,43 +614,26 @@
 
     func didEndDisplaying() {
       displaying = false
-      resetAppearance()
+      paging.reset()
     }
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      if window == nil { resetAppearance() } else { scheduleRead() }
+      if window == nil { paging.reset() } else { scheduleRead() }
     }
 
     // UIKit may configure this cell during prefetch or rebind it while a snapshot is being applied.
     private func scheduleRead() {
-      guard displaying, window != nil, !appeared, let page = commands.nextPage else { return }
-      appeared = true
-      guard !page.isLoading, pending == nil else { return }
-      pending = Task { @MainActor [weak self] in
-        guard let self, !Task.isCancelled else { return }
-        pending = nil
-        guard displaying, window != nil, let current = commands.nextPage,
-          current.takeAutomaticRead()
-        else { return }
-        lastRead = current.loaded
-        current.load()
-      }
+      guard displaying, window != nil else { return }
+      paging.triggerAutoLoad(
+        for: commands.nextPage,
+        isReady: { [weak self] in self?.displaying == true && self?.window != nil },
+        latest: { [weak self] in self?.commands.nextPage })
     }
 
     private func loadMore() {
-      guard more.isEnabled, let page = commands.nextPage, !page.isLoading else { return }
-      pending?.cancel()
-      pending = nil
-      lastRead = page.loaded
-      page.load()
-    }
-
-    private func resetAppearance() {
-      pending?.cancel()
-      pending = nil
-      appeared = false
-      lastRead = nil
+      guard more.isEnabled else { return }
+      paging.loadManually(commands.nextPage)
     }
 
     override func prepareForReuse() {

@@ -101,8 +101,7 @@ struct AgentInfoPopover {
 public struct TerminalPlaceholderView {
   private let harness: String?
 
-  /// Creates the placeholder.
-  /// - Parameter harness: The harness id, for the banner.
+  /// Creates the placeholder for `harness`.
   public init(harness: String?) {
     self.harness = harness
   }
@@ -115,8 +114,7 @@ public struct TerminalPlaceholderView {
     func line(_ text: String, _ color: NativeColor = .white) {
       column.append(
         contentLabel(
-          text.isEmpty ? " " : text,
-          font: .monospacedSystemFont(ofSize: context.font(.callout).pointSize, weight: .regular),
+          text.isEmpty ? " " : text, font: .monospaced(size: context.font(.callout).pointSize),
           color: color, selectable: true))
     }
     line(
@@ -140,12 +138,7 @@ public struct TerminalPlaceholderView {
     line("")
     line("Terminal surface placeholder. The app supplies the real terminal view.", .gray)
     let body = NativeScrollPane(content: column)
-    #if os(macOS)
-      body.wantsLayer = true
-      body.layer?.backgroundColor = NativeColor(hex: 0x141419).cgColor
-    #else
-      body.backgroundColor = NativeColor(hex: 0x141419)
-    #endif
+    body.setSurface(background: NativeColor(hex: 0x141419))
     body.describeContent("Terminal placeholder for \(name)")
     return body
   }

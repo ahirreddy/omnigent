@@ -5,12 +5,14 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::StreamExt;
+use futures::channel::mpsc::{self, UnboundedSender};
 use futures::future::{AbortHandle, Abortable};
 use omnigent_core as core;
 use omnigent_core::demo::DemoTransport;
+use omnigent_core::realtime::SocketMessage;
 
-use crate::host::{Clock, CoreTask, ForeignHttp, Scheduler};
+use crate::host::{Clock, CoreTask, ForeignHttp, Scheduler, WebSocketHandle};
 
 /// The clock and scheduler every driver shares.
 #[derive(Clone)]
@@ -58,6 +60,28 @@ impl Host {
     /// Unix milliseconds, for token expiry and notifications.
     pub(crate) fn unix_ms(&self) -> u64 {
         self.clock.unix_time_ms()
+    }
+
+    /// Spawns a writer task draining an outbox onto `handle`, reporting the first send error.
+    pub(crate) fn spawn_socket_writer(
+        &self,
+        handle: Arc<dyn WebSocketHandle>,
+        on_error: impl FnOnce(core::http::TransportError) + Send + 'static,
+    ) -> UnboundedSender<SocketMessage> {
+        let (outbox, mut queued) = mpsc::unbounded::<SocketMessage>();
+        self.spawn(async move {
+            while let Some(message) = queued.next().await {
+                let sent = match message {
+                    SocketMessage::Text(text) => handle.send_text(text).await,
+                    SocketMessage::Binary(bytes) => handle.send_binary(bytes).await,
+                };
+                if let Err(error) = sent {
+                    on_error(error);
+                    break;
+                }
+            }
+        });
+        outbox
     }
 }
 

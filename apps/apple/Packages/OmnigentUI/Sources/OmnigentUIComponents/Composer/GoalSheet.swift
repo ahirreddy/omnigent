@@ -7,31 +7,26 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The goal sheet's state (web `GoalDialog`, `CommandGoalDialog`).
+/// State for the session goal sheet.
 nonisolated public struct GoalSheetState: Hashable, Sendable {
   /// How the session takes a goal.
   public enum Mode: Hashable, Sendable {
-    /// Set, pause and clear through the server, with progress; `goal` is the current one.
+    /// Set, pause and clear through the server, with progress.
     case managed(goal: ComposerGoal?)
-    /// Started as a `/goal` message to `backend` ("Claude", "Codex").
+    /// Started as a `/goal` message to `backend`.
     case command(backend: String, goal: ComposerGoal? = nil)
   }
 
-  /// The mode.
+  /// How the goal is managed.
   public var mode: Mode
-  /// A request is in flight.
+  /// Whether a request is in flight.
   public var isBusy: Bool
-  /// The latest failure.
+  /// The latest failure message, if any.
   public var errorMessage: String?
-  /// The viewer can only read the goal.
+  /// Whether the viewer can only read the goal.
   public var isReadOnly: Bool
 
-  /// Creates a state.
-  /// - Parameters:
-  ///   - mode: Mode.
-  ///   - isBusy: Busy.
-  ///   - errorMessage: Failure.
-  ///   - isReadOnly: Read-only.
+  /// Creates goal sheet state.
   public init(
     mode: Mode, isBusy: Bool = false, errorMessage: String? = nil, isReadOnly: Bool = false
   ) {
@@ -41,7 +36,7 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
     self.isReadOnly = isReadOnly
   }
 
-  /// The current goal the host reported.
+  /// The current goal reported by the host.
   public var goal: ComposerGoal? {
     switch mode {
     case .managed(let goal), .command(_, let goal): goal
@@ -49,7 +44,7 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
   }
 }
 
-/// The goal sheet's actions.
+/// Actions invoked by ``GoalSheet``.
 public struct GoalSheetActions {
   /// Saves the objective and token cap, or starts the command goal.
   public var submit: @MainActor (String, UInt64?) -> Void
@@ -60,12 +55,7 @@ public struct GoalSheetActions {
   /// Closes the sheet.
   public var dismiss: @MainActor () -> Void
 
-  /// Creates actions.
-  /// - Parameters:
-  ///   - submit: Save or start.
-  ///   - setActive: Pause or resume.
-  ///   - clear: Clear.
-  ///   - dismiss: Close.
+  /// Creates goal sheet actions.
   public init(
     submit: @escaping @MainActor (String, UInt64?) -> Void,
     setActive: (@MainActor (Bool) -> Void)? = nil, clear: (@MainActor () -> Void)? = nil,
@@ -78,11 +68,11 @@ public struct GoalSheetActions {
   }
 }
 
-/// Sets, pauses or clears the session's goal, or starts a `/goal` on harnesses that take it as a
-/// command.
+/// Sets, pauses or clears the session's goal, or starts a `/goal` command.
 public struct GoalSheet {
   fileprivate let state: GoalSheetState
   fileprivate let actions: GoalSheetActions
+
   /// Presents the current goal and its available controls.
   public init(state: GoalSheetState, actions: GoalSheetActions) {
     self.state = state
@@ -197,28 +187,21 @@ private final class GoalForm: NativeSlot {
     }
     row.appendSpace()
     if state.isBusy { row.append(inspectorSpinner(compact: true)) }
-    let cancel = ContentAction("Cancel", in: context, action: actions.dismiss)
-    #if os(macOS)
-      cancel.keyEquivalent = "\u{1b}"
-    #endif
+    let cancel = NativeButton("Cancel", role: .cancel, pressed: actions.dismiss)
+    cancel.isEnabled = context.isEnabled
     row.append(cancel)
     row.append(
       ObservedContent(
         reading: { [weak self] in self?.canSubmit ?? false },
         render: { [weak self] enabled in
           guard let self else { return nil }
-          let button = ContentAction(
-            self.submitTitle, in: values.setting(\.isEnabled, values.isEnabled && enabled)
-          ) { [weak self] in
+          let button = NativeButton(self.submitTitle, role: .primary, id: "goal-submit") {
+            [weak self] in
             guard let self, self.canSubmit else { return }
             self.input.actions.submit(self.objective.value, self.tokenBudget)
           }
-          #if os(macOS)
-            button.isBordered = true
-            button.bezelStyle = .push
-            button.keyEquivalent = "\r"
-          #endif
-          return button.named("goal-submit")
+          button.isEnabled = values.isEnabled && enabled
+          return button
         }))
     return row
   }
@@ -236,7 +219,6 @@ private final class GoalForm: NativeSlot {
       && !objective.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  /// The sheet.
   private var title: String {
     switch state.mode {
     case .managed(let goal): goal == nil ? "Set a goal" : "Goal"

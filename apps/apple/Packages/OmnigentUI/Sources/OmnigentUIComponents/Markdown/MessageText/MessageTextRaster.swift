@@ -98,12 +98,6 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   }
 
   /// Draws `run` as `manager` lays it out (laying out what it has not yet).
-  /// - Parameters:
-  ///   - run: The run; its top inset stays outside the bitmap.
-  ///   - manager: A TextKit 2 layout manager for the run's text, its container `width` wide.
-  ///   - width: The width the run lays out at.
-  ///   - scale: Pixels per point.
-  ///   - style: The layers' colors.
   init(
     _ run: MessageTextRun, manager: NSTextLayoutManager, width: CGFloat, scale: CGFloat,
     style: MessageTextRasterStyle
@@ -111,25 +105,10 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     self.width = width
     self.scale = scale
     topInset = run.topInset
-    var collector = MessageTextLayerCollector(width: width)
-    var fragments: [NSTextLayoutFragment] = []
-    var height: CGFloat = 0
-    var usedWidth: CGFloat = 0
-    _ = manager.enumerateTextLayoutFragments(
-      from: manager.documentRange.location, options: [.ensuresLayout]
-    ) { fragment in
-      let frame = fragment.layoutFragmentFrame
-      height = max(height, frame.maxY)
-      for line in fragment.textLineFragments {
-        usedWidth = max(usedWidth, frame.minX + line.typographicBounds.maxX)
-      }
-      collector.add(fragment)
-      fragments.append(fragment)
-      return true
-    }
-    let textHeight = max(height, collector.bottom)
-    size = MessageTextSize(
-      height: (textHeight + run.topInset).rounded(.up), usedWidth: usedWidth.rounded(.up))
+    let collected = MessageTextSize.collect(
+      manager, width: width, topInset: run.topInset, captureFragments: true)
+    let collector = collected.collector
+    size = collected.size
     chromeFrames = collector.chromeFrames
     overflows = run.needsHorizontalScroll(width: width, wrapsCode: true)
     links = Self.areas(run.links, in: manager, make: MessageTextLinkArea.init)
@@ -143,7 +122,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     }
     drawnChrome = drawn
     surface = Self.draw(
-      Drawing(fragments: fragments, shapes: collector.shapes, stamps: stamps),
+      Drawing(fragments: collected.fragments, shapes: collector.shapes, stamps: stamps),
       size: CGSize(width: width, height: size.height - run.topInset), scale: scale, style: style)
   }
 
@@ -151,15 +130,11 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   static func make(
     _ run: MessageTextRun, width: CGFloat, scale: CGFloat, style: MessageTextRasterStyle
   ) -> MessageTextRaster {
-    let storage = NSTextContentStorage()
-    let manager = NSTextLayoutManager()
-    storage.addTextLayoutManager(manager)
-    let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
-    container.lineFragmentPadding = 0
-    manager.textContainer = container
-    storage.textStorage?.setAttributedString(
-      linksStyled(run.text(for: width), links: run.links, style: style))
-    return MessageTextRaster(run, manager: manager, width: width, scale: scale, style: style)
+    let stack = MessageTextKit2.makeStack(
+      text: linksStyled(run.text(for: width), links: run.links, style: style), width: width)
+    return withExtendedLifetime(stack.storage) {
+      MessageTextRaster(run, manager: stack.manager, width: width, scale: scale, style: style)
+    }
   }
 
   /// `text` with each link drawn as the text views show one, in `style`'s link color and
@@ -503,11 +478,46 @@ nonisolated struct MessageTextRasterStyle: @unchecked Sendable {
   }
 }
 
+nonisolated enum MessageTextKit2 {
+  static let unlimitedHeight: CGFloat = 10_000_000
+
+  static func makeStack(text: NSAttributedString, width: CGFloat) -> (
+    storage: NSTextContentStorage, manager: NSTextLayoutManager, container: NSTextContainer
+  ) {
+    let storage = NSTextContentStorage()
+    let manager = NSTextLayoutManager()
+    storage.addTextLayoutManager(manager)
+    let container = NSTextContainer(size: CGSize(width: width, height: unlimitedHeight))
+    container.lineFragmentPadding = 0
+    container.widthTracksTextView = false
+    container.heightTracksTextView = false
+    manager.textContainer = container
+    storage.textStorage?.setAttributedString(text)
+    return (storage, manager, container)
+  }
+
+  static func boundingRect(of range: NSRange, in manager: NSTextLayoutManager) -> CGRect? {
+    guard let content = manager.textContentManager,
+      let start = content.location(content.documentRange.location, offsetBy: range.location),
+      let end = content.location(start, offsetBy: range.length),
+      let textRange = NSTextRange(location: start, end: end)
+    else { return nil }
+    var union: CGRect?
+    manager.enumerateTextSegments(in: textRange, type: .standard) { _, frame, _, _ in
+      union = union?.union(frame) ?? frame
+      return true
+    }
+    return union
+  }
+}
+
 nonisolated extension MessageTextSize {
-  /// The size of the text `manager` lays out `width` wide, laid out now where it isn't yet: as
-  /// a text view or a raster measures it, its top inset included.
-  static func measure(_ manager: NSTextLayoutManager, width: CGFloat, topInset: CGFloat) -> Self {
+  static func collect(
+    _ manager: NSTextLayoutManager, width: CGFloat, topInset: CGFloat,
+    captureFragments: Bool = false
+  ) -> (size: Self, collector: MessageTextLayerCollector, fragments: [NSTextLayoutFragment]) {
     var collector = MessageTextLayerCollector(width: width)
+    var fragments: [NSTextLayoutFragment] = []
     var height: CGFloat = 0
     var usedWidth: CGFloat = 0
     _ = manager.enumerateTextLayoutFragments(
@@ -519,11 +529,18 @@ nonisolated extension MessageTextSize {
         usedWidth = max(usedWidth, frame.minX + line.typographicBounds.maxX)
       }
       collector.add(fragment)
+      if captureFragments { fragments.append(fragment) }
       return true
     }
-    return Self(
+    let size = Self(
       height: (max(height, collector.bottom) + topInset).rounded(.up),
       usedWidth: usedWidth.rounded(.up))
+    return (size, collector, fragments)
+  }
+
+  /// The size of the text `manager` lays out `width` wide, its top inset included.
+  static func measure(_ manager: NSTextLayoutManager, width: CGFloat, topInset: CGFloat) -> Self {
+    collect(manager, width: width, topInset: topInset).size
   }
 }
 

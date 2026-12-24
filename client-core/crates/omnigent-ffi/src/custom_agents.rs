@@ -10,6 +10,7 @@ pub use omnigent_core::custom_agents::{
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// A harness a custom agent can run on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -141,16 +142,11 @@ pub struct ManagedAgent {
 
 impl From<core::ManagedAgent> for ManagedAgent {
     fn from(agent: core::ManagedAgent) -> Self {
-        Self {
-            harness_label: agent.harness_label(),
-            id: agent.id,
-            name: agent.name,
-            description: agent.description,
-            harness: agent.harness,
-            created_at: agent.created_at,
-            updated_at: agent.updated_at,
-            builtin: agent.builtin,
-        }
+        let harness_label = agent.harness_label();
+        map_struct!(agent => Self {
+            same: [id, name, description, harness, created_at, updated_at, builtin],
+            set: { harness_label: harness_label },
+        })
     }
 }
 
@@ -185,21 +181,20 @@ impl ClientCore {
     }
 }
 
+session_methods! {
+    /// The server's agents (`mine` false) or the caller's own (`mine` true).
+    async fn managed_agents(mine: bool) -> Vec<ManagedAgent>
+        => vec |s| s.managed_agents(mine);
+    /// The caller's agent `agent_id`'s configuration.
+    async fn agent_config(agent_id: String) -> AgentConfig
+        => |s| s.agent_config(&agent_id);
+    /// Removes the caller's agent `agent_id`; without `force`, one still in use is kept.
+    async fn remove_agent(agent_id: String, force: bool) -> AgentRemoval
+        => |s| s.remove_agent(&agent_id, force);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// The server's agents (`mine` false) or the caller's own (`mine` true).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors, `MalformedResponse` and `InvalidPagination`.
-    pub async fn managed_agents(&self, mine: bool) -> Result<Vec<ManagedAgent>, CoreError> {
-        self.sessions()
-            .managed_agents(mine)
-            .await
-            .map(|agents| agents.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
     /// Builds `draft`'s bundle and installs it as the caller's agent (replacing one with the
     /// same name). Never retried.
     ///
@@ -265,18 +260,6 @@ impl ClientCore {
             .map_err(CoreError::from)
     }
 
-    /// The caller's agent `agent_id`'s configuration.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn agent_config(&self, agent_id: String) -> Result<AgentConfig, CoreError> {
-        self.sessions()
-            .agent_config(&agent_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
     /// Saves `edit` over `current`, sending only what changed and `current`'s revision. With
     /// nothing changed, returns `current` without a request. Never retried.
     ///
@@ -296,23 +279,6 @@ impl ClientCore {
         }
         self.sessions()
             .update_agent_config(&current.id, current.etag.as_deref(), &patch)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Removes the caller's agent `agent_id`; without `force`, one still in use is kept.
-    /// Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors.
-    pub async fn remove_agent(
-        &self,
-        agent_id: String,
-        force: bool,
-    ) -> Result<AgentRemoval, CoreError> {
-        self.sessions()
-            .remove_agent(&agent_id, force)
             .await
             .map_err(CoreError::from)
     }

@@ -1,8 +1,283 @@
+import CoreGraphics
+import Foundation
+import OmnigentCoreFFI
+import OmnigentPlatform
+import QuartzCore
+
 #if os(macOS)
   import AppKit
-  import OmnigentCoreFFI
-  import OmnigentPlatform
-  import QuartzCore
+  typealias TranscriptTableFoldCell = TranscriptFoldCell
+  typealias TranscriptFoldHeaderButton = TranscriptTableFoldButton
+#else
+  import UIKit
+  typealias TranscriptCollectionFoldView = TranscriptFoldCell
+  typealias TranscriptFoldHeaderButton = UIButton
+#endif
+
+/// Collapsible turn-work fold whose header and divider stay mounted while items load on demand.
+final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
+  let style: TranscriptNativeTextStyle
+  fileprivate let disclosures: TranscriptDisclosures
+  let button: TranscriptFoldHeaderButton
+  let divider = NativeRule(.horizontal)
+  fileprivate var mixed: TranscriptWorkedContent?
+  fileprivate var toolItems: TranscriptTableFoldToolGroup?
+  fileprivate var toolRow: TranscriptTableRow?
+  fileprivate var items: [TranscriptItem] = []
+  fileprivate var decorations: [String: MessageDecoration] = [:]
+  fileprivate var title = ""
+  fileprivate var isLive = false
+  fileprivate var expanded = false
+  private var styleSerial = -1
+  fileprivate var rtl = false
+  private(set) var shown: TranscriptTableShown?
+  var kind: TranscriptTableCellKind? { .native(.worked) }
+  var flashView: NativeView?
+  var flashingRowID: String?
+  var flashFading: Task<Void, Never>?
+
+  #if os(macOS)
+    fileprivate var fittedItems: TranscriptTableFoldItemsView?
+  #else
+    fileprivate let tooltip = UIToolTipInteraction()
+    fileprivate let hostedDetails = TranscriptCollectionHostedContent()
+    fileprivate var reasoning: MobileReasoningFold?
+  #endif
+
+  init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
+    self.style = style
+    self.disclosures = disclosures
+    button = TranscriptFoldCell.makeHeaderButton()
+    super.init(frame: .zero)
+    addSubview(button)
+    addSubview(divider)
+    configureHeaderButton()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  var isExpanded: Bool {
+    guard !items.isEmpty else { return false }
+    return disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? isLive
+  }
+
+  var flashFrame: CGRect {
+    CGRect(x: divider.frame.minX, y: 0, width: divider.frame.width, height: contentHeight)
+      .insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+  }
+
+  func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    guard case .segment(let entry) = row.content,
+      case .worked(_, _, let items, let live) = entry.segment
+    else { return }
+    let next = TranscriptTableShown(id: row.id, version: version, width: width)
+    let open = disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? live
+    let nextRTL = style.environment.values?.layoutDirection == .rightToLeft
+    if shown == next, styleSerial == style.serial, expanded == open, rtl == nextRTL {
+      refreshVisibleDetailsIfNeeded()
+      return
+    }
+    let isRestyle = shown == next
+    if row.id != shown?.id || version != shown?.version {
+      if row.id != shown?.id {
+        removeToolItems()
+        removeMixed()
+        clearPlatformDetails()
+      }
+      self.items = items
+      toolRow = TranscriptTableRow.toolGroup(in: items)
+      decorations = entry.decorations
+      title = WorkedFold.title(items: items)
+      isLive = live
+      updateHeaderMetadata(items: items, duration: entry.duration)
+    }
+    shown = next
+    styleSerial = style.serial
+    rtl = nextRTL
+    expanded = open
+    let previous = idealHeight
+    render()
+    showPlatformFlash()
+    if isRestyle, abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
+  }
+
+  @objc fileprivate func toggle() {
+    guard !items.isEmpty else { return }
+    expanded.toggle()
+    disclosures.choice(WorkedFold.disclosureKey(items: items)).isExpanded = expanded
+    let previous = idealHeight
+    render()
+    finishToggle(previousHeight: previous)
+  }
+
+  fileprivate func render() {
+    guard let shown else { return }
+    let metrics = style.metrics(width: shown.width)
+    let width = metrics.columnWidth
+    layoutHeader(metrics: metrics)
+    showDetails(width: width, id: shown.id)
+    placeDetails(refreshMixed: false)
+  }
+
+  fileprivate func itemsSizeChanged() {
+    let previous = idealHeight
+    placeDetails()
+    if abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
+  }
+
+  fileprivate func removeMixed() {
+    mixed?.changed = nil
+    mixed?.removeFromSuperview()
+    mixed = nil
+  }
+
+  fileprivate func removeToolItems() {
+    toolItems?.group.setRowSizeChanged {}
+    toolItems?.removeFromSuperview()
+    toolItems = nil
+  }
+
+  fileprivate var detailsTop: CGFloat { divider.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
+
+  fileprivate func updateIdealHeight() {
+    idealHeight = (contentHeight + Theme.Spacing.row).rounded(.up)
+    if flashingRowID != nil { flashView?.frame = flashFrame }
+  }
+
+  override func didLeaveScreen() {
+    if !expanded {
+      removeToolItems()
+      removeMixed()
+    }
+    super.didLeaveScreen()
+  }
+}
+
+#if os(macOS)
+  extension TranscriptFoldCell {
+    static let dividerHeight: CGFloat = 1
+
+    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
+      self.init(style: style, disclosures: folds.disclosures)
+    }
+
+    var itemsView: NSView? { toolItems ?? mixed as NSView? ?? fittedItems as NSView? }
+
+    fileprivate static func makeHeaderButton() -> TranscriptTableFoldButton {
+      TranscriptTableFoldButton()
+    }
+
+    fileprivate func configureHeaderButton() {
+      button.toggled = { [weak self] in self?.toggle() }
+    }
+
+    fileprivate func updateHeaderMetadata(items: [TranscriptItem], duration: TimeInterval?) {
+      button.show(
+        title: title, identifier: items.first?.id ?? "empty",
+        tooltip: duration.map(TurnElapsed.worked), size: style.labelSize,
+        hover: style.palette?.hover)
+    }
+
+    fileprivate func refreshVisibleDetailsIfNeeded() {
+      if toolItems != nil || mixed != nil || button.isExpanded != isExpanded {
+        expanded = isExpanded
+        render()
+      }
+    }
+
+    fileprivate func layoutHeader(metrics: TranscriptTableTextMetrics) {
+      button.show(
+        title: title, identifier: items.first?.id ?? "empty", tooltip: button.toolTip,
+        size: style.labelSize, hover: style.palette?.hover)
+      button.isExpanded = expanded
+      let size = button.fittingSize
+      button.frame = CGRect(x: metrics.columnX, y: 0, width: size.width, height: size.height)
+      divider.frame = CGRect(
+        x: metrics.columnX, y: size.height + Theme.Spacing.small, width: metrics.columnWidth,
+        height: Self.dividerHeight)
+    }
+
+    fileprivate func showDetails(width: CGFloat, id: String) {
+      guard expanded else {
+        removeMixed()
+        removeToolItems()
+        clearPlatformDetails()
+        return
+      }
+      if style.usesNativeTableGrid, let toolRow, let shown {
+        removeMixed()
+        clearPlatformDetails()
+        let view =
+          toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
+        if toolItems == nil {
+          toolItems = view
+          view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
+          addSubview(view)
+        }
+        view.show(toolRow, version: shown.version, width: width)
+        return
+      }
+      if style.usesNativeTableGrid, let shown {
+        let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
+        if view.show(items, id: id, version: shown.version, width: width) {
+          removeToolItems()
+          clearPlatformDetails()
+          if mixed == nil {
+            mixed = view
+            view.changed = { [weak self] in self?.itemsSizeChanged() }
+            addSubview(view)
+          }
+          return
+        }
+      }
+      removeMixed()
+      removeToolItems()
+      let view = fittedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
+      if fittedItems == nil {
+        fittedItems = view
+        view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
+        addSubview(view)
+      }
+      view.show(id: id, items: items, decorations: decorations, width: width)
+    }
+
+    fileprivate func placeDetails(refreshMixed: Bool = true) {
+      let origin = CGPoint(x: divider.frame.minX, y: detailsTop)
+      let width = divider.frame.width
+      if expanded, let toolItems, let toolRow, let shown {
+        if refreshMixed { toolItems.show(toolRow, version: shown.version, width: width) }
+        toolItems.frame = CGRect(
+          origin: origin, size: CGSize(width: width, height: toolItems.group.idealHeight))
+      } else if expanded, let mixed, let shown {
+        if refreshMixed { _ = mixed.show(items, id: shown.id, version: shown.version, width: width) }
+        mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
+      } else if expanded, let fittedItems {
+        fittedItems.frame = CGRect(
+          origin: origin, size: CGSize(width: width, height: fittedItems.idealHeight))
+      }
+      updateIdealHeight()
+    }
+
+    fileprivate var contentHeight: CGFloat {
+      detailsTop
+        + (expanded
+          ? toolItems?.group.idealHeight ?? mixed?.height ?? fittedItems?.idealHeight ?? 0 : 0)
+    }
+
+    fileprivate func clearPlatformDetails() {
+      fittedItems?.sizeChanged = nil
+      fittedItems?.removeFromSuperview()
+      fittedItems = nil
+    }
+
+    fileprivate func showPlatformFlash() {}
+
+    fileprivate func finishToggle(previousHeight: CGFloat) {
+      if let itemsView { button.reveal(itemsView) }
+      if abs(previousHeight - idealHeight) >= 0.5 { notifyRowSizeChanged() }
+    }
+  }
 
   extension TranscriptTableRow {
     /// Rows with a dedicated cell when no text or activity renderer handled them.
@@ -22,7 +297,6 @@
   }
 
   /// Reader choices live with the table so they follow a row when its cell is reused.
-  /// Both fold renderers share the same disclosure key, and prompts use their row id.
   @MainActor
   final class TranscriptTableFolds {
     let disclosures: TranscriptDisclosures
@@ -31,204 +305,12 @@
       self.disclosures = disclosures
     }
 
-    /// Whether fold `key` is open: as the reader left it, else open while its turn is live.
     func isExpanded(_ key: String, isLive: Bool) -> Bool {
       disclosures.madeChoice(key) ?? isLive
     }
 
     func setExpanded(_ isExpanded: Bool, for key: String) {
       disclosures.choice(key).isExpanded = isExpanded
-    }
-  }
-
-  /// A closed fold only needs the button and divider. Its rows mount on demand.
-  final class TranscriptTableFoldCell: NSView, TranscriptTableCell {
-    private(set) var shown: TranscriptTableShown?
-    private(set) var kind: TranscriptTableCellKind?
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-
-    let style: TranscriptTableTextStyle
-    let folds: TranscriptTableFolds
-    let button = TranscriptTableFoldButton()
-    let divider = TranscriptTableRuleView()
-    /// The open fold's items.
-    var itemsView: NSView? { toolItems ?? mixedItems as NSView? ?? fittedItems as NSView? }
-    private var mixedItems: TranscriptWorkedContent?
-    private var toolItems: TranscriptTableFoldToolGroup?
-    private var fittedItems: TranscriptTableFoldItemsView?
-    private var fold: Fold?
-    private var styleSerial = -1
-    private var width: CGFloat = 0
-    private var height: CGFloat = 0
-
-    /// A hairline spanning the column.
-    static let dividerHeight: CGFloat = 1
-
-    private struct Fold {
-      var id: String
-      var items: [TranscriptItem]
-      var decorations: [String: MessageDecoration]
-      var isLive: Bool
-
-      /// Where the reader's choice is kept.
-      var key: String { WorkedFold.disclosureKey(items: items) }
-    }
-
-    init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
-      self.style = style
-      self.folds = folds
-      super.init(frame: .zero)
-      addSubview(button)
-      addSubview(divider)
-      button.toggled = { [weak self] in self?.toggle() }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool { true }
-
-    /// Whether the fold it shows is open.
-    var isExpanded: Bool {
-      guard let fold else { return false }
-      return folds.isExpanded(fold.key, isLive: fold.isLive)
-    }
-
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      if next == shown, styleSerial == style.serial {
-        // A separate fitting cell may still hold the height from before the reader opened a child.
-        if toolItems != nil || mixedItems != nil || button.isExpanded != isExpanded {
-          height = layOut()
-        }
-        return
-      }
-      guard case .segment(let entry) = row.content,
-        case .worked(_, _, let items, let isLive) = entry.segment
-      else { return }
-      let isRestyle = next == shown
-      shown = next
-      kind = .native(row.kind)
-      styleSerial = style.serial
-      self.width = width
-      fold = Fold(id: row.id, items: items, decorations: entry.decorations, isLive: isLive)
-      button.show(
-        title: WorkedFold.title(items: items), identifier: items.first?.id ?? "empty",
-        tooltip: entry.duration.map(TurnElapsed.worked), size: style.labelSize,
-        hover: style.palette?.hover)
-      let previous = height
-      height = layOut()
-      if isRestyle, abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
-    }
-
-    var idealHeight: CGFloat { height }
-
-    /// Its height is known at show; an open fold's items report their own changes.
-    func settle() {}
-
-    /// Places the button, the hairline and an open fold's items; returns the row's height.
-    private func layOut() -> CGFloat {
-      guard let fold else { return 0 }
-      let metrics = style.metrics(width: width)
-      let isExpanded = folds.isExpanded(fold.key, isLive: fold.isLive)
-      button.isExpanded = isExpanded
-      let size = button.fittingSize
-      button.frame = CGRect(x: metrics.columnX, y: 0, width: size.width, height: size.height)
-      var bottom = size.height + Theme.Spacing.small
-      divider.frame = CGRect(
-        x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: Self.dividerHeight)
-      bottom += Self.dividerHeight
-      if isExpanded {
-        let (view, itemsHeight) = showItems(fold, width: metrics.columnWidth)
-        bottom += Theme.Spacing.small
-        view.frame = CGRect(
-          x: metrics.columnX, y: bottom, width: metrics.columnWidth, height: itemsHeight)
-        bottom += itemsHeight
-      } else {
-        removeMixedItems()
-        removeToolItems()
-        removeFittedItems()
-      }
-      return (bottom + Theme.Spacing.row).rounded(.up)
-    }
-
-    private func showItems(_ fold: Fold, width: CGFloat) -> (NSView, CGFloat) {
-      if style.usesNativeTableGrid, let row = TranscriptTableRow.toolGroup(in: fold.items),
-        let shown
-      {
-        removeMixedItems()
-        removeFittedItems()
-        let view =
-          toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: folds.disclosures)
-        if toolItems == nil {
-          toolItems = view
-          view.group.idealSizeChanged = { [weak self] _ in self?.itemsSizeChanged() }
-          addSubview(view)
-        }
-        view.show(row, version: shown.version, width: width)
-        return (view, view.group.idealHeight)
-      }
-      if style.usesNativeTableGrid, let shown {
-        let view =
-          mixedItems ?? TranscriptWorkedContent(style: style, disclosures: folds.disclosures)
-        if view.show(fold.items, id: fold.id, version: shown.version, width: width) {
-          removeToolItems()
-          removeFittedItems()
-          if mixedItems == nil {
-            mixedItems = view
-            view.changed = { [weak self] in self?.itemsSizeChanged() }
-            addSubview(view)
-          }
-          return (view, view.height)
-        }
-      }
-      removeMixedItems()
-      removeToolItems()
-      let view = fittedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
-      if fittedItems == nil {
-        fittedItems = view
-        view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
-        addSubview(view)
-      }
-      view.show(id: fold.id, items: fold.items, decorations: fold.decorations, width: width)
-      return (view, view.idealHeight)
-    }
-
-    private func removeMixedItems() {
-      mixedItems?.changed = nil
-      mixedItems?.removeFromSuperview()
-      mixedItems = nil
-    }
-
-    private func removeFittedItems() {
-      fittedItems?.sizeChanged = nil
-      fittedItems?.removeFromSuperview()
-      fittedItems = nil
-    }
-
-    private func removeToolItems() {
-      toolItems?.group.idealSizeChanged = nil
-      toolItems?.removeFromSuperview()
-      toolItems = nil
-    }
-
-    /// An open fold's items took another height: the cell lays out again and tells the table.
-    private func itemsSizeChanged() {
-      let previous = height
-      height = layOut()
-      if abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
-    }
-
-    /// The reader opened or closed the fold.
-    private func toggle() {
-      guard let fold else { return }
-      folds.setExpanded(!isExpanded, for: fold.key)
-      let previous = height
-      height = layOut()
-      if let itemsView { button.reveal(itemsView) }
-      if abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
     }
   }
 
@@ -240,7 +322,6 @@
           id: nil, items: [], decorations: [:], width: 0, environment: environment))
     }
 
-    /// Shows fold `id`'s items at `width`, unless it shows them already.
     func show(
       id: String, items: [TranscriptItem], decorations: [String: MessageDecoration],
       width: CGFloat
@@ -282,7 +363,6 @@
       return super.defaultAnimation(forKey: key)
     }
 
-    /// The inset between the field's frame and the first glyph.
     static let labelInset: CGFloat = 2
 
     var isExpanded = false {
@@ -308,7 +388,6 @@
       fatalError("init(coder:) is not supported")
     }
 
-    /// Shows a fold's title at the transcript's label size.
     func show(
       title text: String, identifier: String, tooltip: String?, size: CGFloat, hover: NSColor?
     ) {
@@ -348,7 +427,6 @@
 
     override var fittingSize: NSSize {
       let font = title.font ?? .systemFont(ofSize: size)
-      // The expanded arrow is wider than the upright symbol.
       let symbol = Self.chevronImage?.size ?? .zero
       return NSSize(
         width: titleSize.width + Theme.Spacing.small + max(symbol.width, symbol.height),
@@ -383,7 +461,6 @@
       image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.7)
     }
 
-    /// Fades `content` in as the fold opens, and turns the chevron, unless motion is reduced.
     func reveal(_ content: NSView) {
       guard Self.animates else { return }
       let rotation = chevronAngle
@@ -397,12 +474,9 @@
       }
     }
 
-    /// Whether views animate: not with reduced motion, nor in tests.
     static var animates: Bool {
       Theme.Motion.isEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
-
-    // MARK: Pointer
 
     override func hitTest(_ point: NSPoint) -> NSView? {
       frame.contains(point) ? self : nil
@@ -410,7 +484,6 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      // One area that follows the visible rect, so scrolling rebuilds nothing.
       guard area == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -420,7 +493,6 @@
     }
 
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
-
     override func mouseExited(with event: NSEvent) { setHovered(false) }
 
     private func setHovered(_ hovered: Bool) {
@@ -451,34 +523,11 @@
     }
   }
 
-  /// A separator hairline below the fold header.
-  final class TranscriptTableRuleView: NSView {
-    init() {
-      super.init(frame: .zero)
-      wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-      // The effective appearance is current here, so the color resolves for it.
-      layer?.backgroundColor = NSColor.separatorColor.cgColor
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  }
-
   /// The space below a transcript with an empty footer.
   final class TranscriptTableSpacerCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-
     private(set) var idealHeight: CGFloat = 0
 
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
@@ -493,7 +542,6 @@
     }
 
     func settle() {}
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 
@@ -627,9 +675,7 @@
 
     private func layoutProgress(
       initialRead: Bool, at top: CGFloat, width: CGFloat, available: CGFloat
-    )
-      -> CGFloat
-    {
+    ) -> CGFloat {
       let controls = progressControls()
       let spacing = controls.configure(initialRead: initialRead, in: style.environment.values)
       let indicator = controls.indicator
@@ -640,8 +686,7 @@
       let height = label.contentSizeThatFits(width: labelWidth).height
       label.frame = centered(
         NSSize(width: labelWidth, height: height),
-        at: indicator.frame.maxY + spacing,
-        width: width, available: available)
+        at: indicator.frame.maxY + spacing, width: width, available: available)
       return ceil(label.frame.maxY)
     }
 
@@ -745,6 +790,172 @@
       textTop = -min(0, top)
       imageFrame = CGRect(origin: CGPoint(x: 0, y: textTop + top), size: size)
       height = max(textHeight, top + size.height) + textTop
+    }
+  }
+#else
+  extension TranscriptFoldCell {
+    fileprivate static func makeHeaderButton() -> UIButton {
+      UIButton(configuration: .plain())
+    }
+
+    fileprivate func configureHeaderButton() {
+      button.addInteraction(tooltip)
+      button.addTarget(self, action: #selector(toggle), for: .primaryActionTriggered)
+      button.isPointerInteractionEnabled = true
+    }
+
+    fileprivate func updateHeaderMetadata(items: [TranscriptItem], duration: TimeInterval?) {
+      tooltip.defaultToolTip = duration.map(TurnElapsed.worked)
+      button.accessibilityIdentifier = "worked-fold-\(items.first?.id ?? "empty")"
+    }
+
+    fileprivate func refreshVisibleDetailsIfNeeded() {
+      if expanded, toolItems != nil || mixed != nil { placeDetails() }
+    }
+
+    fileprivate func layoutHeader(metrics: TranscriptTableTextMetrics) {
+      let width = metrics.columnWidth
+      button.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+      var label = AttributedString(title)
+      label.font = UIFont.systemFont(ofSize: style.ramp.body)
+      var config = UIButton.Configuration.plain()
+      config.attributedTitle = label
+      config.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.forward")
+      config.imagePlacement = .trailing
+      config.imagePadding = Theme.Spacing.small
+      config.preferredSymbolConfigurationForImage =
+        UIImage.SymbolConfiguration(pointSize: style.captionFont.pointSize, weight: .semibold)
+      config.contentInsets = .zero
+      config.baseForegroundColor = .secondaryLabel
+      button.configuration = config
+      button.accessibilityLabel = title
+      button.accessibilityValue =
+        expanded ? String(localized: "Expanded") : String(localized: "Collapsed")
+      let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+      let buttonWidth = min(width, max(44, ceil(size.width)))
+      button.frame = CGRect(
+        x: metrics.columnX + (rtl ? width - buttonWidth : 0), y: 0, width: buttonWidth,
+        height: max(44, ceil(size.height + 2 * Theme.Spacing.extraSmall)))
+      divider.frame = CGRect(
+        x: metrics.columnX, y: button.frame.maxY + Theme.Spacing.small, width: width,
+        height: 1 / max(1, style.scale))
+    }
+
+    fileprivate func showDetails(width: CGFloat, id: String) {
+      guard expanded else {
+        clearPlatformDetails()
+        if window == nil {
+          removeToolItems()
+          removeMixed()
+        } else {
+          toolItems?.removeFromSuperview()
+          mixed?.removeFromSuperview()
+        }
+        return
+      }
+      if items.count == 1, case .activity(let row) = items[0], row.activity?.kind == .reasoning {
+        removeMixed()
+        showReasoning(row, width: width)
+      } else if toolRow != nil {
+        removeMixed()
+        clearPlatformDetails()
+        if toolItems == nil {
+          let view = TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
+          view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
+          toolItems = view
+        }
+        if let toolItems, !toolItems.isMountedInSuperview { addSubview(toolItems) }
+      } else {
+        removeReasoning()
+        removeToolItems()
+        if showMixed(width: width, id: id) { return }
+        removeMixed()
+        let content = TranscriptTableFoldItemsRoot(
+          id: id, items: items, decorations: decorations, width: width,
+          environment: style.environment)
+        hostedDetails.show(content, in: self) { [weak self] in
+          self?.placeDetails()
+          self?.notifyRowSizeChanged()
+        }
+      }
+    }
+
+    private func showMixed(width: CGFloat, id: String) -> Bool {
+      guard items.count > 1, let shown else { return false }
+      let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
+      guard view.show(items, id: id, version: shown.version, width: width, rightToLeft: rtl) else {
+        return false
+      }
+      hostedDetails.close()
+      if mixed == nil {
+        mixed = view
+        view.changed = { [weak self] in self?.itemsSizeChanged() }
+      }
+      if !view.isMountedInSuperview { addSubview(view) }
+      return true
+    }
+
+    private func showReasoning(_ row: Row, width: CGFloat) {
+      hostedDetails.close()
+      removeToolItems()
+      let thought =
+        reasoning
+        ?? MobileReasoningFold(style: style, disclosures: disclosures, showsLeadingRule: true)
+      if reasoning == nil {
+        reasoning = thought
+        addSubview(thought)
+        thought.changed = { [weak self] in
+          self?.placeDetails()
+          self?.notifyRowSizeChanged()
+        }
+      }
+      thought.show(row, width: width, rightToLeft: rtl)
+    }
+
+    private func removeReasoning() {
+      reasoning?.removeFromSuperview()
+      reasoning = nil
+    }
+
+    fileprivate func clearPlatformDetails() {
+      removeReasoning()
+      hostedDetails.close()
+    }
+
+    fileprivate func placeDetails(refreshMixed: Bool = true) {
+      let origin = CGPoint(x: divider.frame.minX, y: detailsTop)
+      let width = divider.frame.width
+      if expanded, let reasoning {
+        reasoning.frame = CGRect(origin: origin, size: CGSize(width: width, height: reasoning.height))
+      } else if expanded, let mixed, let shown {
+        if refreshMixed {
+          _ = mixed.show(
+            items, id: shown.id, version: shown.version, width: width, rightToLeft: rtl)
+        }
+        mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
+      } else if expanded, let toolItems, let toolRow, let shown {
+        toolItems.show(toolRow, version: shown.version, width: width, rightToLeft: rtl)
+        toolItems.frame = CGRect(
+          origin: origin, size: CGSize(width: width, height: toolItems.group.idealHeight))
+      } else {
+        hostedDetails.place(at: origin, width: width)
+      }
+      updateIdealHeight()
+    }
+
+    fileprivate var contentHeight: CGFloat {
+      detailsTop
+        + (expanded
+          ? reasoning?.height ?? mixed?.height ?? toolItems?.frame.height ?? hostedDetails.height
+          : 0)
+    }
+
+    fileprivate func showPlatformFlash() {
+      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+    }
+
+    fileprivate func finishToggle(previousHeight _: CGFloat) {
+      notifyRowSizeChanged()
     }
   }
 #endif

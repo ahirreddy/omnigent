@@ -35,16 +35,7 @@ public struct SessionChrome {
   let fork: NativeValue<ForkViewState?>
   var harnessMenus: SessionHarnessMenus?
 
-  /// Creates the chrome.
-  /// - Parameters:
-  ///   - state: The session's conversation; its rows are not read.
-  ///   - extras: The session menu, the right panel's content and Share.
-  ///   - actions: What the right panel opens.
-  ///   - mode: Chat or Terminal.
-  ///   - showsInspector: Whether the right panel shows.
-  ///   - inspectorWidth: The width the user last chose for this session's right panel.
-  ///   - inspectorTab: The right panel's tab.
-  ///   - fork: The Fork dialog's state; non-`nil` shows it.
+  /// Creates session chrome configuration.
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
     mode: NativeValue<SessionViewMode>, showsInspector: NativeValue<Bool>,
@@ -696,12 +687,7 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   /// The plan's name, which the preview's tooltip shows.
   public var planName: String?
 
-  /// Creates a preview.
-  /// - Parameters:
-  ///   - finished: Finished tasks.
-  ///   - total: All tasks.
-  ///   - text: The line after the count.
-  ///   - planName: The plan's name.
+  /// Creates a task preview state.
   public init(finished: Int, total: Int, text: String?, planName: String?) {
     self.finished = finished
     self.total = total
@@ -767,7 +753,7 @@ struct ChatTasksPreviewBar {
   private func description(_ text: String, waiting: Bool, in context: NativeViewContext)
     -> NativeView
   {
-    let detail = contentLabel(text, font: context.font(.callout), lines: 1)
+    let detail = NativeLabel(text, font: context.font(.callout), lines: 1)
     if waiting {
       let attributed = NSMutableAttributedString(string: text)
       let lead = ChatTasksPreviewState.waitingForYou
@@ -776,11 +762,7 @@ struct ChatTasksPreviewBar {
           .foregroundColor: Theme.attention.resolve(in: context),
           .font: context.font(.callout, weight: .medium),
         ], range: NSRange(location: 0, length: lead.utf16.count))
-      #if os(macOS)
-        detail.attributedStringValue = attributed
-      #else
-        detail.attributedText = attributed
-      #endif
+      detail.attributedText = attributed
     }
     return detail
   }

@@ -81,18 +81,7 @@ nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
   /// An agent driving the tab's page, local or remote.
   public var agentControl: TabAgentControl?
 
-  /// Creates a tab.
-  /// - Parameters:
-  ///   - id: Tab id.
-  ///   - kind: What it shows.
-  ///   - title: Title.
-  ///   - subtitle: Context line.
-  ///   - status: Status.
-  ///   - isPinned: Pinned.
-  ///   - isPlayingAudio: Playing audio.
-  ///   - isReadOnly: Read only.
-  ///   - canDuplicate: Offers Duplicate.
-  ///   - link: Copy Link target.
+  /// Creates a tab item state.
   public init(
     id: String, kind: TabKind, title: String, subtitle: String? = nil, status: TabStatus = .none,
     isPinned: Bool = false, isPlayingAudio: Bool = false, isReadOnly: Bool = false,
@@ -143,14 +132,7 @@ nonisolated public struct TabsState: Hashable, Sendable {
   /// Current workspace panes, including the single pane before the first split.
   public var paneLayout: PaneLayout<String>?
 
-  /// Creates the state.
-  /// - Parameters:
-  ///   - tabs: Tabs in order.
-  ///   - selectedID: Selected tab.
-  ///   - recentlyClosed: Closed tabs, most recent first.
-  ///   - issue: A save or restore problem.
-  ///   - split: The panes, when split.
-  ///   - paneLayout: The visible panes in the arrangement preview.
+  /// Creates the window's tab state.
   public init(
     tabs: [TabItemState] = [], selectedID: String? = nil,
     recentlyClosed: [TabItemState] = [], issue: String? = nil, split: TabSplitState? = nil,
@@ -173,9 +155,7 @@ nonisolated public struct TabsState: Hashable, Sendable {
   /// Tabs whose work is in progress (``TabStatus/isBusy``).
   public var busyIDs: Set<String> { Set(tabs.filter(\.status.isBusy).map(\.id)) }
 
-  /// The tabs of one pane, in order; every tab when the window is not split.
-  /// - Parameter pane: The pane.
-  /// - Returns: Its tabs.
+  /// Returns the tabs of `pane` in order, or every tab when the window is unsplit.
   public func tabs(in pane: TabPane) -> [TabItemState] {
     guard split != nil else { return tabs }
     return tabs.filter { ($0.pane ?? .leading) == pane }
@@ -212,12 +192,7 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
   /// The left pane's share of the width.
   public var fraction: Double
 
-  /// Creates the state.
-  /// - Parameters:
-  ///   - leadingID: The left pane's tab.
-  ///   - trailingID: The right pane's tab.
-  ///   - focused: The focused pane.
-  ///   - fraction: The left pane's share.
+  /// Creates a two-pane split state.
   public init(
     leadingID: String?, trailingID: String?, focused: TabPane = .leading, fraction: Double = 0.5
   ) {
@@ -227,24 +202,18 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
     self.fraction = Self.clamp(fraction)
   }
 
-  /// The tab a pane shows.
-  /// - Parameter pane: The pane.
-  /// - Returns: Its tab id.
+  /// Returns the tab ID shown in `pane`.
   public func activeID(_ pane: TabPane) -> String? {
     pane == .leading ? leadingID : trailingID
   }
 
-  /// A share kept within ``fractionRange``.
-  /// - Parameter fraction: The requested share.
-  /// - Returns: The share to use.
+  /// Clamps `fraction` into ``fractionRange``, defaulting non-finite values to `0.5`.
   public static func clamp(_ fraction: Double) -> Double {
     guard fraction.isFinite else { return 0.5 }
     return min(fractionRange.upperBound, max(fractionRange.lowerBound, fraction))
   }
 
-  /// Whether `width` points fit both panes at their minimum.
-  /// - Parameter width: The content width.
-  /// - Returns: `true` when both panes fit.
+  /// Returns whether `width` points fit both panes at ``minimumPaneWidth``.
   public static func fits(width: CGFloat) -> Bool {
     width >= minimumPaneWidth * 2 + TabSplitMetrics.divider
   }
@@ -255,11 +224,7 @@ nonisolated enum TabSplitMetrics {
   /// The divider's visible width.
   static let divider: CGFloat = 1
   /// The divider's draggable width: a 44 pt target on touch.
-  #if os(macOS)
-    static let handle: CGFloat = 9
-  #else
-    static let handle: CGFloat = 44
-  #endif
+  static let handle: CGFloat = TabPlatform.tabDividerHandleWidth
 }
 
 extension NativeViewContext {
@@ -346,18 +311,7 @@ public struct TabActions {
   /// hides the tab's switch.
   public var setViewMode: (@MainActor (String, SessionViewMode) -> Void)?
 
-  /// Creates the actions.
-  /// - Parameters:
-  ///   - select: Select.
-  ///   - close: Close.
-  ///   - newTab: New tab.
-  ///   - move: Reorder.
-  ///   - setPinned: Pin or unpin.
-  ///   - duplicate: Duplicate.
-  ///   - closeOthers: Close others.
-  ///   - closeToRight: Close to the right.
-  ///   - reopenClosed: Reopen closed.
-  ///   - moveToNewWindow: Tear off.
+  /// Creates tab interaction handlers.
   public init(
     select: @escaping @MainActor (String) -> Void = { _ in },
     close: @escaping @MainActor (String) -> Void = { _ in },
@@ -525,18 +479,13 @@ public struct TabStatusDetails: Equatable {
   private let owner: ObjectIdentifier
   private let read: @MainActor (String) -> String?
 
-  /// Creates the reader.
-  /// - Parameters:
-  ///   - owner: The object the reader reads from; readers with the same owner are equal.
-  ///   - read: The status line of the tab with this id, or `nil` for the status's own label.
+  /// Creates a status detail reader scoped to `owner`.
   public init(owner: AnyObject, read: @escaping @MainActor (String) -> String?) {
     self.owner = ObjectIdentifier(owner)
     self.read = read
   }
 
-  /// The status line of a tab.
-  /// - Parameter tabID: The tab.
-  /// - Returns: The line, or `nil` when the tab has none.
+  /// Returns the live status line for `tabID`, or `nil` when none is available.
   @MainActor public func detail(of tabID: String) -> String? { read(tabID) }
 
   /// Equal when they read from the same owner.
@@ -572,24 +521,16 @@ public final class TabThumbnails {
   /// Tab ids, least recently captured first.
   private var order: [String] = []
 
-  /// Creates an empty store.
-  /// - Parameters:
-  ///   - capacity: The most pictures kept.
-  ///   - longestSide: The longest side a picture keeps, in pixels.
+  /// Creates an empty bounded thumbnail store.
   public init(capacity: Int = 10, longestSide: CGFloat = 1_000) {
     self.capacity = max(1, capacity)
     self.longestSide = longestSide
   }
 
-  /// A tab's picture, if it has one.
-  /// - Parameter tabID: The tab.
-  /// - Returns: Its last picture.
+  /// Returns the cached picture for `tabID`, if present.
   public func image(for tabID: String) -> CGImage? { images[tabID] }
 
-  /// Keeps a tab's new picture, dropping the oldest past ``capacity``.
-  /// - Parameters:
-  ///   - image: The picture.
-  ///   - tabID: The tab.
+  /// Caches `image` for `tabID`, evicting the oldest entry past ``capacity``.
   public func store(_ image: CGImage, for tabID: String) {
     images[tabID] = image
     order.removeAll { $0 == tabID }
@@ -599,8 +540,7 @@ public final class TabThumbnails {
     }
   }
 
-  /// Forgets a closed tab's picture.
-  /// - Parameter tabID: The tab.
+  /// Removes a closed tab's cached picture.
   public func remove(_ tabID: String) {
     images[tabID] = nil
     order.removeAll { $0 == tabID }
@@ -611,12 +551,7 @@ public final class TabThumbnails {
     for id in order where id.hasPrefix(namespace) { remove(id) }
   }
 
-  /// The drawing scale for a view of `size` points, so its longest side stays within
-  /// ``longestSide`` pixels and never above `screenScale`.
-  /// - Parameters:
-  ///   - size: The view's size in points.
-  ///   - screenScale: The screen's scale.
-  /// - Returns: The scale to draw at.
+  /// Returns the drawing scale keeping `size`'s longest side within ``longestSide`` and `screenScale`.
   public func scale(for size: CGSize, screenScale: CGFloat) -> CGFloat {
     let side = max(size.width, size.height)
     guard side > 0 else { return 1 }
@@ -634,19 +569,13 @@ nonisolated public enum PreferredTerminal {
   /// The `UserDefaults` key, the web's `omnigent:preferred-shell`.
   public static let key = "omnigent:preferred-shell"
 
-  /// The terminal to start among a session's declared ones.
-  /// - Parameters:
-  ///   - declared: The declared names, in declaration order.
-  ///   - preferred: The remembered choice.
-  /// - Returns: `preferred` when the session declares it, else the first name; `nil` for none.
+  /// Resolves `preferred` if listed in `declared`, else the first declared terminal.
   public static func resolve(_ declared: [String], preferred: String?) -> String? {
     if let preferred, declared.contains(preferred) { return preferred }
     return declared.first
   }
 
-  /// The remembered choice.
-  /// - Parameter defaults: The store.
-  /// - Returns: The name, or `nil` when none was chosen.
+  /// Returns the remembered preferred terminal name, if any.
   public static func stored(in defaults: UserDefaults = .standard) -> String? {
     defaults.string(forKey: key)
   }
@@ -730,11 +659,7 @@ struct TabFaceMarks: Equatable {
 /// Metrics and accessible names shared by the native mode switches.
 enum TabViewModeSwitch {
   /// One side's size: the tab's icon, with room to hit it.
-  #if os(macOS)
-    static let side = CGSize(width: 25, height: 22)
-  #else
-    static let side = CGSize(width: 22, height: 20)
-  #endif
+  static let side = TabPlatform.tabModeSwitchSide
 
   static let label = "Chat or Terminal"
   static let groupIdentifier = "session-view-mode"

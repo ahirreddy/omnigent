@@ -253,9 +253,7 @@ struct BackgroundTaskRows {
     let font = NativeFont.monospacedSystemFont(
       ofSize: context.font(.caption1).pointSize, weight: .regular)
     let text = contentLabel(command, font: font, color: .secondaryText, selectable: true)
-    guard
-      text.contentSizeThatFits(width: 210).height
-        > (font.ascender - font.descender + font.leading + 1) * 2
+    guard text.contentSizeThatFits(width: 210).height > (font.lineHeight + 1) * 2
     else { return text }
     return ObservedContent(
       reading: { expanded.value },
@@ -352,11 +350,7 @@ nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
   /// The terminal cut the answer short.
   public var isTruncated: Bool
 
-  /// Creates an answer.
-  /// - Parameters:
-  ///   - question: The question.
-  ///   - answer: The answer.
-  ///   - isTruncated: Cut short.
+  /// Creates a quick answer payload.
   public init(question: String, answer: String, isTruncated: Bool = false) {
     self.question = question
     self.answer = answer

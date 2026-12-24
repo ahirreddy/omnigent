@@ -194,13 +194,7 @@ private final class ProjectNameSheet {
     field.field.identify("project-icon-field")
     field.field.describeContent("Icon")
     row.append(field, fixed: 48)
-    #if os(macOS)
-      row.append(
-        ContentAction("Choose…", in: context) { [weak field] in
-          field?.focus()
-          NSApp.orderFrontCharacterPalette(nil)
-        })
-    #endif
+    context.appendEmojiPicker(for: field, to: row)
     row.append(
       ObservedContent(
         reading: { [self] in icon.isEmpty },
@@ -280,7 +274,7 @@ private final class ProjectNameSheet {
 
 // MARK: - ProjectChoicePicker
 
-/// A single-choice project field. Disabled agents remain visible with the reason in their title.
+/// Single-choice project field; disabled agents remain visible with the reason in their title.
 final class ProjectChoicePicker: NativeSlot {
   private let observation = NativeObservation()
 
@@ -291,45 +285,24 @@ final class ProjectChoicePicker: NativeSlot {
     super.init(frame: .zero)
     var options = choices.map { (id: Optional($0.id), title: $0.title, enabled: !$0.isDisabled) }
     if optional { options.insert((nil, "No default", true), at: 0) }
-    #if os(macOS)
-      let button = NSPopUpButton(frame: .zero, pullsDown: false)
-      button.autoenablesItems = false
-      let menu = NSMenu.sidebarMenu(title)
-      for option in options {
-        menu.sidebarAction(option.title, enabled: option.enabled) { selection.value = option.id }
+    let items = options.enumerated().map { index, option in
+      NativeMenuItem(title: option.title, identifier: String(index), isEnabled: option.enabled)
+    }
+    let picker = NativeChoicePicker(items: items, label: title, id: id) { chosen in
+      if let index = Int(chosen), options.indices.contains(index), options[index].enabled {
+        selection.value = options[index].id
       }
-      button.menu = menu
-      button.setAccessibilityLabel(title)
-      observation.bind {
-        selection.value
-      } update: { [weak button] value in
-        if let index = options.firstIndex(where: { $0.id == value }) {
-          button?.selectItem(at: index)
-        }
-      }
-    #else
-      let button = UIButton(type: .system)
-      button.configuration = .plain()
-      button.showsMenuAsPrimaryAction = true
-      button.changesSelectionAsPrimaryAction = true
-      button.accessibilityLabel = title
-      observation.bind {
-        selection.value
-      } update: { [weak button] value in
-        let actions = options.map { option in
-          UIAction(
-            title: option.title, attributes: option.enabled ? [] : .disabled,
-            state: value == option.id ? .on : .off
-          ) { _ in selection.value = option.id }
-        }
-        button?.menu = UIMenu(children: actions)
-        button?.accessibilityValue = options.first { $0.id == value }?.title
-      }
-    #endif
-    button.identify(id)
-    button.isEnabled = context.isEnabled && !options.isEmpty
+    }
+    picker.isEnabled = context.isEnabled && !options.isEmpty
+    observation.bind {
+      selection.value
+    } update: { [weak picker] value in
+      guard let picker, let index = options.firstIndex(where: { $0.id == value }) else { return }
+      picker.selectedID = String(index)
+      picker.configureAccessibility(value: options[index].title)
+    }
     content = ContentPair(
-      contentLabel(title, font: context.font(.body)), button, minimumLeading: 66)
+      contentLabel(title, font: context.font(.body)), picker, minimumLeading: 66)
   }
 
   @available(*, unavailable)
@@ -343,12 +316,7 @@ extension NativeViewContext {
     let field = ContentField(prompt ?? label, text: value, in: self)
     field.field.identify(id)
     field.field.describeContent(label)
-    #if os(iOS)
-      field.field.autocorrectionType = .no
-      field.field.autocapitalizationType = .none
-      field.field.smartQuotesType = .no
-      field.field.smartDashesType = .no
-    #endif
+    disableAutocorrection(for: field)
     guard prompt != nil else { return field }
     return ContentPair(contentLabel(label, font: font(.body)), field, minimumLeading: 110)
   }
@@ -371,4 +339,25 @@ extension NativeViewContext {
       ).makeView(in: sheet)
     }
   }
+
+  #if os(macOS)
+    fileprivate func appendEmojiPicker(for field: ContentField, to row: NativeStack) {
+      row.append(
+        ContentAction("Choose…", in: self) { [weak field] in
+          field?.focus()
+          NSApp.orderFrontCharacterPalette(nil)
+        })
+    }
+
+    private func disableAutocorrection(for field: ContentField) {}
+  #else
+    fileprivate func appendEmojiPicker(for field: ContentField, to row: NativeStack) {}
+
+    private func disableAutocorrection(for field: ContentField) {
+      field.field.autocorrectionType = .no
+      field.field.autocapitalizationType = .none
+      field.field.smartQuotesType = .no
+      field.field.smartDashesType = .no
+    }
+  #endif
 }

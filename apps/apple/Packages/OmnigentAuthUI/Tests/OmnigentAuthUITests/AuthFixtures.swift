@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import OmnigentCoreFFI
   import OmnigentViewTesting
   import OmnigentViewTextReading
 
@@ -151,5 +152,35 @@
   @MainActor
   func flush<Content>(_ screen: OffscreenWindow<Content>) async {
     await screen.settleTasks()
+  }
+
+  /// Minimal sign-in fixtures shared across the UI test suites.
+  nonisolated enum AuthSamples {
+    static let oidcUrl = "https://omnigent.example.com"
+    static let accountsUrl = "https://agents.acme.dev/api/omnigent"
+    static let workspaceUrl = "https://workspace.example.com/omnigent?o=1234567890"
+
+    static let directory = ServerDirectory(
+      managed: [
+        ManagedServerEntry(
+          url: "https://omnigent.corp.example.com", name: "Acme Agents",
+          origin: "https://omnigent.corp.example.com", authority: "omnigent.corp.example.com",
+          displayName: "Acme Agents"),
+        ManagedServerEntry(
+          url: "https://staging.omnigent.corp.example.com", name: nil,
+          origin: "https://staging.omnigent.corp.example.com",
+          authority: "staging.omnigent.corp.example.com",
+          displayName: "staging.omnigent.corp.example.com"),
+      ],
+      serversAreForced: false,
+      recentServers: [oidcUrl, "http://127.0.0.1:6767", accountsUrl]
+    )
+
+    static let oidcServer = ServerIdentity(
+      baseUrl: oidcUrl, serverName: "Example Agents", serverVersion: "0.9.2", mode: .oidc)
+    static let accountsServer = ServerIdentity(
+      baseUrl: accountsUrl, serverName: "Acme Agents", serverVersion: "0.9.1", mode: .accounts)
+    static let workspaceServer = ServerIdentity(
+      baseUrl: workspaceUrl, serverName: nil, serverVersion: "0.9.2", mode: .proxy)
   }
 #endif

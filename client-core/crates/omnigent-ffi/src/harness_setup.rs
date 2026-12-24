@@ -15,6 +15,7 @@ use crate::errors::CoreError;
 use crate::harness_accounts::{
     GatewayInferenceEntry, HarnessAccountEntry, account_entries, account_map, gateway_entries,
 };
+use crate::macros::{bidi_struct_from, session_methods};
 
 /// One harness's availability on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -74,69 +75,40 @@ pub struct HarnessSetupCatalog {
     pub hosts: Vec<SetupHost>,
 }
 
-impl From<core::HarnessSetupCatalog> for HarnessSetupCatalog {
-    fn from(catalog: core::HarnessSetupCatalog) -> Self {
-        Self {
+bidi_struct_from! {
+    core::HarnessSetupCatalog, HarnessSetupCatalog {
+        same: [harnesses],
+        vec_into: [hosts],
+        to_b(catalog): {
             harness_install: catalog.features.harness_install,
             installable_harnesses: catalog.features.installable_harnesses,
-            harnesses: catalog.harnesses,
-            hosts: catalog.hosts.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<core::SetupHost> for SetupHost {
-    fn from(host: core::SetupHost) -> Self {
-        Self {
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            sandbox_provider: host.sandbox_provider,
-            harnesses: host.harnesses.map(entries),
-            accounts: host.accounts.map(account_entries),
-            gateway_inference: host.gateway_inference.map(gateway_entries),
-            login_supported: host.login_supported,
-            accounts_supported: host.accounts_supported,
-        }
-    }
-}
-
-impl From<SetupHost> for core::SetupHost {
-    fn from(host: SetupHost) -> Self {
-        Self {
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            sandbox_provider: host.sandbox_provider,
-            harnesses: host.harnesses.map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.harness, entry.availability))
-                    .collect()
-            }),
-            accounts: host.accounts.map(account_map),
-            gateway_inference: host.gateway_inference.map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.harness, entry.enabled))
-                    .collect()
-            }),
-            login_supported: host.login_supported,
-            accounts_supported: host.accounts_supported,
-        }
-    }
-}
-
-impl From<HarnessSetupCatalog> for core::HarnessSetupCatalog {
-    fn from(catalog: HarnessSetupCatalog) -> Self {
-        Self {
+        },
+        to_a(catalog): {
             features: core::SetupFeatures {
                 harness_install: catalog.harness_install,
                 installable_harnesses: catalog.installable_harnesses,
             },
-            harnesses: catalog.harnesses,
-            hosts: catalog.hosts.into_iter().map(Into::into).collect(),
-        }
+        },
+    }
+}
+
+bidi_struct_from! {
+    core::SetupHost, SetupHost {
+        same: [host_id, name, status, sandbox_provider, login_supported, accounts_supported],
+        to_b(host): {
+            harnesses: host.harnesses.map(entries),
+            accounts: host.accounts.map(account_entries),
+            gateway_inference: host.gateway_inference.map(gateway_entries),
+        },
+        to_a(host): {
+            harnesses: host.harnesses.map(|items| {
+                items.into_iter().map(|e| (e.harness, e.availability)).collect()
+            }),
+            accounts: host.accounts.map(account_map),
+            gateway_inference: host.gateway_inference.map(|items| {
+                items.into_iter().map(|e| (e.harness, e.enabled)).collect()
+            }),
+        },
     }
 }
 
@@ -275,21 +247,16 @@ pub fn harness_authentication_choices(
     })
 }
 
+session_methods! {
+    /// The setup features, the harnesses' setup steps and the hosts.
+    async fn harness_setup_catalog() -> HarnessSetupCatalog => into |s| s.harness_setup_catalog();
+    /// The credentials `host_id` already has, for adopting one.
+    async fn detected_credentials(host_id: String) -> Vec<DetectedCredential>
+        => |s| s.detected_credentials(&host_id);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// The setup features, the harnesses' setup steps and the hosts.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn harness_setup_catalog(&self) -> Result<HarnessSetupCatalog, CoreError> {
-        self.sessions()
-            .harness_setup_catalog()
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
     /// Installs `harness` on `host_id`; returns the host's refreshed readiness. Never retried.
     ///
     /// # Errors
@@ -324,21 +291,6 @@ impl ClientCore {
             .store_harness_credential(&host_id, &harness, &input)
             .await
             .map(entries)
-            .map_err(CoreError::from)
-    }
-
-    /// The credentials `host_id` already has, for adopting one.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn detected_credentials(
-        &self,
-        host_id: String,
-    ) -> Result<Vec<DetectedCredential>, CoreError> {
-        self.sessions()
-            .detected_credentials(&host_id)
-            .await
             .map_err(CoreError::from)
     }
 }

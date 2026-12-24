@@ -124,13 +124,12 @@ public struct LocalServerSettingsView {
   }
 
   private func startupSection(_ locale: Locale) -> DesktopSettingsSection {
-    var rows: [NativeSettingsContent] = []
-    rows.append(
-      LocalPreferenceRow.toggle("Start the server when Omnigent opens", fields.startOnLaunch))
-    rows.append(
+    var rows: [NativeSettingsContent] = [
+      LocalPreferenceRow.toggle("Start the server when Omnigent opens", fields.startOnLaunch),
       LocalPreferenceRow.toggle(
-        "Restart the server or host after a crash", fields.restartOnCrash))
-    rows.append(LocalPreferenceRow.toggle("Choose port automatically", automaticPort))
+        "Restart the server or host after a crash", fields.restartOnCrash),
+      LocalPreferenceRow.toggle("Choose port automatically", automaticPort),
+    ]
     if preferences.port != nil {
       rows.append(LocalPreferenceRow.port(preferences))
     }
@@ -153,22 +152,22 @@ public struct LocalServerSettingsView {
   }
 
   private var menuBarSection: DesktopSettingsSection {
-    let rows = [
-      LocalPreferenceRow.toggle(
-        "Show Omnigent in the menu bar", fields.showsMenuBarExtra,
-        anchor: "settings.local-server.menu-bar")
-    ]
-    return DesktopSettingsSection("Menu Bar", rows: rows)
+    DesktopSettingsSection(
+      "Menu Bar",
+      rows: [
+        LocalPreferenceRow.toggle(
+          "Show Omnigent in the menu bar", fields.showsMenuBarExtra,
+          anchor: "settings.local-server.menu-bar")
+      ])
   }
 
   private var logsSection: DesktopSettingsSection {
-    var rows: [NativeSettingsContent] = []
-    rows.append(
+    var rows: [NativeSettingsContent] = [
       LocalSettingsActions.content([
         .init("Show Server Logs") { [showLogs] in showLogs() },
-        .init("Open Log Folder") { [self] in message = LocalServerActions.revealLogFolder(manager)
-        },
-      ]))
+        .init("Open Log Folder") { [self] in message = LocalServerActions.revealLogFolder(manager) },
+      ])
+    ]
     if let message { rows.append(LocalServerNotice.content(message)) }
     return DesktopSettingsSection("Logs", rows: rows)
   }
@@ -202,7 +201,7 @@ public struct LocalServerSettingsView {
   }
 }
 
-/// The menu bar's service controls, bound to Settings' local-only host actions.
+/// Local server/host status row shared with Settings.
 struct LocalServiceSettings {
   let title: String.LocalizationValue
   let tone: LocalServiceTone
@@ -210,8 +209,8 @@ struct LocalServiceSettings {
   let startTitle: String.LocalizationValue
   let canStart: Bool
   let canStop: Bool
-  let start: () -> Void
-  let stop: () -> Void
+  let start: @MainActor () -> Void
+  let stop: @MainActor () -> Void
 
   var content: NativeSettingsContent {
     NativeSettingsContent(
@@ -221,38 +220,36 @@ struct LocalServiceSettings {
           tone: tone, summary: summary, startTitle: startTitle, canStart: canStart, canStop: canStop
         )
         row.button.isEnabled = environment.isEnabled && (canStart || canStop)
-        row.button.invoke = canStop ? stop : start
-        row.button.setAccessibilityHelp(String(localized: title, locale: environment.locale))
+        row.button.onPress = canStop ? stop : start
+        row.button.configureAccessibility(help: String(localized: title, locale: environment.locale))
       },
       height: { row, width in row.height(at: width) }
     )
   }
 }
 
-/// The editable port and on/off preferences keep their field editor as status rows change.
-final class LocalPreferenceRow: NSView, NSTextFieldDelegate {
-  private let label = NSTextField(wrappingLabelWithString: "")
-  private let control: NSControl
-  private var toggle: NativeValue<Bool>?
+/// Editable port or toggle preference row preserving focus across updates.
+final class LocalPreferenceRow: NativeLayoutView {
+  private let label = NativeLabel("", font: .preferredFont(forTextStyle: .body))
+  private let editorView: NativeView
+  private let targetControl: NSControl
+  private var toggle: NativeToggle?
+  private var portField: NativeTextField?
   private var preferences: LocalServerPreferences?
   private var search: AppKitSettingsRow?
-  private var highlight: NSColor?
   private var rtl = false
   private var locale = Locale.current
-  override var isFlipped: Bool { true }
 
   static func toggle(
     _ title: String.LocalizationValue, _ value: NativeValue<Bool>, anchor: String? = nil
   ) -> NativeSettingsContent {
     NativeSettingsContent(
       reuseID: String(localized: title),
-      makeView: { LocalPreferenceRow(NSSwitch(), anchor: anchor) },
+      makeView: { LocalPreferenceRow(toggle: NativeToggle(id: anchor), anchor: anchor) },
       update: { row, environment in
-        row.toggle = value
+        row.toggle?.onChange = { value.wrappedValue = $0 }
         row.apply(title, in: environment)
-        if let button = row.control as? NSSwitch, (button.state == .on) != value.wrappedValue {
-          button.state = value.wrappedValue ? .on : .off
-        }
+        row.toggle?.isOn = value.wrappedValue
       },
       height: { row, width in row.height(at: width) }
     )
@@ -260,63 +257,68 @@ final class LocalPreferenceRow: NSView, NSTextFieldDelegate {
 
   static func port(_ preferences: LocalServerPreferences) -> NativeSettingsContent {
     NativeSettingsContent(
-      reuseID: "port", makeView: { LocalPreferenceRow(NSTextField(), anchor: nil) },
+      reuseID: "port",
+      makeView: { LocalPreferenceRow(portField: NativeTextField()) },
       update: { row, environment in
         row.preferences = preferences
         row.apply("Port", in: environment)
-        if row.control.currentEditor() == nil { row.showPort() }
+        if row.targetControl.currentEditor() == nil { row.showPort() }
       },
       height: { row, width in row.height(at: width) }
     )
   }
 
-  private init(_ control: NSControl, anchor: String?) {
-    self.control = control
+  private init(toggle: NativeToggle, anchor: String?) {
+    self.toggle = toggle
+    editorView = toggle
+    targetControl = toggle
     super.init(frame: .zero)
-    addSubview(label)
-    addSubview(control)
-    label.setAccessibilityElement(false)
-    if let field = control as? NSTextField {
-      field.delegate = self
-    } else {
-      control.target = self
-      control.action = #selector(changed)
-    }
-    if let anchor {
-      control.setAccessibilityIdentifier(anchor)
-      search = AppKitSettingsRow(anchor, row: self, control: control)
-    }
+    install(anchor: anchor)
   }
 
-  required init?(coder: NSCoder) { nil }
+  private init(portField: NativeTextField) {
+    self.portField = portField
+    editorView = portField
+    targetControl = portField.textField
+    super.init(frame: .zero)
+    portField.ended = { [weak self] in self?.commitPort() }
+    install(anchor: nil)
+  }
+
+  private func install(anchor: String?) {
+    label.configureAccessibility(isElement: false)
+    addSubview(label)
+    addSubview(editorView)
+    if let anchor {
+      targetControl.identify(anchor)
+      search = AppKitSettingsRow(anchor, row: self, control: targetControl)
+    }
+    attachmentDidChange = { [weak self] attached in
+      if attached { self?.search?.revealIfMounted() }
+    }
+  }
 
   private func apply(_ title: String.LocalizationValue, in environment: NativeViewContext) {
     locale = environment.locale
     rtl = environment.isRightToLeft
-    label.stringValue = String(localized: title, locale: locale)
-    label.font = .preferredFont(forTextStyle: .body)
-    label.alignment = rtl ? .right : .left
-    control.setAccessibilityLabel(label.stringValue)
-    control.isEnabled = environment.isEnabled
-    highlight = search?.update(in: environment)
-    needsDisplay = true
-    needsLayout = true
-  }
-
-  @objc private func changed(_ sender: NSSwitch) {
-    toggle?.wrappedValue = sender.state == .on
+    label.value = String(localized: title, locale: locale)
+    label.align(rtl ? .right : .left)
+    targetControl.configureAccessibility(label: label.value)
+    targetControl.isEnabled = environment.isEnabled
+    setSurface(background: search?.update(in: environment), cornerRadius: 5)
+    requestLayout()
   }
 
   private var format: IntegerFormatStyle<Int> { .number.grouping(.never).locale(locale) }
 
   private func showPort() {
-    if let current = preferences?.port { control.stringValue = current.formatted(format) }
+    if let current = preferences?.port { portField?.value = current.formatted(format) }
   }
 
-  func controlTextDidEndEditing(_ notification: Notification) {
+  private func commitPort() {
     // Removing the field for Automatic can end an edit after the port was cleared.
-    guard let preferences, let previous = preferences.port else { return }
-    if let next = try? Int(control.stringValue, format: format, lenient: false),
+    guard let preferences, let previous = preferences.port, let portField else { return }
+    if let next = try? Int(portField.value, format: format, lenient: false),
       (1...65_535).contains(next), next != previous
     {
       preferences.port = next
@@ -324,108 +326,84 @@ final class LocalPreferenceRow: NSView, NSTextFieldDelegate {
     showPort()
   }
 
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    search?.revealIfMounted()
-  }
-
   private var controlWidth: CGFloat {
-    control is NSTextField ? 90 : control.intrinsicContentSize.width
+    portField != nil ? 90 : editorView.contentSizeThatFits().width
   }
 
-  private func labelWidth(_ width: CGFloat) -> CGFloat {
-    max(1, width - controlWidth - 12)
-  }
+  private func labelWidth(_ width: CGFloat) -> CGFloat { max(1, width - controlWidth - 12) }
 
   func height(at width: CGFloat) -> CGFloat {
-    let rect = CGRect(x: 0, y: 0, width: labelWidth(width), height: .greatestFiniteMagnitude)
-    return max(
-      control.intrinsicContentSize.height, label.cell?.cellSize(forBounds: rect).height ?? 0)
+    max(editorView.contentSizeThatFits().height, label.height(for: labelWidth(width)))
   }
 
-  override func layout() {
-    super.layout()
-    let width = labelWidth(bounds.width)
-    label.frame = CGRect(
-      x: rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
-    let height = control.intrinsicContentSize.height
-    control.frame = CGRect(
-      x: rtl ? 0 : bounds.width - controlWidth, y: floor(bounds.midY - height / 2),
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 400
+    return CGSize(width: width, height: height(at: width))
+  }
+
+  override func arrange(in rect: CGRect) {
+    let width = labelWidth(rect.width)
+    label.place(x: rtl ? rect.width - width : 0, y: 0, width: width, height: rect.height)
+    let height = editorView.contentSizeThatFits().height
+    editorView.place(
+      x: rtl ? 0 : rect.width - controlWidth, y: floor(rect.midY - height / 2),
       width: controlWidth, height: height)
   }
 
-  override func draw(_ dirtyRect: NSRect) {
-    if let highlight {
-      highlight.setFill()
-      NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-    }
-  }
-
   override func mouseUp(with event: NSEvent) {
-    if control.isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) {
-      control.performClick(nil)
+    if targetControl.isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) {
+      targetControl.performClick(nil)
     }
   }
 }
 
-final class LocalServerNotice: NSView {
-  private let label = NSTextField(wrappingLabelWithString: "")
-  private let icon = NSImageView()
-  private var rtl = false
-  override var isFlipped: Bool { true }
+final class LocalServerNotice: NativeLayoutView {
+  private let stack = NativeStack(.horizontal, spacing: 8, alignment: .start)
+  private let icon = NativeIcon(symbol: "lock.shield", pointSize: 16)
+  private let label = NativeLabel()
 
   static func content(_ text: String, locked: Bool = false) -> NativeSettingsContent {
     NativeSettingsContent(
       makeView: { LocalServerNotice() },
       update: { row, environment in
-        row.rtl = environment.isRightToLeft
-        row.label.alignment = row.rtl ? .right : .left
-        row.label.stringValue = text
-        row.label.textColor = locked ? .labelColor : .secondaryLabelColor
-        row.label.font =
-          .preferredFont(forTextStyle: locked ? .body : .callout)
+        let rtl = environment.isRightToLeft
+        row.stack.userInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+        row.label.align(rtl ? .right : .left)
+        row.label.value = text
+        row.label.isSecondary = !locked
+        row.label.font = .preferredFont(forTextStyle: locked ? .body : .callout)
         row.icon.isHidden = !locked
-        row.needsLayout = true
-      }, height: { row, width in row.height(at: width) }
+        row.invalidateMeasurement()
+      },
+      height: { row, width in max(16, row.contentSizeThatFits(width: width).height) }
     )
   }
 
-  private init() {
-    super.init(frame: .zero)
-    icon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
-    icon.setAccessibilityElement(false)
-    addSubview(icon)
-    addSubview(label)
-  }
-  required init?(coder: NSCoder) { nil }
-
-  private var inset: CGFloat { icon.isHidden ? 0 : 24 }
-
-  private func height(at width: CGFloat) -> CGFloat {
-    let rect = CGRect(x: 0, y: 0, width: max(1, width - inset), height: .greatestFiniteMagnitude)
-    return max(16, label.cell?.cellSize(forBounds: rect).height ?? 0)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    stack.append(icon, fixed: 16)
+    stack.append(label, share: 1)
+    addSubview(stack)
   }
 
-  override func layout() {
-    super.layout()
-    icon.frame = CGRect(x: rtl ? bounds.width - 16 : 0, y: 0, width: 16, height: 16)
-    label.frame = CGRect(
-      x: rtl ? 0 : inset, y: 0, width: max(1, bounds.width - inset), height: bounds.height)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = stack.preferredSize(in: limit)
+    return CGSize(width: limit.width ?? size.width, height: max(16, size.height))
   }
 }
 
 /// Action groups wrap at narrow widths, keeping Refresh at the trailing edge.
-final class LocalSettingsActions: NSView {
+final class LocalSettingsActions: NativeLayoutView {
   struct Action {
     let title: String.LocalizationValue
     let help: String.LocalizationValue?
     let enabled: Bool
     let trailing: Bool
-    let perform: () -> Void
+    let perform: @MainActor () -> Void
 
     init(
       _ title: String.LocalizationValue, help: String.LocalizationValue? = nil,
-      enabled: Bool = true, trailing: Bool = false, perform: @escaping () -> Void
+      enabled: Bool = true, trailing: Bool = false, perform: @escaping @MainActor () -> Void
     ) {
       self.title = title
       self.help = help
@@ -435,10 +413,9 @@ final class LocalSettingsActions: NSView {
     }
   }
 
-  private var buttons: [PanelButton] = []
+  private var buttons: [NativeButton] = []
   private var trailing = false
   private var rtl = false
-  override var isFlipped: Bool { true }
 
   static func content(_ actions: [Action]) -> NativeSettingsContent {
     NativeSettingsContent(
@@ -455,20 +432,18 @@ final class LocalSettingsActions: NSView {
     while buttons.count > actions.count { buttons.removeLast().removeFromSuperview() }
     for (index, action) in actions.enumerated() {
       if buttons.count == index {
-        let button = PanelButton()
-        button.target = button
-        button.action = #selector(PanelButton.pressed)
+        let button = NativeButton("")
         addSubview(button)
         buttons.append(button)
       }
       let button = buttons[index]
-      button.title = String(localized: action.title, locale: environment.locale)
-      button.setAccessibilityHelp(
-        action.help.map { String(localized: $0, locale: environment.locale) })
+      button.setTitle(String(localized: action.title, locale: environment.locale))
+      button.configureAccessibility(
+        help: action.help.map { String(localized: $0, locale: environment.locale) })
       button.isEnabled = environment.isEnabled && action.enabled
-      button.invoke = action.perform
+      button.onPress = action.perform
     }
-    needsLayout = true
+    invalidateMeasurement()
   }
 
   private func height(at width: CGFloat, place: Bool = false) -> CGFloat {
@@ -483,8 +458,9 @@ final class LocalSettingsActions: NSView {
       }
       if trailing && button === buttons.last { leading = max(0, width - size.width) }
       if place {
-        button.frame = CGRect(
-          origin: CGPoint(x: rtl ? width - leading - size.width : leading, y: top), size: size)
+        button.place(
+          x: rtl ? width - leading - size.width : leading, y: top,
+          width: size.width, height: size.height)
       }
       leading += size.width + 8
       bottom = top + size.height
@@ -492,9 +468,13 @@ final class LocalSettingsActions: NSView {
     return bottom
   }
 
-  override func layout() {
-    super.layout()
-    _ = height(at: bounds.width, place: true)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 400
+    return CGSize(width: width, height: height(at: width))
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = height(at: rect.width, place: true)
   }
 }
 
@@ -633,9 +613,66 @@ struct NotificationSettingsForm {
   let choices: [String]
   let error: String?
 
-  final class Form: NSScrollView {
+  final class Form: NativeLayoutView {
     var owner: NotificationSettingsTab?
     private let observation = NativeObservation()
+    private let column = NativeStack(
+      .vertical, spacing: 8, insets: .init(top: 12, leading: 20, bottom: 20, trailing: 20))
+    private let pane: NativeScrollPane
+    private let permission = NativeLabel("", lines: 1)
+    private let authorization = NativeButton("")
+    private let actionRow = NativeStack(
+      .horizontal, insets: .init(horizontal: 10, vertical: 4), alignment: .center)
+    private let turnEnded = NativeToggle(label: "A turn finishes")
+    private let asksForInput = NativeToggle(label: "An agent asks for input")
+    private let runnerOffline = NativeToggle(label: "A runner goes offline")
+    private let playSound = NativeToggle(label: "Play sound", id: soundID)
+    private let sounds = NativeChoicePicker(label: "Sound")
+    private let error = NativeLabel("", font: .preferredFont(forTextStyle: .callout))
+    private let soundRow: NativeCardView
+    private lazy var reveal = AppKitSettingsRow(Self.soundID, row: soundRow, control: playSound)
+    private var model: NotificationSettingsForm?
+    static let soundID = "settings.notifications.play-sound"
+
+    override init(frame: CGRect) {
+      soundRow = Self.cardRow("Play sound", control: playSound)
+      pane = NativeScrollPane(content: column)
+      super.init(frame: frame)
+      actionRow.append(authorization)
+      actionRow.appendSpace()
+      authorization.onPress = { [weak self] in self?.model?.permissionAction?.perform() }
+      turnEnded.onChange = { [weak self] in self?.model?.turnEnded = $0 }
+      asksForInput.onChange = { [weak self] in self?.model?.asksForInput = $0 }
+      runnerOffline.onChange = { [weak self] in self?.model?.runnerOffline = $0 }
+      playSound.onChange = { [weak self] enabled in
+        guard let self, let model else { return }
+        model.playSound = enabled
+        self.sounds.isEnabled = self.playSound.isEnabled && enabled && !model.choices.isEmpty
+      }
+      sounds.onSelect = { [weak self] in self?.model?.sound = $0 }
+
+      let permissionGroup = Self.group([Self.row("Permission", control: permission), actionRow])
+      let notificationGroup = Self.group([
+        Self.row("A turn finishes", control: turnEnded),
+        Self.row("An agent asks for input", control: asksForInput),
+        Self.row("A runner goes offline", control: runnerOffline),
+      ])
+      let soundGroup = Self.group([soundRow, Self.row("Sound", control: sounds)])
+      let footer = NativeLabel(
+        "The conversation you are viewing in the frontmost window never notifies.",
+        font: .preferredFont(forTextStyle: .caption1), secondary: true)
+      error.textColor = .systemRed
+      for view in [
+        permissionGroup, Self.heading("Notify when"), notificationGroup, footer,
+        Self.heading("Sound"), soundGroup, error,
+      ] as [NativeView] {
+        column.append(view)
+      }
+      addSubview(pane)
+      attachmentDidChange = { [weak self] attached in
+        if attached { self?.reveal.revealIfMounted() }
+      }
+    }
 
     func update(in context: NativeViewContext) {
       observation.observe { [weak self] in
@@ -644,93 +681,11 @@ struct NotificationSettingsForm {
       }
     }
 
-    private let permission = NSTextField(labelWithString: "")
-    private let authorization = NSButton(title: "", target: nil, action: nil)
-    private let actionRow = NSStackView()
-    private let turnEnded = NSSwitch()
-    private let asksForInput = NSSwitch()
-    private let runnerOffline = NSSwitch()
-    private let playSound = NSSwitch()
-    private let sounds = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let error = NSTextField(wrappingLabelWithString: "")
-    private let soundRow: BackgroundStack
-    private lazy var reveal = AppKitSettingsRow(Self.soundID, row: soundRow, control: playSound)
-    private var model: NotificationSettingsForm?
-    static let soundID = "settings.notifications.play-sound"
-
-    init() {
-      soundRow = Self.row("Play sound", control: playSound)
-      super.init(frame: .zero)
-      drawsBackground = false
-      hasVerticalScroller = true
-      autohidesScrollers = true
-      let column = Column()
-      column.orientation = .vertical
-      column.alignment = .leading
-      column.spacing = 8
-      column.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 20, right: 20)
-      column.translatesAutoresizingMaskIntoConstraints = false
-
-      configureControls()
-      let permissionGroup = Self.group([Self.row("Permission", control: permission), actionRow])
-      let notificationGroup = Self.group([
-        Self.row("A turn finishes", control: turnEnded),
-        Self.row("An agent asks for input", control: asksForInput),
-        Self.row("A runner goes offline", control: runnerOffline),
-      ])
-      let soundGroup = Self.group([soundRow, Self.row("Sound", control: sounds)])
-      let footer = NSTextField(
-        wrappingLabelWithString:
-          "The conversation you are viewing in the frontmost window never notifies.")
-      footer.font = .preferredFont(forTextStyle: .caption1)
-      footer.textColor = .secondaryLabelColor
-      error.font = .preferredFont(forTextStyle: .callout)
-      error.textColor = .systemRed
-      for view in [
-        permissionGroup, Self.heading("Notify when"), notificationGroup, footer,
-        Self.heading("Sound"), soundGroup, error,
-      ] {
-        column.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
-      }
-      column.setCustomSpacing(16, after: permissionGroup)
-      column.setCustomSpacing(16, after: footer)
-      documentView = column
-      NSLayoutConstraint.activate([
-        column.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-        column.topAnchor.constraint(equalTo: contentView.topAnchor),
-        column.widthAnchor.constraint(equalTo: contentView.widthAnchor),
-      ])
-    }
-
-    private func configureControls() {
-      authorization.bezelStyle = .rounded
-      authorization.target = self
-      authorization.action = #selector(performPermissionAction)
-      actionRow.addArrangedSubview(authorization)
-      actionRow.alignment = .centerY
-      actionRow.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-      playSound.setAccessibilityIdentifier(Self.soundID)
-      for toggle in [turnEnded, asksForInput, runnerOffline, playSound] {
-        toggle.target = self
-        toggle.action = #selector(toggleChanged)
-      }
-      sounds.target = self
-      sounds.action = #selector(soundChanged)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      reveal.revealIfMounted()
-    }
-
     func apply(_ model: NotificationSettingsForm, in environment: NativeViewContext) {
       self.model = model
-      if permission.stringValue != model.permission { permission.stringValue = model.permission }
+      permission.value = model.permission
       if let action = model.permissionAction {
-        if authorization.title != action.title { authorization.title = action.title }
+        authorization.setTitle(action.title)
         authorization.isEnabled = environment.isEnabled && action.enabled
       }
       actionRow.isHidden = model.permissionAction == nil
@@ -738,88 +693,50 @@ struct NotificationSettingsForm {
         (turnEnded, model.turnEnded), (asksForInput, model.asksForInput),
         (runnerOffline, model.runnerOffline), (playSound, model.playSound),
       ] {
-        if (toggle.state == .on) != value { toggle.state = value ? .on : .off }
+        toggle.isOn = value
         toggle.isEnabled = environment.isEnabled
       }
-      if sounds.itemTitles != model.choices {
-        sounds.removeAllItems()
-        sounds.addItems(withTitles: model.choices)
+      if sounds.items.map(\.title) != model.choices {
+        sounds.items = model.choices.map { NativeMenuItem(title: $0) }
       }
-      if sounds.titleOfSelectedItem != model.sound { sounds.selectItem(withTitle: model.sound) }
+      sounds.selectedID = model.sound
       sounds.isEnabled = environment.isEnabled && model.playSound && !model.choices.isEmpty
-      if error.stringValue != model.error ?? "" { error.stringValue = model.error ?? "" }
+      error.value = model.error ?? ""
       error.isHidden = model.error == nil
-      soundRow.fill = reveal.update(in: environment)
+      soundRow.fillColor = reveal.update(in: environment) ?? .clear
+      invalidateMeasurement()
     }
 
-    @objc private func toggleChanged(_ sender: NSSwitch) {
-      guard let model else { return }
-      let enabled = sender.state == .on
-      switch sender {
-      case turnEnded: model.turnEnded = enabled
-      case asksForInput: model.asksForInput = enabled
-      case runnerOffline: model.runnerOffline = enabled
-      case playSound:
-        model.playSound = enabled
-        sounds.isEnabled = sender.isEnabled && enabled && !model.choices.isEmpty
-      default: break
-      }
-    }
-
-    @objc private func soundChanged() {
-      if let title = sounds.titleOfSelectedItem { model?.sound = title }
-    }
-
-    @objc private func performPermissionAction() { model?.permissionAction?.perform() }
-
-    private static func heading(_ title: String) -> NSTextField {
-      let label = NSTextField(labelWithString: title)
-      label.font = .preferredFont(forTextStyle: .headline)
-      label.setAccessibilityRole(.init(rawValue: "AXHeading"))
+    private static func heading(_ title: String) -> NativeLabel {
+      let label = NativeLabel(title, font: .preferredFont(forTextStyle: .headline), lines: 1)
+      label.isHeading = true
       return label
     }
 
-    private static func row(_ title: String, control: NSView) -> BackgroundStack {
-      let label = NSTextField(wrappingLabelWithString: title)
-      control.setAccessibilityLabel(title)
-      control.setContentHuggingPriority(.required, for: .horizontal)
-      label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      let row = BackgroundStack(views: [label, control])
-      row.alignment = .centerY
-      row.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-      row.heightAnchor.constraint(greaterThanOrEqualToConstant: 33).isActive = true
-      return row
+    private static func row(_ title: String, control: NativeView) -> NativeStack {
+      let label = NativeLabel(title)
+      control.configureAccessibility(label: title)
+      let stack = NativeStack(
+        .horizontal, spacing: 8, insets: .init(horizontal: 10, vertical: 6), alignment: .center)
+      stack.append(label, share: 1)
+      stack.append(control)
+      return stack
     }
 
-    private static func group(_ rows: [NSStackView]) -> NSView {
-      let group = BackgroundStack()
-      group.orientation = .vertical
-      group.alignment = .leading
-      group.spacing = 0
-      group.fill = .controlBackgroundColor
-      for row in rows {
-        group.addArrangedSubview(row)
-        row.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
-      }
-      return group
-    }
-  }
-
-  private final class BackgroundStack: NSStackView {
-    var fill: NSColor? {
-      didSet { if oldValue != fill { needsDisplay = true } }
+    private static func cardRow(_ title: String, control: NativeView) -> NativeCardView {
+      let card = NativeCardView(
+        cornerRadius: 8, borderWidth: 0, content: row(title, control: control))
+      card.fillColor = .clear
+      card.borderColor = .clear
+      return card
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-      if let fill {
-        fill.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-      }
-      super.draw(dirtyRect)
+    private static func group(_ rows: [NativeView]) -> NativeCardView {
+      let list = NativeStack(.vertical, views: rows)
+      let card = NativeCardView(cornerRadius: 8, borderWidth: 0, content: list)
+      card.fillColor = .surfaceFill
+      card.borderColor = .clear
+      return card
     }
-  }
-
-  private final class Column: NSStackView {
-    override var isFlipped: Bool { true }
   }
 }

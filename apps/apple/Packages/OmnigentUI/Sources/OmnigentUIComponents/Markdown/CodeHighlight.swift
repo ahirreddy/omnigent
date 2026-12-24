@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -55,6 +56,12 @@ nonisolated struct CodeSpan: Hashable, Sendable {
 /// Syntax coloring for fenced code: the shared ``SyntaxHighlighter`` for the languages it knows
 /// (the web uses Shiki), and added, removed and header lines for diffs.
 nonisolated enum CodeHighlighting {
+  /// Whether `code` has at least `maxLines` line breaks.
+  static func exceedsLineCap(_ code: String, maxLines: Int) -> Bool {
+    let limit = max(1, maxLines)
+    return code.utf8.lazy.filter { $0 == 10 }.prefix(limit).count == limit
+  }
+
   /// The language a fence's info string names, lowercased: its first word.
   static func fenceName(_ language: String?) -> String? {
     language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
@@ -180,6 +187,30 @@ final class CodeHighlightCache {
   }
 }
 
+extension MessageTextPalette {
+  func updateCodeStorage(
+    _ storage: NSTextStorage, code: String, keepsPrefix: Bool, language: String?,
+    previousLanguage: String?, isOpen: Bool, wasOpen: Bool, restyle: Bool
+  ) {
+    if keepsPrefix, !restyle, previousLanguage == language, wasOpen == isOpen,
+      isOpen || !CodeHighlighting.supports(previousLanguage), storage.length > 0
+    {
+      let start = String.Index(utf16Offset: storage.length, in: code)
+      let suffix = String(code.unicodeScalars[start...])
+      let attributes = unsafe storage.attributes(at: storage.length - 1, effectiveRange: nil)
+      storage.append(NSAttributedString(string: suffix, attributes: attributes))
+    } else {
+      let formatted = highlighted(code, language: language, plain: isOpen)
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.minimumLineHeight = style.ramp.codeLineHeight
+      paragraph.maximumLineHeight = style.ramp.codeLineHeight
+      formatted.addAttribute(
+        .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: formatted.length))
+      storage.setAttributedString(formatted)
+    }
+  }
+}
+
 #if os(macOS)
   /// A selectable code document. Tool output can cap its height and scroll vertically.
   struct MacCodeBlock: NativeControlConfiguration {
@@ -245,17 +276,14 @@ final class CodeHighlightCache {
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = false
         textView.textContainerInset = CGSize(width: Self.inset, height: Self.inset)
-        textView.setAccessibilityLabel(String(localized: "Code"))
+        textView.configureAccessibility(label: String(localized: "Code"))
         scroll.drawsBackground = false
         scroll.autohidesScrollers = true
         scroll.documentView = textView
         addSubview(scroll)
         wantsLayer = true
-        layer?.cornerRadius = Theme.Radius.large
         layer?.masksToBounds = true
-        layer?.borderWidth = 1
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
+        configureAccessibility(role: .group, isElement: true)
       }
 
       @available(*, unavailable)
@@ -268,12 +296,16 @@ final class CodeHighlightCache {
         let restyle = palette?.style != style
         if restyle { apply(style, to: block) }
         header?.rightToLeft = direction == .rightToLeft
-        setControlsEnabled(isEnabled)
+        if let header {
+          header.wrapButton.isEnabled = isEnabled
+          header.downloadButton.isEnabled = isEnabled
+          header.copyButton.isEnabled = isEnabled
+        }
         let changed = code != block.code || language != block.language
         if changed {
           header?.setContent(code: block.code, language: block.language)
-          setAccessibilityLabel(
-            String(localized: "Code block, \(CodeLanguageName.label(for: block.language))"))
+          configureAccessibility(
+            label: String(localized: "Code block, \(CodeLanguageName.label(for: block.language))"))
         }
         if restyle || changed || plain != block.isOpen, let palette {
           updateDocument(block, palette: palette, restyle: restyle)
@@ -287,11 +319,7 @@ final class CodeHighlightCache {
           CGFloat($0) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
         }
         if changed || maxHeight != limit {
-          fillsViewport =
-            block.maxLines.map { maxLines in
-              let lineLimit = max(1, maxLines)
-              return block.code.utf8.lazy.filter { $0 == 10 }.prefix(lineLimit).count == lineLimit
-            } ?? false
+          fillsViewport = block.maxLines.map { CodeHighlighting.exceedsLineCap(block.code, maxLines: $0) } ?? false
         }
         if wraps != block.wraps || maxHeight != limit {
           measuredSize = nil
@@ -322,19 +350,12 @@ final class CodeHighlightCache {
         header?.removeFromSuperview()
         let controls = MessageCodeHeaderView(
           language: block.language, code: block.code, palette: colors, showsLanguage: true)
-        controls.wantsLayer = true
-        controls.layer?.backgroundColor = colors.hover.cgColor
+        controls.setSurface(background: colors.hover)
         addSubview(controls)
         header = controls
-        layer?.backgroundColor = colors.codeSurface.cgColor
-        layer?.borderColor = colors.border.cgColor
-      }
-
-      private func setControlsEnabled(_ enabled: Bool) {
-        guard let header else { return }
-        header.wrapButton.isEnabled = enabled
-        header.downloadButton.isEnabled = enabled
-        header.copyButton.isEnabled = enabled
+        setSurface(
+          background: colors.codeSurface, border: colors.border, borderWidth: 1,
+          cornerRadius: Theme.Radius.large, continuous: false)
       }
 
       private func updateDocument(
@@ -342,24 +363,9 @@ final class CodeHighlightCache {
       ) {
         let keepsPrefix = code.map { block.code.utf8.starts(with: $0.utf8) } ?? false
         let ranges = keepsPrefix ? textView.selectedRanges : [NSValue(range: NSRange())]
-        if keepsPrefix, !restyle, language == block.language, plain == block.isOpen,
-          block.isOpen || !CodeHighlighting.supports(language), storage.length > 0
-        {
-          let start = String.Index(utf16Offset: storage.length, in: block.code)
-          let suffix = String(block.code.unicodeScalars[start...])
-          let attributes = unsafe storage.attributes(at: storage.length - 1, effectiveRange: nil)
-          storage.append(NSAttributedString(string: suffix, attributes: attributes))
-        } else {
-          let formatted = palette.highlighted(
-            block.code, language: block.language, plain: block.isOpen)
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.minimumLineHeight = palette.style.ramp.codeLineHeight
-          paragraph.maximumLineHeight = palette.style.ramp.codeLineHeight
-          formatted.addAttribute(
-            .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: formatted.length)
-          )
-          storage.setAttributedString(formatted)
-        }
+        palette.updateCodeStorage(
+          storage, code: block.code, keepsPrefix: keepsPrefix, language: block.language,
+          previousLanguage: language, isOpen: block.isOpen, wasOpen: plain, restyle: restyle)
         if textView.selectedRanges != ranges { textView.selectedRanges = ranges }
       }
 
@@ -434,14 +440,12 @@ final class CodeHighlightCache {
       }
     }
   }
-#endif
-
-#if os(iOS)
+#else
   /// A tool's code field keeps its selectable document when the result grows or wrapping changes.
   struct MobileBoundedCodeBlock: NativeControlConfiguration {
     let code: String
     let language: String?
-    let maxLines: Int
+    let maxLines: Int?
     @NativeValue var wraps: Bool
     let isOpen: Bool
     let codeFont: MessageCodeFont
@@ -464,7 +468,7 @@ final class CodeHighlightCache {
     final class Panel: UIView {
       let text = UITextView(usingTextLayoutManager: false)
       let sideways = UIScrollView()
-      private let label = UILabel()
+      private let label = NativeLabel("", secondary: true, lines: 1)
       private let header = UIView()
       private let rule = UIView()
       private var controls: MessageTextCodeControls?
@@ -491,8 +495,7 @@ final class CodeHighlightCache {
           top: Self.inset, left: Self.inset, bottom: Self.inset, right: Self.inset)
         text.alwaysBounceVertical = false
         text.contentInsetAdjustmentBehavior = .never
-        text.accessibilityLabel = String(localized: "Code")
-        text.accessibilityIdentifier = "markdown.code.text"
+        text.configureAccessibility(id: "markdown.code.text", label: String(localized: "Code"))
         sideways.contentInsetAdjustmentBehavior = .never
         sideways.isDirectionalLockEnabled = true
         sideways.showsVerticalScrollIndicator = false
@@ -501,11 +504,8 @@ final class CodeHighlightCache {
         addSubview(header)
         header.addSubview(label)
         addSubview(rule)
-        label.lineBreakMode = .byTruncatingTail
         accessibilityContainerType = .semanticGroup
         clipsToBounds = true
-        layer.cornerRadius = Theme.Radius.large
-        layer.borderWidth = 1
       }
 
       required init?(coder: NSCoder) { nil }
@@ -517,9 +517,9 @@ final class CodeHighlightCache {
           source?.utf8.elementsEqual(block.code.utf8) != true || language != block.language
         if changed {
           controls?.setContent(code: block.code, language: block.language)
-          label.text = CodeLanguageName.label(for: block.language)
-          accessibilityLabel = String(
-            localized: "Code block, \(CodeLanguageName.label(for: block.language))")
+          let name = CodeLanguageName.label(for: block.language)
+          label.value = name
+          configureAccessibility(label: String(localized: "Code block, \(name)"))
         }
         if changed || restyle || plain != block.isOpen, let palette {
           updateText(block, palette: palette, restyle: restyle)
@@ -539,10 +539,10 @@ final class CodeHighlightCache {
           if wraps { sideways.contentOffset = .zero }
           measurement = nil
         }
-        let cap = CGFloat(block.maxLines) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
+        let lineCap = block.maxLines ?? Int.max
+        let cap = CGFloat(lineCap) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
         if changed || limit != cap {
-          let lines = max(1, block.maxLines)
-          fillsViewport = block.code.utf8.lazy.filter { $0 == 10 }.prefix(lines).count == lines
+          fillsViewport = CodeHighlighting.exceedsLineCap(block.code, maxLines: lineCap)
           limit = cap
           measurement = nil
         }
@@ -555,8 +555,9 @@ final class CodeHighlightCache {
       private func updateStyle(_ style: MessageTextStyle, block: MobileBoundedCodeBlock) {
         let colors = MessageTextPalette(style)
         palette = colors
-        backgroundColor = colors.codeSurface
-        layer.borderColor = colors.border.cgColor
+        setSurface(
+          background: colors.codeSurface, border: colors.border, borderWidth: 1,
+          cornerRadius: Theme.Radius.large, continuous: false)
         header.backgroundColor = colors.hover
         rule.backgroundColor = colors.border
         label.font = colors.sectionFont
@@ -580,25 +581,9 @@ final class CodeHighlightCache {
         let retainsPrefix = source.map { block.code.utf8.starts(with: $0.utf8) } ?? false
         let selection = retainsPrefix ? text.selectedRange : NSRange(location: 0, length: 0)
         let offset = retainsPrefix ? text.contentOffset : .zero
-        let storage = text.textStorage
-        if retainsPrefix, !restyle, plain == block.isOpen, language == block.language,
-          block.isOpen || !CodeHighlighting.supports(language), storage.length > 0
-        {
-          let start = String.Index(utf16Offset: storage.length, in: block.code)
-          let suffix = String(block.code.unicodeScalars[start...])
-          let attributes = unsafe storage.attributes(at: storage.length - 1, effectiveRange: nil)
-          storage.append(NSAttributedString(string: suffix, attributes: attributes))
-        } else {
-          let attributed = palette.highlighted(
-            block.code, language: block.language, plain: block.isOpen)
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.minimumLineHeight = palette.style.ramp.codeLineHeight
-          paragraph.maximumLineHeight = palette.style.ramp.codeLineHeight
-          attributed.addAttribute(
-            .paragraphStyle, value: paragraph,
-            range: NSRange(location: 0, length: attributed.length))
-          storage.setAttributedString(attributed)
-        }
+        palette.updateCodeStorage(
+          text.textStorage, code: block.code, keepsPrefix: retainsPrefix, language: block.language,
+          previousLanguage: language, isOpen: block.isOpen, wasOpen: plain, restyle: restyle)
         if text.selectedRange != selection { text.selectedRange = selection }
         if text.contentOffset != offset { text.setContentOffset(offset, animated: false) }
         if !retainsPrefix { sideways.contentOffset = .zero }
@@ -662,8 +647,7 @@ final class CodeHighlightCache {
 
     override init(frame: CGRect) {
       super.init(frame: frame)
-      accessibilityLabel = "Wrap code lines"
-      accessibilityIdentifier = "markdown.code.wrap"
+      configureAccessibility(id: "markdown.code.wrap", label: "Wrap code lines")
       addAction(
         UIAction { [weak self] _ in
           guard let self else { return }
@@ -678,12 +662,7 @@ final class CodeHighlightCache {
     ) {
       self.setWrapped = setWrapped
       isSelected = wrapped
-      if wrapped {
-        accessibilityTraits.insert(.selected)
-      } else {
-        accessibilityTraits.remove(.selected)
-      }
-      accessibilityValue = wrapped ? "On" : "Off"
+      configureAccessibility(value: wrapped ? "On" : "Off", selected: wrapped)
       setImage(UIImage(systemName: "text.word.spacing", withConfiguration: symbol), for: .normal)
     }
   }

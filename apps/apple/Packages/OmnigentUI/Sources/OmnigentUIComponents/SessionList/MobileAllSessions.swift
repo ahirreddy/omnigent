@@ -326,22 +326,14 @@
       line.addArrangedSubview(face)
       line.spacing = Theme.Spacing.small
       line.alignment = .center
-      line.translatesAutoresizingMaskIntoConstraints = false
       check.isHidden = true
       check.setContentHuggingPriority(.required, for: .horizontal)
       face.isAccessibilityElement = standalone != nil
-      contentView.addSubview(line)
       let side: CGFloat = standalone == nil ? 28 : 0
       let vertical: CGFloat = standalone == nil ? 4 : 0
-      NSLayoutConstraint.activate([
-        line.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: side),
-        line.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -side),
-        line.topAnchor.constraint(equalTo: contentView.topAnchor, constant: vertical),
-        line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -vertical),
-      ])
-      if standalone == nil {
-        line.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-      }
+      pinToContentView(
+        line, leading: side, trailing: side, top: vertical, bottom: vertical,
+        minHeight: standalone == nil ? 40 : nil)
       isAccessibilityElement = standalone == nil
       accessibilityTraits = .button
       accessibilityLabelBlock = { [weak self] in self?.face.accessibilityLabel }
@@ -592,58 +584,6 @@
     }
   }
 
-  // MARK: - MobileRecentSessionMenu
-
-  extension SessionRowMenu {
-    func nativeMenu(
-      in environment: NativeViewContext, includesGadgets: Bool = true,
-      isCurrent: @escaping @MainActor () -> Bool
-    )
-      -> UIMenu
-    {
-      let entries = entries(
-        locale: environment.locale, copy: environment.copyWithConfirmation,
-        gadgets: includesGadgets ? environment.openGadgets : nil)
-      return UIMenu(
-        children: Self.groups(entries, enabled: environment.isEnabled, isCurrent: isCurrent))
-    }
-
-    private static func groups(
-      _ entries: [Entry], enabled: Bool, isCurrent: @escaping @MainActor () -> Bool
-    ) -> [UIMenuElement] {
-      var groups: [UIMenuElement] = []
-      var section: [UIMenuElement] = []
-      func flush() {
-        guard !section.isEmpty else { return }
-        groups.append(UIMenu(options: .displayInline, children: section))
-        section.removeAll(keepingCapacity: true)
-      }
-      for entry in entries {
-        switch entry {
-        case .divider: flush()
-        case .label(let title):
-          section.append(UIAction(title: title, attributes: .disabled) { _ in })
-        case .submenu(let title, let symbol, let children):
-          section.append(
-            UIMenu(
-              title: title, image: symbol.flatMap { UIImage(systemName: $0) },
-              children: Self.groups(children(), enabled: enabled, isCurrent: isCurrent)))
-        case .action(
-          let title, let symbol, let available, let reason, let help, let destructive, let perform):
-          var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
-          if !enabled || !available { attributes.insert(.disabled) }
-          let action = UIAction(
-            title: title, image: symbol.flatMap { UIImage(systemName: $0) }, attributes: attributes
-          ) { _ in if isCurrent() { perform() } }
-          action.subtitle = reason ?? help
-          section.append(action)
-        }
-      }
-      flush()
-      return groups
-    }
-  }
-
   // MARK: - MobileStandaloneSessionRow
 
   /// Single rows in the component catalog use the same cell as the sidebar table.
@@ -676,8 +616,7 @@
     private weak var face: MobileSessionFaceView?
     private let help = UIToolTipInteraction()
     private var hovered = false
-    private var lookup: SidebarCreatorTooltip?
-    private var creatorTitle: String?
+    private let creator = SidebarCreatorTracker()
     private var row: SessionRow?
 
     func attach(to cell: MobileRecentSessionCell) {
@@ -755,22 +694,15 @@
 
     private func updateHelp() {
       guard let row else { return }
-      let request = row.creatorLookup?.request(
-        for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered)
-      if lookup?.request != request {
-        lookup = nil
-        creatorTitle = nil
-        if let request, let source = row.creatorLookup {
-          creatorTitle = "…"
-          lookup = SidebarCreatorTooltip(request, lookup: source) { [weak self] title in
-            self?.creatorTitle = title
-            self?.updateHelp()
-          }
-        }
-      }
+      creator.update(for: row, hovered: hovered) { [weak self] in self?.refreshTooltip() }
+      refreshTooltip()
+    }
+
+    private func refreshTooltip() {
+      guard let row else { return }
       help.defaultToolTip = SessionRowTooltip.text(
         row.session, info: row.info, now: row.now ?? Date(), family: row.familyDetail,
-        creatorTitle: creatorTitle)
+        creatorTitle: creator.title)
     }
   }
 #endif

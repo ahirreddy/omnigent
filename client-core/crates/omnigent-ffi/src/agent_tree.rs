@@ -8,6 +8,7 @@ pub use omnigent_core::agent_tree::{AgentActivity, AgentRole};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// One agent in the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -46,22 +47,19 @@ pub struct AgentNode {
 
 impl From<core::AgentNode> for AgentNode {
     fn from(node: core::AgentNode) -> Self {
-        Self {
-            session_id: node.session_id,
-            parent_id: node.parent_id,
-            depth: node.depth,
-            name: node.name,
-            role: node.role,
-            activity: node.status.activity,
-            status_label: node.status.label,
-            status_detail: node.status.detail,
-            is_settled: node.status.activity.is_settled(),
-            preview: node.preview,
-            routed_model: node.routed_model,
-            child_count: node.child_count,
-            is_side_chat: node.is_side_chat,
-            harness: node.harness,
-        }
+        let is_settled = node.status.activity.is_settled();
+        map_struct!(node => Self {
+            same: [
+                session_id, parent_id, depth, name, role, preview, routed_model, child_count,
+                is_side_chat, harness,
+            ],
+            set: {
+                activity: node.status.activity,
+                status_label: node.status.label,
+                status_detail: node.status.detail,
+                is_settled: is_settled,
+            },
+        })
     }
 }
 
@@ -76,25 +74,50 @@ pub struct AgentTree {
 
 impl From<core::AgentTree> for AgentTree {
     fn from(tree: core::AgentTree) -> Self {
-        Self {
-            root_id: tree.root_id,
-            nodes: tree.nodes.into_iter().map(Into::into).collect(),
-        }
+        map_struct!(tree => Self { same: [root_id], vec_into: [nodes] })
     }
+}
+
+/// One agent's cost tag.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct AgentCostTag {
+    /// The agent's session.
+    pub id: String,
+    /// `$0.42`, `<$0.01`, or `~$0.10` for an estimate.
+    pub label: String,
+}
+
+session_methods! {
+    /// The spawn tree `session_id` belongs to, from its top-level session.
+    async fn agent_tree(session_id: String) -> AgentTree
+        => into |s| s.agent_tree(&session_id);
 }
 
 #[uniffi::export]
 impl ClientCore {
-    /// The spawn tree `session_id` belongs to, from its top-level session.
+    /// The cost tags of `session_id` and every agent under it, in tree order; agents with no
+    /// known cost are left out. `None` when the server has no agent costs to read.
     ///
     /// # Errors
     ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn agent_tree(&self, session_id: String) -> Result<AgentTree, CoreError> {
-        self.sessions()
-            .agent_tree(&session_id)
+    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
+    pub async fn agent_cost_tags(
+        &self,
+        session_id: String,
+    ) -> Result<Option<Vec<AgentCostTag>>, CoreError> {
+        let costs = self
+            .sessions()
+            .agent_costs(&session_id)
             .await
-            .map(Into::into)
-            .map_err(CoreError::from)
+            .map_err(CoreError::from)?;
+        Ok(costs.map(|costs| {
+            costs
+                .into_iter()
+                .filter_map(|cost| {
+                    cost.label()
+                        .map(|label| AgentCostTag { id: cost.id, label })
+                })
+                .collect()
+        }))
     }
 }

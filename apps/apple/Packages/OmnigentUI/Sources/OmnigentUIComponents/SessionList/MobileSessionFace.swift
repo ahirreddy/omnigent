@@ -2,11 +2,11 @@
   import OmnigentPlatform
   import UIKit
 
-  /// A single-line title with optional goal, project and status. Its enclosing list row handles input.
+  /// Single-line title with optional goal, project, and status; enclosing row handles input.
   final class MobileSessionFaceView: UIView {
     private struct Display: Equatable {
       let labels: SessionRowLabels
-      var indicator: MobileSessionIndicator
+      var indicator: SessionActivityContent
       let shared: Bool
       let harness: AgentHarnessImageKey?
       let size: InterfaceTextSize
@@ -46,8 +46,8 @@
     }
     private var goal: MobileSessionCaption?
     private var metadata: MobileSessionCaption?
-    private let shared = UIImageView()
-    let indicator = MobileSessionIndicatorView()
+    private let shared = NativeIcon()
+    let indicator = SidebarActivityView()
     private var sizes = Sizes()
 
     private var accessibilityDescription: SessionRowAccessibilityText?
@@ -64,8 +64,6 @@
       accessibilityTraits = .staticText
       title.lineBreakMode = .byTruncatingTail
       harness.contentMode = .scaleAspectFit
-      shared.contentMode = .scaleAspectFit
-      shared.tintColor = .secondaryLabel
       addSubview(title)
       addSubview(indicator)
     }
@@ -78,7 +76,7 @@
       let icon = row.harnessIcon.resolved(
         isActive: SessionRow.isActive(row.session, info: row.info))
       let next = Display(
-        labels: labels, indicator: .init(row, now: now, in: environment),
+        labels: labels, indicator: SessionActivityContent(row, now: now, in: environment),
         shared: row.info.isShared,
         harness: icon == .hidden
           ? nil
@@ -91,37 +89,28 @@
         direction: environment.layoutDirection, branch: Branch(row.family, in: environment))
       accessibilityDescription = row.accessibilityDescription(for: row.visibleDetails)
       configureAge(for: row, indicator: next.indicator, active: environment.windowIsActive)
-      indicator.symbol.accessibilityIdentifier =
+      indicator.symbol.identify(
         row.activityMarker == nil && row.quietIndicator == .muted
-        ? "session-row-muted-\(row.session.id)" : nil
+          ? "session-row-muted-\(row.session.id)" : nil)
       guard display != next else { return }
       display = next
-      let traits = UITraitCollection {
-        $0.preferredContentSizeCategory = next.size.category
-        $0.legibilityWeight = next.bold ? .bold : .regular
-      }
-      let body = UIFont.preferredFont(
-        forTextStyle: next.phoneSidebar ? .body : .callout, compatibleWith: traits)
-      let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      let small = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+      let bodyStyle: UIFont.TextStyle = next.phoneSidebar ? .body : .callout
+      let caption = environment.font(.caption1)
+      let small = environment.font(.caption2)
       title.font =
-        next.labels.unread
-        ? .systemFont(ofSize: body.pointSize, weight: next.bold ? .bold : .semibold) : body
+        next.labels.unread ? environment.font(bodyStyle, weight: .semibold) : environment.font(bodyStyle)
       title.text = labels.title
       title.textColor =
         labels.muted ? .secondaryLabel : (next.phoneSidebar ? PhoneSidebarStyle.ink : .label)
       goal = captionView(goal, showing: labels.goal, font: caption)
       metadata = captionView(metadata, showing: labels.metadata, font: caption)
-      semanticContentAttribute =
-        next.direction == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      applyDirection(environment)
       harness.image = next.harness?.image()
-      attach(harness, visible: harness.image != nil)
-      shared.image =
-        next.shared
-        ? UIImage(
-          systemName: "person.2", withConfiguration: UIImage.SymbolConfiguration(font: small)) : nil
-      attach(shared, visible: next.shared)
-      indicator.show(next.indicator, caption: caption, small: small, bold: next.bold)
+      display(harness, when: harness.image != nil)
+      shared.show(symbol: next.shared ? "person.2" : nil, pointSize: small.pointSize)
+      display(shared, when: next.shared)
+      indicator.show(next.indicator, marker: row.activityMarker)
+      indicator.isHidden = next.indicator.isEmpty
       updateMeasuredSize(for: next.branch)
       setNeedsLayout()
     }
@@ -138,7 +127,7 @@
     }
 
     private func configureAge(
-      for row: SessionRow, indicator: MobileSessionIndicator, active: Bool
+      for row: SessionRow, indicator: SessionActivityContent, active: Bool
     ) {
       fixedDate = row.now
       if case .age = indicator, fixedDate == nil, active {
@@ -157,21 +146,15 @@
     }
 
     fileprivate func refreshAge(at date: Date) {
-      guard let liveAge, let display, case .age(let previous) = display.indicator else { return }
+      guard let liveAge, let display,
+        case .age(let previous, let fontSize, let bold) = display.indicator
+      else { return }
       let age = RelativeTime.short(liveAge, now: date)
       guard age != previous else { return }
-      self.display?.indicator = .age(age)
-      indicator.ageLabel.text = age
+      self.display?.indicator = .age(age, fontSize: fontSize, bold: bold)
+      indicator.updateAgeText(age)
       updateMeasuredSize(for: display.branch)
       setNeedsLayout()
-    }
-
-    private func attach(_ view: UIView, visible: Bool) {
-      if visible {
-        if view.superview == nil { addSubview(view) }
-      } else {
-        view.removeFromSuperview()
-      }
     }
 
     private func captionView(
@@ -182,7 +165,7 @@
         return nil
       }
       let view = existing ?? MobileSessionCaption()
-      attach(view, visible: true)
+      display(view, when: true)
       view.show(caption, font: font)
       return view
     }
@@ -195,7 +178,7 @@
         metadata: metadata?.systemLayoutSizeFitting(compressed) ?? .zero,
         harness: harness.image?.size ?? .zero,
         shared: shared.image?.size ?? .zero,
-        indicator: indicator.measuredSize)
+        indicator: indicator.idealSize)
       var size = sizes.content
       if let branch {
         if connector == nil {
@@ -242,10 +225,7 @@
       let leading = display.trailingHarness ? inset : inset + sizes.leadingWidth
       let width = max(0, trailing - inset - sizes.leadingWidth - (sizes.trailingWidth > 0 ? 4 : 0))
       var top = bounds.midY - sizes.labelsHeight / 2
-      let labels: [(UIView?, CGSize)] = [
-        (title, sizes.title), (goal, sizes.goal), (metadata, sizes.metadata),
-      ]
-      for (view, size) in labels {
+      for (view, size) in [(title, sizes.title), (goal, sizes.goal), (metadata, sizes.metadata)] {
         guard let view else { continue }
         place(view, at: leading, top: top, size: CGSize(width: width, height: size.height))
         top += size.height + 1
@@ -345,18 +325,14 @@
   }
 
   private final class MobileSessionCaption: UIStackView {
-    private let symbol = UIImageView()
-    private let label = UILabel()
+    private let symbol = NativeIcon()
+    private let label = NativeLabel("", secondary: true, lines: 1)
 
     override init(frame: CGRect) {
       super.init(frame: frame)
       alignment = .center
       spacing = Theme.Spacing.tiny
-      label.textColor = .secondaryLabel
-      label.lineBreakMode = .byTruncatingTail
       label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      symbol.tintColor = .secondaryLabel
-      symbol.contentMode = .scaleAspectFit
       symbol.setContentHuggingPriority(.required, for: .horizontal)
       addArrangedSubview(symbol)
       addArrangedSubview(label)
@@ -368,241 +344,9 @@
     func show(_ caption: SessionRowLabels.Caption?, font: UIFont) {
       isHidden = caption == nil
       label.font = font
-      label.text = caption?.text
-      symbol.image = caption?.symbol.flatMap {
-        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(font: font))
-      }
+      label.value = caption?.text ?? ""
+      symbol.show(symbol: caption?.symbol, pointSize: font.pointSize)
       symbol.isHidden = symbol.image == nil
-    }
-  }
-
-  // MARK: - MobileSessionIndicator
-
-  enum MobileSessionIndicator: Equatable {
-    struct Badge: Equatable {
-      let title: String
-      let count: String?
-      let text: NativeColor
-      let fill: NativeColor
-      let surface: NativeColor
-    }
-
-    case badge(Badge)
-    case working(animates: Bool)
-    case symbol(String, tint: NativeColor?)
-    case unread(NativeColor)
-    case age(String)
-    case none
-
-    init(_ row: SessionRow, now: Date, in values: NativeViewContext) {
-      if let marker = row.activityMarker {
-        self.init(marker: marker, in: values)
-        return
-      }
-      switch row.quietIndicator {
-      case .unread: self.init(marker: .unread, in: values)
-      case .disconnected: self.init(marker: row.info.disconnectedMarker, in: values)
-      case .draft: self = .symbol("pencil", tint: nil)
-      case .muted: self = .symbol("bell.slash", tint: nil)
-      case .age: self = .age(RelativeTime.short(row.session.updatedDate, now: now))
-      case .none: self = .none
-      }
-    }
-
-    init(marker: SidebarMarker, in values: NativeViewContext) {
-      func resolve(_ color: ThemeColor) -> NativeColor {
-        color.resolve(in: values)
-      }
-      switch marker {
-      case .needsYou(let requests):
-        var title = NeedsYouCapsule.title
-        title.locale = values.locale
-        self = .badge(
-          .init(
-            title: String(localized: title),
-            count: requests > 1 ? requests.formatted(.number.locale(values.locale)) : nil,
-            text: resolve(Theme.attention), fill: resolve(.attentionFill),
-            surface: resolve(.surface)))
-      case .working:
-        self = .working(
-          animates: !values.accessibilityReduceMotion && values.appearsActive
-            && values.windowIsActive)
-      case .background: self = .symbol("terminal", tint: nil)
-      case .failed: self = .symbol("exclamationmark.circle", tint: resolve(Theme.failure))
-      case .unread: self = .unread(resolve(Theme.unread))
-      case .disconnected: self = .symbol(SidebarMarker.disconnectedSymbol, tint: nil)
-      case .sandboxOff:
-        self = .symbol(
-          SidebarMarker.disconnectedSymbol,
-          tint: marker.disconnectedTint(contrast: values.colorSchemeContrast).resolved(in: values))
-      }
-    }
-  }
-
-  final class MobileSessionIndicatorView: UIStackView {
-    let symbol = UIImageView()
-    let ageLabel = UILabel()
-    private let unread = UIView()
-    private var badge: MobileSessionRequestBadge?
-    private(set) var spinner: UIActivityIndicatorView?
-    private var indicator = MobileSessionIndicator.none
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      alignment = .center
-      setContentHuggingPriority(.required, for: .horizontal)
-      setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-      symbol.contentMode = .scaleAspectFit
-      symbol.setContentHuggingPriority(.required, for: .horizontal)
-      symbol.setContentCompressionResistancePriority(.required, for: .horizontal)
-      ageLabel.textColor = .secondaryLabel
-      unread.layer.cornerRadius = 3
-      let width = unread.widthAnchor.constraint(equalToConstant: 6)
-      width.priority = .defaultHigh
-      NSLayoutConstraint.activate([width, unread.heightAnchor.constraint(equalToConstant: 6)])
-
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ next: MobileSessionIndicator, caption: UIFont, small: UIFont, bold: Bool) {
-      indicator = next
-      var image: String?
-      var tint: UIColor = .secondaryLabel
-      var dot: UIColor?
-      var age: String?
-      var needsYou: MobileSessionIndicator.Badge?
-      switch next {
-      case .symbol(let name, let color):
-        attach(symbol)
-        image = name
-        if let color { tint = color }
-      case .working:
-        attach(symbol)
-        image = "progress.indicator"
-      case .unread(let color):
-        attach(unread)
-        dot = color
-      case .age(let text):
-        attach(ageLabel)
-        age = text
-      case .badge(let value): needsYou = value
-      case .none: break
-      }
-      symbol.image = image.flatMap {
-        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(font: caption))
-      }
-      symbol.tintColor = tint
-      symbol.isHidden = image == nil
-      unread.backgroundColor = dot
-      unread.isHidden = dot == nil
-      ageLabel.font = .monospacedDigitSystemFont(
-        ofSize: caption.pointSize, weight: bold ? .semibold : .regular)
-      ageLabel.text = age
-      ageLabel.isHidden = age == nil
-      if let needsYou {
-        let capsule = badge ?? MobileSessionRequestBadge()
-        if badge == nil {
-          badge = capsule
-          addArrangedSubview(capsule)
-        }
-        capsule.show(needsYou, size: small.pointSize, bold: bold)
-      }
-      badge?.isHidden = needsYou == nil
-      isHidden = next == .none
-      refreshMotion()
-    }
-
-    private func attach(_ view: UIView) {
-      if view.superview == nil { addArrangedSubview(view) }
-    }
-
-    var measuredSize: CGSize {
-      switch indicator {
-      case .age: ageLabel.intrinsicContentSize
-      case .symbol, .working: symbol.intrinsicContentSize
-      case .unread: CGSize(width: 6, height: 6)
-      case .badge: badge?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) ?? .zero
-      case .none: .zero
-      }
-    }
-
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      refreshMotion()
-    }
-
-    private func refreshMotion() {
-      if case .working(true) = indicator, window != nil {
-        let busy = spinner ?? UIActivityIndicatorView(style: .medium)
-        if spinner == nil {
-          spinner = busy
-          busy.isAccessibilityElement = false
-          busy.color = .secondaryLabel
-          busy.sizeToFit()
-          symbol.addSubview(busy)
-          busy.startAnimating()
-          setNeedsLayout()
-        }
-        symbol.tintColor = .clear
-      } else {
-        spinner?.stopAnimating()
-        spinner?.removeFromSuperview()
-        spinner = nil
-        if case .working = indicator { symbol.tintColor = .secondaryLabel }
-      }
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      guard let spinner, symbol.bounds.height > 0 else { return }
-      let scale = symbol.bounds.height / max(1, spinner.bounds.height)
-      spinner.transform = CGAffineTransform(scaleX: scale, y: scale)
-      spinner.center = CGPoint(x: symbol.bounds.midX, y: symbol.bounds.midY)
-    }
-  }
-
-  private final class MobileSessionRequestBadge: UIStackView {
-    private let fill = UIView()
-    private let title = UILabel()
-    private let count = UILabel()
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      spacing = Theme.Spacing.tiny
-      alignment = .center
-      clipsToBounds = true
-      isLayoutMarginsRelativeArrangement = true
-      directionalLayoutMargins = .init(
-        top: NeedsYouCapsule.verticalPadding, leading: Theme.Spacing.small,
-        bottom: NeedsYouCapsule.verticalPadding, trailing: Theme.Spacing.small)
-      addArrangedSubview(title)
-      addArrangedSubview(count)
-      fill.isUserInteractionEnabled = false
-      insertSubview(fill, at: 0)
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ badge: MobileSessionIndicator.Badge, size: CGFloat, bold: Bool) {
-      let weight: UIFont.Weight = bold ? .bold : .semibold
-      title.font = .systemFont(ofSize: size, weight: weight)
-      count.font = .monospacedDigitSystemFont(ofSize: size, weight: weight)
-      title.text = badge.title
-      count.text = badge.count
-      count.isHidden = badge.count == nil
-      title.textColor = badge.text
-      count.textColor = title.textColor
-      fill.backgroundColor = badge.fill
-      backgroundColor = badge.surface
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      fill.frame = bounds
-      layer.cornerRadius = bounds.height / 2
     }
   }
 
@@ -617,16 +361,15 @@
       button.isEnabled = environment.isEnabled
       button.contentHorizontalAlignment = .leading
       button.isPointerInteractionEnabled = true
-      button.accessibilityIdentifier = "session-family-toggle-\(sessionID)"
-      button.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
-      button.accessibilityLabel = isExpanded ? "Collapse session family" : "Expand session family"
-      button.toolTip = button.accessibilityLabel
+      let label = isExpanded ? "Collapse session family" : "Expand session family"
+      button.configureAccessibility(
+        id: "session-family-toggle-\(sessionID)", label: label,
+        value: isExpanded ? "Expanded" : "Collapsed")
+      button.setToolTip(label)
       button.tintColor = Theme.mutedText.resolve(in: environment)
-      button.semanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      button.applyDirection(environment)
       let symbol = isExpanded ? "chevron.down" : "chevron.forward"
-      let configuration = UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-      button.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
+      button.setImage(NativeImage.symbol(symbol, pointSize: 9, weight: .semibold), for: .normal)
     }
   }
 #endif

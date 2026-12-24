@@ -53,13 +53,6 @@
         edge.layer.shadowOffset = .zero
         edge.layer.shadowRadius = 3
         addSubview(edge)
-        edge.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-          edge.leadingAnchor.constraint(equalTo: leadingAnchor),
-          edge.topAnchor.constraint(equalTo: topAnchor),
-          edge.bottomAnchor.constraint(equalTo: bottomAnchor),
-          edge.widthAnchor.constraint(equalToConstant: 1),
-        ])
       }
 
       @available(*, unavailable)
@@ -67,6 +60,7 @@
 
       override func layoutSubviews() {
         super.layoutSubviews()
+        edge.place(x: 0, y: 0, width: 1, height: bounds.height)
         if edge.layer.shadowPath?.boundingBox != edge.bounds {
           edge.layer.shadowPath = UIBezierPath(rect: edge.bounds).cgPath
         }
@@ -87,7 +81,7 @@
       "Projects", symbol: "folder", iconOnly: true, in: .init()
     ) {}
     private let add = ContentAction("New Tab", symbol: "plus", iconOnly: true, in: .init()) {}
-    private let titleLabel = UILabel()
+    private let titleLabel = NativeLabel(lines: 1)
     private let strip = NativeSlot(frame: .zero)
     private let controls = NativeSlot(frame: .zero)
     private let conversation = NativeSlot(frame: .zero)
@@ -106,8 +100,7 @@
       add.identify("phone-new-tab")
       toggleButton.invoke = { [weak self] in self?.toggle?() }
       projectButton.invoke = { [weak self] in self?.projects?() }
-      titleLabel.textAlignment = .center
-      titleLabel.lineBreakMode = .byTruncatingTail
+      titleLabel.align(.center)
       for button in [toggleButton, projectButton, add] {
         button.tintColor = .label
         button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
@@ -134,7 +127,7 @@
     }
 
     func title(_ title: String, subtitle: String) {
-      titleLabel.text = title
+      titleLabel.value = title
       titleLabel.accessibilityValue = subtitle
     }
 
@@ -269,6 +262,7 @@
     let detail = NativeSlot(frame: .zero)
     let section = NativeValue<PhoneSidebarSection>.local(.home)
     var onLayoutChange: (() -> Void)?
+    var onPeekChange: (() -> Void)?
     private var context = NativeViewContext()
     private let sidebar = NativeSlot(frame: .zero)
     private let leading = UIView()
@@ -403,8 +397,30 @@
       ) { self.layoutIfNeeded() }
     }
 
+    func installCanvas(_ canvas: ThemeBackdrop) {
+      page.insertSubview(canvas, at: 0)
+      canvas.frame = page.bounds
+    }
+
+    func installInShell(_ shell: NativeView) {
+      shell.keyboardLayoutGuide.usesBottomSafeArea = false
+      translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        leadingAnchor.constraint(equalTo: shell.leadingAnchor),
+        trailingAnchor.constraint(equalTo: shell.trailingAnchor),
+        topAnchor.constraint(equalTo: shell.topAnchor),
+        bottomAnchor.constraint(equalTo: shell.keyboardLayoutGuide.topAnchor),
+      ])
+    }
+
+    func placeInShell(_ rect: CGRect) {}
+
     func showSidebar(_ input: SidebarView, in context: NativeViewContext) {
-      sidebar.showSidebar(input, in: context)
+      var configured = input
+      if context.hasDeviceHinge {
+        configured = configured.phoneNavigation(section) { [weak self] in self?.closeSidebar() }
+      }
+      sidebar.showSidebar(configured, in: context)
     }
 
     func showTabs(_ tabs: TabStripContent?, in context: NativeViewContext) {

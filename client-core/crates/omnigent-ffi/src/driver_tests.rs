@@ -293,12 +293,12 @@ fn the_updates_socket_watches_sessions_and_applies_frames() {
     assert_eq!(watch["session_ids"].as_array().unwrap().len(), 3);
     harness.events.take();
     let row = r#"{"id":"e4c1ef06c8b844a6bb414db5efe0df7e","status":"running","title":"renamed","created_at":1,"updated_at":2,"permission_level":4}"#;
-    sink.message(SocketMessage::Text {
-        text: format!(r#"{{"type":"snapshot","items":[{row}]}}"#),
-    });
-    sink.message(SocketMessage::Text {
-        text: r#"{"type":"mystery","secret":"x"}"#.into(),
-    });
+    sink.message(SocketMessage::Text(format!(
+        r#"{{"type":"snapshot","items":[{row}]}}"#
+    )));
+    sink.message(SocketMessage::Text(
+        r#"{"type":"mystery","secret":"x"}"#.into(),
+    ));
     harness.pump();
     let events = harness.events.take();
     let upsert = events.iter().find_map(|event| match event {
@@ -499,17 +499,15 @@ fn live_socket(
 ) {
     let (_, sink, socket) = harness.sockets.last();
     sink.opened();
-    sink.message(SocketMessage::Text {
-        text: r#"{"type":"snapshot","items":[]}"#.into(),
-    });
+    sink.message(SocketMessage::Text(
+        r#"{"type":"snapshot","items":[]}"#.into(),
+    ));
     harness.pump();
     (sink, socket)
 }
 
 fn frame(harness: &mut Harness, sink: &crate::host::MessageSink, text: &serde_json::Value) {
-    sink.message(SocketMessage::Text {
-        text: text.to_string(),
-    });
+    sink.message(SocketMessage::Text(text.to_string()));
     harness.pump();
 }
 

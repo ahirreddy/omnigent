@@ -23,6 +23,7 @@ use crate::client::ClientCore;
 use crate::errors::{CoreError, error_kind_map};
 use crate::events::CoreEvent;
 use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
+use crate::macros::{map_struct, session_methods};
 use crate::runtime::{Host, Sessions, post};
 
 error_kind_map! {
@@ -81,17 +82,12 @@ pub struct TerminalResource {
 
 impl From<core::TerminalResource> for TerminalResource {
     fn from(resource: core::TerminalResource) -> Self {
-        Self {
-            is_agent_terminal: resource.is_agent_terminal(),
-            display_label: resource.display_label(),
-            id: resource.id,
-            session_id: resource.session_id,
-            terminal_name: resource.terminal_name,
-            session_key: resource.session_key,
-            running: resource.running,
-            environment: resource.environment,
-            direct_attach_url: resource.direct_attach_url,
-        }
+        let (is_agent_terminal, display_label) =
+            (resource.is_agent_terminal(), resource.display_label());
+        map_struct!(resource => Self {
+            same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
+            set: { is_agent_terminal: is_agent_terminal, display_label: display_label },
+        })
     }
 }
 
@@ -472,34 +468,17 @@ impl AttachLoop {
                 return;
             }
         };
-        let (outbox, mut queued) = mpsc::unbounded::<omnigent_core::realtime::SocketMessage>();
-        self.sockets.insert(
-            attempt,
-            AttachSocket {
-                handle: Arc::clone(&handle),
-                outbox,
-            },
-        );
         let tx = self.tx.clone();
-        self.host.spawn(async move {
-            while let Some(message) = queued.next().await {
-                let sent = match message {
-                    omnigent_core::realtime::SocketMessage::Text(text) => {
-                        handle.send_text(text).await
-                    }
-                    omnigent_core::realtime::SocketMessage::Binary(bytes) => {
-                        handle.send_binary(bytes).await
-                    }
-                };
-                if let Err(error) = sent {
-                    post(
-                        &tx,
-                        AttachMsg::Input(core::AttachInput::SendFailed { attempt, error }),
-                    );
-                    break;
-                }
-            }
-        });
+        let outbox = self
+            .host
+            .spawn_socket_writer(Arc::clone(&handle), move |error| {
+                post(
+                    &tx,
+                    AttachMsg::Input(core::AttachInput::SendFailed { attempt, error }),
+                );
+            });
+        self.sockets
+            .insert(attempt, AttachSocket { handle, outbox });
     }
 }
 
@@ -569,6 +548,18 @@ impl TerminalAttachDriver {
     }
 }
 
+session_methods! {
+    /// The terminal names `session_id`'s agent declares, in declaration order.
+    async fn declared_terminal_names(session_id: String) -> Option<Vec<String>>
+        => |s| s.declared_terminal_names(&session_id);
+    /// Reads the active shell jobs immediately before a close.
+    async fn terminal_shell_activity(
+        session_id: String,
+        terminal_id: String,
+    ) -> ShellActivity
+        => err(terminal_error) |s| s.terminal_shell_activity(&session_id, &terminal_id);
+}
+
 #[uniffi::export]
 impl ClientCore {
     /// Every terminal of `session_id`, oldest first. An open session's inventory is replaced
@@ -591,24 +582,6 @@ impl ClientCore {
             terminals: terminals.clone(),
         });
         Ok(terminals.into_iter().map(Into::into).collect())
-    }
-
-    /// The terminal names `session_id`'s agent declares, in declaration order: the only names
-    /// `create_terminal` accepts (for a native harness, the host's shells with `$SHELL` first).
-    /// Empty when the agent declares none, so no terminal can be created; `None` when the
-    /// server does not report them.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`].
-    pub async fn declared_terminal_names(
-        &self,
-        session_id: String,
-    ) -> Result<Option<Vec<String>>, CoreError> {
-        self.sessions()
-            .declared_terminal_names(&session_id)
-            .await
-            .map_err(CoreError::from)
     }
 
     /// Re-reads `session_id`'s terminals in the background; the result arrives as
@@ -646,22 +619,6 @@ impl ClientCore {
             terminal: resource.clone(),
         });
         Ok(resource.into())
-    }
-
-    /// Reads the active shell jobs immediately before a close.
-    ///
-    /// # Errors
-    ///
-    /// The terminal error when the runner cannot answer.
-    pub async fn terminal_shell_activity(
-        &self,
-        session_id: String,
-        terminal_id: String,
-    ) -> Result<ShellActivity, CoreError> {
-        self.sessions()
-            .terminal_shell_activity(&session_id, &terminal_id)
-            .await
-            .map_err(terminal_error)
     }
 
     /// Closes a terminal. Returns `false` when it was already gone.

@@ -119,9 +119,7 @@ private final class KeptTabSlot: NativeLayoutView {
     active = !hidden && parent.isActiveTabPane && !place.isUnfocusedPane
     if isHidden != hidden {
       isHidden = hidden
-      #if os(iOS)
-        accessibilityElementsHidden = hidden
-      #endif
+      setAccessibilityHidden(hidden)
     }
     clipsToBounds = place != .whole
     var context = parent
@@ -261,10 +259,7 @@ nonisolated public struct SideChatTabState: Hashable, Sendable {
   /// The session the side chat belongs to.
   public var sessionTitle: String
 
-  /// Creates the state.
-  /// - Parameters:
-  ///   - phase: The content.
-  ///   - sessionTitle: The owning session's title.
+  /// Creates the side chat tab state.
   public init(phase: Phase, sessionTitle: String) {
     self.phase = phase
     self.sessionTitle = sessionTitle
@@ -276,10 +271,7 @@ public struct SideChatTabView {
   private let state: SideChatTabState
   private let openConversation: @MainActor () -> Void
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - state: The side chat.
-  ///   - openConversation: Shows the owning conversation.
+  /// Creates the side chat view.
   public init(state: SideChatTabState, openConversation: @escaping @MainActor () -> Void) {
     self.state = state
     self.openConversation = openConversation
@@ -468,11 +460,7 @@ public struct PendingSideChatSettings {
   /// Choose an effort (`nil` keeps the session's).
   public var selectEffort: @MainActor (String?) -> Void
 
-  /// Creates the settings.
-  /// - Parameters:
-  ///   - configuration: The menus.
-  ///   - selectModel: Choose a model.
-  ///   - selectEffort: Choose an effort.
+  /// Creates the pending side chat settings.
   public init(
     configuration: ComposerConfiguration, selectModel: @escaping @MainActor (String?) -> Void,
     selectEffort: @escaping @MainActor (String?) -> Void
@@ -497,19 +485,7 @@ public struct PendingSideChatView {
   private let openParent: @MainActor (String) -> Void
   private let settings: PendingSideChatSettings?
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - draft: The first message.
-  ///   - parent: The session the side chat forks.
-  ///   - isStarting: The side chat is being created.
-  ///   - failure: Why creating it failed; the draft is kept.
-  ///   - asked: The first message, once the session's own agent was asked to fork the side
-  ///     chat for it and until it reports the fork.
-  ///   - isLate: The agent is taking long to report that fork.
-  ///   - send: Creates the side chat with the draft as its first message.
-  ///   - dismissFailure: Hides the failure.
-  ///   - openParent: Shows the parent's chat.
-  ///   - settings: The model and effort it starts on; `nil` where the agent forks it itself.
+  /// Creates the pending side chat view.
   public init(
     draft: NativeValue<String>, parent: CreatingSession, isStarting: Bool, failure: String?,
     asked: String? = nil, isLate: Bool = false,
@@ -561,8 +537,8 @@ public struct PendingSideChatView {
 
 private final class PendingSideChatSurface: NativeLayoutView {
   private let canvas = ThemeBackdrop(.canvas, in: .init())
-  private let header = NativeSlot()
-  private let composer = NativeSlot()
+  private let header = NativeSlot(frame: .zero)
+  private let composer = NativeSlot(frame: .zero)
   private let scroll = NativeScrollPane(content: NativeView())
   private var scrollToQuestion = false
   private var question: String?
@@ -613,13 +589,7 @@ private final class PendingSideChatSurface: NativeLayoutView {
     if scrollToQuestion, !scroll.bounds.isEmpty {
       scrollToQuestion = false
       scroll.arrange(in: scroll.bounds)
-      #if os(macOS)
-        scroll.content.scrollToVisible(
-          CGRect(x: 0, y: scroll.content.bounds.maxY - 1, width: 1, height: 1))
-      #else
-        let top = max(0, scroll.scrollView.contentSize.height - scroll.bounds.height)
-        scroll.scrollView.setContentOffset(CGPoint(x: 0, y: top), animated: false)
-      #endif
+      scroll.move(to: .greatestFiniteMagnitude)
     }
   }
 }

@@ -24,6 +24,7 @@ pub use browse::WorkspaceBrowseLocation;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::{map_struct, map_vec, session_methods};
 
 /// The kind of a workspace failure; mirrors the Swift `WorkspaceFailure.Kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -347,47 +348,43 @@ pub struct FileDiff {
 
 impl From<core::FileDiff> for FileDiff {
     fn from(diff: core::FileDiff) -> Self {
-        let stats = diff.stats();
-        let split_rows = diff.side_by_side();
-        Self {
-            display_path: diff.display_path().to_owned(),
-            is_identical: diff.is_identical(),
-            change: diff.change,
-            hunks: diff
-                .hunks
-                .into_iter()
-                .map(|hunk| DiffHunk {
-                    header: hunk.header(),
-                    old_start: hunk.old_start,
-                    old_count: hunk.old_count,
-                    new_start: hunk.new_start,
-                    new_count: hunk.new_count,
-                    section: hunk.section,
-                    lines: hunk.lines,
-                })
-                .collect(),
-            split_rows,
-            added: stats.added,
-            removed: stats.removed,
-            old_path: diff.old_path,
-            new_path: diff.new_path,
-            binary: diff.binary,
-            approximate: diff.approximate,
-            too_large: diff.too_large,
-        }
+        let (stats, split_rows, display_path, is_identical) = (
+            diff.stats(),
+            diff.side_by_side(),
+            diff.display_path().to_owned(),
+            diff.is_identical(),
+        );
+        map_struct!(diff => Self {
+            same: [change, old_path, new_path, binary, approximate, too_large],
+            set: {
+                display_path: display_path,
+                is_identical: is_identical,
+                hunks: diff
+                    .hunks
+                    .into_iter()
+                    .map(|hunk| {
+                        let header = hunk.header();
+                        map_struct!(hunk => DiffHunk {
+                            same: [old_start, old_count, new_start, new_count, section, lines],
+                            set: { header: header },
+                        })
+                    })
+                    .collect(),
+                split_rows: split_rows,
+                added: stats.added,
+                removed: stats.removed,
+            },
+        })
     }
 }
 
-fn environment(environment: core::WorkspaceEnvironment) -> WorkspaceEnvironment {
-    WorkspaceEnvironment {
-        is_primary: environment.is_primary(),
-        id: environment.id,
-        name: environment.name,
-        role: environment.role,
-        environment_type: environment.environment_type,
-        root: environment.root,
-        home: environment.home,
-        unconfined: environment.unconfined,
+impl From<core::WorkspaceEnvironment> for WorkspaceEnvironment {
+    fn from(environment: core::WorkspaceEnvironment) -> Self {
+        let is_primary = environment.is_primary();
+        map_struct!(environment => Self {
+            same: [id, name, role, environment_type, root, home, unconfined],
+            set: { is_primary: is_primary },
+        })
     }
 }
 
@@ -399,11 +396,19 @@ pub(crate) fn changes(list: &core::ChangesList) -> WorkspaceChanges {
     }
 }
 
-fn content_result(result: &core::ContentSearchResult) -> ContentSearchResult {
-    ContentSearchResult {
-        files: result.files(),
-        truncated: result.truncated,
-        warning: result.warning.clone(),
+impl From<core::ChangesList> for WorkspaceChanges {
+    fn from(list: core::ChangesList) -> Self {
+        changes(&list)
+    }
+}
+
+impl From<core::ContentSearchResult> for ContentSearchResult {
+    fn from(result: core::ContentSearchResult) -> Self {
+        Self {
+            files: result.files(),
+            truncated: result.truncated,
+            warning: result.warning,
+        }
     }
 }
 
@@ -493,7 +498,7 @@ pub fn video_chapters_path(path: String) -> String {
 #[uniffi::export]
 pub fn parse_unified_diff(patch: String) -> Result<Vec<FileDiff>, CoreError> {
     core::parse_unified(&patch)
-        .map(|diffs| diffs.into_iter().map(Into::into).collect())
+        .map(map_vec)
         .map_err(|error| CoreError::Decode {
             message: error.to_string(),
         })
@@ -518,57 +523,39 @@ pub fn diff_workspace_texts(
     .into()
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// The GitHub link for a file, when the server can identify its pushed repository.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the workspace could not be read.
-    pub async fn workspace_file_link(
-        &self,
+    async fn workspace_file_link(
         session_id: String,
         path: String,
-    ) -> Result<Option<WorkspaceFileLink>, CoreError> {
-        self.sessions()
-            .workspace_file_link(&session_id, &path)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> Option<WorkspaceFileLink>
+        => |s| s.workspace_file_link(&session_id, &path);
     /// The session's environments.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Workspace`].
-    pub async fn workspace_environments(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<WorkspaceEnvironment>, CoreError> {
-        self.sessions()
-            .workspace_environments(&session_id)
-            .await
-            .map(|environments| environments.into_iter().map(environment).collect())
-            .map_err(workspace_error)
-    }
-
+    async fn workspace_environments(session_id: String) -> Vec<WorkspaceEnvironment>
+        => err(workspace_error) vec |s| s.workspace_environments(&session_id);
     /// One environment, including its absolute root when the server reports it.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Workspace`].
-    pub async fn workspace_environment(
-        &self,
+    async fn workspace_environment(
         session_id: String,
         environment_id: String,
-    ) -> Result<WorkspaceEnvironment, CoreError> {
-        self.sessions()
-            .workspace_environment(&session_id, &environment_id)
-            .await
-            .map(environment)
-            .map_err(workspace_error)
-    }
+    ) -> WorkspaceEnvironment
+        => err(workspace_error) into |s| s.workspace_environment(&session_id, &environment_id);
+    /// The bytes of an automatically previewed chat image.
+    async fn read_chat_image(
+        session_id: String,
+        environment_id: String,
+        path: String,
+    ) -> Vec<u8>
+        => err(workspace_error) |s| s.read_chat_image(&session_id, &environment_id, &path);
+    /// Every file changed this session, sorted by path, with totals.
+    async fn workspace_changes(
+        session_id: String,
+        environment_id: String,
+    ) -> WorkspaceChanges
+        => err(workspace_error) into |s| s.workspace_changes(&session_id, &environment_id);
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// One page of the directory `path` (`""` for the root), in tree order. `after` is the
     /// previous page's `next_cursor`; `limit` defaults to the server maximum.
     ///
@@ -602,23 +589,6 @@ impl ClientCore {
         self.browse_location(session_id, environment_id, parse_file(&path)?)
             .file()
             .await
-    }
-
-    /// The bytes of an automatically previewed chat image.
-    ///
-    /// # Errors
-    ///
-    /// The server must authorize the file and confirm its read scope.
-    pub async fn read_chat_image(
-        &self,
-        session_id: String,
-        environment_id: String,
-        path: String,
-    ) -> Result<Vec<u8>, CoreError> {
-        self.sessions()
-            .read_chat_image(&session_id, &environment_id, &path)
-            .await
-            .map_err(workspace_error)
     }
 
     /// The file `path`'s content as bytes, for sharing it or opening it in another app.
@@ -716,24 +686,7 @@ impl ClientCore {
         self.sessions()
             .search_workspace_content(&session_id, &environment_id, search)
             .await
-            .map(|result| content_result(&result))
-            .map_err(workspace_error)
-    }
-
-    /// Every file changed this session, sorted by path, with totals.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Workspace`]; kind `Unavailable` when git failed.
-    pub async fn workspace_changes(
-        &self,
-        session_id: String,
-        environment_id: String,
-    ) -> Result<WorkspaceChanges, CoreError> {
-        self.sessions()
-            .workspace_changes(&session_id, &environment_id)
-            .await
-            .map(|list| changes(&list))
+            .map(Into::into)
             .map_err(workspace_error)
     }
 

@@ -169,53 +169,19 @@ struct PullRequestMarkdownImage {
   let alt: String
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let reader = context.pullRequestImageReader
-    #if os(macOS)
-      return MacPullRequestImage(attachment: attachment, alt: alt, reader: reader).makeView(
-        in: context)
-    #else
-      let slot = NativeSlot(frame: .zero)
-      slot.content = image(in: slot, context: context, reader: reader)
-      return slot
-    #endif
+    makePlatformView(in: context, reader: context.pullRequestImageReader)
   }
-
-  #if os(iOS)
-    private func image(
-      in slot: NativeSlot, context: NativeViewContext, reader: PullRequestImageReader?
-    )
-      -> NativeView
-    {
-      func link() -> NativeView {
-        ContentAction(alt.isEmpty ? "View attachment" : alt, in: context) {
-          context.openURL(attachment.url)
-        }
-      }
-      guard let reader else { return link() }
-      let address = attachment.url.absoluteString
-      return LoadedImageView(
-        id: address, alt: alt, load: { try await reader.read(address) },
-        unavailable: { [weak slot] reason in
-          let row = NativeStack(.horizontal, spacing: 8)
-          let button = link()
-          button.accessibilityHint = reason
-          row.append(button, share: 1)
-          if reader.readsThroughHost {
-            row.append(
-              ContentAction("Try Again", in: context) { [weak slot] in
-                guard let slot else { return }
-                reader.forget?(address)
-                slot.content = image(in: slot, context: context, reader: reader)
-              })
-          }
-          return row
-        }
-      ).makeView(in: context)
-    }
-  #endif
 }
 
 #if os(macOS)
+  extension PullRequestMarkdownImage {
+    fileprivate func makePlatformView(
+      in context: NativeViewContext, reader: PullRequestImageReader?
+    ) -> NativeView {
+      MacPullRequestImage(attachment: attachment, alt: alt, reader: reader).makeView(in: context)
+    }
+  }
+
   /// A provider attachment is an ordinary link outside an authorized pull request page.
   struct MacPullRequestImage: NativeControlConfiguration {
     typealias Coordinator = Void
@@ -289,7 +255,7 @@ struct PullRequestMarkdownImage {
       override var isFlipped: Bool { true }
 
       private let link = MacPressButton()
-      private var progress: NSProgressIndicator?
+      private var progress: NativeSpinner?
       private var retry: MacPressButton?
       private var photo: MacChatImageView?
       private var task: Task<Void, Never>?
@@ -389,10 +355,11 @@ struct PullRequestMarkdownImage {
           height: size.height)
         photo?.frame = CGRect(origin: CGPoint(x: edge, y: 0), size: size)
         if let progress {
-          progress.setFrameOrigin(
-            CGPoint(
-              x: edge + (size.width - progress.frame.width) / 2,
-              y: (size.height - progress.frame.height) / 2))
+          let spinner = progress.intrinsicContentSize
+          progress.place(
+            in: CGRect(
+              x: edge + (size.width - spinner.width) / 2, y: (size.height - spinner.height) / 2,
+              width: spinner.width, height: spinner.height))
         }
       }
 
@@ -405,10 +372,10 @@ struct PullRequestMarkdownImage {
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if unsafe window == nil {
+        if !isAttachedToWindow {
           task?.cancel()
           task = nil
-          progress?.stopAnimation(nil)
+          progress?.isSpinning = false
           photo?.closePreview()
         } else if content?.reader?.isCurrent() == false {
           revoke()
@@ -428,7 +395,7 @@ struct PullRequestMarkdownImage {
           let button = MacPressButton(
             title: String(localized: "Try Again"), target: self, action: #selector(tryAgain))
           button.isBordered = false
-          button.setAccessibilityLabel(button.title)
+          button.configureAccessibility(label: button.title)
           addSubview(button)
           retry = button
         }
@@ -439,9 +406,9 @@ struct PullRequestMarkdownImage {
         case .loading, .ready: link.isHidden = true
         }
         link.isEnabled = enabled
-        link.toolTip = failure
+        link.setToolTip(failure)
         if !link.isHidden || photo?.photo != nil {
-          progress?.stopAnimation(nil)
+          progress?.isSpinning = false
           progress?.isHidden = true
         }
         photo?.rightToLeft = rightToLeft
@@ -483,7 +450,7 @@ struct PullRequestMarkdownImage {
       private func reset() {
         task?.cancel()
         task = nil
-        progress?.stopAnimation(nil)
+        progress?.isSpinning = false
         photo?.show(nil, title: "", enabled: false)
       }
 
@@ -497,20 +464,17 @@ struct PullRequestMarkdownImage {
   }
   extension MacPullRequestImage.Card {
     private func readIfVisible() {
-      guard case .loading = phase, unsafe window != nil, task == nil,
+      guard case .loading = phase, isAttachedToWindow, task == nil,
         let content, let reader = content.reader, reader.isCurrent(), let identity
       else { return }
-      let indicator = progress ?? NSProgressIndicator()
+      let indicator = progress ?? NativeSpinner(size: .small, spinning: false)
       if progress == nil {
-        indicator.style = .spinning
-        indicator.controlSize = .small
-        indicator.sizeToFit()
         addSubview(indicator)
         progress = indicator
       }
       indicator.isHidden = false
-      indicator.setAccessibilityLabel("Loading image \(content.alt)")
-      indicator.startAnimation(nil)
+      indicator.configureAccessibility(label: "Loading image \(content.alt)")
+      indicator.isSpinning = true
       task = Task { [weak self] in
         do {
           let bytes = try await reader.read(identity.address.absoluteString)
@@ -547,6 +511,45 @@ struct PullRequestMarkdownImage {
         self?.changed()
       }
     }
+  }
+#else
+  extension PullRequestMarkdownImage {
+    fileprivate func makePlatformView(
+      in context: NativeViewContext, reader: PullRequestImageReader?
+    ) -> NativeView {
+      let slot = NativeSlot(frame: .zero)
+      slot.content = image(in: slot, context: context, reader: reader)
+      return slot
+    }
 
+    private func image(
+      in slot: NativeSlot, context: NativeViewContext, reader: PullRequestImageReader?
+    ) -> NativeView {
+      func link() -> NativeView {
+        ContentAction(alt.isEmpty ? "View attachment" : alt, in: context) {
+          context.openURL(attachment.url)
+        }
+      }
+      guard let reader else { return link() }
+      let address = attachment.url.absoluteString
+      return LoadedImageView(
+        id: address, alt: alt, load: { try await reader.read(address) },
+        unavailable: { [weak slot] reason in
+          let row = NativeStack(.horizontal, spacing: 8)
+          let button = link()
+          button.configureAccessibility(help: reason)
+          row.append(button, share: 1)
+          if reader.readsThroughHost {
+            row.append(
+              ContentAction("Try Again", in: context) { [weak slot] in
+                guard let slot else { return }
+                reader.forget?(address)
+                slot.content = image(in: slot, context: context, reader: reader)
+              })
+          }
+          return row
+        }
+      ).makeView(in: context)
+    }
   }
 #endif

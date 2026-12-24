@@ -9,7 +9,7 @@ pub use omnigent_core::canvas::{CanvasPosition, snap as snap_canvas_position};
 use omnigent_core::sessions::SessionSummary as CoreSummary;
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::session_methods;
 use crate::sessions::{ProjectSummary, SessionSummary};
 
 fn core_inputs(
@@ -110,40 +110,16 @@ pub trait CanvasPageListener: Send + Sync {
     fn on_page(&self, sessions: Vec<SessionSummary>);
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Reads the full board and reports intermediate pages while loading.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::canvas_sessions`].
-    pub async fn canvas_sessions_with_progress(
-        &self,
+    async fn canvas_sessions_with_progress(
         viewer_id: Option<String>,
         listener: Arc<dyn CanvasPageListener>,
-    ) -> Result<Vec<SessionSummary>, CoreError> {
-        self.sessions()
-            .canvas_sessions_with_progress(viewer_id.as_deref(), |rows| {
-                listener.on_page(rows.iter().cloned().map(Into::into).collect());
-            })
-            .await
-            .map(|sessions| sessions.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
+    ) -> Vec<SessionSummary>
+        => vec |s| s.canvas_sessions_with_progress(viewer_id.as_deref(), move |rows| {
+            listener.on_page(rows.iter().cloned().map(Into::into).collect());
+        });
     /// The Canvas's sessions: `viewer_id`'s own top-level, unarchived sessions, newest first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidPagination`; the read errors; `MalformedResponse`.
-    pub async fn canvas_sessions(
-        &self,
-        viewer_id: Option<String>,
-    ) -> Result<Vec<SessionSummary>, CoreError> {
-        self.sessions()
-            .canvas_sessions(viewer_id.as_deref())
-            .await
-            .map(|sessions| sessions.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
+    async fn canvas_sessions(viewer_id: Option<String>) -> Vec<SessionSummary>
+        => vec |s| s.canvas_sessions(viewer_id.as_deref());
 }

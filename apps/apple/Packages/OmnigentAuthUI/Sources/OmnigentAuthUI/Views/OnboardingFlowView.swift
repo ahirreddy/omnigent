@@ -7,11 +7,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// What a window shows before it has a server, as the web's first-run selector: the landing
-/// ("Get started locally" or "Join your team"), the local setup, and the server list.
-///
-/// The steps are local to the view. Once a connect starts, the flow leaves for the connecting and
-/// sign-in screens; a failed connect comes back on the server list with the failure.
+/// First-run onboarding flow covering landing, local setup, CLI install, and server picking.
 public struct OnboardingFlowView: AuthContent {
   private let directory: ServerDirectory
   private let prefill: String
@@ -22,14 +18,7 @@ public struct OnboardingFlowView: AuthContent {
 
   private var initialStep: OnboardingStep
 
-  /// Creates the flow.
-  /// - Parameters:
-  ///   - directory: The servers to offer.
-  ///   - prefill: The URL to start the server list with.
-  ///   - banner: A notice or the last connection failure.
-  ///   - localSetup: This Mac's local setup, when it has one.
-  ///   - validator: Checks typed URLs with the core's normalizer.
-  ///   - actions: The store's actions.
+  /// Creates the onboarding flow.
   public init(
     directory: ServerDirectory, prefill: String, banner: AuthBanner?,
     localSetup: LocalSetupState?, validator: ServerURLValidator, actions: AuthActions
@@ -56,7 +45,7 @@ public struct OnboardingFlowView: AuthContent {
     initialStep = step
   }
 
-  /// The current step.
+  /// Renders the active onboarding step.
   public func render(in view: AuthView) {
     let session = view.state(OnboardingSession(step: initialStep))
     let advance: @MainActor (OnboardingStep) -> Void = { [weak view, weak session] next in
@@ -153,17 +142,9 @@ public struct OnboardingFlowView: AuthContent {
       })
   }
 
-  private var setup: LocalSetupActions? {
-    localSetup == nil ? nil : actions.localSetup
-  }
-
-  private var offersLanding: Bool {
-    setup != nil || !directory.managed.isEmpty
-  }
-
-  private var backFromLocal: OnboardingStep {
-    offersLanding ? .localIntro : .servers
-  }
+  private var setup: LocalSetupActions? { localSetup == nil ? nil : actions.localSetup }
+  private var offersLanding: Bool { setup != nil || !directory.managed.isEmpty }
+  private var backFromLocal: OnboardingStep { offersLanding ? .localIntro : .servers }
 }
 
 private final class OnboardingSession {
@@ -210,7 +191,6 @@ struct LandingLink: Identifiable, Equatable {
   let systemImage: String
   let url: URL
 
-  /// The apps and community links, in the web's order.
   static let all: [Self] = [
     link("ios", "iOS App", "apple.logo", "https://apps.apple.com/us/app/omnigent/id6783102694"),
     link(
@@ -229,8 +209,6 @@ struct LandingLink: Identifiable, Equatable {
   }
 }
 
-/// The landing's footer: app and community links, opened in the browser, and who maintains
-/// Omnigent.
 private struct LandingFooter: AuthContent {
   func render(in view: AuthView) {
     let open = view.options.openURL
@@ -249,7 +227,7 @@ private struct LandingFooter: AuthContent {
   }
 }
 
-/// The first server is the default action. A separate chevron offers every organization server.
+/// First organization server as primary button with a trailing menu when multiple exist.
 private final class OrganizationServerMenu: NativeLayoutView {
   private let preset = NativeButton("")
   private let chooser = NativeMenuButton()
@@ -282,9 +260,7 @@ private final class OrganizationServerMenu: NativeLayoutView {
       AuthButton(
         title: title, kind: .primary, icon: "person.2.fill",
         identifier: "auth.join-preset", action: { join(first.url) }), context: host.context)
-    #if os(iOS)
-      host.primaryKey = { join(first.url) }
-    #endif
+    host.registerPrimaryKey { join(first.url) }
     let hasChooser = servers.count > 1
     display(chooser, when: hasChooser)
     if hasChooser {
@@ -294,17 +270,7 @@ private final class OrganizationServerMenu: NativeLayoutView {
       chooser.identify("auth.choose-preset", label: "Choose organization server")
       chooser.isEnabled = host.context.isEnabled
       chooser.applyDirection(rtl)
-      #if os(macOS)
-        chooser.isBordered = true
-        chooser.controlSize = .large
-        chooser.bezelColor = host.context.accent
-        (chooser.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-      #else
-        var style = UIButton.Configuration.gray()
-        style.image = UIImage(systemName: "chevron.down")
-        style.buttonSize = .large
-        chooser.configuration = style
-      #endif
+      chooser.applyChooserStyle(accent: host.context.accent)
     }
     invalidateMeasurement()
   }
@@ -328,8 +294,6 @@ private final class OrganizationServerMenu: NativeLayoutView {
   }
 }
 
-/// "Set up Omnigent locally": what running on this Mac gives you, then Start (or Open, when the
-/// server already runs; Install, when the CLI is missing).
 private struct LocalIntroView: AuthContent {
   let state: LocalSetupState
   let back: @MainActor () -> Void
@@ -355,7 +319,6 @@ private struct LocalIntroView: AuthContent {
   }
 }
 
-/// The local server starting: its status, its latest output and, on failure, Try Again.
 struct LocalProgressView: AuthContent {
   let state: LocalSetupState
   let actions: LocalSetupActions
@@ -414,7 +377,7 @@ extension AuthButton {
   }
 }
 
-/// Wait until the host has finished updating. Dropping the step also drops its pending transition.
+/// Defers transition until host refresh finishes; dropping the step cancels pending completion.
 private final class CLITransition {
   var checked = false
   private var found = false
@@ -424,13 +387,10 @@ private final class CLITransition {
     completion = found ? perform : nil
     defer { self.found = found }
     guard found, !self.found else { return }
-    Task { @MainActor [weak self] in
-      self?.completion?()
-    }
+    Task { @MainActor [weak self] in self?.completion?() }
   }
 }
 
-/// "Install the Omnigent CLI": the install guide, then Check Again.
 struct InstallCLIView: AuthContent {
   let state: LocalSetupState
   let actions: LocalSetupActions
@@ -500,14 +460,10 @@ struct InstallCLIView: AuthContent {
   }
 }
 
-/// "Where do you work today?": whether this Mac runs agents for the server being joined. Without
-/// the CLI, where the app can install it, "How do you want to join?": Just join, or Install CLI
-/// first, as the web's runner step.
 private struct RunnerChoiceView: AuthContent {
   let serverUrl: String
   let directory: ServerDirectory
   let localSetup: LocalSetupState?
-  /// The app can install the CLI here.
   var canInstall = false
   let back: @MainActor () -> Void
   let proceed: @MainActor (RunnerChoice) -> Void
@@ -582,9 +538,7 @@ private struct RunnerChoiceView: AuthContent {
     ])
   }
 
-  private var canHost: Bool {
-    localSetup.map { !$0.needsCLI } ?? false
-  }
+  private var canHost: Bool { localSetup.map { !$0.needsCLI } ?? false }
 
   private var serverName: String {
     directory.managed.first { $0.url == serverUrl }.map {
@@ -593,9 +547,6 @@ private struct RunnerChoiceView: AuthContent {
   }
 }
 
-/// "Install CLI first": installing the CLI before joining, with Cancel while it runs (the
-/// installer keeps going, but the join doesn't wait for it), and on failure Back, Continue
-/// Anyway (join without hosting) and Retry, as the web's setup step.
 private struct RunnerInstallView: AuthContent {
   let state: LocalSetupState
   let back: @MainActor () -> Void
@@ -658,65 +609,13 @@ private final class SetupChoice: NativeButtonBase {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      target = self
-      action = #selector(choose)
-      cell?.wraps = true
-    #else
-      addTarget(self, action: #selector(choose), for: .primaryActionTriggered)
-    #endif
+    wireChoiceAction()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  @objc private func choose() { press?() }
-
-  func configure(_ name: String, detail: String, icon: String?, selected: Bool, host: AuthView) {
-    applyDirection(host.context.rtl)
-    #if os(macOS)
-      setButtonType(icon == nil ? .switch : .radio)
-      state = selected ? .on : .off
-      let title = NSMutableAttributedString(
-        string: name,
-        attributes: [
-          .font: host.authFont(.body),
-          .foregroundColor: NSColor.labelColor,
-        ])
-      title.append(
-        NSAttributedString(
-          string: "\n" + detail,
-          attributes: [
-            .font: host.authFont(.caption1),
-            .foregroundColor: NSColor.secondaryLabelColor,
-          ]))
-      attributedTitle = title
-      setAccessibilityLabel(name + ". " + detail)
-    #else
-      var config = UIButton.Configuration.plain()
-      config.title = name
-      config.subtitle = detail
-      config.titleAlignment = .leading
-      config.titleLineBreakMode = .byWordWrapping
-      config.subtitleLineBreakMode = .byWordWrapping
-      config.image = UIImage(systemName: selected ? "checkmark.circle.fill" : (icon ?? "circle"))
-      config.imagePadding = 8
-      configuration = config
-      contentHorizontalAlignment = .leading
-      isSelected = selected
-    #endif
-  }
-
-  func height(at width: CGFloat) -> CGFloat {
-    #if os(macOS)
-      let text = attributedTitle.boundingRect(
-        with: CGSize(width: max(1, width - 32), height: .greatestFiniteMagnitude),
-        options: [.usesLineFragmentOrigin, .usesFontLeading])
-      return max(32, ceil(text.height) + 4)
-    #else
-      return max(44, sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-    #endif
-  }
+  @objc func choose() { press?() }
 }
 
 private final class LogTail: NativeCardView {
@@ -734,56 +633,124 @@ private final class LogTail: NativeCardView {
     super.init(cornerRadius: AuthMetrics.radius, borderWidth: 0.5)
     text.isEditable = false
     text.isSelectable = true
+    text.backgroundColor = .surfaceFill
     text.identify("auth.local-log", label: "Server output")
-    #if os(macOS)
-      layer?.masksToBounds = true
-      text.textContainerInset = CGSize(width: 6, height: 10)
-      text.autoresizingMask = [.width]
-      text.isVerticallyResizable = true
-      unsafe text.textContainer?.widthTracksTextView = true
-      text.backgroundColor = .controlBackgroundColor
-      scroll.hasVerticalScroller = true
-      scroll.autohidesScrollers = true
-      scroll.documentView = text
-      content = scroll
-    #else
-      clipsToBounds = true
-      text.textContainerInset = UIEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
-      text.backgroundColor = .secondarySystemBackground
-      content = text
-    #endif
+    configureLogContainer()
   }
 
   func update(_ lines: [String], font: NativeFont) {
-    text.font = .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+    text.font = .monospaced(size: font.pointSize)
     guard !initialized || previous != lines else { return }
     initialized = true
     previous = lines
     let message = lines.isEmpty ? "Waiting for output\u{2026}" : lines.joined(separator: "\n")
-    #if os(macOS)
-      text.string = message
-      text.textColor = lines.isEmpty ? .secondaryLabelColor : .labelColor
-    #else
-      text.text = message
-      text.textColor = lines.isEmpty ? .secondaryLabel : .label
-    #endif
+    text.textColor = lines.isEmpty ? .secondaryLabel : .primaryLabel
+    setLogText(message)
     follow = !lines.isEmpty
     requestLayout()
   }
 
   override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
-    #if os(macOS)
+    arrangeLogText()
+  }
+}
+
+#if os(macOS)
+  extension SetupChoice {
+    fileprivate func wireChoiceAction() {
+      target = self
+      action = #selector(choose)
+      cell?.wraps = true
+    }
+
+    func configure(_ name: String, detail: String, icon: String?, selected: Bool, host: AuthView) {
+      applyDirection(host.context.rtl)
+      setButtonType(icon == nil ? .switch : .radio)
+      state = selected ? .on : .off
+      let title = NSMutableAttributedString(
+        string: name,
+        attributes: [.font: host.authFont(.body), .foregroundColor: NSColor.labelColor])
+      title.append(
+        NSAttributedString(
+          string: "\n" + detail,
+          attributes: [.font: host.authFont(.caption1), .foregroundColor: NSColor.secondaryLabelColor]
+        ))
+      attributedTitle = title
+      setAccessibilityLabel(name + ". " + detail)
+    }
+
+    func height(at width: CGFloat) -> CGFloat {
+      let text = attributedTitle.boundingRect(
+        with: CGSize(width: max(1, width - 32), height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading])
+      return max(32, ceil(text.height) + 4)
+    }
+  }
+
+  extension LogTail {
+    fileprivate func configureLogContainer() {
+      layer?.masksToBounds = true
+      text.textContainerInset = CGSize(width: 6, height: 10)
+      text.autoresizingMask = [.width]
+      text.isVerticallyResizable = true
+      unsafe text.textContainer?.widthTracksTextView = true
+      scroll.hasVerticalScroller = true
+      scroll.autohidesScrollers = true
+      scroll.documentView = text
+      content = scroll
+    }
+
+    fileprivate func setLogText(_ message: String) { text.string = message }
+
+    fileprivate func arrangeLogText() {
       text.setFrameSize(CGSize(width: scroll.contentSize.width, height: max(1, text.frame.height)))
       if follow {
         text.scrollToEndOfDocument(nil)
         follow = false
       }
-    #else
+    }
+  }
+#else
+  extension SetupChoice {
+    fileprivate func wireChoiceAction() {
+      addTarget(self, action: #selector(choose), for: .primaryActionTriggered)
+    }
+
+    func configure(_ name: String, detail: String, icon: String?, selected: Bool, host: AuthView) {
+      applyDirection(host.context.rtl)
+      var config = UIButton.Configuration.plain()
+      config.title = name
+      config.subtitle = detail
+      config.titleAlignment = .leading
+      config.titleLineBreakMode = .byWordWrapping
+      config.subtitleLineBreakMode = .byWordWrapping
+      config.image = UIImage(systemName: selected ? "checkmark.circle.fill" : (icon ?? "circle"))
+      config.imagePadding = 8
+      configuration = config
+      contentHorizontalAlignment = .leading
+      isSelected = selected
+    }
+
+    func height(at width: CGFloat) -> CGFloat {
+      max(44, sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+    }
+  }
+
+  extension LogTail {
+    fileprivate func configureLogContainer() {
+      clipsToBounds = true
+      text.textContainerInset = UIEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
+      content = text
+    }
+
+    fileprivate func setLogText(_ message: String) { text.text = message }
+
+    fileprivate func arrangeLogText() {
       if follow {
         text.scrollRangeToVisible(NSRange(location: text.text.utf16.count, length: 0))
         follow = false
       }
-    #endif
+    }
   }
-}
+#endif

@@ -12,7 +12,7 @@ use omnigent_core::session_journal::{self as core, messages, view};
 pub use omnigent_core::session_journal::{GraphRevision, JournalEntry, PlanStep, StepStatus};
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
 
 /// One status in a task's history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -122,37 +122,29 @@ pub struct TasksView {
 }
 
 fn row(row: view::TaskRow) -> TaskRow {
-    TaskRow {
-        state_label: row.state.label().to_owned(),
-        action_title: row.action.map(|action| action.title().to_owned()),
-        id: row.id,
-        number: row.number,
-        name: row.name,
-        state: row.state,
-        native: row.native,
-        detail: row.detail,
-        goal: row.goal,
-        ended_at: row.ended_at,
-        started_at: row.started_at,
-        counts_up: row.counts_up,
-        action: row.action,
-        marker_id: row.marker_id,
-        failed_names: row.failed_names,
-        depends_on_names: row.depends_on_names,
-        pending_names: row.pending_names,
-        history: row
-            .history
-            .into_iter()
-            .map(|entry| TaskHistoryEntry {
-                label: entry.status.label().to_owned(),
-                id: entry.id,
-                status: entry.status,
-                text: entry.text,
-                created_at: entry.created_at,
-                restarted: entry.restarted,
-            })
-            .collect(),
-    }
+    let state_label = row.state.label().to_owned();
+    let action_title = row.action.map(|action| action.title().to_owned());
+    map_struct!(row => TaskRow {
+        same: [
+            id, number, name, state, native, detail, goal, ended_at, started_at, counts_up,
+            action, marker_id, failed_names, depends_on_names, pending_names,
+        ],
+        set: {
+            state_label: state_label,
+            action_title: action_title,
+            history: row
+                .history
+                .into_iter()
+                .map(|entry| {
+                    let label = entry.status.label().to_owned();
+                    map_struct!(entry => TaskHistoryEntry {
+                        same: [id, status, text, created_at, restarted],
+                        set: { label: label },
+                    })
+                })
+                .collect(),
+        },
+    })
 }
 
 /// The Tasks tab for a session: its plan's steps, or the agent's own list without a plan.
@@ -169,26 +161,21 @@ pub fn tasks_view(
 ) -> TasksView {
     let markers: BTreeSet<String> = native_markers.into_iter().collect();
     let shown = view::tasks_view(&entries, &native_tasks, &markers, context);
-    TasksView {
-        plan_name: shown.plan_name,
-        workflow_id: shown.workflow_id,
-        from_plan: shown.from_plan,
-        native: shown.native,
-        updated_at: shown.updated_at,
-        summary: shown.summary,
-        finished: u32::try_from(shown.finished).unwrap_or(u32::MAX),
-        preview: shown.preview,
-        counts: shown
-            .counts
-            .into_iter()
-            .map(|(state, text)| TaskCount { state, text })
-            .collect(),
-        paused: shown.paused,
-        can_stop: shown.can_stop,
-        stopping: shown.stopping,
-        can_continue: shown.can_continue,
-        rows: shown.rows.into_iter().map(row).collect(),
-    }
+    map_struct!(shown => TasksView {
+        same: [
+            plan_name, workflow_id, from_plan, native, updated_at, summary, preview, paused,
+            can_stop, stopping, can_continue,
+        ],
+        set: {
+            finished: u32::try_from(shown.finished).unwrap_or(u32::MAX),
+            counts: shown
+                .counts
+                .into_iter()
+                .map(|(state, text)| TaskCount { state, text })
+                .collect(),
+            rows: shown.rows.into_iter().map(row).collect(),
+        },
+    })
 }
 
 /// `entries` with `added`, in position order without repeats; a later copy wins.
@@ -215,38 +202,14 @@ pub fn stop_plan_message(plan_name: Option<String>) -> String {
     messages::stop_plan_message(plan_name.as_deref())
 }
 
-#[uniffi::export]
-impl ClientCore {
-    /// The session's journal as the Tasks tab reads it, in position order. Check
-    /// `PanelFeatures::session_journal` first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn session_journal(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<JournalEntry>, CoreError> {
-        self.sessions()
-            .session_journal(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The entries after `after_id`, oldest first, to catch up after the stream was down;
-    /// `None` when too many were missed and the journal should be read again.
-    ///
-    /// # Errors
-    ///
-    /// As [`ClientCore::session_journal`].
-    pub async fn session_journal_since(
-        &self,
+session_methods! {
+    /// The session's journal as the Tasks tab reads it, in position order.
+    async fn session_journal(session_id: String) -> Vec<JournalEntry>
+        => |s| s.session_journal(&session_id);
+    /// The entries after `after_id`, oldest first, to catch up after the stream was down.
+    async fn session_journal_since(
         session_id: String,
         after_id: String,
-    ) -> Result<Option<Vec<JournalEntry>>, CoreError> {
-        self.sessions()
-            .session_journal_since(&session_id, &after_id)
-            .await
-            .map_err(CoreError::from)
-    }
+    ) -> Option<Vec<JournalEntry>>
+        => |s| s.session_journal_since(&session_id, &after_id);
 }

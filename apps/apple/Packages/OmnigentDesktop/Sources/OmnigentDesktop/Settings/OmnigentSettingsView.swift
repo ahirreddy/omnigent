@@ -23,12 +23,12 @@ public struct OmnigentSettingsView {
     self.browserSettings = browserSettings
   }
 
-  /// Builds standalone Settings. The main app uses tabs directly in its own sidebar.
+  /// Builds standalone Settings; the main app uses ``tabs`` directly in its own sidebar.
   public func makeView(in context: NativeViewContext = .init()) -> SettingsTabWindow {
     SettingsTabWindow(tabs: tabs, selection: selection, in: context)
   }
 
-  /// Every tab, in order: General and Notifications, the app's, then Local Server and Advanced.
+  /// Built-in and app-supplied Settings tabs in display order.
   public var tabs: [SettingsTabItem] {
     let leading = [
       SettingsTabItem(SettingsTabID.general, systemImage: "gearshape") { context in
@@ -91,7 +91,7 @@ struct GeneralSettingsTab {
 }
 
 extension ManagedPreferencesError {
-  /// A one-line description for Settings.
+  /// One-line description for Settings.
   public var localizedSummary: String {
     switch self {
     case .notAnArray(let domain): "\(domain) serverUrls is not a list"
@@ -104,30 +104,30 @@ extension ManagedPreferencesError {
   }
 }
 
-/// The built-in Settings tabs' ids (their titles); the app's extra tabs use their own titles.
+/// Built-in Settings tab titles and identifiers.
 public enum SettingsTabID {
-  /// General.
+  /// General tab identifier.
   public static let general = "General"
-  /// Notifications.
+  /// Notifications tab identifier.
   public static let notifications = "Notifications"
-  /// Local Server.
+  /// Local Server tab identifier.
   public static let localServer = "Local Server"
-  /// Advanced.
+  /// Advanced tab identifier.
   public static let advanced = "Advanced"
 }
 
-/// The title and lazily created pane of a Settings category.
+/// Title and lazily created pane of a Settings category.
 public struct SettingsTabItem: Identifiable {
-  /// The tab title, also its identity.
+  /// Tab title and stable identity.
   public let title: String
-  /// An SF Symbol.
+  /// SF Symbol name for the category.
   public let systemImage: String
-  /// A split view takes the whole width instead of a readable column.
+  /// Whether the pane spans full width instead of a readable column.
   public let isWide: Bool
   private let make: @MainActor (NativeViewContext) -> NSView
   private let refresh: @MainActor (NSView, NativeViewContext) -> Void
 
-  /// Creates a tab. Only the visible pane is built.
+  /// Creates a Settings tab whose pane is built lazily when selected.
   public init(
     _ title: String, systemImage: String, isWide: Bool = false,
     content: @escaping @MainActor (NativeViewContext) -> NSView,
@@ -144,7 +144,7 @@ public struct SettingsTabItem: Identifiable {
       }
   }
 
-  /// The title.
+  /// Stable identifier equal to ``title``.
   public var id: String { title }
 
   /// Builds this pane in the window's current appearance and search context.
@@ -158,11 +158,11 @@ public struct SettingsTabItem: Identifiable {
   }
 }
 
-/// Standalone Settings, with a category selector above the current pane.
+/// Standalone Settings container with a category selector above the active pane.
 public final class SettingsTabWindow: NativeLayoutView {
   private let tabs: [SettingsTabItem]
   private let selection: NativeValue<String>?
-  private let selector: NSSegmentedControl
+  private let selector = NativeSegments(label: String(localized: "Settings"))
   private let observation = NativeObservation()
   private let context: NativeViewContext
   private var selectedIndex: Int?
@@ -175,17 +175,18 @@ public final class SettingsTabWindow: NativeLayoutView {
     self.tabs = tabs
     self.selection = selection
     self.context = context
-    selector = NSSegmentedControl(
-      labels: tabs.map(\.title), trackingMode: .selectOne,
-      target: nil, action: nil)
     super.init(frame: .zero)
     selector.segmentDistribution = .fillEqually
-    selector.target = self
-    selector.action = #selector(selected)
+    selector.show(tabs.map(\.title), selected: 0)
     for (index, tab) in tabs.enumerated() {
       selector.setImage(
         NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil), forSegment: index
       )
+    }
+    selector.onSelect = { [weak self] index in
+      guard let self, self.tabs.indices.contains(index) else { return }
+      self.selection?.value = self.tabs[index].id
+      self.show(index)
     }
     addSubview(selector)
     observation.bind {
@@ -193,13 +194,6 @@ public final class SettingsTabWindow: NativeLayoutView {
     } update: { [weak self] value in
       self?.show(tabs.firstIndex(where: { $0.id == value }) ?? 0)
     }
-  }
-
-  @objc private func selected() {
-    let index = selector.selectedSegment
-    guard tabs.indices.contains(index) else { return }
-    selection?.value = tabs[index].id
-    show(index)
   }
 
   private func show(_ index: Int) {
@@ -222,27 +216,23 @@ public final class SettingsTabWindow: NativeLayoutView {
   public override func arrange(in rect: CGRect) {
     let width = min(max(0, rect.width - 24), selector.fittingSize.width)
     selector.place(
-      in: CGRect(
-        x: (rect.width - width) / 2, y: 12, width: width,
-        height: selector.fittingSize.height))
+      x: (rect.width - width) / 2, y: 12, width: width, height: selector.fittingSize.height)
     guard let selectedIndex else { return }
     let available = tabs[selectedIndex].isWide ? rect.width : min(rect.width, Self.formWidth)
     let top = selector.frame.maxY + 8
     pane?.place(
-      in: CGRect(
-        x: (rect.width - available) / 2, y: top, width: available,
-        height: max(0, rect.height - top)))
+      x: (rect.width - available) / 2, y: top, width: available, height: max(0, rect.height - top))
   }
 }
 
-/// An AppKit settings group, with either a standard card or a complete custom layout.
+/// AppKit settings group with either a standard card or a custom layout.
 public struct DesktopSettingsSection {
   let title: LocalizedStringResource?
   let footer: LocalizedStringResource?
   let rows: [NativeSettingsContent]
   let drawsCard: Bool
 
-  /// A heading, native controls separated by dividers, and an optional explanation.
+  /// Creates a titled settings card with dividers between rows and an optional footer.
   public init(
     _ title: LocalizedStringResource? = nil, footer: LocalizedStringResource? = nil,
     rows: [NativeSettingsContent]
@@ -253,7 +243,7 @@ public struct DesktopSettingsSection {
     drawsCard = true
   }
 
-  /// A full-width native section that provides its own headings and groups.
+  /// Creates a full-width native section that draws its own headings and groups.
   public init(content: NativeSettingsContent) {
     rows = [content]
     title = nil
@@ -261,7 +251,7 @@ public struct DesktopSettingsSection {
     drawsCard = false
   }
 
-  /// Presents the same observed groups in a settings category or a standalone window.
+  /// Presents observed groups in a settings category or standalone window.
   @MainActor public static func form(
     in context: NativeViewContext = .init(),
     sections: @escaping @MainActor (NativeViewContext) -> [Self]
@@ -270,7 +260,7 @@ public struct DesktopSettingsSection {
   }
 }
 
-/// The destination of a newly opened Mac window.
+/// Destination picker for newly opened Mac windows.
 struct DefaultServerSetting {
   @NativeValue var selection: URL?
   let managed: [ManagedServer]
@@ -282,51 +272,41 @@ struct DefaultServerSetting {
       reuseID: "settings.default-server",
       makeView: { Row() },
       update: { view, environment in view.apply(self, environment: environment) },
-      height: { view, _ in view.fittingSize.height })
+      height: { view, width in view.contentSizeThatFits(width: width).height })
   }
 
-  final class Row: NSStackView {
-    private let label = NSTextField(wrappingLabelWithString: "")
+  final class Row: NativeLayoutView {
+    private let stack = NativeStack(.vertical, spacing: 4)
+    private let controls = NativeStack(.horizontal, spacing: 12, alignment: .center)
+    private let label = NativeLabel()
     private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let problem = NSTextField(wrappingLabelWithString: "")
+    private let problem = NativeLabel("", font: .preferredFont(forTextStyle: .callout), secondary: true)
     private var model: DefaultServerSetting?
     private var locale = Locale.current
     private var needsMenu = true
     private var selectedURL: URL?
 
-    init() {
-      super.init(frame: .zero)
-      orientation = .vertical
-      alignment = .leading
-      spacing = 4
-      label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    override init(frame: CGRect) {
+      super.init(frame: frame)
       popup.lineBreakMode = .byTruncatingMiddle
-      popup.setAccessibilityIdentifier("settings.default-server")
-      let controls = NSStackView(views: [label, popup])
-      controls.alignment = .centerY
-      controls.spacing = 12
-      addArrangedSubview(controls)
-      problem.textColor = .secondaryLabelColor
-      problem.font = .preferredFont(forTextStyle: .callout)
-      addArrangedSubview(problem)
-      for view in [controls, problem] {
-        view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-      }
+      popup.identify("settings.default-server")
+      controls.append(label, share: 1)
+      controls.append(popup)
+      stack.append(controls)
+      stack.append(problem)
+      addSubview(stack)
       NotificationCenter.default.addObserver(
         self, selector: #selector(prepareMenu), name: NSPopUpButton.willPopUpNotification,
         object: popup)
     }
 
-    required init?(coder: NSCoder) { nil }
-
     func apply(_ next: DefaultServerSetting, environment: NativeViewContext) {
       let localeChanged = locale != environment.locale
       locale = environment.locale
       let labelText = String(localized: "New windows open on", locale: locale)
-      if label.stringValue != labelText {
-        label.stringValue = labelText
-        popup.setAccessibilityLabel(labelText)
+      if label.value != labelText {
+        label.value = labelText
+        popup.configureAccessibility(label: labelText)
       }
       popup.isEnabled = environment.isEnabled
       let newProblem =
@@ -335,7 +315,7 @@ struct DefaultServerSetting {
             localized: "Your organization's server list was ignored: \($0.localizedSummary)",
             locale: locale)
         } ?? ""
-      if problem.stringValue != newProblem { problem.stringValue = newProblem }
+      problem.value = newProblem
       problem.isHidden = newProblem.isEmpty
       let changed =
         model == nil || localeChanged || model?.managed != next.managed
@@ -346,10 +326,15 @@ struct DefaultServerSetting {
       needsMenu = true
       if let menu = popup.menu {
         menu.removeAllItems()
-        let item = option(next.selection, title: closedTitle(next))
+        let item = menuEntry(next.selection, title: closedTitle(next)).makeNSMenuItem()
         menu.addItem(item)
         popup.select(item)
       }
+      invalidateMeasurement()
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      stack.preferredSize(in: limit)
     }
 
     private var pickerTitle: String { String(localized: "Server picker", locale: locale) }
@@ -372,45 +357,49 @@ struct DefaultServerSetting {
     @objc private func prepareMenu() {
       guard needsMenu, let model else { return }
       needsMenu = false
-      let menu = NSMenu()
-      menu.addItem(option(nil, title: pickerTitle))
+      var entries = [menuEntry(nil, title: pickerTitle)]
+      var urls: [URL?] = [nil]
       if !model.managed.isEmpty {
-        menu.addItem(
-          .sectionHeader(title: String(localized: "Provided by your organization", locale: locale)))
-        for server in model.managed { menu.addItem(option(server.url, title: server.displayName)) }
+        let group = String(localized: "Provided by your organization", locale: locale)
+        for server in model.managed {
+          entries.append(menuEntry(server.url, title: server.displayName, group: group))
+          urls.append(server.url)
+        }
       }
       let recents = ManagedPreferences.excludingManaged(model.recents, managed: model.managed)
       if !recents.isEmpty {
-        menu.addItem(.sectionHeader(title: String(localized: "Recent", locale: locale)))
-        for url in recents { menu.addItem(option(url, title: recentTitle(url))) }
+        let group = String(localized: "Recent", locale: locale)
+        for url in recents {
+          entries.append(menuEntry(url, title: recentTitle(url), group: group))
+          urls.append(url)
+        }
       }
-      if let current = model.selection {
-        let match = menu.items.first { ($0.representedObject as? URL) == current }
-        let selected = match ?? option(current, title: current.absoluteString)
-        if match == nil { menu.addItem(selected) }
-        popup.menu = menu
-        popup.select(selected)
+      if let current = model.selection, !urls.contains(current) {
+        entries.append(menuEntry(current, title: current.absoluteString))
+        urls.append(current)
+      }
+      let menu = NativeMenu.makeNSMenu(entries)
+      let selectable = menu.items.filter { !$0.isSeparatorItem && $0.isEnabled }
+      popup.menu = menu
+      if let current = model.selection, let index = urls.firstIndex(of: current),
+        selectable.indices.contains(index)
+      {
+        popup.select(selectable[index])
       } else {
-        popup.menu = menu
         popup.selectItem(at: 0)
       }
     }
 
-    private func option(_ url: URL?, title: String) -> NSMenuItem {
-      let item = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = url
-      return item
-    }
-
-    @objc private func choose(_ sender: NSMenuItem) {
-      guard popup.isEnabled, let menu = popup.menu, menu.index(of: sender) >= 0 else { return }
-      model?.selection = sender.representedObject as? URL
+    private func menuEntry(_ url: URL?, title: String, group: String? = nil) -> NativeMenuItem {
+      NativeMenuItem(title: title, group: group) { [weak self] in
+        guard let self, self.popup.isEnabled else { return }
+        self.model?.selection = url
+      }
     }
   }
 }
 
-/// A scrolling document that keeps the controls and their field editors across model updates.
+/// Scrolling document that retains controls and field editors across model updates.
 final class MacGeneralSettingsForm: NSScrollView {
   private let observation = NativeObservation()
   private let sections: (NativeViewContext) -> [DesktopSettingsSection]
@@ -580,22 +569,14 @@ final class SettingsDocument: NSView {
   ) {
     var resource = title
     resource.locale = environment.locale
-    let label = retained[key] as? NSTextField ?? NSTextField(wrappingLabelWithString: "")
+    let label = retained[key] as? NativeLabel ?? NativeLabel()
     label.font = .preferredFont(forTextStyle: heading ? .headline : .caption1)
-    label.textColor = heading ? .labelColor : .secondaryLabelColor
-    label.alignment = environment.isRightToLeft ? .right : .left
-    let text = String(localized: resource)
-    if label.stringValue != text { label.stringValue = text }
-    if heading { label.setAccessibilityRole(.init(rawValue: "AXHeading")) }
+    label.isSecondary = !heading
+    label.align(environment.isRightToLeft ? .right : .left)
+    label.value = String(localized: resource)
+    label.isHeading = heading
     entries.append(
-      Entry(
-        key: key, view: label, margin: 10, gap: gap,
-        height: { width in
-          ceil(
-            label.cell?.cellSize(
-              forBounds: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
-            ).height ?? 0)
-        }))
+      Entry(key: key, view: label, margin: 10, gap: gap, height: { label.height(for: $0) }))
   }
 
   override func layout() {
@@ -612,7 +593,7 @@ final class SettingsDocument: NSView {
       let available = max(1, width - 2 * left)
       let rect = CGRect(
         x: left, y: top, width: available, height: ceil(max(0, entry.height(available))))
-      if entry.view.frame != rect { entry.view.frame = rect }
+      entry.view.place(in: rect)
       top = rect.maxY
     }
     cardFrames = cards.map { range in
@@ -640,7 +621,7 @@ final class SettingsDocument: NSView {
   }
 }
 
-/// The native General controls one server window can reuse when returning from its workspace.
+/// Retains General settings controls for one server window across workspace navigation.
 @MainActor
 public final class MacGeneralSettingsRetention {
   private(set) var scope: ServerWindowID?
@@ -706,7 +687,7 @@ struct AdvancedSettingsTab {
       let reset = NativeSettingsContent(
         makeView: { ResetPositionRow() },
         update: { row, environment in row.apply(environment) },
-        height: { row, _ in row.fittingSize.height })
+        height: { row, width in row.contentSizeThatFits(width: width).height })
       return [
         DesktopSettingsSection(
           "Managed by your organization", footer: "\(domainsFootnote)", rows: rows),
@@ -724,8 +705,8 @@ struct AdvancedSettingsTab {
   }
 }
 
-/// Long server names and URLs stack at narrow widths without dropping either value.
-final class SettingsValueRow: NSView {
+/// Label-value row that stacks vertically at narrow widths without dropping either value.
+final class SettingsValueRow: NativeLayoutView {
   static func content(
     _ title: String, value: String? = nil, error: Bool = false, selectable: Bool = false,
     lineBreakMode: NSLineBreakMode = .byWordWrapping
@@ -734,71 +715,57 @@ final class SettingsValueRow: NSView {
       makeView: { SettingsValueRow() },
       update: { row, environment in
         row.apply(title, value: value, error: error, selectable: selectable, in: environment)
-        row.value.lineBreakMode = lineBreakMode
         row.value.maximumNumberOfLines = lineBreakMode == .byTruncatingMiddle ? 1 : 0
+        row.value.lineBreakMode = lineBreakMode
       },
       height: { row, width in row.height(at: width) }
     )
   }
 
-  private let title = NSTextField(wrappingLabelWithString: "")
-  private let value = NSTextField(wrappingLabelWithString: "")
+  private let title = NativeLabel("", font: .preferredFont(forTextStyle: .body))
+  private let value = NativeLabel("", font: .preferredFont(forTextStyle: .body))
   private var rtl = false
-  override var isFlipped: Bool { true }
 
-  init() {
-    super.init(frame: .zero)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
     addSubview(title)
     addSubview(value)
-    title.setAccessibilityElement(false)
-    value.setAccessibilityElement(false)
-    setAccessibilityElement(true)
-    setAccessibilityRole(.staticText)
+    title.configureAccessibility(isElement: false)
+    value.configureAccessibility(isElement: false)
+    configureAccessibility(role: .staticText, isElement: true)
   }
-
-  required init?(coder: NSCoder) { nil }
 
   func apply(
     _ name: String, value content: String?, error: Bool, selectable: Bool,
     in environment: NativeViewContext
   ) {
     rtl = environment.isRightToLeft
-    title.stringValue = name
-    title.alignment = rtl ? .right : .left
-    title.font = .preferredFont(forTextStyle: .body)
-    title.textColor = content == nil ? .secondaryLabelColor : .labelColor
-    if error && content == nil { title.textColor = .systemRed }
-    value.font = title.font
-    value.textColor = selectable ? .labelColor : .secondaryLabelColor
-    if error { value.textColor = .systemRed }
+    title.value = name
+    title.align(rtl ? .right : .left)
+    title.textColor = (error && content == nil) ? .systemRed : (content == nil ? .secondaryLabel : .primaryLabel)
+    value.textColor = error ? .systemRed : (selectable ? .primaryLabel : .secondaryLabel)
     value.isSelectable = selectable
-    if value.stringValue != content ?? "" { value.stringValue = content ?? "" }
-    value.setAccessibilityElement(selectable)
-    setAccessibilityRole(selectable ? .group : .staticText)
+    value.value = content ?? ""
+    value.configureAccessibility(isElement: selectable)
     value.isHidden = content == nil
-    setAccessibilityLabel(name)
-    setAccessibilityValue(content)
-    needsLayout = true
+    configureAccessibility(
+      label: name, value: content, role: selectable ? .group : .staticText)
+    requestLayout()
   }
 
   func height(at width: CGFloat, place: Bool = false) -> CGFloat {
-    func height(_ field: NSTextField) -> CGFloat {
-      let rect = CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-      return ceil(field.cell?.cellSize(forBounds: rect).height ?? 0)
-    }
-    let labelHeight = height(title)
-    let labelWidth = ceil(title.intrinsicContentSize.width)
-    let stacked = !value.isHidden && labelWidth + 12 + value.intrinsicContentSize.width > width
-    let valueHeight = value.isHidden ? 0 : height(value)
+    let labelHeight = title.height(for: width)
+    let labelWidth = title.lineWidth
+    let stacked = !value.isHidden && labelWidth + 12 + value.lineWidth > width
+    let valueHeight = value.isHidden ? 0 : value.height(for: width)
     let total = stacked ? labelHeight + 4 + valueHeight : max(labelHeight, valueHeight)
     if place {
       let firstWidth = stacked || value.isHidden ? width : labelWidth
-      title.frame = CGRect(
-        x: rtl ? width - firstWidth : 0, y: 0, width: firstWidth, height: labelHeight)
+      title.place(x: rtl ? width - firstWidth : 0, y: 0, width: firstWidth, height: labelHeight)
       if !value.isHidden {
         let remaining = stacked ? width : width - firstWidth - 12
-        value.alignment = stacked ? title.alignment : (rtl ? .left : .right)
-        value.frame = CGRect(
+        value.align(stacked ? title.alignment : (rtl ? .left : .right))
+        value.place(
           x: rtl ? 0 : width - remaining, y: stacked ? labelHeight + 4 : 0,
           width: remaining, height: valueHeight)
       }
@@ -806,32 +773,41 @@ final class SettingsValueRow: NSView {
     return total
   }
 
-  override func layout() {
-    super.layout()
-    _ = height(at: bounds.width, place: true)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 400
+    return CGSize(width: width, height: height(at: width))
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = height(at: rect.width, place: true)
   }
 }
 
-private final class ResetPositionRow: NSStackView {
-  private let button = NSButton(title: "", target: nil, action: nil)
-
-  init() {
-    super.init(frame: .zero)
-    orientation = .vertical
-    button.target = self
-    button.action = #selector(resetPosition)
-    addArrangedSubview(button)
+private final class ResetPositionRow: NativeLayoutView {
+  private let button = NativeButton("") {
+    NSWindow.removeFrame(usingName: ServerWindowMetrics.frameAutosaveName)
   }
+  private var rtl = false
 
-  required init?(coder: NSCoder) { nil }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(button)
+  }
 
   func apply(_ environment: NativeViewContext) {
-    alignment = environment.isRightToLeft ? .trailing : .leading
-    button.title = String(localized: "Reset Window Position", locale: environment.locale)
+    rtl = environment.isRightToLeft
+    button.setTitle(String(localized: "Reset Window Position", locale: environment.locale))
     button.isEnabled = environment.isEnabled
+    invalidateMeasurement()
   }
 
-  @objc private func resetPosition() {
-    NSWindow.removeFrame(usingName: ServerWindowMetrics.frameAutosaveName)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = button.contentSizeThatFits(width: limit.width)
+    return CGSize(width: limit.width ?? size.width, height: size.height)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let size = button.contentSizeThatFits(width: rect.width)
+    button.place(x: rtl ? rect.width - size.width : 0, y: 0, width: size.width, height: size.height)
   }
 }

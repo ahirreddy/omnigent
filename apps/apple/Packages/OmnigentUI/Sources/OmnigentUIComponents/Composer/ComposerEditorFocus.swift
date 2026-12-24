@@ -61,8 +61,6 @@ enum ComposerEditorCommand: Equatable {
 
 /// The Mac's own dictation (Edit › Start Dictation), which Mic starts.
 enum SystemDictation {
-  /// Starts dictation into the focused text view.
-  /// - Returns: Whether a responder took the request.
   @MainActor static func start() -> Bool {
     #if os(macOS)
       NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
@@ -93,11 +91,9 @@ struct ComposerEditorActions {
 final class ComposerEditorActionViews {
   private let dictate = ComposerEditorButtonView(frame: .zero)
   private let expand = ComposerEditorButtonView(frame: .zero)
-  #if os(macOS)
-    private let chord = NSTextField(labelWithString: "")
-  #else
-    private let chord = UILabel()
-  #endif
+  private let chord = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .callout), secondary: true, lines: 1)
+
   struct Metrics: Equatable {
     var chord = CGSize.zero
     var dictate = CGSize.zero
@@ -115,34 +111,20 @@ final class ComposerEditorActionViews {
 
   private(set) var metrics = Metrics()
 
-  init(in parent: ComposerActionGroupBase) {
-    parent.addSubview(chord)
-    parent.addSubview(dictate)
-    parent.addSubview(expand)
-    #if os(macOS)
-      chord.textColor = .secondaryLabelColor
-      chord.font = .preferredFont(forTextStyle: .callout)
-      chord.setAccessibilityElement(false)
-      chord.cell?.setAccessibilityElement(false)
-      chord.setAccessibilityIdentifier("composer-send-chord")
-    #else
-      chord.textColor = .secondaryLabel
-      chord.font = .preferredFont(forTextStyle: .callout)
-      chord.adjustsFontForContentSizeCategory = true
-      chord.isAccessibilityElement = false
-      chord.accessibilityIdentifier = "composer-send-chord"
-    #endif
+  init(in parent: NativeView) {
+    for control in [chord, dictate, expand] as [NativeView] { parent.addSubview(control) }
+    chord.configureAccessibility(id: "composer-send-chord", isElement: false)
+    chord.hideControlCellAccessibility()
   }
 
   func remove() {
-    for control in [chord, dictate, expand] { control.removeFromSuperview() }
+    for control in [chord, dictate, expand] as [NativeView] { control.removeFromSuperview() }
   }
 
   func update(_ controls: ComposerEditorActions, environment: NativeViewContext) {
     if let command = controls.dictate {
-      var enabled = environment
-      enabled.isEnabled = environment.isEnabled && controls.dictateEnabled
-      dictate.update(command, environment: enabled)
+      dictate.update(
+        command, environment: environment.setting(\.isEnabled, environment.isEnabled && controls.dictateEnabled))
     }
     if dictate.isHidden != (controls.dictate == nil) { dictate.isHidden = controls.dictate == nil }
     if let command = controls.expand { expand.update(command, environment: environment) }
@@ -154,16 +136,9 @@ final class ComposerEditorActionViews {
     if expand.isHidden != hideExpand { expand.isHidden = hideExpand }
     let hideChord = controls.sendChord == nil
     if chord.isHidden != hideChord { chord.isHidden = hideChord }
-    if let sendChord = controls.sendChord {
-      let title = sendChord.title
-      #if os(macOS)
-        if chord.stringValue != title {
-          chord.stringValue = title
-          chord.toolTip = sendChord.help
-        }
-      #else
-        if chord.text != title { chord.text = title }
-      #endif
+    if let sendChord = controls.sendChord, chord.value != sendChord.title {
+      chord.value = sendChord.title
+      chord.setToolTip(sendChord.help)
     }
     metrics = Metrics(
       chord: chord.isHidden ? .zero : chord.intrinsicContentSize,
@@ -189,15 +164,7 @@ struct NativeComposerEditorButton {
   let action: @MainActor () -> Void
 }
 
-#if os(macOS)
-  typealias ComposerEditorButtonBase = MacPressButton
-
-#else
-  typealias ComposerEditorButtonBase = TouchPrimaryActionButton
-
-#endif
-
-final class ComposerEditorButtonView: ComposerEditorButtonBase {
+final class ComposerEditorButtonView: ContentButton {
   private struct Face: Equatable {
     let command: ComposerEditorCommand
     let fontSize: CGFloat
@@ -237,27 +204,22 @@ final class ComposerEditorButtonView: ComposerEditorButtonBase {
     let command = next.command
     let title = String(localized: command.title, locale: next.locale)
     let hint = String(localized: command.hint, locale: next.locale)
-    toolTip = String(localized: command.help, locale: next.locale)
+    setToolTip(String(localized: command.help, locale: next.locale))
     #if os(macOS)
-      let symbol = NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil)
       // A zero-sized AppKit button can still paint its image outside its bounds.
       image =
         next.shortcutOnly
-        ? nil : symbol?.withSymbolConfiguration(.init(pointSize: next.fontSize, weight: .medium))
+        ? nil : NativeImage.symbol(command.symbol, pointSize: next.fontSize, weight: .medium)
       contentTintColor = .secondaryLabelColor
       keyEquivalent = String(command.shortcut.key.character)
       var modifiers = NSEvent.ModifierFlags.command
       if command.shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
       if command.shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
       keyEquivalentModifierMask = modifiers
-      setAccessibilityElement(!next.shortcutOnly)
+      configureAccessibility(
+        label: title, help: hint, isElement: !next.shortcutOnly)
+      identify(next.shortcutOnly ? nil : command.identifier)
       cell?.setAccessibilityElement(!next.shortcutOnly)
-      setAccessibilityIdentifier(next.shortcutOnly ? nil : command.identifier)
-      setAccessibilityLabel(title)
-      setAccessibilityHelp(hint)
-      cell?.setAccessibilityIdentifier(next.shortcutOnly ? nil : command.identifier)
-      cell?.setAccessibilityLabel(title)
-      cell?.setAccessibilityHelp(hint)
     #else
       var style = UIButton.Configuration.plain()
       style.contentInsets = .zero
@@ -272,9 +234,7 @@ final class ComposerEditorButtonView: ComposerEditorButtonBase {
         style.background.backgroundColor = .quaternaryLabel
       }
       configuration = style
-      accessibilityIdentifier = command.identifier
-      accessibilityLabel = title
-      accessibilityHint = hint
+      configureAccessibility(id: command.identifier, label: title, help: hint)
     #endif
   }
 
@@ -306,9 +266,7 @@ final class ComposerEditorFocus {
   private var isShowing = false
   private var owesFocus = false
   private var canEdit = false
-  #if os(macOS)
-    private var scheduled: Task<Void, Never>?
-  #endif
+  private var scheduled: Task<Void, Never>?
 
   func update(
     attached: Bool, editable: Bool, focusRequest: Int, in context: NativeViewContext
@@ -322,18 +280,14 @@ final class ComposerEditorFocus {
     let appeared = !isShowing && showing
     isShowing = showing
     guard showing || (visible && explicit) else {
-      #if os(macOS)
-        scheduled?.cancel()
-        scheduled = nil
-      #endif
+      scheduled?.cancel()
+      scheduled = nil
       owesFocus = false
       if binding.value { binding.value = false }
       return
     }
     if explicit {
-      #if os(macOS)
-        scheduled?.cancel()
-      #endif
+      scheduled?.cancel()
       owesFocus = !editable
       binding.value = editable
     } else if editable && owesFocus {
@@ -342,16 +296,12 @@ final class ComposerEditorFocus {
     } else if !editable && binding.value {
       binding.value = false
     }
-    #if os(macOS)
-      guard appeared, !explicit else { return }
-      scheduleInitialFocus()
-    #else
-      if appeared && !explicit && binding.value { binding.value = false }
-    #endif
+    guard appeared, !explicit else { return }
+    handleAppeared()
   }
 
   #if os(macOS)
-    private func scheduleInitialFocus() {
+    private func handleAppeared() {
       let event = NSApp.currentEvent
       guard
         !ComposerShowingKey.keepsFocusElsewhere(
@@ -369,28 +319,20 @@ final class ComposerEditorFocus {
         }
       }
     }
-  #endif
 
-  private var keyboardIsFree: Bool {
-    #if os(macOS)
+    private var keyboardIsFree: Bool {
       OwedFocus.isFree(firstResponder: NSApp.keyWindow?.firstResponder)
-    #else
-      true
-    #endif
-  }
+    }
+  #else
+    private func handleAppeared() {
+      if binding.value { binding.value = false }
+    }
+
+    private var keyboardIsFree: Bool { true }
+  #endif
 }
 
 /// The composer editor's own keys; they act only while it has focus.
-///
-/// - Completions: Up and Down move the highlight, Return and Tab apply it, Esc dismisses. A
-///   Command-Return still sends.
-/// - Return sends (or queues), as ``ComposerSendRules`` says; ⌥⌘Return does the other. ⌘Return
-///   (⇧⌘Return with "Send with Command-Return") also sends every queued message now.
-/// - ⇧Tab cycles the approval mode.
-/// - Up in an empty field first pulls back the newest queued message, then walks earlier
-///   prompts; Down walks back.
-/// - Esc closes the completions, then a command's output; only then does it stop the running
-///   turn.
 struct ComposerKeyboard {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -481,8 +423,6 @@ struct ComposerKeyboard {
     return .handled
   }
 
-  /// Shift-Tab: moves to the next approval mode and says which.
-  /// - Returns: Whether there was a mode to move to.
   private func cycleApprovalMode() -> Bool {
     guard let modes = state.approvalModes, let next = modes.next,
       let select = actions.extras.selectApprovalMode
@@ -504,11 +444,7 @@ struct ComposerKeyboard {
     return .ignored
   }
 
-  /// Esc closes a `/btw` answer first, then the completions, the `/mcp` panel (clearing its
-  /// draft, as the web's menu does) and a command's output (`/help`); only then does it stop the
-  /// turn.
-  /// Whether Escape has something to close or stop here, so a window around the composer
-  /// leaves it the key (the floating New Agent panel).
+  /// Whether Escape has something to close or stop here before the enclosing window handles it.
   var claimsEscape: Bool {
     (state.quickAnswer != nil && actions.extras.dismissQuickAnswer != nil)
       || (state.mcpPanel != nil && McpServersPanelState.isRequested(by: draft))
@@ -544,9 +480,7 @@ struct ComposerKeyboard {
   func handleArrow(
     _ key: ShortcutKey, modifiers: ShortcutModifiers, atBoundary: Bool,
     editor: ComposerPasteReferences
-  )
-    -> ShortcutResult
-  {
+  ) -> ShortcutResult {
     #if os(macOS)
       guard editor.activeEditor?.hasMarkedText() != true else { return .ignored }
     #endif

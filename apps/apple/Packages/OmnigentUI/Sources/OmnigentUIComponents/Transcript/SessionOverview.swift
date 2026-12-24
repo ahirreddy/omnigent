@@ -31,8 +31,7 @@ public struct AgentCostSource {
   /// Reads the tags.
   public var read: @MainActor () async -> Result<[String: String]?, LogReadFailure>
 
-  /// Creates a source.
-  /// - Parameter read: Reads the tags.
+  /// Creates an agent cost source.
   public init(read: @escaping @MainActor () async -> Result<[String: String]?, LogReadFailure>) {
     self.read = read
   }
@@ -203,7 +202,7 @@ private final class OverviewRegion: NativeSlot {
         changes: input.changes?.state.value,
         children: state.sections.filter { $0.id.hasPrefix("child-") },
         tags: tags, failure: failure)
-      table.mount(SessionOverviewTable(rows: rows), in: context)
+      table.mount(SessionOverviewList(rows: rows), in: context)
       if let popover, popover.isShown { popover.resize(popoverSize) }
     }
   }
@@ -235,11 +234,9 @@ private final class OverviewRegion: NativeSlot {
   }
 }
 
-#if os(macOS)
-  typealias SessionOverviewTable = MacSessionOverviewTable
-#else
-  typealias SessionOverviewTable = MobileSessionOverviewTable
-#endif
+typealias SessionOverviewTable = SessionOverviewList
+typealias MacSessionOverviewTable = SessionOverviewList
+typealias MobileSessionOverviewTable = SessionOverviewList
 
 // MARK: - SessionOverviewList
 
@@ -263,8 +260,7 @@ struct SessionOverviewList: NativeControlConfiguration {
   ) -> CGSize? {
     let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 300
     let height =
-      proposal.height.flatMap { $0.isFinite ? $0 : nil }
-      ?? view.preferredHeight(for: width)
+      proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? view.preferredHeight(for: width)
     return CGSize(width: width, height: height)
   }
 }
@@ -273,32 +269,56 @@ final class SessionOverviewListView: NativeLayoutView {
   let list: NativeListView<Int, SessionOverviewRow.ID>
   private var rows: [SessionOverviewRow] = []
   private var rowsByID: [SessionOverviewRow.ID: SessionOverviewRow] = [:]
-  #if os(macOS)
-    private var added = NSColor.systemGreen
-    private var removed = NSColor.systemRed
-    private var rtl = false
-    private var agentsRow: SessionOverviewRow?
-  #else
-    private var added = UIColor.systemGreen
-    private var removed = UIColor.systemRed
-    private var sizeCategory: InterfaceTextSize?
-  #endif
+  private var added: NativeColor = .systemGreen
+  private var removed: NativeColor = .systemRed
 
   override init(frame: CGRect) {
-    #if os(macOS)
-      list = NativeListView(style: .inset, scrolls: true, rowHeight: .fixed(37))
-    #else
-      list = NativeListView(style: .insetGrouped, scrolls: true, rowHeight: .automatic(estimated: 52))
-    #endif
+    list = Self.makeList()
     super.init(frame: frame)
-
     list.preserveScrollAnchor = true
     list.selectionMode = .none
     list.highlightStyle = .none
     list.floatsGroupRows = false
+    configureList()
+    addSubview(list)
+  }
 
-    #if os(macOS)
-      list.tableView.setAccessibilityIdentifier("session-overview-table")
+  func show(_ next: [SessionOverviewRow], environment: NativeViewContext) {
+    let nextAdded = ThemeColor.diffAdded.resolve(in: environment)
+    let nextRemoved = ThemeColor.diffRemoved.resolve(in: environment)
+    let styleChanged =
+      added != nextAdded || removed != nextRemoved || platformStyleChanged(for: environment)
+    guard styleChanged || next != rows else { return }
+    let previous = rows
+    added = nextAdded
+    removed = nextRemoved
+    rows = next
+    rowsByID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    let headerIndex = next.firstIndex { $0.id == .agents }
+    let baseSection = NativeListSection<Int, SessionOverviewRow.ID>(
+      id: 0, rows: next.prefix { $0.id != .agents }.map(\.id))
+    applyPlatformRows(
+      next, previous: previous, baseSection: baseSection, headerIndex: headerIndex,
+      environment: environment)
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width.flatMap { $0.isFinite ? $0 : nil } ?? 300
+    let height =
+      limit.height.flatMap { $0.isFinite ? $0 : nil } ?? preferredHeight(for: width)
+    return CGSize(width: width, height: height)
+  }
+
+  #if os(macOS)
+    private var rtl = false
+    private var agentsRow: SessionOverviewRow?
+
+    private static func makeList() -> NativeListView<Int, SessionOverviewRow.ID> {
+      NativeListView(style: .inset, scrolls: true, rowHeight: .fixed(37))
+    }
+
+    private func configureList() {
+      list.tableView.identify("session-overview-table")
       list.maximumHeight = 520
       list.contentInsets = ContentInsets(bottom: 4)
       list.rowHeight = .measured(estimated: 37) { [weak self] id, width in
@@ -316,87 +336,33 @@ final class SessionOverviewListView: NativeLayoutView {
         }
         cell.show(row, added: added, removed: removed, rtl: rtl)
       }
-    #else
-      list.tableView.contentInsetAdjustmentBehavior = .never
-      list.showsSeparators = true
-      list.makeUIKitCell = { _, key in MetricCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let row = rowsByID[id] else { return }
-        configureTouchCell(cell, with: row)
-      }
-    #endif
+    }
 
-    addSubview(list)
-  }
+    private func platformStyleChanged(for environment: NativeViewContext) -> Bool {
+      (environment.layoutDirection == .rightToLeft) != rtl
+    }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func show(_ next: [SessionOverviewRow], environment: NativeViewContext) {
-    let nextAdded = ThemeColor.diffAdded.resolve(in: environment)
-    let nextRemoved = ThemeColor.diffRemoved.resolve(in: environment)
-    #if os(macOS)
-      let mirrors = environment.layoutDirection == .rightToLeft
-      let restyle = mirrors != rtl || added != nextAdded || removed != nextRemoved
-      guard restyle || next != rows else { return }
-      let previous = rows
-      rows = next
-      rowsByID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-      added = nextAdded
-      removed = nextRemoved
-      rtl = mirrors
-      let headerIndex = next.firstIndex { $0.id == .agents }
+    private func applyPlatformRows(
+      _ next: [SessionOverviewRow], previous: [SessionOverviewRow],
+      baseSection: NativeListSection<Int, SessionOverviewRow.ID>, headerIndex: Int?,
+      environment: NativeViewContext
+    ) {
+      rtl = environment.layoutDirection == .rightToLeft
       agentsRow = headerIndex.map { next[$0] }
-      var sections = [
-        NativeListSection<Int, SessionOverviewRow.ID>(
-          id: 0, rows: next.prefix { $0.id != .agents }.map(\.id))
-      ]
+      var sections = [baseSection]
       if let headerIndex {
         sections.append(
           NativeListSection(
-            id: 1,
-            header: .custom(reuseID: "agents-heading", height: 37),
+            id: 1, header: .custom(reuseID: "agents-heading", height: 37),
             rows: next.dropFirst(headerIndex + 1).map(\.id)))
       }
       list.apply(sections: sections)
       if let last = next.last, last.id == .failure, previous.last != last {
         list.invalidateRowHeights([.failure])
       }
-    #else
-      let styleChanged =
-        added != nextAdded || removed != nextRemoved
-        || sizeCategory != environment.dynamicTypeSize
-      guard rows != next || styleChanged else { return }
-      added = nextAdded
-      removed = nextRemoved
-      if sizeCategory != environment.dynamicTypeSize {
-        sizeCategory = environment.dynamicTypeSize
-        list.rowHeight =
-          environment.dynamicTypeSize <= .large ? .fixed(52) : .automatic(estimated: 52)
-      }
-      rows = next
-      rowsByID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-      let headerIndex = next.firstIndex { $0.id == .agents }
-      let heading = headerIndex.map { next[$0].title }
-      let footer = next.last.flatMap { $0.id == .failure ? $0.title : nil }
-      var sections = [
-        NativeListSection<Int, SessionOverviewRow.ID>(
-          id: 0, rows: next.prefix { $0.id != .agents }.map(\.id))
-      ]
-      if let headerIndex {
-        sections.append(
-          NativeListSection(
-            id: 1,
-            header: heading.map(NativeListHeader.title),
-            footer: footer,
-            rows: next.dropFirst(headerIndex + 1).prefix { $0.id != .failure }.map(\.id)))
-      }
-      list.apply(sections: sections)
-    #endif
-  }
+    }
 
-  func preferredHeight(for width: CGFloat) -> CGFloat {
-    #if os(macOS)
+    func preferredHeight(for width: CGFloat) -> CGFloat {
       guard !rows.isEmpty else { return 0 }
       let count = list.tableView.numberOfRows
       if count > 0 {
@@ -404,24 +370,57 @@ final class SessionOverviewListView: NativeLayoutView {
         if lastMaxY > 0 { return min(520, lastMaxY + 4) }
       }
       return min(520, list.preferredSize(in: ControlSizeLimit(width: width)).height)
-    #else
-      return naturalHeight
-    #endif
-  }
+    }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width.flatMap { $0.isFinite ? $0 : nil } ?? 300
-    let height =
-      limit.height.flatMap { $0.isFinite ? $0 : nil } ?? preferredHeight(for: width)
-    return CGSize(width: width, height: height)
-  }
-
-  #if os(macOS)
     private func macRowHeight(for id: SessionOverviewRow.ID, width: CGFloat) -> CGFloat {
       guard id == .failure, let item = rowsByID[id] else { return 37 }
       return max(37, OverviewValueCell.footerHeight(item.title, width: max(1, width - 14)) + 8)
     }
   #else
+    private var sizeCategory: InterfaceTextSize?
+
+    private static func makeList() -> NativeListView<Int, SessionOverviewRow.ID> {
+      NativeListView(style: .insetGrouped, scrolls: true, rowHeight: .automatic(estimated: 52))
+    }
+
+    private func configureList() {
+      list.tableView.contentInsetAdjustmentBehavior = .never
+      list.showsSeparators = true
+      list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
+      list.configureUIKitCell = { [weak self] cell, id, _ in
+        guard let self, let row = rowsByID[id] else { return }
+        configureTouchCell(cell, with: row)
+      }
+    }
+
+    private func platformStyleChanged(for environment: NativeViewContext) -> Bool {
+      sizeCategory != environment.dynamicTypeSize
+    }
+
+    private func applyPlatformRows(
+      _ next: [SessionOverviewRow], previous: [SessionOverviewRow],
+      baseSection: NativeListSection<Int, SessionOverviewRow.ID>, headerIndex: Int?,
+      environment: NativeViewContext
+    ) {
+      if sizeCategory != environment.dynamicTypeSize {
+        sizeCategory = environment.dynamicTypeSize
+        list.rowHeight =
+          environment.dynamicTypeSize <= .large ? .fixed(52) : .automatic(estimated: 52)
+      }
+      let heading = headerIndex.map { next[$0].title }
+      let footer = next.last.flatMap { $0.id == .failure ? $0.title : nil }
+      var sections = [baseSection]
+      if let headerIndex {
+        sections.append(
+          NativeListSection(
+            id: 1, header: heading.map(NativeListHeader.title), footer: footer,
+            rows: next.dropFirst(headerIndex + 1).prefix { $0.id != .failure }.map(\.id)))
+      }
+      list.apply(sections: sections)
+    }
+
+    func preferredHeight(for width: CGFloat) -> CGFloat { naturalHeight }
+
     private var cellHeight: CGFloat {
       max(
         52,
@@ -455,8 +454,7 @@ final class SessionOverviewListView: NativeLayoutView {
       let style: UIFont.TextStyle
       if case .agent = row.id { style = .caption2 } else { style = .body }
       let size = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits).pointSize
-      content.secondaryTextProperties.font = .monospacedDigitSystemFont(
-        ofSize: size, weight: .regular)
+      content.secondaryTextProperties.font = .monospacedDigit(size: size)
       if let minus = row.removed {
         let value = NSMutableAttributedString(
           string: row.value, attributes: [.foregroundColor: added])
@@ -467,7 +465,7 @@ final class SessionOverviewListView: NativeLayoutView {
         content.secondaryText = row.value
       }
       cell.contentConfiguration = content
-      (cell as? MetricCell)?.setHelp(row.help)
+      cell.setToolTip(row.help)
       cell.isAccessibilityElement = true
       cell.accessibilityTraits = .staticText
       cell.accessibilityIdentifier = row.accessibilityID
@@ -479,11 +477,9 @@ final class SessionOverviewListView: NativeLayoutView {
 }
 
 #if os(macOS)
-  typealias MacSessionOverviewTable = SessionOverviewList
-
   private final class OverviewValueCell: NSTableCellView {
-    private let title = NSTextField(labelWithString: "")
-    private let value = NSTextField(labelWithString: "")
+    private let title = NativeLabel(lines: 1)
+    private let value = NativeLabel(secondary: true, lines: 1)
     private var rtl = false
     private var footer = false
 
@@ -499,14 +495,10 @@ final class SessionOverviewListView: NativeLayoutView {
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      for field in [title, value] {
-        field.lineBreakMode = .byTruncatingTail
-        field.maximumNumberOfLines = 1
-        addSubview(field)
-      }
-      setAccessibilityElement(true)
+      addSubview(title)
+      addSubview(value)
+      configureAccessibility(role: .staticText, isElement: true)
       setAccessibilityChildren([])
-      setAccessibilityRole(.staticText)
     }
 
     @available(*, unavailable)
@@ -519,23 +511,22 @@ final class SessionOverviewListView: NativeLayoutView {
       title.maximumNumberOfLines = footer ? 0 : 1
       title.font = body
       title.lineBreakMode = .byTruncatingTail
-      title.textColor = .labelColor
-      title.stringValue = row.title
-      value.font = .monospacedDigitSystemFont(ofSize: body.pointSize, weight: .regular)
-      value.textColor = .secondaryLabelColor
-      value.stringValue = row.value
+      title.textColor = .primaryLabel
+      title.value = row.title
+      value.font = .monospacedDigit(size: body.pointSize)
+      value.textColor = .secondaryLabel
+      value.value = row.value
       switch row.id {
       case .agents:
         title.font = .boldSystemFont(ofSize: body.pointSize)
       case .failure:
         title.lineBreakMode = .byWordWrapping
-        title.textColor = .secondaryLabelColor
+        title.textColor = .secondaryLabel
         title.font = .preferredFont(forTextStyle: .caption1)
       case .model:
         title.lineBreakMode = .byTruncatingMiddle
       case .agent:
-        value.font = .monospacedDigitSystemFont(
-          ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .regular)
+        value.font = .monospacedDigit(size: NSFont.preferredFont(forTextStyle: .caption2).pointSize)
       case .lines:
         let text = NSMutableAttributedString(
           string: row.value, attributes: [.foregroundColor: added, .font: value.font ?? body])
@@ -545,18 +536,17 @@ final class SessionOverviewListView: NativeLayoutView {
               string: "  " + count,
               attributes: [.foregroundColor: removed, .font: value.font ?? body]))
         }
-        value.attributedStringValue = text
+        value.attributedText = text
       default: break
       }
-      title.alignment = rtl ? .right : .left
-      value.alignment = rtl ? .left : .right
+      title.align(rtl ? .right : .left)
+      value.align(rtl ? .left : .right)
       value.isHidden = row.value.isEmpty
       toolTip = row.help ?? (row.id == .failure ? row.title : nil)
-      setAccessibilityLabel(row.title)
-      setAccessibilityValue(row.spokenValue)
-      setAccessibilityIdentifier(row.accessibilityID)
-      setAccessibilityRole(
-        row.id == .agents ? NSAccessibility.Role(rawValue: "AXHeading") : .staticText)
+      identify(row.accessibilityID)
+      configureAccessibility(
+        label: row.title, value: row.spokenValue,
+        role: row.id == .agents ? .header : .staticText)
       needsLayout = true
     }
 
@@ -571,28 +561,12 @@ final class SessionOverviewListView: NativeLayoutView {
         footer
         ? max(0, bounds.height - 8) : min(bounds.height, ceil(title.intrinsicContentSize.height))
       let valueHeight = min(bounds.height, ceil(value.intrinsicContentSize.height))
-      title.frame = NSRect(
+      title.place(
         x: rtl ? bounds.maxX - pad - labelWidth : pad, y: floor((bounds.height - labelHeight) / 2),
         width: labelWidth, height: labelHeight)
-      value.frame = NSRect(
+      value.place(
         x: rtl ? pad : bounds.maxX - pad - valueWidth, y: floor((bounds.height - valueHeight) / 2),
         width: valueWidth, height: valueHeight)
-    }
-  }
-#else
-  typealias MobileSessionOverviewTable = SessionOverviewList
-
-  private final class MetricCell: UITableViewCell {
-    private var tooltip: UIToolTipInteraction?
-
-    func setHelp(_ text: String?) {
-      if let text, tooltip == nil {
-        let interaction = UIToolTipInteraction(defaultToolTip: text)
-        addInteraction(interaction)
-        tooltip = interaction
-      } else {
-        tooltip?.defaultToolTip = text
-      }
     }
   }
 #endif

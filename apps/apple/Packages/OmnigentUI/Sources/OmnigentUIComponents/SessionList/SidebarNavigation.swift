@@ -170,22 +170,16 @@ struct SidebarNavigationSource {
 
 // MARK: - SidebarNavigationOrder
 
-/// The sidebar's rows in the order the user sees them, for Previous and Next Session and the
-/// numbered session keys (the web's `useSessionNumberHotkeys`).
+/// Visible sidebar row order for session navigation and numbered shortcuts.
 public enum SidebarNavigationOrder {
-  /// Collapsed section titles, newline-separated (the sidebar's `@AppStorage`).
   static let collapsedSectionsKey = "omnigent:sidebar-collapsed-sections"
-  /// Expanded project ids, newline-separated (the sidebar's `@AppStorage`).
   static let expandedProjectsKey = "omnigent:sidebar-expanded-projects"
 
   nonisolated static func scoped(_ key: String, account: String?) -> String {
     account.map { "\(key):\($0)" } ?? key
   }
 
-  /// Adopts the old device-wide choices for the first identified workspace that opens them.
-  /// - Parameters:
-  ///   - account: The server and viewer restoring their sidebar.
-  ///   - defaults: The preference store.
+  /// Adopts legacy device-wide disclosures for the first identified account.
   @MainActor public static func adoptLegacyDisclosures(
     for account: String, defaults: UserDefaults = .standard
   ) {
@@ -200,22 +194,14 @@ public enum SidebarNavigationOrder {
     defaults.set(account, forKey: owner)
   }
 
-  /// The project folders the sidebar keeps open, as it saved them.
-  /// - Parameters:
-  ///   - account: The server and viewer, if supplied.
-  ///   - defaults: Where the sidebar keeps them.
-  /// - Returns: Their ids.
+  /// Saved expanded project folder IDs for `account`.
   public static func expandedProjects(account: String? = nil, defaults: UserDefaults = .standard)
     -> Set<String>
   {
     lines(defaults.string(forKey: scoped(expandedProjectsKey, account: account)))
   }
 
-  /// Session ids top to bottom, open sections and expanded projects only.
-  /// - Parameters:
-  ///   - state: The sidebar.
-  ///   - defaults: Where the sidebar keeps its collapsed sections and expanded projects.
-  /// - Returns: The ids.
+  /// Visible session IDs top to bottom across open sections and expanded projects.
   @MainActor public static func sessionIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
@@ -227,12 +213,7 @@ public enum SidebarNavigationOrder {
       defaults: defaults)
   }
 
-  /// The sessions Control-Command-1 to 9 and 0 open: the first ten rows on screen, top to
-  /// bottom, once each and without unsent nested-agent drafts (the web's numbered rows).
-  /// - Parameters:
-  ///   - state: The sidebar.
-  ///   - defaults: Where the sidebar keeps its collapsed sections and expanded projects.
-  /// - Returns: Up to ten ids.
+  /// First ten unique non-draft visible session IDs for numbered keyboard shortcuts.
   @MainActor public static func numberedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
@@ -244,12 +225,7 @@ public enum SidebarNavigationOrder {
     return Array(ids.filter { !drafts.contains($0) && seen.insert($0).inserted }.prefix(10))
   }
 
-  /// The Pinned section's ids in order, without the members of collapsed families; none while
-  /// it is collapsed, as on the web.
-  /// - Parameters:
-  ///   - state: The sidebar.
-  ///   - defaults: Where the sidebar keeps its collapsed sections.
-  /// - Returns: The ids.
+  /// Visible session IDs in the Pinned section, or empty while Pinned is collapsed.
   @MainActor public static func pinnedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
@@ -261,23 +237,12 @@ public enum SidebarNavigationOrder {
       .map(\.id)
   }
 
-  /// A group's saved-order ids top to bottom, as its sort shows them: a project's families by
-  /// their ids, once each, and Pinned's pins.
-  /// - Parameters:
-  ///   - group: Pinned, or a project.
-  ///   - state: The sidebar.
-  /// - Returns: The ids.
+  /// Saved-order IDs top to bottom for Pinned or a project group.
   public static func groupIDs(_ group: SessionGroup, in state: SidebarViewState) -> [String] {
     SidebarSections.orderIDs(SidebarSections.units(of: group, in: state), in: group)
   }
 
-  /// The session `offset` rows from `current`, wrapping at the ends. Off the list, forward
-  /// enters at the top and back at the bottom.
-  /// - Parameters:
-  ///   - current: The open session, if any.
-  ///   - offset: `1` for next, `-1` for previous.
-  ///   - ids: The sidebar's order.
-  /// - Returns: The session to open, or `nil` when there is none to move to.
+  /// Returns the session `offset` rows from `current`, wrapping at the ends.
   public static func step(from current: String?, by offset: Int, in ids: [String]) -> String? {
     guard !ids.isEmpty else { return nil }
     guard let current, let index = ids.firstIndex(of: current) else {
@@ -322,22 +287,15 @@ public enum SidebarNavigationOrder {
 // MARK: - SidebarNestedDrafts
 
 nonisolated extension SidebarViewState {
-  /// A listed folder's New session page is open, so the global New session row isn't drawn
-  /// selected.
   var composesInFolder: Bool {
     composingFolderID.map { id in projects.contains { $0.id == id } } ?? false
   }
 
-  /// What choosing a row opens: an Add nested agent composer's provisional row reopens that
-  /// composer, so it stays highlighted while it is open; any other row opens its session.
-  /// - Parameter session: The row.
-  /// - Returns: The destination the row stands for.
+  /// Returns the navigation destination for `session`, reopening provisional nested drafts.
   public func destination(of session: SessionSummary) -> SidebarDestination {
     nestedDrafts[session.id].map { .nestedSession(sourceID: $0) } ?? .session(session.id)
   }
 
-  /// The actions a row's menu offers: a provisional row, which is no session yet, offers only
-  /// Delete Draft, and only it does.
   @MainActor
   func rowActions(_ session: SessionSummary, _ actions: SessionListActions) -> SessionListActions {
     guard nestedDrafts[session.id] != nil else {
@@ -352,13 +310,7 @@ nonisolated extension SidebarViewState {
 }
 
 extension SidebarNavigationOrder {
-  /// Opens what hides `sessionID`'s row, as opening its Add nested agent composer does on the
-  /// web: its family wherever it is collapsed, its project folder, and the section it is in.
-  /// - Parameters:
-  ///   - sessionID: The session.
-  ///   - state: The sidebar.
-  ///   - defaults: Where the sidebar keeps its collapsed sections and expanded projects.
-  /// - Returns: The collapsed families left (``SidebarViewState/collapsedFamilies``).
+  /// Expands any collapsed section, project folder, or family hiding `sessionID`.
   @MainActor public static func reveal(
     _ sessionID: String, in state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> Set<String> {

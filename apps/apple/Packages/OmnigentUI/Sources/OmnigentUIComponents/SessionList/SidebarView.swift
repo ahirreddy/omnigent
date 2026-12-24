@@ -9,18 +9,14 @@ import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// The sidebar's navigation, filters, projects and sessions, with native selection, keyboard,
-/// context menu, pin, swipe and archive actions.
+/// Sidebar navigation, filters, projects, and sessions with native platform controls.
 public struct SidebarView {
   let state: SidebarViewState
   private let pinLimitReached: Bool
   @NativeValue var selection: SidebarDestination?
   @NativeValue var searchText: String
   let actions: SidebarActions
-  #if os(iOS)
-    var phoneSection: NativeValue<PhoneSidebarSection>?
-    var closePhoneSidebar: (() -> Void)?
-  #endif
+  fileprivate var platform = SidebarPlatformState()
   var memory: SidebarMemory
   var openCommandPalette: OpenCommandPaletteAction?
   var openGadgets: OpenGadgetsAction?
@@ -32,11 +28,6 @@ public struct SidebarView {
   var isBulkSelecting: Bool { memory.bulk.isActive }
 
   /// Creates the sidebar.
-  /// - Parameters:
-  ///   - state: Sessions, projects, counts and servers.
-  ///   - selection: The selected destination.
-  ///   - searchText: Search text; the host re-queries the core.
-  ///   - actions: Host actions.
   public init(
     state: SidebarViewState, selection: NativeValue<SidebarDestination?>,
     searchText: NativeValue<String>, actions: SidebarActions
@@ -85,31 +76,6 @@ public struct SidebarView {
     if memory.bulk.isActive { memory.bulk.end() }
   }
 
-  #if os(macOS)
-    var table: MacSidebarTable {
-      var value = sidebarTable(
-        behavior: memory.behavior,
-        selection: NativeValue(get: { memory.bulk.isActive ? nil : selection }, set: select),
-        gridsExpanded: expansion(of: "Grids"),
-        sessionInputs: .init(
-          state: state, selection: selection, actions: .init(actions),
-          bulk: memory.bulk, editingID: memory.inlineEdit.session?.id,
-          harness: memory.harnessIcon.value, search: searchText))
-      value.quickActions = memory.quickActions.value
-      return value
-    }
-  #else
-    var mobileSessionList: MobileAllSessions {
-      // UIKit resolves these inputs only when a cell becomes visible.
-      _ = (
-        selection, memory.bulk, memory.harnessIcon.value, memory.boardsEnabled.value,
-        memory.shownInProject, memory.inlineEdit.session
-      )
-      return MobileAllSessions(
-        sidebar: self, behavior: memory.behavior, layouts: memory.mobileLayouts)
-    }
-  #endif
-
   struct PinSnapshot: Equatable {
     var account: String?
     var sessions: [SessionSummary]
@@ -129,10 +95,7 @@ public struct SidebarView {
   }
 
   func select(_ destination: SidebarDestination?) {
-    #if os(iOS)
-      // Changing directory pages may deselect the old list's rows. Keep its chat open.
-      if phoneSection != nil, destination == nil { return }
-    #endif
+    if ignoresEmptySelection(destination) { return }
     guard memory.bulk.isActive else {
       selection = destination
       return
@@ -332,13 +295,10 @@ struct SidebarRowPlace {
 }
 
 extension SidebarView {
-  /// The owner only, as the web, and never while selecting.
   func canRenameInline(_ session: SessionSummary, info: SessionRowInfo) -> Bool {
     actions.sessions.rename != nil && session.canRename && !info.isShared && !isBulkSelecting
   }
 
-  /// How a section or folder draws its families: `rows` family-ordered, `listedCount` of them on
-  /// its page, collapsed in `scope`.
   func familyLayout(
     _ rows: [SessionSummary], listedCount: Int = .max, scope: SidebarFamilyScope
   ) -> SidebarFamilyLayout {
@@ -347,8 +307,6 @@ extension SidebarView {
       setCollapsed: actions.setFamilyCollapsed)
   }
 
-  /// How a row of `section` sits in its family, and where a drop on it lands: a row that moves
-  /// with its family stands for the section, so nothing lands inside a family.
   func rowPlace(
     _ session: SessionSummary, in section: SidebarSections.Section, layout: SidebarFamilyLayout
   ) -> SidebarRowPlace {
@@ -359,7 +317,6 @@ extension SidebarView {
       detail: layout.detail(of: session))
   }
 
-  /// How a row of `project`'s folder sits in its family, and where a drop on it lands.
   func rowPlace(
     _ session: SessionSummary, in project: SessionProject, layout: SidebarFamilyLayout
   ) -> SidebarRowPlace {
@@ -385,7 +342,6 @@ extension SidebarView {
     state.list.sessions.first { $0.id == id }
   }
 
-  /// A session as it is now; the list's own copy can be a message behind.
   func current(_ id: String) -> SessionSummary? {
     actions.live?.row(id, false)?.session ?? summary(id)
   }
@@ -397,13 +353,10 @@ extension SidebarView {
     return dropHandler.drop(item, on: target)
   }
 
-  /// A row as a drag source and target; a row that moves with its family drags only between
-  /// nests.
   func rowDrag(_ session: SessionSummary, family: SessionRowFamily) -> SidebarRowDrag {
     dropHandler.rowDrag(session, movesWithFamily: family.movesWithFamily(session))
   }
 
-  /// The nests `session` can join, read when its menu shows.
   func nestDestinations(for session: SessionSummary) -> @MainActor () -> [SessionSummary] {
     let state = state
     return {
@@ -436,8 +389,24 @@ extension SidebarView {
 // MARK: - SidebarView+MacTable
 
 #if os(macOS)
+  private struct SidebarPlatformState {}
 
   extension SidebarView {
+    func ignoresEmptySelection(_ destination: SidebarDestination?) -> Bool { false }
+
+    var table: MacSidebarTable {
+      var value = sidebarTable(
+        behavior: memory.behavior,
+        selection: NativeValue(get: { memory.bulk.isActive ? nil : selection }, set: select),
+        gridsExpanded: expansion(of: "Grids"),
+        sessionInputs: .init(
+          state: state, selection: selection, actions: .init(actions),
+          bulk: memory.bulk, editingID: memory.inlineEdit.session?.id,
+          harness: memory.harnessIcon.value, search: searchText))
+      value.quickActions = memory.quickActions.value
+      return value
+    }
+
     func sidebarTable(
       behavior: SidebarBehavior, selection: NativeValue<SidebarDestination?>,
       gridsExpanded: NativeValue<Bool>, sessionInputs: MacSidebarSessionInputs
@@ -573,11 +542,11 @@ extension SidebarView {
     }
 
   }
-#endif
-
-// MARK: - SidebarView+PhoneNavigation
-
-#if os(iOS)
+#else
+  private struct SidebarPlatformState {
+    var phoneSection: NativeValue<PhoneSidebarSection>?
+    var closePhoneSidebar: (() -> Void)?
+  }
 
   enum PhoneSidebarSection {
     case home, projects, allSessions
@@ -611,6 +580,31 @@ extension SidebarView {
   }
 
   extension SidebarView {
+    var phoneSection: NativeValue<PhoneSidebarSection>? {
+      get { platform.phoneSection }
+      set { platform.phoneSection = newValue }
+    }
+
+    var closePhoneSidebar: (() -> Void)? {
+      get { platform.closePhoneSidebar }
+      set { platform.closePhoneSidebar = newValue }
+    }
+
+    func ignoresEmptySelection(_ destination: SidebarDestination?) -> Bool {
+      // Changing directory pages may deselect the old list's rows. Keep its chat open.
+      phoneSection != nil && destination == nil
+    }
+
+    var mobileSessionList: MobileAllSessions {
+      // UIKit resolves these inputs only when a cell becomes visible.
+      _ = (
+        selection, memory.bulk, memory.harnessIcon.value, memory.boardsEnabled.value,
+        memory.shownInProject, memory.inlineEdit.session
+      )
+      return MobileAllSessions(
+        sidebar: self, behavior: memory.behavior, layouts: memory.mobileLayouts)
+    }
+
     func phoneNavigation(
       _ section: NativeValue<PhoneSidebarSection>, close: (() -> Void)? = nil
     ) -> Self {
@@ -628,6 +622,43 @@ extension SidebarView {
           section.wrappedValue = .home
         }
       )
+    }
+  }
+
+  /// Swipe actions for touch rows: read state and pin leading, archive trailing.
+  extension SessionRowMenu {
+    struct Swipe {
+      let title: String
+      let symbol: String
+      let tint: ThemeColor
+      let perform: @MainActor () -> Void
+    }
+
+    func swipes(leading: Bool) -> [Swipe] {
+      var items: [Swipe] = []
+      if leading {
+        if let setUnread = actions.setUnread, isUnread || !session.isMuted {
+          items.append(
+            .init(
+              title: isUnread ? String(localized: "Read") : String(localized: "Unread"),
+              symbol: isUnread ? "envelope.open" : "envelope.badge", tint: Theme.unread
+            ) { setUnread(session, !isUnread) })
+        }
+        if offersPin {
+          items.append(
+            .init(
+              title: session.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
+              symbol: "pin", tint: .system(.systemOrange), perform: togglePin))
+        }
+      } else if let setArchived = actions.setArchived, session.canArchive {
+        items.append(
+          .init(
+            title: session.isArchived
+              ? String(localized: "Unarchive") : String(localized: "Archive"),
+            symbol: "archivebox", tint: .system(.systemIndigo)
+          ) { setArchived(session, !session.isArchived) })
+      }
+      return items
     }
   }
 #endif
@@ -680,47 +711,7 @@ nonisolated public enum SidebarSavedListNotice: Hashable, Sendable {
   case refreshing(String)
 }
 
-#if os(iOS)
-  /// A row's iPhone and iPad swipe actions: read state and pin leading, archive trailing.
-  extension SessionRowMenu {
-    struct Swipe {
-      let title: String
-      let symbol: String
-      let tint: ThemeColor
-      let perform: @MainActor () -> Void
-    }
-
-    func swipes(leading: Bool) -> [Swipe] {
-      var items: [Swipe] = []
-      if leading {
-        if let setUnread = actions.setUnread, isUnread || !session.isMuted {
-          items.append(
-            .init(
-              title: isUnread ? String(localized: "Read") : String(localized: "Unread"),
-              symbol: isUnread ? "envelope.open" : "envelope.badge", tint: Theme.unread
-            ) { setUnread(session, !isUnread) })
-        }
-        if offersPin {
-          items.append(
-            .init(
-              title: session.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
-              symbol: "pin", tint: .system(.systemOrange), perform: togglePin))
-        }
-      } else if let setArchived = actions.setArchived, session.canArchive {
-        items.append(
-          .init(
-            title: session.isArchived
-              ? String(localized: "Unarchive") : String(localized: "Archive"),
-            symbol: "archivebox", tint: .system(.systemIndigo)
-          ) { setArchived(session, !session.isArchived) })
-      }
-      return items
-    }
-  }
-#endif
-
-/// A row's hover tooltip: the title, when it was updated, its harness and environment, then
-/// the web's details (its place in its family, Created by, Repo, PR, Branch).
+/// Hover tooltip: title, update age, harness/environment, then family, creator, repo, PR, branch.
 nonisolated enum SessionRowTooltip {
   /// How long a stored PR state counts as current, as on the web.
   static let pullRequestFreshness: TimeInterval = 5 * 60

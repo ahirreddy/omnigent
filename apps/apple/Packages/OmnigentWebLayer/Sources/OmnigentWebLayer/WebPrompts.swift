@@ -4,14 +4,9 @@ internal import OWLProtocol
 public import Observation
 internal import os
 
-/// Receives the browser UI a page asks for (protocol 1.1). See DESIGN.md, "Browser UI over the
-/// channel".
-///
-/// Without a delegate every prompt is denied, popups are closed, and each is reported as
-/// `WebViewEvent.featureBlocked`, as in protocol 1.0.
+/// Receives browser UI requested by a page (protocol 1.1); without one, requests are denied.
 public protocol WebViewUIDelegate: AnyObject {
-  /// The page needs an answer. Answer the prompt now or later; it stays in
-  /// `WebView.pendingPrompts` until then.
+  /// Called when the page needs an answer; stays in `WebView.pendingPrompts` until answered.
   func webView(_ webView: WebView, didRequest prompt: WebPrompt)
   /// The host withdrew a prompt (navigation, view closed). Dismiss its UI.
   func webView(_ webView: WebView, didCancel prompt: WebPrompt, reason: String)
@@ -19,9 +14,7 @@ public protocol WebViewUIDelegate: AnyObject {
   func webView(_ webView: WebView, didOpen popup: WebPopup)
   /// The popup policy stopped a new window.
   func webView(_ webView: WebView, didBlock popup: WebBlockedPopup)
-  /// The page navigated to a scheme Chromium does not handle, such as Okta Verify's
-  /// `com-okta-authenticator:` (protocol 1.3). Ask the user before opening it with the OS. The
-  /// default reports it as `WebViewEvent.featureBlocked`.
+  /// Called when the page navigates to an external URL scheme (protocol 1.3).
   func webView(_ webView: WebView, wantsToOpenExternally request: WebExternalURLRequest)
 }
 
@@ -85,8 +78,7 @@ public class WebPromptRequest {
     self.webView = webView
   }
 
-  /// Sends the answer once. A second answer, or one after the host withdrew the prompt, is
-  /// reported as `WebLayerError.promptFinished` on the view.
+  /// Sends the answer once; repeated answers report `WebLayerError.promptFinished` on the view.
   func reply(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder()) {
     guard let webView else { return }
     guard !isFinished else {
@@ -100,7 +92,18 @@ public class WebPromptRequest {
     webView.promptFinished(self)
   }
 
-  /// Finishes a prompt that needs no message (for example a non-overridable certificate error).
+  func replyAccepted(
+    _ kind: OWLMessageKind, _ accepted: Bool, _ configure: (WireEncoder) -> WireEncoder = { $0 }
+  ) {
+    reply(kind, configure(WireEncoder().bool(.accepted, accepted)))
+  }
+
+  func failInvalidArgument(_ message: String, cancel: () -> Void) {
+    webView?.lastError = .invalidArgument(message)
+    webView?.changed()
+    cancel()
+  }
+
   func finishLocally() {
     guard !isFinished else { return }
     isFinished = true
@@ -149,7 +152,7 @@ public final class WebDialogRequest: WebPromptRequest {
 
   init(id: UInt64, webView: WebView, fields: WireDecoder) {
     kind = WebDialogKind(wire: fields.u64(.dialogKind) ?? 0)
-    origin = fields.string(.origin).flatMap(URL.init(string:))
+    origin = fields.url(.origin)
     message = fields.string(.message) ?? ""
     defaultText = fields.string(.defaultText) ?? ""
     isReload = fields.bool(.isReload)
@@ -158,15 +161,13 @@ public final class WebDialogRequest: WebPromptRequest {
 
   /// Answers OK (alert, confirm, leave) or with `text` (prompt).
   public func accept(text: String? = nil) {
-    var fields = WireEncoder().bool(.accepted, true)
-    if let text { fields = fields.string(.text, text) }
-    reply(.dialogReply, fields)
+    replyAccepted(.dialogReply, true) { fields in
+      text.map { fields.string(.text, $0) } ?? fields
+    }
   }
 
   /// Answers Cancel (confirm and prompt return false and null; beforeunload stays).
-  public func cancel() {
-    reply(.dialogReply, WireEncoder().bool(.accepted, false))
-  }
+  public func cancel() { replyAccepted(.dialogReply, false) }
 }
 
 /// Permissions a page can ask for.
@@ -190,8 +191,7 @@ nonisolated public struct WebPermissions: OptionSet, Sendable, Hashable {
   public static let screenCapture = Self(rawValue: OWLPermission.screenCapture.rawValue)
   /// MIDI system exclusive messages.
   public static let midi = Self(rawValue: OWLPermission.MIDI.rawValue)
-  /// Requests to loopback or private-network addresses, such as Okta FastPass probing Okta
-  /// Verify on 127.0.0.1 (protocol 1.3; older hosts report them as `other`).
+  /// Requests to loopback or private-network addresses (protocol 1.3; older hosts report `other`).
   public static let localNetwork = Self(rawValue: OWLPermission.localNetwork.rawValue)
   /// A request type with no case of its own. Deny it.
   public static let other = Self(rawValue: OWLPermission.other.rawValue)
@@ -205,7 +205,7 @@ public final class WebPermissionRequest: WebPromptRequest {
   public let permissions: WebPermissions
 
   init(id: UInt64, webView: WebView, fields: WireDecoder) {
-    origin = fields.string(.origin).flatMap(URL.init(string:))
+    origin = fields.url(.origin)
     permissions = WebPermissions(rawValue: fields.u64(.permissions) ?? 0)
     super.init(id: id, webView: webView)
   }
@@ -242,7 +242,7 @@ public final class WebAuthRequest: WebPromptRequest {
   public let isProxy: Bool
 
   init(id: UInt64, webView: WebView, fields: WireDecoder) {
-    origin = fields.string(.origin).flatMap(URL.init(string:))
+    origin = fields.url(.origin)
     host = fields.string(.host) ?? ""
     port = Int(clamping: fields.u64(.port) ?? 0)
     realm = fields.string(.realm) ?? ""
@@ -253,15 +253,11 @@ public final class WebAuthRequest: WebPromptRequest {
 
   /// Answers with credentials. They cross to the host once and are not stored by the web layer.
   public func respond(username: String, password: String) {
-    reply(
-      .authReply,
-      WireEncoder().bool(.accepted, true).string(.username, username).string(.password, password))
+    replyAccepted(.authReply, true) { $0.string(.username, username).string(.password, password) }
   }
 
   /// Cancels; the load fails with an authentication error.
-  public func cancel() {
-    reply(.authReply, WireEncoder().bool(.accepted, false))
-  }
+  public func cancel() { replyAccepted(.authReply, false) }
 }
 
 /// A certificate error on a load. Show an interstitial; proceed only when allowed.
@@ -284,37 +280,33 @@ public final class WebCertificateErrorRequest: WebPromptRequest {
   public let isOverridable: Bool
 
   init(id: UInt64, webView: WebView, fields: WireDecoder) {
-    url = fields.string(.URL).flatMap(URL.init(string:))
+    let date: (OWLField) -> Date? = {
+      fields.double($0).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+    }
+    url = fields.url(.URL)
     errorCode = Int(fields.i64(.errorCode) ?? 0)
     message = fields.string(.message) ?? ""
     subject = fields.string(.certSubject) ?? ""
     issuer = fields.string(.certIssuer) ?? ""
-    validFrom = fields.double(.certValidStart).flatMap {
-      $0 > 0 ? Date(timeIntervalSince1970: $0) : nil
-    }
-    validUntil = fields.double(.certValidExpiry).flatMap {
-      $0 > 0 ? Date(timeIntervalSince1970: $0) : nil
-    }
+    validFrom = date(.certValidStart)
+    validUntil = date(.certValidExpiry)
     isOverridable = fields.bool(.overridable)
     super.init(id: id, webView: webView)
   }
 
-  /// Proceeds despite the error. Not overridable errors stay blocked and report
-  /// `invalidArgument` on the view.
+  /// Proceeds despite the error; non-overridable errors stay blocked and report `invalidArgument`.
   public func proceed() {
     guard isOverridable else {
-      webView?.lastError = .invalidArgument("This certificate error cannot be overridden.")
-      webView?.changed()
-      cancel()
+      failInvalidArgument("This certificate error cannot be overridden.", cancel: cancel)
       return
     }
-    reply(.certificateReply, WireEncoder().bool(.accepted, true))
+    replyAccepted(.certificateReply, true)
   }
 
   /// Stops the load; the page shows Chromium's error.
   public func cancel() {
     if isOverridable {
-      reply(.certificateReply, WireEncoder().bool(.accepted, false))
+      replyAccepted(.certificateReply, false)
     } else {
       finishLocally()
     }
@@ -336,18 +328,14 @@ public final class WebColorRequest: WebPromptRequest {
     guard hex.count == 7, hex.first == "#",
       hex.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
     else {
-      webView?.lastError = .invalidArgument("A color must be #rrggbb, not \(hex).")
-      webView?.changed()
-      cancel()
+      failInvalidArgument("A color must be #rrggbb, not \(hex).", cancel: cancel)
       return
     }
-    reply(.colorReply, WireEncoder().bool(.accepted, true).string(.color, hex))
+    replyAccepted(.colorReply, true) { $0.string(.color, hex) }
   }
 
   /// Leaves the input unchanged.
-  public func cancel() {
-    reply(.colorReply, WireEncoder().bool(.accepted, false))
-  }
+  public func cancel() { replyAccepted(.colorReply, false) }
 }
 
 /// What a file chooser lets the user pick.
@@ -404,20 +392,14 @@ public final class WebFileChooserRequest: WebPromptRequest {
   /// Answers with the chosen files. Each must be a file URL.
   public func choose(_ urls: [URL]) {
     guard urls.allSatisfy(\.isFileURL), !urls.isEmpty else {
-      webView?.lastError = .invalidArgument("A file chooser answer needs at least one file URL.")
-      webView?.changed()
-      cancel()
+      failInvalidArgument("A file chooser answer needs at least one file URL.", cancel: cancel)
       return
     }
-    reply(
-      .fileChooserReply,
-      WireEncoder().bool(.accepted, true).string(.paths, WireJSON.encode(urls.map(\.path))))
+    replyAccepted(.fileChooserReply, true) { $0.string(.paths, WireJSON.encode(urls.map(\.path))) }
   }
 
   /// Cancels; the input keeps its previous files.
-  public func cancel() {
-    reply(.fileChooserReply, WireEncoder().bool(.accepted, false))
-  }
+  public func cancel() { replyAccepted(.fileChooserReply, false) }
 }
 
 /// A download the page started. Choose where it goes, or cancel it.
@@ -435,7 +417,7 @@ public final class WebDownloadRequest: WebPromptRequest {
 
   init(id: UInt64, webView: WebView, fields: WireDecoder) {
     downloadID = UInt32(truncatingIfNeeded: fields.u64(.downloadID) ?? 0)
-    url = fields.string(.URL).flatMap(URL.init(string:))
+    url = fields.url(.URL)
     suggestedName = fields.string(.suggestedName) ?? ""
     mimeType = fields.string(.mimeType) ?? ""
     totalBytes = fields.i64(.totalBytes).flatMap { $0 >= 0 ? $0 : nil }
@@ -446,20 +428,16 @@ public final class WebDownloadRequest: WebPromptRequest {
   @discardableResult
   public func save(to destination: URL) -> WebDownload? {
     guard destination.isFileURL, let webView else {
-      self.webView?.lastError = .invalidArgument("A download destination must be a file URL.")
-      self.webView?.changed()
-      cancel()
+      failInvalidArgument("A download destination must be a file URL.", cancel: cancel)
       return nil
     }
     let download = webView.session.downloads.started(by: self, viewID: webView.id, to: destination)
-    reply(.downloadReply, WireEncoder().bool(.accepted, true).string(.path, destination.path))
+    replyAccepted(.downloadReply, true) { $0.string(.path, destination.path) }
     return download
   }
 
   /// Cancels before anything is written.
-  public func cancel() {
-    reply(.downloadReply, WireEncoder().bool(.accepted, false))
-  }
+  public func cancel() { replyAccepted(.downloadReply, false) }
 }
 
 /// Where a download stands.
@@ -686,8 +664,7 @@ nonisolated public struct WebMenuContext: Sendable, Hashable, Decodable {
   public let isEditable: Bool
 }
 
-/// A context menu the page opened (right-click, Control-click). The host built the items; the
-/// app can add its own (see `WebContextMenuPresenter`). Agent clicks never open one.
+/// A context menu opened by the page; agent clicks never open one.
 public final class WebContextMenu: WebPromptRequest {
   /// Where the menu opened, in view points (top-left origin).
   public let location: CGPoint
@@ -732,8 +709,7 @@ public struct WebAppMenuItem {
 
 /// Shows a `WebContextMenu` as a native `NSMenu` and answers it with the chosen command.
 public enum WebContextMenuPresenter {
-  /// Pops the menu up at its location in `view` (the view showing the page). `appItems` go
-  /// first, above the host's items. The menu is answered when it closes.
+  /// Pops the menu up at its location in `view` with optional `appItems` above the host's items.
   public static func present(
     _ menu: WebContextMenu, in view: NSView, appItems: [WebAppMenuItem] = []
   ) {
@@ -872,8 +848,7 @@ nonisolated public enum WebPopupPolicy: Sendable, Hashable {
   }
 }
 
-/// A view the page opened. It shares the opener's profile and, for window.open and
-/// target=_blank, keeps `window.opener`.
+/// A view opened by the page, sharing the opener's profile.
 public struct WebPopup {
   /// The new view. It is live, or about to be; embed it or close it.
   public let webView: WebView
@@ -903,13 +878,11 @@ nonisolated public struct WebBlockedPopup: Sendable, Hashable {
   public let reason: String
 }
 
-/// Declarative navigation rules a view enforces in the host for every navigation, including
-/// redirects and page-initiated ones. They match OmnigentBrowser's `AgentURLRules`.
+/// Declarative navigation rules enforced by the host for every navigation.
 nonisolated public struct WebNavigationRules: Sendable, Hashable, Codable {
   /// Allowed schemes, lowercase; empty allows all.
   public var schemes: [String]
-  /// Host patterns that are allowed; empty allows every host the other rules allow. A pattern
-  /// matches the host and its subdomains.
+  /// Allowed host patterns (matching host and subdomains); empty allows all.
   public var allow: [String]
   /// Host patterns that are always blocked. Deny wins over allow.
   public var deny: [String]

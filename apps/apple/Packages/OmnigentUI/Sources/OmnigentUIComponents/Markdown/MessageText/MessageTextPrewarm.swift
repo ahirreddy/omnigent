@@ -1,6 +1,17 @@
 import Foundation
 import Synchronization
 
+nonisolated extension MessageTextTypesetMath {
+  func cachedInlineMath(for spans: [String], bodySize: CGFloat) -> [String: RenderedRichBlock] {
+    var math: [String: RenderedRichBlock] = [:]
+    for tex in spans {
+      let request = RichBlockRequest(kind: .math(display: false, size: bodySize), source: tex)
+      math[tex] = image(for: request)
+    }
+    return math
+  }
+}
+
 #if os(macOS)
   import AppKit
 #else
@@ -246,18 +257,13 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     let width: CGFloat
 
     /// The container's height: unlimited, as a text view's own.
-    static let unlimitedHeight: CGFloat = 10_000_000
+    static let unlimitedHeight = MessageTextKit2.unlimitedHeight
 
     init(text: NSAttributedString, width: CGFloat) {
-      storage = NSTextContentStorage()
-      manager = NSTextLayoutManager()
-      storage.addTextLayoutManager(manager)
-      container = NSTextContainer(size: CGSize(width: width, height: Self.unlimitedHeight))
-      container.lineFragmentPadding = 0
-      container.widthTracksTextView = false
-      container.heightTracksTextView = false
-      manager.textContainer = container
-      storage.textStorage?.setAttributedString(text)
+      let stack = MessageTextKit2.makeStack(text: text, width: width)
+      storage = stack.storage
+      manager = stack.manager
+      container = stack.container
       manager.ensureLayout(for: manager.documentRange)
       self.width = width
     }
@@ -412,13 +418,8 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       guard split.cited.isEmpty else { return }
       for piece in split.pieces {
         guard case .text(let blocks) = piece.content else { continue }
-        // The inline math typeset so far, as the row shows it.
-        var math: [String: RenderedRichBlock] = [:]
-        for tex in piece.inlineMath {
-          let request = RichBlockRequest(
-            kind: .math(display: false, size: style.ramp.body), source: tex)
-          math[tex] = MessageTextTypesetMath.shared.image(for: request)
-        }
+        let math = MessageTextTypesetMath.shared.cachedInlineMath(
+          for: piece.inlineMath, bodySize: style.ramp.body)
         let key = MessageTextDocumentKey(
           text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted())
         let document = store.documents.prepare(for: key, forDisplay: draws) {
@@ -452,9 +453,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       store.sizes.store(raster.size, document: document.serial, width: context.width)
     }
   }
-#endif
-
-#if os(iOS)
+#else
   /// Builds settled messages' text runs and draws them off the main actor on iPhone and iPad, on
   /// the shared prewarm queue (``MessageTextPrewarmQueue``): the text rows ask for the messages
   /// about to scroll in, which build and draw first, nearest the reader first, and a row then
@@ -555,13 +554,8 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
             })
           else { continue }
         }
-        // The inline math typeset so far, as the row shows it.
-        var math: [String: RenderedRichBlock] = [:]
-        for tex in piece.inlineMath {
-          let request = RichBlockRequest(
-            kind: .math(display: false, size: style.ramp.body), source: tex)
-          math[tex] = MessageTextTypesetMath.shared.image(for: request)
-        }
+        let math = MessageTextTypesetMath.shared.cachedInlineMath(
+          for: piece.inlineMath, bodySize: style.ramp.body)
         let key = MessageTextDocumentKey(
           text: text, piece: piece.id, style: style, linked: [], math: math.keys.sorted(),
           separatesTable: split.separatesTable)
@@ -593,14 +587,10 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   nonisolated extension MessageTextSize {
     /// The size `run` lays out at `width` on a TextKit stack of its own, as its raster would.
     static func measure(_ run: MessageTextRun, width: CGFloat) -> Self {
-      let storage = NSTextContentStorage()
-      let manager = NSTextLayoutManager()
-      storage.addTextLayoutManager(manager)
-      let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
-      container.lineFragmentPadding = 0
-      manager.textContainer = container
-      storage.textStorage?.setAttributedString(run.text(for: width))
-      return measure(manager, width: width, topInset: run.topInset)
+      let stack = MessageTextKit2.makeStack(text: run.text(for: width), width: width)
+      return withExtendedLifetime(stack.storage) {
+        measure(stack.manager, width: width, topInset: run.topInset)
+      }
     }
   }
 

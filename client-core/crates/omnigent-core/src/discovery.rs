@@ -10,6 +10,7 @@ use crate::server_url;
 
 /// What the client learned about a server before signing in.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ServerDiscovery {
     /// The normalized server URL, mount path included.
     pub base_url: String,

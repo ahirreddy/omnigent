@@ -301,24 +301,13 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
 
     /// Where `range` of the text is on screen.
     func screenFrame(of range: NSRange) -> CGRect {
-      guard let layout = textView.textLayoutManager, let content = layout.textContentManager,
-        let start = content.location(content.documentRange.location, offsetBy: range.location),
-        let end = content.location(start, offsetBy: range.length),
-        let textRange = NSTextRange(location: start, end: end),
-        let window = unsafe window
+      guard let layout = textView.textLayoutManager, let window = unsafe window,
+        let union = MessageTextKit2.boundingRect(of: range, in: layout)
       else { return .zero }
-      var union: CGRect?
-      layout.enumerateTextSegments(in: textRange, type: .standard) { _, frame, _, _ in
-        union = union?.union(frame) ?? frame
-        return true
-      }
-      guard let union else { return .zero }
       return window.convertToScreen(textView.convert(union, to: nil))
     }
   }
-#endif
 
-#if os(macOS)
   /// One document's text view, the layers behind its code blocks, tables, quotes and rules, and
   /// the controls over them. It lays out once per width and keeps that layout, so showing it
   /// again draws without typesetting. Table cells and Markdown rows measure it with

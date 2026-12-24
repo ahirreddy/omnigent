@@ -7,23 +7,14 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The whole sign-in and connection flow for one ``AuthViewState``: it picks the screen from
-/// ``AuthViewState/screen`` and lays it out for a window or a sheet.
-///
-/// Each screen is also public on its own (``ServerPickerView``, ``PasswordSignInView``, ...) for
-/// hosts that compose them differently.
+/// Complete sign-in and connection flow rendering the screen for one ``AuthViewState``.
 public struct AuthFlowView: AuthContent {
   private let state: AuthViewState
   private let actions: AuthActions
   private let validator: ServerURLValidator
   private let presentation: AuthPresentation
 
-  /// Creates the flow.
-  /// - Parameters:
-  ///   - state: What to render.
-  ///   - actions: The store's actions.
-  ///   - validator: Checks typed server URLs with the core's normalizer.
-  ///   - presentation: A window or a sheet.
+  /// Creates the sign-in flow for `state`.
   public init(
     state: AuthViewState, actions: AuthActions, validator: ServerURLValidator,
     presentation: AuthPresentation = .window
@@ -97,7 +88,7 @@ private struct AuthScreenView: AuthContent {
     }
   }
 
-  /// Discovery can hand directly to confirmation. Keep the same progress controls and keyboard focus.
+  /// Discovery can hand directly to confirmation; keep the same progress controls and focus.
   private var progressCard: ConnectingView? {
     switch screen {
     case .discovering(let serverUrl):
@@ -110,22 +101,13 @@ private struct AuthScreenView: AuthContent {
   }
 }
 
-/// A notice or a connection error above a form.
-///
-/// Errors show a short title, the core's message, and the server's refusal reason verbatim in its
-/// own box as plain text after ``ServerText/escaped(_:limit:)``,
-/// and selectable so it can be copied into a support request. Retryable errors offer Retry.
+/// Notice or retryable error banner rendered above a sign-in form.
 public struct AuthBannerView: AuthContent {
   private let banner: AuthBanner
   private let title: String?
   private let retry: (@MainActor () -> Void)?
 
-  /// Creates a banner.
-  /// - Parameters:
-  ///   - banner: The notice or error.
-  ///   - title: Replaces the error's own title, for a form that knows better (for example
-  ///     "Couldn't sign in" on the password form).
-  ///   - retry: Called by Retry; omit to hide Retry.
+  /// Creates a banner with an optional title override and retry handler.
   public init(_ banner: AuthBanner, title: String? = nil, retry: (@MainActor () -> Void)? = nil) {
     self.banner = banner
     self.title = title
@@ -162,20 +144,10 @@ private final class AuthBannerCard: NativeCardView {
     reasonCard = NativeCardView(
       cornerRadius: 6, borderWidth: 0, insets: ContentInsets(8), content: reasonText)
     super.init(cornerRadius: AuthMetrics.radius, borderWidth: 0.5, insets: ContentInsets(12))
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      reasonCard.fillColor = .textBackgroundColor
-      retryButton.controlSize = .small
-    #else
-      reasonCard.fillColor = .systemBackground
-      var style = UIButton.Configuration.gray()
-      style.title = String(localized: "Retry")
-      style.image = UIImage(systemName: "arrow.clockwise")
-      style.imagePadding = 6
-      style.buttonSize = .small
-      retryButton.configuration = style
-    #endif
+    configureAccessibility(role: .group, isElement: true)
+    reasonCard.fillColor = AuthMetrics.fieldBackground
+    retryButton.applySmallSecondaryChrome(
+      title: String(localized: "Retry"), symbol: "arrow.clockwise")
     textColumn.append(headline)
     textColumn.append(detail)
     headerRow.append(icon, fixed: 18)
@@ -208,8 +180,7 @@ private final class AuthBannerCard: NativeCardView {
     reasonText.alignment = alignment
     detail.font = host.authFont(.callout)
     reasonCaption.font = host.authFont(.caption1)
-    reasonText.font = .monospacedSystemFont(
-      ofSize: host.authFont(.callout).pointSize, weight: .regular)
+    reasonText.font = .monospaced(size: host.authFont(.callout).pointSize)
     retryButton.isEnabled = context.isEnabled
     retryButton.onPress = action
 
@@ -224,10 +195,7 @@ private final class AuthBannerCard: NativeCardView {
       reasonSection.isHidden = true
       retryRow.isHidden = true
       identify("auth.notice")
-      #if os(macOS)
-        setAccessibilityLabel(headline.value)
-        setAccessibilityChildren([])
-      #endif
+      setBannerAccessibility(label: headline.value, children: [])
     case .error(let error):
       fillColor = NativeColor.systemRed.withAlphaComponent(0.08)
       borderColor = NativeColor.systemRed.withAlphaComponent(0.25)
@@ -244,14 +212,13 @@ private final class AuthBannerCard: NativeCardView {
       reasonSection.isHidden = reason.isEmpty
       retryRow.isHidden = !error.isRetryable || action == nil
       identify("auth.error")
-      #if os(macOS)
-        setAccessibilityLabel(nil)
-        var children: [NSView] = [headline]
-        if !detail.isHidden { children.append(detail) }
-        if !reasonSection.isHidden { children.append(contentsOf: [reasonCaption, reasonText.textField]) }
-        if !retryRow.isHidden { children.append(retryButton) }
-        setAccessibilityChildren(children)
-      #endif
+      var children: [NativeView] = [headline]
+      if !detail.isHidden { children.append(detail) }
+      if !reasonSection.isHidden {
+        children.append(contentsOf: [reasonCaption, reasonText.innerTextControl])
+      }
+      if !retryRow.isHidden { children.append(retryButton) }
+      setBannerAccessibility(label: nil, children: children)
     }
     invalidateMeasurement()
   }
@@ -268,9 +235,7 @@ private extension SignInError {
   }
 }
 
-/// The start of an OIDC browser sign-in: names the server and opens its sign-in page in the
-/// system browser sheet, which shares Safari's saved passwords, passkeys and identity-provider
-/// session.
+/// Start of an OIDC browser sign-in offering primary and alternative browser options.
 public struct BrowserSignInView: AuthContent {
   private let server: ServerIdentity
   private let option: SignInOption
@@ -278,13 +243,7 @@ public struct BrowserSignInView: AuthContent {
   private let banner: AuthBanner?
   private let actions: AuthActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - server: The server to sign in to.
-  ///   - option: The best browser option.
-  ///   - alternatives: Other options, offered as secondary buttons.
-  ///   - banner: A refusal, failure or notice.
-  ///   - actions: The store's actions.
+  /// Creates the OIDC browser sign-in screen.
   public init(
     server: ServerIdentity, option: SignInOption, alternatives: [SignInOption],
     banner: AuthBanner?, actions: AuthActions
@@ -296,7 +255,7 @@ public struct BrowserSignInView: AuthContent {
     self.actions = actions
   }
 
-  /// The view.
+  /// Displays the browser sign-in options and optional banner.
   public func render(in view: AuthView) {
     view.heading("Sign in", icon: "person.crop.circle.badge.checkmark", subtitle: subtitle)
     view.serverSummary(server)
@@ -330,25 +289,20 @@ public struct BrowserSignInView: AuthContent {
   }
 }
 
-/// "Signing in..." with Cancel, while the browser sign-in sheet is open or a saved sign-in renews.
-/// Cancel, or closing the sheet, returns to the picker with the URL kept.
+/// Progress screen shown while a browser sign-in or credential renewal is running.
 public struct SigningInView: AuthContent {
   private let server: ServerIdentity
   private let option: SignInOption?
   private let actions: AuthActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - server: The server being signed in to.
-  ///   - option: The option in progress, when known.
-  ///   - actions: The store's actions.
+  /// Creates the signing-in progress view.
   public init(server: ServerIdentity, option: SignInOption?, actions: AuthActions) {
     self.server = server
     self.option = option
     self.actions = actions
   }
 
-  /// The view.
+  /// Displays the signing-in progress heading, server summary, and cancel action.
   public func render(in view: AuthView) {
     view.heading(
       "Signing in\u{2026}", icon: "person.crop.circle", subtitle: subtitle, progress: true,
@@ -367,25 +321,20 @@ public struct SigningInView: AuthContent {
   }
 }
 
-/// A browser-ticket sign-in waiting for approval: the code to match, a button that opens the
-/// approval page (whose URL carries the ticket, so it is never printed), and Cancel.
+/// Browser-ticket sign-in screen showing the verification code and browser launch action.
 public struct BrowserApprovalView: AuthContent {
   private let server: ServerIdentity
   private let approval: BrowserApproval
   private let actions: AuthActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - server: The server being signed in to.
-  ///   - approval: The pending ticket.
-  ///   - actions: The store's actions.
+  /// Creates the browser-ticket approval screen.
   public init(server: ServerIdentity, approval: BrowserApproval, actions: AuthActions) {
     self.server = server
     self.approval = approval
     self.actions = actions
   }
 
-  /// The view.
+  /// Displays the verification code, expiration notice, and Open Sign-In Page action.
   public func render(in view: AuthView) {
     view.heading(
       "Approve in your browser", icon: "checkmark.shield",
@@ -398,8 +347,7 @@ public struct BrowserApprovalView: AuthContent {
       let escaped = ServerText.escaped(code, limit: 32)
       view.selectable(
         "auth.user-code", escaped,
-        font: .monospacedSystemFont(
-          ofSize: view.authFont(.title1).pointSize, weight: .semibold),
+        font: .monospaced(size: view.authFont(.title1).pointSize, weight: .semibold),
         label: "Code \(escaped.map(String.init).joined(separator: " "))")
     }
     let time = approval.expiresAt.formatted(.dateTime.hour().minute().locale(view.context.locale))
@@ -418,20 +366,14 @@ public struct BrowserApprovalView: AuthContent {
   }
 }
 
-/// "Sign in again?": a saved sign-in stopped working. It names the cause (expired, ended by the
-/// server, sign-in required) in the core's words, and only Sign In opens the browser.
+/// Prompt asking the user to sign in again when a saved session stops working.
 public struct ReauthPromptView: AuthContent {
   private let server: ServerIdentity
   private let cause: ReauthCause
   private let option: SignInOption
   private let actions: AuthActions
 
-  /// Creates the prompt.
-  /// - Parameters:
-  ///   - server: The server to sign in to again.
-  ///   - cause: Why the saved sign-in stopped working.
-  ///   - option: The option Sign In starts.
-  ///   - actions: The store's actions.
+  /// Creates the reauthentication prompt.
   public init(
     server: ServerIdentity, cause: ReauthCause, option: SignInOption, actions: AuthActions
   ) {
@@ -441,7 +383,7 @@ public struct ReauthPromptView: AuthContent {
     self.actions = actions
   }
 
-  /// The prompt.
+  /// Displays why reauthentication is needed and lets the user sign in or defer.
   public func render(in view: AuthView) {
     view.heading(
       "Sign in again?", icon: cause.systemImage, subtitle: cause.explanation,
@@ -456,7 +398,7 @@ public struct ReauthPromptView: AuthContent {
   }
 }
 
-/// Databricks workspace sign-in: the workspace's own OAuth in the browser sheet.
+/// Databricks workspace OAuth sign-in screen.
 public struct WorkspaceSignInView: AuthContent {
   private let server: ServerIdentity
   private let workspaceHost: String
@@ -464,13 +406,7 @@ public struct WorkspaceSignInView: AuthContent {
   private let isSigningIn: Bool
   private let actions: AuthActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - server: The Omnigent server inside the workspace.
-  ///   - workspaceHost: The workspace host.
-  ///   - banner: A failure or notice.
-  ///   - isSigningIn: Whether the browser is open.
-  ///   - actions: The store's actions.
+  /// Creates the workspace sign-in screen.
   public init(
     server: ServerIdentity, workspaceHost: String, banner: AuthBanner?, isSigningIn: Bool,
     actions: AuthActions
@@ -482,7 +418,7 @@ public struct WorkspaceSignInView: AuthContent {
     self.actions = actions
   }
 
-  /// The view.
+  /// Displays the workspace sign-in prompt or in-flight status.
   public func render(in view: AuthView) {
     view.heading(
       isSigningIn ? "Waiting for Databricks\u{2026}" : "Sign in with Databricks",
@@ -517,67 +453,37 @@ public struct ConnectingView: AuthContent {
   private let serverUrl: String
   private let actions: AuthActions
 
-  /// Creates the view.
-  /// - Parameters:
-  ///   - title: What is happening, for example "Connecting...".
-  ///   - serverUrl: The server.
-  ///   - actions: The store's actions.
+  /// Creates the connecting progress screen.
   public init(title: String, serverUrl: String, actions: AuthActions) {
     self.title = title
     self.serverUrl = serverUrl
     self.actions = actions
   }
 
-  /// The view.
+  /// Displays the shared connecting card with a cancel button.
   public func render(in view: AuthView) {
     let host = ServerIdentity.hostLabel(serverUrl)
     let card = view.row(
       "connection", make: { ConnectingCard(frame: .zero) },
       height: { $0.contentSizeThatFits(width: $1).height })
     card.update(title: title, host: host, cancel: actions.cancel, hostView: view)
-    #if os(iOS)
-      view.cancelKey = actions.cancel
-    #endif
+    view.registerCancelKey(actions.cancel)
   }
 }
 
 /// Shared discovery and account-confirmation card preserving focus and spinner across transitions.
 final class ConnectingCard: NativeLayoutView {
-  #if os(macOS)
-    private let progress = NSProgressIndicator()
-  #else
-    private let progress = UIActivityIndicatorView(style: .large)
-  #endif
+  private let progress = NativeSpinner(size: .regular, spinning: true)
   private let heading = NativeLabel()
   private let hostname = NativeLabel("", secondary: true)
-  private let cancelButton = NativeButton(
-    String(localized: "Cancel"), role: .cancel, id: "auth.cancel")
-  private var stacked = false
+  private let cancelRow = AuthButtons(frame: .zero)
   private var rtl = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    identify("auth.connecting")
+    configureAccessibility(id: "auth.connecting", role: .group, isElement: true)
     heading.isHeading = true
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      progress.style = .spinning
-      progress.controlSize = .large
-      progress.isIndeterminate = true
-    #else
-      progress.hidesWhenStopped = false
-      progress.isAccessibilityElement = true
-    #endif
-    for child in [progress, heading, hostname, cancelButton] as [NativeView] { addSubview(child) }
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      #if os(macOS)
-        if attached { self.progress.startAnimation(nil) } else { self.progress.stopAnimation(nil) }
-      #else
-        if attached { self.progress.startAnimating() } else { self.progress.stopAnimating() }
-      #endif
-    }
+    for child in [progress, heading, hostname, cancelRow] as [NativeView] { addSubview(child) }
   }
 
   func update(
@@ -585,7 +491,6 @@ final class ConnectingCard: NativeLayoutView {
   ) {
     let context = hostView.context
     rtl = context.rtl
-    stacked = context.compact
     applyDirection(rtl)
     heading.font = hostView.authFont(.title2, weight: .semibold)
     heading.value = title
@@ -593,15 +498,11 @@ final class ConnectingCard: NativeLayoutView {
     hostname.font = hostView.authFont(.callout)
     hostname.value = host
     hostname.align(rtl ? .right : .left)
-    #if os(macOS)
-      progress.setAccessibilityLabel(title)
-    #else
-      progress.accessibilityLabel = title
-    #endif
+    progress.configureAccessibility(label: title, isElement: true)
     let label = String(localized: "Cancel", locale: context.locale)
-    cancelButton.configureAuth(
-      AuthButton(title: label, kind: .cancel, identifier: "auth.cancel", action: cancel),
-      context: context)
+    cancelRow.update(
+      [AuthButton(title: label, kind: .cancel, identifier: "auth.cancel", action: cancel)],
+      context: context, fill: false, centered: false)
     invalidateMeasurement()
   }
 
@@ -609,7 +510,7 @@ final class ConnectingCard: NativeLayoutView {
     let width = limit.width ?? AuthMetrics.cardWidth
     let height =
       36 + 10 + heading.height(for: width) + 10 + hostname.height(for: width)
-      + AuthMetrics.sectionSpacing + cancelButton.authSize(at: width).height
+      + AuthMetrics.sectionSpacing + cancelRow.height(at: width)
     return CGSize(width: width, height: height)
   }
 
@@ -623,44 +524,27 @@ final class ConnectingCard: NativeLayoutView {
     heading.place(x: 0, y: 46, width: width, height: headingHeight)
     let hostHeight = hostname.height(for: width)
     hostname.place(x: 0, y: heading.frame.maxY + 10, width: width, height: hostHeight)
-    let buttonSize = cancelButton.authSize(at: width)
-    let buttonWidth = stacked ? width : min(width, buttonSize.width)
-    cancelButton.place(
-      x: rtl ? 0 : width - buttonWidth, y: hostname.frame.maxY + AuthMetrics.sectionSpacing,
-      width: buttonWidth, height: buttonSize.height)
+    let cancelHeight = cancelRow.height(at: width)
+    cancelRow.place(
+      x: 0, y: hostname.frame.maxY + AuthMetrics.sectionSpacing,
+      width: width, height: cancelHeight)
   }
-
-  #if os(macOS)
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if cancelButton.isEnabled, event.charactersIgnoringModifiers == ".",
-        event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
-      {
-        cancelButton.performPress()
-        return true
-      }
-      return super.performKeyEquivalent(with: event)
-    }
-  #endif
 }
 
-/// A server whose sign-in this app cannot do natively, with a link to its web app.
+/// Fallback screen for servers whose sign-in mode requires a browser.
 public struct UnsupportedModeView: AuthContent {
   private let server: ServerIdentity
   private let mode: SignInMode
   private let actions: AuthActions
 
-  /// Creates the explanation.
-  /// - Parameters:
-  ///   - server: The server.
-  ///   - mode: Its sign-in mode.
-  ///   - actions: The store's actions.
+  /// Creates the unsupported sign-in mode explanation view.
   public init(server: ServerIdentity, mode: SignInMode, actions: AuthActions) {
     self.server = server
     self.mode = mode
     self.actions = actions
   }
 
-  /// The explanation.
+  /// Displays why native sign-in is unavailable and offers opening the server in a browser.
   public func render(in view: AuthView) {
     view.heading(
       "Open this server in your browser", icon: "lock.trianglebadge.exclamationmark",

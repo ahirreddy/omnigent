@@ -12,7 +12,9 @@ pub use omnigent_core::decisions::{
     PermissionMode, PersistMode, TextFormat,
 };
 use omnigent_protocol::ElicitationAction;
-use omnigent_protocol::ElicitationValue as CoreValue;
+pub use omnigent_protocol::ElicitationValue;
+
+use crate::macros::{bidi_struct_from, map_struct, map_vec};
 
 fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
@@ -202,38 +204,6 @@ pub struct DecisionCard {
     pub browser_handoff: Option<BrowserHandoffPage>,
 }
 
-/// One form answer.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum ElicitationValue {
-    /// `null`.
-    Null,
-    /// A boolean.
-    Bool {
-        /// The value.
-        value: bool,
-    },
-    /// An integer.
-    Integer {
-        /// The value.
-        value: i64,
-    },
-    /// A non-integer number.
-    Number {
-        /// The value.
-        value: f64,
-    },
-    /// Text.
-    Text {
-        /// The value.
-        value: String,
-    },
-    /// Several choices.
-    TextList {
-        /// The values.
-        values: Vec<String>,
-    },
-}
-
 /// What the user chose.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum DecisionResponse {
@@ -313,12 +283,9 @@ pub fn validate_form(
     values: HashMap<String, ElicitationValue>,
 ) -> Option<FormProblem> {
     let form = core::DecisionForm {
-        fields: fields.into_iter().map(Into::into).collect(),
+        fields: map_vec(fields),
     };
-    let values: BTreeMap<String, CoreValue> = values
-        .into_iter()
-        .map(|(key, value)| (key, value.into()))
-        .collect();
+    let values: BTreeMap<String, ElicitationValue> = values.into_iter().collect();
     form.problem(&values).map(|problem| FormProblem {
         field_key: problem.field_key,
         message: problem.error.to_string(),
@@ -330,55 +297,24 @@ fn size(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-impl From<FormField> for core::FormField {
-    fn from(field: FormField) -> Self {
-        Self {
-            key: field.key,
-            title: field.title,
-            detail: field.detail,
-            kind: field.kind,
-            required: field.required,
-            options: field.options,
-            allows_custom: field.allows_custom,
-            is_secret: field.is_secret,
-            exact_text: field.exact_text,
-            minimum: field.minimum,
-            maximum: field.maximum,
-            min_length: field.min_length.map(size),
-            max_length: field.max_length.map(size),
-            min_items: field.min_items.map(size),
-            max_items: field.max_items.map(size),
-            format: field.format,
-            default_value: field.default_value.map(Into::into),
-            accepts_notes: field.accepts_notes,
-        }
-    }
-}
-
-impl From<core::FormField> for FormField {
-    fn from(field: core::FormField) -> Self {
-        Self {
-            key: field.key,
-            title: field.title,
-            detail: field.detail,
-            kind: field.kind,
-            required: field.required,
-            options: field.options,
-            allows_custom: field.allows_custom,
-            is_secret: field.is_secret,
-            exact_text: field.exact_text,
-            minimum: field.minimum,
-            maximum: field.maximum,
-            min_length: field.min_length.map(count),
-            max_length: field.max_length.map(count),
-            min_items: field.min_items.map(count),
-            max_items: field.max_items.map(count),
-            format: field.format,
-            default_value: field.default_value.map(Into::into),
-            accepts_notes: field.accepts_notes,
-        }
-    }
-}
+bidi_struct_from!(FormField, core::FormField {
+    same: [
+        key, title, detail, kind, required, options, allows_custom, is_secret, exact_text,
+        minimum, maximum, format, default_value, accepts_notes,
+    ],
+    to_b(field): {
+        min_length: field.min_length.map(size),
+        max_length: field.max_length.map(size),
+        min_items: field.min_items.map(size),
+        max_items: field.max_items.map(size),
+    },
+    to_a(field): {
+        min_length: field.min_length.map(count),
+        max_length: field.max_length.map(count),
+        min_items: field.min_items.map(count),
+        max_items: field.max_items.map(count),
+    },
+});
 
 impl From<core::DecisionKind> for DecisionKind {
     fn from(kind: core::DecisionKind) -> Self {
@@ -392,7 +328,7 @@ impl From<core::DecisionKind> for DecisionKind {
                 options,
             },
             core::DecisionKind::Form(form) => Self::Form {
-                fields: form.fields.into_iter().map(Into::into).collect(),
+                fields: map_vec(form.fields),
             },
             core::DecisionKind::ExternalPage { url } => Self::ExternalPage { url },
             core::DecisionKind::Unsupported {
@@ -408,31 +344,27 @@ impl From<core::DecisionKind> for DecisionKind {
 
 impl From<core::PermissionOptions> for PermissionOptions {
     fn from(options: core::PermissionOptions) -> Self {
-        Self {
-            allow_all_edits: options.allow_all_edits,
-            allow_auto_mode: options.allow_auto_mode,
-            permission_directories: options.permission_directories,
-            remember_label: options
-                .remember
-                .as_ref()
-                .map(|scope| scope.label().to_owned()),
-            plan: options.plan,
-            command: options.command,
-            exec_policy_amendment: options.exec_policy_amendment,
-            persist_modes: options.persist_modes,
-            antigravity: options.antigravity,
-            file_changes: options.file_changes,
-            suggestions: options
-                .suggestions
-                .iter()
-                .map(|update| PermissionSuggestion {
-                    label: update.label(),
-                    persists: update.destination.persists(),
-                })
-                .collect(),
-            plan_modes: options.plan_modes,
-            native_delivery: options.native_delivery.map(Into::into),
-        }
+        map_struct!(options => Self {
+            same: [
+                allow_all_edits, allow_auto_mode, permission_directories, plan, command,
+                exec_policy_amendment, persist_modes, antigravity, file_changes, plan_modes,
+            ],
+            opt_into: [native_delivery],
+            set: {
+                remember_label: options
+                    .remember
+                    .as_ref()
+                    .map(|scope| scope.label().to_owned()),
+                suggestions: options
+                    .suggestions
+                    .iter()
+                    .map(|update| PermissionSuggestion {
+                        label: update.label(),
+                        persists: update.destination.persists(),
+                    })
+                    .collect(),
+            },
+        })
     }
 }
 
@@ -466,57 +398,18 @@ impl DecisionCard {
     /// The card for a core decision; `answered` when the user answered it locally.
     pub(crate) fn from_core(card: core::Decision, answered: bool) -> Self {
         let accepts_feedback = card.accepts_feedback();
-        Self {
-            id: card.id,
-            carrying_session_id: card.carrying_session_id,
-            target_session_id: card.target_session_id,
-            title: card.title,
-            detail: card.detail,
-            message: card.message,
-            tool_input: card.tool_input,
-            kind: card.kind.into(),
-            permissions: card.permissions.into(),
-            phase: card.phase,
-            policy_name: card.policy_name,
-            accepts_feedback,
-            answered,
-            agent_keeps_working: card.agent_keeps_working,
-            browser_handoff: card.browser_handoff,
-        }
+        map_struct!(card => Self {
+            same: [
+                id, carrying_session_id, target_session_id, title, detail, message, tool_input,
+                phase, policy_name, agent_keeps_working, browser_handoff,
+            ],
+            into: [kind, permissions],
+            set: {
+                accepts_feedback: accepts_feedback,
+                answered: answered,
+            },
+        })
     }
-}
-
-impl From<ElicitationValue> for CoreValue {
-    fn from(value: ElicitationValue) -> Self {
-        match value {
-            ElicitationValue::Null => Self::Null,
-            ElicitationValue::Bool { value } => Self::Bool(value),
-            ElicitationValue::Integer { value } => Self::Integer(value),
-            ElicitationValue::Number { value } => Self::Number(value),
-            ElicitationValue::Text { value } => Self::Text(value),
-            ElicitationValue::TextList { values } => Self::TextList(values),
-        }
-    }
-}
-
-impl From<CoreValue> for ElicitationValue {
-    fn from(value: CoreValue) -> Self {
-        match value {
-            CoreValue::Null => Self::Null,
-            CoreValue::Bool(value) => Self::Bool { value },
-            CoreValue::Integer(value) => Self::Integer { value },
-            CoreValue::Number(value) => Self::Number { value },
-            CoreValue::Text(value) => Self::Text { value },
-            CoreValue::TextList(values) => Self::TextList { values },
-        }
-    }
-}
-
-fn core_values(values: HashMap<String, ElicitationValue>) -> BTreeMap<String, CoreValue> {
-    values
-        .into_iter()
-        .map(|(key, value)| (key, value.into()))
-        .collect()
 }
 
 impl From<DecisionResponse> for core::DecisionResponse {
@@ -526,9 +419,9 @@ impl From<DecisionResponse> for core::DecisionResponse {
             DecisionResponse::Decline => Self::Decline,
             DecisionResponse::Cancel => Self::Cancel,
             DecisionResponse::Answer { value } => Self::Answer(value),
-            DecisionResponse::Form { values } => Self::Form(core_values(values)),
+            DecisionResponse::Form { values } => Self::Form(values.into_iter().collect()),
             DecisionResponse::FormWithNotes { values, notes } => Self::FormWithNotes {
-                values: core_values(values),
+                values: values.into_iter().collect(),
                 notes: notes.into_iter().collect(),
             },
             DecisionResponse::ApproveAllEdits => Self::ApproveAllEdits,
@@ -559,12 +452,10 @@ mod tests {
         let problem = validate_form(
             fields.clone(),
             HashMap::from([
-                ("pr".to_owned(), ElicitationValue::Integer { value: 7 }),
+                ("pr".to_owned(), ElicitationValue::Integer(7)),
                 (
                     "title".to_owned(),
-                    ElicitationValue::Text {
-                        value: "Too long".to_owned(),
-                    },
+                    ElicitationValue::Text("Too long".to_owned()),
                 ),
             ]),
         );
@@ -578,13 +469,8 @@ mod tests {
         let valid = validate_form(
             fields,
             HashMap::from([
-                ("pr".to_owned(), ElicitationValue::Integer { value: 7 }),
-                (
-                    "title".to_owned(),
-                    ElicitationValue::Text {
-                        value: "Fix".to_owned(),
-                    },
-                ),
+                ("pr".to_owned(), ElicitationValue::Integer(7)),
+                ("title".to_owned(), ElicitationValue::Text("Fix".to_owned())),
             ]),
         );
         assert_eq!(valid, None);

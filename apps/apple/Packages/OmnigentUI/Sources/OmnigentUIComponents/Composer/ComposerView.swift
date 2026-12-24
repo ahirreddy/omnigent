@@ -667,14 +667,9 @@ struct PlanModeBadge {
       guard let exit else { return [] }
       return [.action(.init(title: "Exit Plan mode", run: exit))]
     }
-    #if os(macOS)
-      badge.setAccessibilityElement(true)
-      badge.setAccessibilityRole(.group)
-    #else
-      badge.isAccessibilityElement = true
-    #endif
-    badge.describeContent("Plan mode")
-    return badge.named("composer-plan-mode")
+    badge.configureAccessibility(
+      id: "composer-plan-mode", label: "Plan mode", role: .group, isElement: true)
+    return badge
   }
 }
 
@@ -687,11 +682,7 @@ final class ComposerCardSurface: NativeSlot {
     super.init(frame: frame)
     content = card
     addSubview(hud)
-    #if os(macOS)
-      wantsLayer = true
-    #else
-      hud.isUserInteractionEnabled = false
-    #endif
+    hud.disableTouchInteraction()
   }
 
   @available(*, unavailable)
@@ -749,9 +740,7 @@ final class ComposerCardSurface: NativeSlot {
       background.configure(style, in: context, radius: radius)
       if card.backdrop !== background { card.backdrop = background }
     }
-    #if os(macOS)
-      guard let layer else { return }
-    #endif
+    guard let layer = composerLayer else { return }
     layer.cornerRadius = radius
     layer.cornerCurve = .continuous
     let stroke: ThemeColor = shell ? .accent : (targeted ? Theme.focus : .border)

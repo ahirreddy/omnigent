@@ -1,17 +1,16 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
+import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-#elseif os(iOS)
+#else
   import UIKit
 #endif
 
-#if os(macOS) || os(iOS)
-  /// A chat message split into TextKit runs, standalone Markdown blocks and accessories.
-  /// AppKit lays the parts out in a table cell. UIKit also uses this description to choose
-  /// which messages it can draw in a collection cell.
-  struct TranscriptTableTextMessage {
+/// A chat message split into TextKit runs, standalone Markdown blocks and accessories.
+struct TranscriptTableTextMessage {
     enum Role {
       case user
       case answer
@@ -301,16 +300,8 @@ import OmnigentCoreFFI
         + Theme.Spacing.small
     }
 
-    #if os(macOS)
-      /// The space a shared session's avatar takes at the bubble's trailing side, with the
-      /// stack's spacing before it.
-      static let avatarLane = TranscriptTableAvatarView.size + Theme.Spacing.small
-    #else
-      /// The same for ``AuthorAvatar``, 24 points wide.
-      static let avatarLane: CGFloat = 24 + Theme.Spacing.small
-    #endif
+    static let avatarLane: CGFloat = 24 + Theme.Spacing.small
 
-    /// The width a user's prompt may lay out at inside its bubble, beside an avatar or not.
     func promptWidth(_ layoutWidth: LayoutWidth, besideAvatar: Bool = false) -> CGFloat {
       let lane = besideAvatar ? Self.avatarLane : 0
       let bubble = min(
@@ -319,12 +310,10 @@ import OmnigentCoreFFI
       return max(0, bubble - 2 * Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge))
     }
   }
-#endif
 
 // MARK: - TranscriptStreamingAnswer
 
-#if os(macOS) || os(iOS)
-  extension MarkdownBlock {
+extension MarkdownBlock {
     /// Selectable prose without the controls and layers required by richer blocks.
     nonisolated var isTranscriptProse: Bool {
       switch self {
@@ -448,25 +437,19 @@ import OmnigentCoreFFI
       return made
     }
   }
-#endif
 
 // MARK: - TranscriptSecondaryProse
 
-#if os(macOS) || os(iOS)
-  /// Selectable Markdown for task goals, review comments and streaming thoughts.
-  final class TranscriptSecondaryProse: NSObject {
-    private let environment: TranscriptTableEnvironment
+/// Selectable Markdown for task goals, review comments and streaming thoughts.
+final class TranscriptSecondaryProse: NSObject {
+    fileprivate let environment: TranscriptTableEnvironment
     private let usesSecondaryColor: Bool
     private let currentPalette: () -> MessageTextPalette?
     private var memo: MarkdownRenderMemo?
     private var builder: MessageTextStreamBuilder?
-    private var document: MessageTextDocument?
+    fileprivate var document: MessageTextDocument?
     private var source: String?
-    #if os(macOS)
-      private var view: MessageTextContentView?
-    #else
-      private var view: MessageTextSelectionView?
-    #endif
+    fileprivate var view: SecondaryProseView?
 
     init(
       environment: TranscriptTableEnvironment, usesSecondaryColor: Bool = true,
@@ -492,7 +475,7 @@ import OmnigentCoreFFI
         && MarkdownBlock.citedPaths(in: blocks).isEmpty
     }
 
-    var textView: LoopingPlatformView? { view }
+    var textView: NativeView? { view }
 
     func close() {
       memo = nil
@@ -509,7 +492,7 @@ import OmnigentCoreFFI
 
     /// Returns nil for content that needs the full Markdown renderer.
     func show(
-      _ text: String?, streaming: Bool, in parent: LoopingPlatformView, at origin: CGPoint,
+      _ text: String?, streaming: Bool, in parent: NativeView, at origin: CGPoint,
       width: CGFloat
     ) -> CGFloat? {
       guard let text, width > 0, let palette = currentPalette() else {
@@ -526,33 +509,9 @@ import OmnigentCoreFFI
         return view.frame.height
       }
       let appends = streaming && source.map { text.hasPrefix($0) } == true
-      #if os(macOS)
-        let field = view ?? MessageTextContentView(document: next, isStreaming: streaming)
-        if view == nil {
-          field.openURL = { [weak environment] url in
-            guard let values = environment?.values else { return }
-            TranscriptTableTextCell.openURL(in: values)(url)
-          }
-          parent.addSubview(field)
-          view = field
-        }
-        field.updateTranscript(next, streaming: streaming, appends: appends)
-        let height = field.fittingSize(for: width, fillsWidth: true).height
-      #else
-        let field = view ?? MessageTextSelectionView(usingTextLayoutManager: true)
-        if view == nil {
-          field.configureForTranscript(delegate: self)
-          field.linkTextAttributes = [
-            .foregroundColor: palette.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
-          ]
-          parent.addSubview(field)
-          view = field
-        }
-        field.updateTranscript(next, replacing: document, appends: appends)
-        let height = ceil(
-          field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-      #endif
-      field.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+      let height = presentDocument(
+        next, palette: palette, streaming: streaming, appends: appends, in: parent, at: origin,
+        width: width)
       document = next
       source = text
       return height
@@ -577,10 +536,54 @@ import OmnigentCoreFFI
       return formatter.document(blocks)
     }
   }
-#endif
 
-#if os(iOS)
+#if os(macOS)
+  fileprivate typealias SecondaryProseView = MessageTextContentView
+
+  extension TranscriptSecondaryProse {
+    fileprivate func presentDocument(
+      _ next: MessageTextDocument, palette _: MessageTextPalette, streaming: Bool, appends: Bool,
+      in parent: NativeView, at origin: CGPoint, width: CGFloat
+    ) -> CGFloat {
+      let field = view ?? MessageTextContentView(document: next, isStreaming: streaming)
+      if view == nil {
+        field.openURL = { [weak environment] url in
+          guard let values = environment?.values else { return }
+          TranscriptTableTextCell.openURL(in: values)(url)
+        }
+        parent.addSubview(field)
+        view = field
+      }
+      field.updateTranscript(next, streaming: streaming, appends: appends)
+      let height = field.fittingSize(for: width, fillsWidth: true).height
+      field.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+      return height
+    }
+  }
+#else
+  fileprivate typealias SecondaryProseView = MessageTextSelectionView
+
   extension TranscriptSecondaryProse: UITextViewDelegate {
+    fileprivate func presentDocument(
+      _ next: MessageTextDocument, palette: MessageTextPalette, streaming _: Bool, appends: Bool,
+      in parent: NativeView, at origin: CGPoint, width: CGFloat
+    ) -> CGFloat {
+      let field = view ?? MessageTextSelectionView(usingTextLayoutManager: true)
+      if view == nil {
+        field.configureForTranscript(delegate: self)
+        field.linkTextAttributes = [
+          .foregroundColor: palette.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+        parent.addSubview(field)
+        view = field
+      }
+      field.updateTranscript(next, replacing: document, appends: appends)
+      let height = ceil(
+        field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      field.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
+      return height
+    }
+
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem,
       defaultAction: UIAction

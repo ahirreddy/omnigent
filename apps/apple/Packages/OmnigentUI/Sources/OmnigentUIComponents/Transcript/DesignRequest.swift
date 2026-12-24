@@ -196,16 +196,7 @@ nonisolated public struct DesignPromptElement: Hashable, Sendable {
   /// A component name the picker found (`CheckoutButton`).
   public var component: String?
 
-  /// Creates an element.
-  /// - Parameters:
-  ///   - tag: Tag.
-  ///   - id: Id with `#`.
-  ///   - classes: Classes with `.`.
-  ///   - text: Text.
-  ///   - testID: `data-testid`.
-  ///   - ariaLabel: `aria-label`.
-  ///   - role: `role`.
-  ///   - component: Component name.
+  /// Creates a sanitized design prompt element description.
   public init(
     tag: String? = nil, id: String? = nil, classes: String? = nil, text: String? = nil,
     testID: String? = nil, ariaLabel: String? = nil, role: String? = nil,
@@ -232,12 +223,7 @@ nonisolated public enum DesignToolPrompt {
   /// Draw's words when the note is empty.
   public static let defaultDrawRequest = "Make the changes I marked on the attached screenshot."
 
-  /// Annotate's message: what the user asked, then the element's `[Design Mode — …]` block.
-  /// - Parameters:
-  ///   - element: The picked element (untrusted page data).
-  ///   - request: What the user typed, sent as typed.
-  ///   - screenshotAttached: `false` adds the line saying it goes without a screenshot.
-  /// - Returns: The message.
+  /// Builds an Annotate message containing the user's request and the picked element block.
   public static func annotate(
     element: DesignPromptElement, request: String, screenshotAttached: Bool = true
   ) -> String {
@@ -256,11 +242,7 @@ nonisolated public enum DesignToolPrompt {
     return "\(request)\n\n---\n\(lines.joined(separator: "\n"))\n---"
   }
 
-  /// Draw's message: the note (or ``defaultDrawRequest``) and what the screenshot shows.
-  /// - Parameters:
-  ///   - note: The user's note.
-  ///   - url: The page drawn on.
-  /// - Returns: The message.
+  /// Builds a Draw message containing the note (or default request) and page origin.
   public static func draw(note: String, url: URL?) -> String {
     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
     let request = trimmed.isEmpty ? defaultDrawRequest : trimmed
@@ -269,10 +251,7 @@ nonisolated public enum DesignToolPrompt {
       + "The attached screenshot shows the page with my marks drawn on it.\n---"
   }
 
-  /// The page as the agent is told it: its origin only, since a path or query can carry a
-  /// credential and the screenshot shows the page.
-  /// - Parameter url: The page.
-  /// - Returns: `https://example.test`, `file: page`, or `(unknown page)`.
+  /// Formats the page's origin only (`https://example.test`, `file: page`, or `(unknown page)`).
   public static func pageAddress(_ url: URL?) -> String {
     guard let url, let scheme = url.scheme?.lowercased() else { return "(unknown page)" }
     guard scheme == "http" || scheme == "https" else { return "\(scheme): page" }

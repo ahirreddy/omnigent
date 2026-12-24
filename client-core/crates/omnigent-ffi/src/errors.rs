@@ -669,28 +669,24 @@ impl From<core::auth::SecureStoreError> for CoreError {
     }
 }
 
-impl From<core::message_cache::CacheError> for CoreError {
-    fn from(error: core::message_cache::CacheError) -> Self {
-        Self::MessageCache {
-            message: error.to_string(),
-        }
-    }
+macro_rules! message_from {
+    ($( $Src:path => $Variant:ident ),+ $(,)?) => {
+        $(
+            impl From<$Src> for CoreError {
+                fn from(error: $Src) -> Self {
+                    Self::$Variant {
+                        message: error.to_string(),
+                    }
+                }
+            }
+        )+
+    };
 }
 
-impl From<core::attachments::AttachmentError> for CoreError {
-    fn from(error: core::attachments::AttachmentError) -> Self {
-        Self::Attachment {
-            message: error.to_string(),
-        }
-    }
-}
-
-impl From<core::auth::EntropyError> for CoreError {
-    fn from(error: core::auth::EntropyError) -> Self {
-        Self::Entropy {
-            message: error.to_string(),
-        }
-    }
+message_from! {
+    core::message_cache::CacheError => MessageCache,
+    core::attachments::AttachmentError => Attachment,
+    core::auth::EntropyError => Entropy,
 }
 
 impl From<DatabricksError> for CoreError {

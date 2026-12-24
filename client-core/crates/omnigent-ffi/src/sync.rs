@@ -8,7 +8,7 @@
 //! unchanged.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use omnigent_core::reconcile as core;
 use omnigent_core::reducer::{self, ChangeSet};
@@ -16,12 +16,9 @@ use omnigent_protocol::{ConversationItem, FromWire, SessionListItem, SessionSnap
 use serde_json::Value;
 
 use crate::decisions::DecisionCard;
+use crate::engine::lock;
 use crate::errors::{CoreError, core_error};
 use crate::transcript::{EventSection, Row, SessionHeader, TranscriptChange};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn decode_error(context: &str, error: &impl fmt::Display) -> CoreError {
     CoreError::Decode {

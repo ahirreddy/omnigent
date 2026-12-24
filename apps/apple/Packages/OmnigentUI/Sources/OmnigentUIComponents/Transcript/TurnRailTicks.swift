@@ -49,7 +49,7 @@
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ next: TurnRailContent, enabled: Bool) {
+    func show(_ next: TurnRailContent, enabled: Bool, reduceMotion _: Bool = false) {
       content = next
       ticks.show(next, enabled: enabled)
       positionDocument()
@@ -99,11 +99,8 @@
       if !positioning, live || wheel, offset < 40 { content?.loadOlder() }
     }
   }
-#endif
+  // MARK: - TurnRailMacTicks
 
-// MARK: - TurnRailMacTicks
-
-#if os(macOS)
   /// The rail document keeps the visible turns in real buttons at their fixed positions.
   enum TurnRailMacTicks {
     final class Document: NSView {
@@ -452,11 +449,10 @@
       }
     }
   }
-#endif
+#else
 
-// MARK: - TurnRailMobileScroll
+  // MARK: - TurnRailMobileScroll
 
-#if os(iOS)
   final class TurnRailMobileScroll: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     private let ticks = TurnRailMobileTicks()
@@ -520,11 +516,8 @@
       if scrollView.isTracking || scrollView.isDragging, offset < 40 { ticks.content?.loadOlder() }
     }
   }
-#endif
+  // MARK: - TurnRailMobileTick
 
-// MARK: - TurnRailMobileTick
-
-#if os(iOS)
   final class TurnRailMobileTick: UIButton {
     private let mark = UIView()
     private(set) var key: TurnRailMobileTicks.Key?
@@ -646,11 +639,8 @@
       scroll.scrollRectToVisible(document.rect(at: index), animated: false)
     }
   }
-#endif
+  // MARK: - TurnRailMobileTicks
 
-// MARK: - TurnRailMobileTicks
-
-#if os(iOS)
   final class TurnRailMobileTicks: UIView {
     struct Key: Hashable {
       let id: String

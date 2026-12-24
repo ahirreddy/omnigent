@@ -5,14 +5,7 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentWorkspaceUI
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// What a sidebar drag carries: a session or a project, as tagged text so a drop from outside
-/// the sidebar is ignored.
+/// Tagged sidebar drag payload so drops from outside the sidebar are ignored.
 nonisolated enum SidebarDragItem: Hashable {
   case session(String)
   case project(String)
@@ -69,8 +62,7 @@ nonisolated public enum SidebarDropAction: Hashable, Sendable {
   /// Nothing to do.
   case none
 
-  /// The action for dropping `session` (filed in `project`, shared with the viewer or not) on
-  /// `target`. Filing is owner-only, so a shared session only pins and unpins.
+  /// Resolves the drop action for a session onto `target` (shared sessions only pin and unpin).
   public static func resolve(
     session: SessionSummary, project: SessionProject?, isShared: Bool, target: SidebarDropTarget
   ) -> Self {
@@ -104,22 +96,16 @@ nonisolated extension SidebarDropTarget {
 }
 
 extension SessionProject {
-  /// `projects` with `moving` placed at `target`'s index (the web's `arrayMove`); empty when
-  /// either is missing or they are the same.
   static func reordered(_ projects: [Self], moving: String, onto target: String) -> [Self] {
     projects.reordered(moving: moving, onto: target)
   }
 }
 
-/// Resolves sidebar drops into host actions: a session onto Pinned, a pinned row, a project or
-/// the Sessions list, and a project onto another project (reorder). Only the default grouping
-/// has drop targets, as on the web.
+/// Resolves sidebar drops into host actions (only the default grouping has drop targets).
 struct SidebarDropHandler {
   let state: SidebarViewState
   let actions: SidebarActions
 
-  /// Where a drop on a row of `section` goes: a pinned row's slot, or out of a project. A row
-  /// nested in its family stands for Pinned itself, so nothing lands inside a family.
   func rowTarget(
     _ session: SessionSummary, in section: SidebarSections.Section, isNested: Bool = false
   ) -> SidebarDropTarget? {
@@ -128,15 +114,12 @@ struct SidebarDropHandler {
     return section.showsDisplayMenu ? .sessions : nil
   }
 
-  /// Where a drop on `section`'s header goes.
   func sectionTarget(_ section: SidebarSections.Section) -> SidebarDropTarget? {
     if section.isPinned { return .pinned }
     guard state.display.groupBy == .default else { return nil }
     return section.showsDisplayMenu ? .sessions : nil
   }
 
-  /// The group and its new order when `session` is dropped on another row of its own group; a
-  /// family moves as one.
   func reordering(_ session: SessionSummary, onto target: SidebarDropTarget)
     -> (group: SessionGroup, ids: [String])?
   {
@@ -152,8 +135,6 @@ struct SidebarDropHandler {
     return moved.isEmpty ? nil : (group, SidebarSections.orderIDs(moved, in: group))
   }
 
-  /// A row's Move submenu in `group`, among its families and other rows; none outside a group
-  /// that orders itself, for a group of one, or without the host's action.
   func move(in group: SessionGroup?) -> SessionRowMove? {
     guard let group, let reorder = actions.reorderGroup,
       SidebarSections.units(of: group, in: state).count > 1
@@ -163,7 +144,6 @@ struct SidebarDropHandler {
       save: { rows in reorder(group, SidebarSections.orderIDs(rows, in: group)) })
   }
 
-  /// Carries out the drop; `false` when it does nothing.
   @MainActor func drop(_ item: SidebarDragItem, on target: SidebarDropTarget) -> Bool {
     switch item {
     case .project(let id):
@@ -200,39 +180,29 @@ struct SidebarDropHandler {
 
 // MARK: - SidebarNestDrop
 
-/// Where a drag over a session row would land: the row itself (a slot, Pinned or a project), or
-/// its middle half, the row's nest (the web's `session-nest` target).
+/// Middle half of a row joins its nest; outer quarters land on the row's slot.
 enum SidebarRowDropZone: Hashable {
   case row
   case nest
 
-  /// Where a drop `offset` points down a row `height` tall lands: its middle half is the nest.
   static func at(_ offset: CGFloat, height: CGFloat) -> Self {
     height > 0 && abs(offset - height / 2) < height / 4 ? .nest : .row
   }
 }
 
-/// A session row as a drag source and a drop target.
 struct SidebarRowDrag {
-  /// The session.
   let id: String
-  /// What a drag of the row carries; `nil` makes it no drag source.
   let payload: String?
-  /// A drop on the row's middle joins its nest.
   let joinsNest: Bool
   var gridAccount: String?
 }
 
 extension SidebarDropHandler {
-  /// An owned, active session, which the server can move between nests (the web's
-  /// `canMoveNest`).
   func movesBetweenNests(_ session: SessionSummary) -> Bool {
     actions.sessions.moveToNest != nil && !session.isArchived
       && state.rowInfo[session.id]?.isShared != true
   }
 
-  /// `session`'s row as a drag source and target: a nested member drags only to move between
-  /// nests, and a row of a nest takes sessions into it where the server lets them join.
   func rowDrag(_ session: SessionSummary, movesWithFamily: Bool) -> SidebarRowDrag {
     let moves = movesBetweenNests(session)
     return SidebarRowDrag(
@@ -242,8 +212,6 @@ extension SidebarDropHandler {
       gridAccount: state.gridAccount)
   }
 
-  /// Whether the dragged session `id` is a nested member, which leaves its nest when dropped
-  /// outside it.
   func leavesNest(_ id: String?) -> Bool {
     guard let id, let session = state.list.sessions.first(where: { $0.id == id }) else {
       return false
@@ -251,8 +219,6 @@ extension SidebarDropHandler {
     return session.isNestedMember && movesBetweenNests(session)
   }
 
-  /// A drop on a session row: on its middle into its nest; elsewhere a nested member dragged
-  /// out of its nest leaves it, and anything else lands on `target`, the row's slot.
   @MainActor func rowDrop(
     _ item: SidebarDragItem, on row: SessionSummary, zone: SidebarRowDropZone,
     target: SidebarDropTarget?
@@ -266,8 +232,6 @@ extension SidebarDropHandler {
     return target.map { drop(item, on: $0) } ?? false
   }
 
-  /// Carries out a drop of `id` into `destination`'s nest, or with `nil` out of its own; `false`
-  /// when it does nothing.
   @MainActor func nestDrop(_ id: String, into destination: SessionSummary?) -> Bool {
     guard let move = actions.sessions.moveToNest,
       let session = state.list.sessions.first(where: { $0.id == id }), movesBetweenNests(session)
@@ -286,21 +250,13 @@ extension SidebarDropHandler {
 
 // MARK: - SidebarBehavior
 
-/// The web sidebar's behavior beyond its saved choices: every section opens while searching
-/// (the user can still collapse one for that search), and rows hold still while the pointer is
-/// over the list, so a session that updates doesn't jump out from under it.
+/// Holds row order while the pointer hovers and tracks search-time section collapses.
 @MainActor
 @Observable
 final class SidebarBehavior {
-  /// Sections collapsed during the current search; the others are open while it lasts.
   var searchCollapsed: Set<String> = []
-  /// Each session's position when the pointer entered the list; empty while it is outside.
   private(set) var heldOrder: [String: Int] = [:]
 
-  /// The pointer entered or left the list.
-  /// - Parameters:
-  ///   - inside: Whether it is over the list now.
-  ///   - sessions: The order to hold.
   func pointer(inside: Bool, sessions: [SessionSummary]) {
     if inside {
       guard heldOrder.isEmpty else { return }
@@ -314,7 +270,6 @@ final class SidebarBehavior {
     }
   }
 
-  /// `state` with its sessions in the held order, if any.
   func holding(_ state: SidebarViewState) -> SidebarViewState {
     guard !heldOrder.isEmpty else { return state }
     var state = state
@@ -322,8 +277,7 @@ final class SidebarBehavior {
     return state
   }
 
-  /// Pins keep the core's order (they move only when dragged); the other sessions keep their
-  /// held positions, and sessions that arrived since go first.
+  /// Pins keep server order; other rows keep held positions, with newly arrived sessions first.
   nonisolated static func holding(_ sessions: [SessionSummary], order: [String: Int])
     -> [SessionSummary]
   {
@@ -336,8 +290,7 @@ final class SidebarBehavior {
     return pinned + rest.map(\.element)
   }
 
-  /// A loaded session became pinned. Discovering an existing pin during a list load keeps
-  /// the user's disclosure choice.
+  /// Returns true when a previously loaded session becomes pinned.
   nonisolated static func addsPin(_ old: [SessionSummary], _ new: [SessionSummary]) -> Bool {
     guard !old.isEmpty else { return false }
     let previous = SidebarFamilies.Index(old)
@@ -362,12 +315,13 @@ nonisolated enum SidebarMarker: Hashable {
 
   @MainActor
   func disconnectedTint(contrast: InterfaceContrast) -> NativeColor {
-    let quiet = self == .sandboxOff && contrast != .increased
-    #if os(macOS)
-      return quiet ? .tertiaryLabelColor : .secondaryLabelColor
-    #else
-      return quiet ? .tertiaryLabel : .secondaryLabel
-    #endif
+    self == .sandboxOff && contrast != .increased ? .tertiaryLabel : .secondaryLabel
+  }
+
+  @MainActor
+  var defaultHelp: String {
+    if case .needsYou(let requests) = self { return NeedsYouCapsule.help(requests: requests) }
+    return accessibilityText
   }
 
   static func work(backgroundOnly: Bool, unread: Bool) -> Self {
@@ -427,175 +381,147 @@ extension SidebarRowContent {
   }
 }
 
-/// A ``SidebarMarker`` drawn as a row draws the same state.
+/// Draws a ``SidebarMarker`` consistently across rows, headers, and cards.
 struct SidebarMarkerView: NativeControlConfiguration {
   typealias Coordinator = Void
+  typealias Control = SidebarActivityView
   let marker: SidebarMarker
-  /// Inside a button: no tooltip of its own, and running drawn as a symbol, since a progress
-  /// control would stand in for the button in accessibility.
   var isInButton = false
 
-  #if os(macOS)
-    typealias Control = MacSidebarSessionActivity
+  func makeControl(context: Context) -> Control { Control(frame: .zero) }
 
-    func makeControl(context: Context) -> Control { Control() }
+  func refresh(_ control: Control, context: Context) {
+    control.show(
+      marker, in: context.environment, help: isInButton ? nil : marker.defaultHelp,
+      allowMotion: !isInButton)
+    control.configureAccessibility(
+      label: marker.accessibilityText, role: .image, isElement: !isInButton)
+  }
 
-    func refresh(_ control: Control, context: Context) {
-      let label = marker.accessibilityText
-      var help = label
-      if case .needsYou(let requests) = marker { help = NeedsYouCapsule.help(requests: requests) }
-      control.show(marker, appearance: .init(marker, in: context.environment), help: help)
-      if isInButton { control.toolTip = nil }
-      control.setAccessibilityElement(!isInButton)
-      control.setAccessibilityRole(.image)
-      control.setAccessibilityLabel(label)
-    }
-
-    func measure(_ limit: ControlSizeLimit, control: Control, context: Context) -> CGSize? {
-      control.idealSize
-    }
-  #else
-    typealias Control = MobileSessionIndicatorView
-
-    func makeControl(context: Context) -> Control { Control() }
-
-    func refresh(_ control: Control, context: Context) {
-      let environment = context.environment
-      control.show(
-        .init(marker: marker, in: environment), caption: environment.font(.caption1),
-        small: environment.font(.caption2), bold: environment.legibilityWeight == .bold)
-      control.isAccessibilityElement = !isInButton
-      control.accessibilityLabel = marker.accessibilityText
-    }
-  #endif
+  func measure(_ limit: ControlSizeLimit, control: Control, context: Context) -> CGSize? {
+    control.idealSize
+  }
 }
 
 // MARK: - SidebarHiddenActivity
 
-#if os(macOS) || os(iOS)
+/// A mounted heading reads each hidden session once, then only members whose activity changes.
+@MainActor final class SidebarHiddenActivity {
+  private final class Member {
+    var fallback: SidebarMarker?
+    var usesFallback = true
+    var occurrences = 1
+    var marker: SidebarMarker?
+    var worker: Task<Void, Never>?
+    deinit { worker?.cancel() }
+  }
 
-  /// A mounted heading reads each hidden session once, then only the members whose activity changes.
-  @MainActor final class SidebarHiddenActivity {
-    private final class Member {
-      var fallback: SidebarMarker?
-      var usesFallback = true
-      var occurrences = 1
-      var marker: SidebarMarker?
-      var worker: Task<Void, Never>?
-      deinit { worker?.cancel() }
+  private var members: [String: Member] = [:]
+  private var totals = SidebarMarkerTotals()
+  private var owner: ObjectIdentifier?
+  private var pending: SidebarHiddenMarker?
+  private var queued = false
+  private var applying = false
+  private var published: SidebarMarker?
+  private var hasPublished = false
+  private var deliver: ((SidebarMarker?) -> Void)?
+
+  func show(_ hidden: SidebarHiddenMarker?, apply: @escaping (SidebarMarker?) -> Void) {
+    deliver = apply
+    guard let hidden, !hidden.sessions.isEmpty, hidden.live != nil else {
+      cancel()
+      apply(hidden?.marker)
+      return
     }
-
-    private var members: [String: Member] = [:]
-    private var totals = SidebarMarkerTotals()
-    private var owner: ObjectIdentifier?
-    private var pending: SidebarHiddenMarker?
-    private var queued = false
-    private var applying = false
-    private var published: SidebarMarker?
-    private var hasPublished = false
-    private var deliver: ((SidebarMarker?) -> Void)?
-
-    func show(_ hidden: SidebarHiddenMarker?, apply: @escaping (SidebarMarker?) -> Void) {
-      deliver = apply
-      guard let hidden, !hidden.sessions.isEmpty, hidden.live != nil else {
-        cancel()
-        apply(hidden?.marker)
-        return
+    pending = hidden
+    guard !queued else { return }
+    queued = true
+    MainRunLoop.perform { [weak self] in
+      MainActor.assumeIsolated {
+        self?.queued = false
+        self?.startIfNeeded()
       }
-      pending = hidden
-      guard !queued else { return }
-      queued = true
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          self?.queued = false
-          self?.startIfNeeded()
-        }
-      }
-    }
-
-    func startIfNeeded() {
-      guard let hidden = pending, let live = hidden.live else { return }
-      pending = nil
-      applying = true
-      defer {
-        applying = false
-        publish()
-      }
-      if owner != ObjectIdentifier(live.rowSource) {
-        members.removeAll()
-        totals = SidebarMarkerTotals()
-        owner = ObjectIdentifier(live.rowSource)
-      }
-      var previous = members
-      for session in hidden.sessions {
-        let fallback = SidebarMarker.hidden(hidden.state.rowContent(session))
-        if let member = previous.removeValue(forKey: session.id) {
-          totals.add(member.marker, count: 1 - member.occurrences)
-          member.occurrences = 1
-          member.fallback = fallback
-          if member.usesFallback { set(fallback, for: member) }
-        } else if let member = members[session.id] {
-          member.occurrences += 1
-          totals.add(member.marker, count: 1)
-        } else {
-          follow(session.id, live: live, fallback: fallback)
-        }
-      }
-      for (id, member) in previous {
-        totals.add(member.marker, count: -member.occurrences)
-        member.worker?.cancel()
-        members.removeValue(forKey: id)
-      }
-    }
-
-    func detach() {
-      pending = nil
-      hasPublished = false
-      deliver = nil
-    }
-
-    func cancel() {
-      detach()
-      members.removeAll()
-      totals = SidebarMarkerTotals()
-      owner = nil
-      published = nil
-    }
-
-    private func follow(_ id: String, live: SidebarLive, fallback: SidebarMarker?) {
-      let member = Member()
-      member.fallback = fallback
-      members[id] = member
-      member.worker = Task.immediate { @MainActor [weak self, weak member] in
-        for await row in Observations({ live.row(id, false) }) {
-          guard !Task.isCancelled, let self, let member else { return }
-          member.usesFallback = row == nil
-          if let row {
-            set(SidebarMarker.hidden(row), for: member)
-          } else {
-            set(member.fallback, for: member)
-          }
-        }
-      }
-    }
-
-    private func set(_ marker: SidebarMarker?, for member: Member) {
-      guard member.marker != marker else { return }
-      totals.add(member.marker, count: -member.occurrences)
-      totals.add(marker, count: member.occurrences)
-      member.marker = marker
-      if !applying { publish() }
-    }
-
-    private func publish() {
-      let next = totals.strongest
-      guard !hasPublished || next != published else { return }
-      hasPublished = true
-      published = next
-      deliver?(next)
     }
   }
-#endif
+
+  func startIfNeeded() {
+    guard let hidden = pending, let live = hidden.live else { return }
+    pending = nil
+    applying = true
+    defer {
+      applying = false
+      publish()
+    }
+    if owner != ObjectIdentifier(live.rowSource) {
+      members.removeAll()
+      totals = SidebarMarkerTotals()
+      owner = ObjectIdentifier(live.rowSource)
+    }
+    var previous = members
+    for session in hidden.sessions {
+      let fallback = SidebarMarker.hidden(hidden.state.rowContent(session))
+      if let member = previous.removeValue(forKey: session.id) {
+        totals.add(member.marker, count: 1 - member.occurrences)
+        member.occurrences = 1
+        member.fallback = fallback
+        if member.usesFallback { set(fallback, for: member) }
+      } else if let member = members[session.id] {
+        member.occurrences += 1
+        totals.add(member.marker, count: 1)
+      } else {
+        follow(session.id, live: live, fallback: fallback)
+      }
+    }
+    for (id, member) in previous {
+      totals.add(member.marker, count: -member.occurrences)
+      member.worker?.cancel()
+      members.removeValue(forKey: id)
+    }
+  }
+
+  func detach() {
+    pending = nil
+    hasPublished = false
+    deliver = nil
+  }
+
+  func cancel() {
+    detach()
+    members.removeAll()
+    totals = SidebarMarkerTotals()
+    owner = nil
+    published = nil
+  }
+
+  private func follow(_ id: String, live: SidebarLive, fallback: SidebarMarker?) {
+    let member = Member()
+    member.fallback = fallback
+    members[id] = member
+    member.worker = Task.immediate { @MainActor [weak self, weak member] in
+      for await row in Observations({ live.row(id, false) }) {
+        guard !Task.isCancelled, let self, let member else { return }
+        member.usesFallback = row == nil
+        set(row.map(SidebarMarker.hidden) ?? member.fallback, for: member)
+      }
+    }
+  }
+
+  private func set(_ marker: SidebarMarker?, for member: Member) {
+    guard member.marker != marker else { return }
+    totals.add(member.marker, count: -member.occurrences)
+    totals.add(marker, count: member.occurrences)
+    member.marker = marker
+    if !applying { publish() }
+  }
+
+  private func publish() {
+    let next = totals.strongest
+    guard !hasPublished || next != published else { return }
+    hasPublished = true
+    published = next
+    deliver?(next)
+  }
+}
 
 // MARK: - SidebarMarkerTotals
 
@@ -653,12 +579,9 @@ final class SidebarMemory {
 
   @ObservationIgnored lazy var autoLoads = SidebarAutoLoads()
   @ObservationIgnored lazy var behavior = SidebarBehavior()
-  #if os(iOS)
-    @ObservationIgnored lazy var mobileLayouts = SidebarSectionLayouts()
-  #else
-    @ObservationIgnored lazy var quickActions = StoredPreference(
-      InterfacePreferences.sessionRowQuickActionsKey, default: true, store: store)
-  #endif
+  @ObservationIgnored lazy var mobileLayouts = SidebarSectionLayouts()
+  @ObservationIgnored lazy var quickActions = StoredPreference(
+    InterfacePreferences.sessionRowQuickActionsKey, default: true, store: store)
   @ObservationIgnored lazy var expandedProjectIDs = disclosure(
     SidebarNavigationOrder.expandedProjectsKey)
   @ObservationIgnored lazy var collapsedSections = disclosure(

@@ -1,4 +1,6 @@
+import CoreGraphics
 public import OmnigentPlatform
+import QuartzCore
 
 #if os(macOS)
   public import AppKit
@@ -42,7 +44,7 @@ public struct PaneArrangerButton {
 
   /// Creates the layout button and its window-bound editor anchor.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let anchor = PaneArrangementAnchor()
+    let anchor = PaneArrangementAnchor(frame: .zero)
     let button = ContentAction(
       "Layout", symbol: "rectangle.3.group", iconOnly: true, in: context
     ) { [weak anchor] in
@@ -66,36 +68,39 @@ public struct PaneArrangerButton {
 final class PaneArrangementAnchor: NativeSlot {
   private var source: PaneArrangerButton?
   private var context = NativeViewContext()
-  #if os(iOS)
-    private var sheet: NativeSheet?
-    private weak var editor: BoundControl<MobilePaneLayoutEditor>?
-    private var afterDismiss: (() -> Void)?
-  #endif
-
-  func show(_ model: PaneArrangerButton?, in context: NativeViewContext) {
-    self.source = model
-    self.context = context
-    self.context.presentationAnchor = self
-    #if os(macOS)
+  #if os(macOS)
+    func show(_ model: PaneArrangerButton?, in context: NativeViewContext) {
+      self.source = model
+      self.context = context
+      self.context.presentationAnchor = self
       if content != nil {
         if model == nil { content = nil } else { open() }
       }
-    #else
+    }
+
+    func open() {
+      guard let source else { return }
+      let sheet = MacPaneEditorSheet(source: source) { [weak self] in self?.content = nil }
+      mount(sheet.panel, in: context)
+    }
+  #else
+    private var sheet: NativeSheet?
+    private weak var editor: BoundControl<MobilePaneLayoutEditor>?
+    private var afterDismiss: (() -> Void)?
+
+    func show(_ model: PaneArrangerButton?, in context: NativeViewContext) {
+      self.source = model
+      self.context = context
+      self.context.presentationAnchor = self
       guard let model else {
         sheet?.dismiss()
         return
       }
       editor?.apply(controller(for: model), in: context)
-    #endif
-  }
+    }
 
-  func open() {
-    guard let source else { return }
-    #if os(macOS)
-      let sheet = MacPaneEditorSheet(source: source) { [weak self] in self?.content = nil }
-      mount(sheet.panel, in: context)
-    #else
-      guard sheet == nil else { return }
+    func open() {
+      guard let source, sheet == nil else { return }
       sheet = context.presentSheet(
         "Arrange Panes", showsDone: false,
         onDismiss: { [weak self] in
@@ -110,10 +115,8 @@ final class PaneArrangementAnchor: NativeSlot {
           editor = view
           return view
         })
-    #endif
-  }
+    }
 
-  #if os(iOS)
     private func controller(for source: PaneArrangerButton) -> MobilePaneLayoutEditor {
       MobilePaneLayoutEditor(
         source: source, dismiss: { [weak self] in self?.sheet?.dismiss() },
@@ -130,42 +133,23 @@ final class PaneArrangementAnchor: NativeSlot {
 
 // MARK: - PaneArrangementPreview
 
-#if os(macOS)
-  typealias PanePreviewViewBase = NSView
-#else
-  typealias PanePreviewViewBase = UIView
-#endif
-
 /// The map in Arrange Panes. The surrounding sheet supplies the current selection and commands.
-struct PaneArrangementPreview {
+struct PaneArrangementPreview: NativeControlConfiguration {
   let layout: PaneLayout<String>
   let focused: String
   let title: (String) -> String
   let select: (String) -> Void
   let move: (String, String, TabPaneEdge?) -> Void
+
+  typealias Coordinator = Void
+  typealias Control = PanePreviewView
+  func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
+  func refresh(_ view: PanePreviewView, context: Context) {
+    view.show(self, in: context.environment)
+  }
 }
 
-#if os(macOS)
-  extension PaneArrangementPreview: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = PanePreviewView
-    func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
-    func refresh(_ view: PanePreviewView, context: Context) {
-      view.show(self, in: context.environment)
-    }
-  }
-#else
-  extension PaneArrangementPreview: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = PanePreviewView
-    func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
-    func refresh(_ view: PanePreviewView, context: Context) {
-      view.show(self, in: context.environment)
-    }
-  }
-#endif
-
-final class PanePreviewView: PanePreviewViewBase {
+final class PanePreviewView: NativeLayoutView {
   private var tree: PaneLayout<String>?
   private var frames: [PaneGeometry<String>.Pane] = []
   private var measured: CGRect?
@@ -180,17 +164,8 @@ final class PanePreviewView: PanePreviewViewBase {
     highlight.cornerRadius = 5
     highlight.isHidden = true
     highlight.zPosition = 1
-    #if os(macOS)
-      wantsLayer = true
-      layer?.addSublayer(highlight)
-      setAccessibilityElement(false)
-    #else
-      layer.addSublayer(highlight)
-    #endif
+    addOverlayLayer(highlight)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   func show(_ preview: PaneArrangementPreview, in environment: NativeViewContext) {
     select = preview.select
@@ -209,12 +184,7 @@ final class PanePreviewView: PanePreviewViewBase {
         buttons[key] = button
         addSubview(button)
       }
-      let order = keys.compactMap { buttons[$0] }
-      #if os(macOS)
-        setAccessibilityChildren(order)
-      #else
-        accessibilityElements = order
-      #endif
+      setAccessibleChildren(keys.compactMap { buttons[$0] })
       placeButtons()
     }
     let style = PanePreviewButton.Style(environment)
@@ -254,13 +224,7 @@ final class PanePreviewView: PanePreviewViewBase {
     highlightedRegion = region
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if let region {
-      #if os(macOS)
-        highlight.frame = convertToLayer(region)
-      #else
-        highlight.frame = region
-      #endif
-    }
+    if let region { highlight.frame = layerFrame(for: region) }
     highlight.isHidden = region == nil
     CATransaction.commit()
   }
@@ -274,34 +238,17 @@ final class PanePreviewView: PanePreviewViewBase {
       let frame = pane.frame
       let insetX = min(2, frame.width / 2)
       let insetY = min(2, frame.height / 2)
-      buttons[pane.key]?.frame = frame.insetBy(dx: insetX, dy: insetY)
+      buttons[pane.key]?.place(in: frame.insetBy(dx: insetX, dy: insetY))
     }
   }
 
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func layout() {
-      super.layout()
-      placeButtons()
-    }
-  #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeButtons()
-    }
-  #endif
+  override func arrange(in rect: CGRect) { placeButtons() }
 }
 
 // MARK: - PanePreviewButton
 
-#if os(macOS)
-  typealias PanePreviewButtonBase = MacPressButton
-#else
-  typealias PanePreviewButtonBase = TouchPrimaryActionButton
-#endif
-
 /// A keyboard- and VoiceOver-accessible pane target that also tracks a drag within the map.
-final class PanePreviewButton: PanePreviewButtonBase {
+final class PanePreviewButton: ContentButton {
   let key: String
   private weak var owner: PanePreviewView?
   private var presentation: Presentation?
@@ -314,6 +261,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
     self.key = key
     self.owner = owner
     super.init(frame: .zero)
+    identify("arrange-pane-\(key)")
     #if os(macOS)
       wantsLayer = true
       isBordered = false
@@ -321,13 +269,11 @@ final class PanePreviewButton: PanePreviewButtonBase {
       cell?.wraps = true
       target = self
       action = #selector(activate)
-      setAccessibilityIdentifier("arrange-pane-\(key)")
     #else
       addTarget(self, action: #selector(activate), for: .primaryActionTriggered)
       addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan(_:))))
       titleLabel?.numberOfLines = 2
       titleLabel?.textAlignment = .center
-      accessibilityIdentifier = "arrange-pane-\(key)"
     #endif
   }
 
@@ -353,15 +299,8 @@ final class PanePreviewButton: PanePreviewButtonBase {
       badgeFill = NativeColor.secondaryText.applyingOpacity(0.12).resolved(in: environment)
       bold = environment.legibilityWeight == .bold
       locale = environment.locale
-      #if os(macOS)
-        fontSize = NSFont.preferredFont(forTextStyle: .callout).pointSize
-        badgeSize = NSFont.preferredFont(forTextStyle: .caption2).pointSize
-      #else
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: environment.dynamicTypeSize.category)
-        fontSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
-        badgeSize = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits).pointSize
-      #endif
+      fontSize = environment.font(.callout).pointSize
+      badgeSize = environment.font(.caption2).pointSize
     }
   }
 
@@ -379,8 +318,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
           NSAttributedString(
             string: " \(number) ",
             attributes: [
-              .font: PlatformFont.monospacedDigitSystemFont(
-                ofSize: style.badgeSize, weight: .semibold),
+              .font: NativeFont.monospacedDigit(size: style.badgeSize, weight: .semibold),
               .foregroundColor: primary, .backgroundColor: style.badgeFill,
             ]))
         text.append(NSAttributedString(string: " "))
@@ -390,7 +328,7 @@ final class PanePreviewButton: PanePreviewButtonBase {
           string: title,
           attributes: [
             .foregroundColor: primary,
-            .font: PlatformFont.systemFont(
+            .font: NativeFont.systemFont(
               ofSize: style.fontSize, weight: selected || style.bold ? .semibold : .regular),
           ]))
       return text
@@ -401,27 +339,19 @@ final class PanePreviewButton: PanePreviewButtonBase {
     let next = Presentation(title: title, number: number, selected: selected, style: style)
     guard next != presentation else { return }
     presentation = next
-    let color = (selected ? style.accent : style.secondary).cgColor
-    let surface: CALayer? = layer
-    surface?.cornerRadius = 5
-    surface?.borderWidth = 1
-    surface?.borderColor = color.copy(alpha: selected ? 1 : 0.35)
-    surface?.backgroundColor = color.copy(alpha: selected ? 0.13 : 0.09)
+    let tone = selected ? style.accent : style.secondary
+    setSurface(
+      background: tone.withAlphaComponent(selected ? 0.13 : 0.09),
+      border: tone.withAlphaComponent(selected ? 1 : 0.35), borderWidth: 1, cornerRadius: 5,
+      continuous: false)
     let accessibility =
       number.map {
         let pane = String(localized: "Pane \($0)", locale: style.locale)
         return "\(pane), \(title)"
       } ?? title
-    #if os(macOS)
-      attributedTitle = next.label
-      setAccessibilityLabel(accessibility)
-      setAccessibilitySelected(selected)
-      toolTip = title
-    #else
-      setAttributedTitle(next.label, for: .normal)
-      accessibilityLabel = accessibility
-      accessibilityTraits = selected ? [.button, .selected] : .button
-    #endif
+    configureAccessibility(label: accessibility, role: .button, selected: selected)
+    setAttributedLabel(next.label)
+    setToolTip(title)
   }
 
   #if os(macOS)

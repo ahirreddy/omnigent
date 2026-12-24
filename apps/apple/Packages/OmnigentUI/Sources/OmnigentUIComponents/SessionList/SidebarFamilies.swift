@@ -3,22 +3,14 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 
-/// Session families (nested agents) as the sidebar lists them, as the web's `sessionFamilies.ts`:
-/// a family stays together where its best-ranked member stands, its head first and the rest
-/// nested under it.
+/// Groups nested-agent families together under their head row.
 nonisolated enum SidebarFamilies {
-  /// How a grouped view keeps a family in one group.
   enum GroupRule: Hashable {
-    /// The group of the family's head (Created, Harness).
     case head
-    /// The group of its first member in the list's order (Updated).
     case first
-    /// The earliest of its members' groups in this order (Status).
     case earliest(order: [String])
   }
 
-  /// Each family's loaded members by family id, head first: the representative when it is
-  /// loaded, then oldest first, the original source session, and id.
   static func groups(
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
   ) -> [String: [SessionSummary]] {
@@ -31,7 +23,6 @@ nonisolated enum SidebarFamilies {
     }
   }
 
-  /// Whether `member` stands before `other` in their family.
   private static func leads(
     _ member: SessionSummary, _ other: SessionSummary, createdAt: (SessionSummary) -> Int64
   ) -> Bool {
@@ -45,8 +36,6 @@ nonisolated enum SidebarFamilies {
     return member.id < other.id
   }
 
-  /// `sessions`, in the list's order, with each family gathered where its first member stands,
-  /// head first.
   static func ordered(
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
   ) -> [SessionSummary] {
@@ -67,8 +56,6 @@ nonisolated enum SidebarFamilies {
     return result
   }
 
-  /// The nests `session` can join, in the list's order: one row of each other family the viewer
-  /// owns and hasn't archived, its representative when loaded (the web's `NestPickerMenu`).
   static func nestDestinations(
     for session: SessionSummary, among sessions: [SessionSummary], isShared: (String) -> Bool
   ) -> [SessionSummary] {
@@ -88,8 +75,6 @@ nonisolated enum SidebarFamilies {
     return destinations
   }
 
-  /// The rows of a family-ordered list that show: a collapsed family keeps its head (its first
-  /// row) and hides the rest.
   static func visible(
     _ rows: some Sequence<SessionSummary>, isCollapsed: (String) -> Bool
   ) -> [SessionSummary] {
@@ -185,15 +170,11 @@ nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   private let name: String
 
   /// A list section's scope.
-  /// - Parameter title: The section's title.
-  /// - Returns: The scope.
   public static func section(_ title: String) -> Self {
     Self(name: title == "Pinned" ? "section:Pinned" : "section:Sessions")
   }
 
-  /// Restores a saved disclosure, including older entries keyed by a changing group heading.
-  /// - Parameter key: A saved section or project disclosure.
-  /// - Returns: The key used by the current sidebar.
+  /// Restores a saved disclosure, normalizing legacy entries keyed by changing group headings.
   public static func restoredKey(_ key: String) -> String {
     let prefix = "section:"
     guard key.hasPrefix(prefix), let separator = key.firstIndex(of: "\n") else { return key }
@@ -202,13 +183,9 @@ nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   }
 
   /// A project folder's scope.
-  /// - Parameter id: The folder's id.
-  /// - Returns: The scope.
   public static func project(_ id: String) -> Self { Self(name: "project:\(id)") }
 
   /// The key ``SidebarViewState/collapsedFamilies`` holds for a family collapsed here.
-  /// - Parameter family: The family's id.
-  /// - Returns: The key.
   public func key(family: String) -> String { "\(name)\n\(family)" }
 }
 
@@ -250,55 +227,36 @@ nonisolated extension SidebarSections {
 
 // MARK: - SessionRowFamily
 
-/// How a sidebar row sits in its session family, as the web's nested rows.
+/// Position of a row within its session family.
 enum SessionRowFamily {
-  /// On its own, or its family's only loaded member here.
   case standalone
-  /// Nested under its family's head: one step in, with a connector from the head that runs on
-  /// down when another member `continues` the family below it.
   case nested(continues: Bool)
-  /// The family's head, led by the chevron that collapses and expands the rest.
   case head(isExpanded: Bool, toggle: @MainActor () -> Void)
 
-  /// Nested under its family's head.
   var isNested: Bool {
     if case .nested = self { return true }
     return false
   }
 
-  /// Whether `session`'s row pins and moves only with its family: nested here, or nested under
-  /// another representative on the server.
   func movesWithFamily(_ session: SessionSummary) -> Bool {
     isNested || session.isNestedMember
   }
 
-  /// How far the row sits in: a step when nested. A project's box, not an indent, marks its rows.
   var indent: CGFloat { isNested ? SessionFamilyMetrics.step : 0 }
 }
 
-/// A family's rows in one section or folder: which rows show, which head leads with a chevron
-/// and which rows nest. A family's head is its first row here, as the rows are family-ordered.
+/// Family disclosure and nesting layout for one section or project folder.
 struct SidebarFamilyLayout {
-  /// The rows to draw: a collapsed family's head without the rest.
   let visible: [SessionSummary]
   private let scope: SidebarFamilyScope
   private let heads: Set<String>
-  /// Nested rows with another member of their family right below them.
   private let continuing: Set<String>
   private let familySizes: [String: Int]
-  /// Each family's loaded members here, without unsent nested-agent drafts.
   private let memberCounts: [String: Int]
-  /// Each family's head row title here.
   private let headTitles: [String: String]
   private let collapsedFamilies: Set<String>
   private let setCollapsed: (@MainActor (String, Bool) -> Void)?
 
-  /// - Parameters:
-  ///   - rows: Every row of the section or folder, family-ordered, hidden ones included.
-  ///   - listedCount: How many of `rows` its page lists; all by default.
-  ///   - scope: The section's or folder's ``SidebarFamilyScope``.
-  ///   - state: The sidebar, with its collapsed families.
-  ///   - setCollapsed: Collapses or expands a family by key; `nil` shows no chevrons.
   init(
     rows: [SessionSummary], listedCount: Int = .max, scope: SidebarFamilyScope,
     state: SidebarViewState,
@@ -375,44 +333,24 @@ struct SidebarFamilyLayout {
   }
 }
 
-/// The sidebar's nesting grid. Every session row and project folder leads with a gutter for its
-/// chevron, left empty on a row without one, so a head and its childless siblings line up; a
-/// family's members sit one small step in. A project's rows don't indent: its box marks them.
+/// Sidebar nesting gutter and tree-connector geometry.
 enum SessionFamilyMetrics {
-  /// The gutter: the chevron's square hit box.
   static let gutter: CGFloat = 12
-  /// The chevron itself, at the gutter's leading edge.
   static let chevronWidth: CGFloat = 6
-  /// Between the gutter and the row's icon.
   static let gutterSpacing = Theme.Spacing.extraSmall
-  /// From a row's leading edge to its icon: the gutter and its spacing.
   static let lead = gutter + gutterSpacing
-  /// One level of nesting, a family's members under its head.
   static let step = Theme.Spacing.small
-  /// A session row's harness mark; a folder's icon takes the same width so its name lines up
-  /// with the session titles.
   static let markWidth: CGFloat = 16
-  /// A folder's rows that are no session (loading, No sessions, Show more): past the gutter, so
-  /// their text starts at the icons of the folder's sessions.
   static let folderNoteIndent = lead
-  /// Where a nested row's connector runs down, from its family's leading edge: under the middle
-  /// of its head's chevron, clear of the member's own gutter and icon.
   static let connectorX = chevronWidth / 2
-  /// Where the connector ends, just short of the nested row's icon.
   static let connectorEnd = step + lead - Theme.Spacing.extraSmall
-  /// The connector's corner, where it turns toward the nested row.
   static let connectorRadius: CGFloat = 5
 }
 
-/// The connector beside a nested row, under its head's chevron: a line from the row's top that
-/// turns toward the row at its mark's midline, and runs on to the row's bottom when another
-/// member follows.
+/// Tree connector path drawn beside a nested session row.
 nonisolated struct SessionFamilyConnector {
-  /// Where the line turns, from the top of its frame.
   let turn: CGFloat
-  /// Whether the line runs on to the bottom, past the turn.
   let continues: Bool
-  /// The turn's corner.
   let cornerRadius: CGFloat
 
   func path(in rect: CGRect, transform: CGAffineTransform = .identity) -> CGPath {
@@ -610,6 +548,64 @@ struct SidebarNextPage {
   }
 
   @MainActor func takeAutomaticRead() -> Bool { !isLoading && autoLoads.take(in: scope) }
+}
+
+/// Coordinates automatic and manual next-page loading across platform paging cells.
+@MainActor final class SidebarPagingTracker {
+  private var appeared = false
+  private var shouldContinue = false
+  private var lastRead: Int?
+  private var task: Task<Void, Never>?
+
+  deinit { task?.cancel() }
+
+  func reset() {
+    task?.cancel()
+    task = nil
+    appeared = false
+    shouldContinue = false
+    lastRead = nil
+  }
+
+  @discardableResult
+  func transition(from previous: SidebarNextPage?, to next: SidebarNextPage?) -> Bool {
+    if next == nil
+      || (previous != nil
+        && (previous?.scope != next?.scope || previous?.autoLoads !== next?.autoLoads))
+    {
+      reset()
+      return next != nil
+    }
+    if let next, next.shouldContinue(wasLoading: previous?.isLoading == true, lastRead: lastRead) {
+      shouldContinue = true
+    }
+    return false
+  }
+
+  func triggerAutoLoad(
+    for page: SidebarNextPage?, isReady: @escaping @MainActor () -> Bool,
+    latest: @escaping @MainActor () -> SidebarNextPage?
+  ) {
+    guard let page, !appeared || shouldContinue else { return }
+    appeared = true
+    shouldContinue = false
+    guard !page.isLoading, task == nil else { return }
+    task = Task { @MainActor [weak self] in
+      guard let self, !Task.isCancelled else { return }
+      task = nil
+      guard isReady(), let current = latest(), current.takeAutomaticRead() else { return }
+      lastRead = current.loaded
+      current.load()
+    }
+  }
+
+  func loadManually(_ page: SidebarNextPage?) {
+    guard let page, !page.isLoading else { return }
+    task?.cancel()
+    task = nil
+    lastRead = page.loaded
+    page.load()
+  }
 }
 
 // MARK: - SidebarSessionSource

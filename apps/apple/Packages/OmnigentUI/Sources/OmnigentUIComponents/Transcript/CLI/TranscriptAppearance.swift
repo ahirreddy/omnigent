@@ -20,16 +20,12 @@ public final class TranscriptPreferences {
   /// `omnigent:chat-font-size`: points.
   public static let chatFontSizeKey = "omnigent:chat-font-size"
 
-  /// The content width key for `style`.
-  /// - Parameter style: A transcript style.
-  /// - Returns: `omnigent:<style>-content-width`.
+  /// The content width preference key for `style`.
   public static func widthKey(_ style: TranscriptStyle) -> String {
     "omnigent:\(style.rawValue)-content-width"
   }
 
-  /// The output rendering key for `style`.
-  /// - Parameter style: A transcript style.
-  /// - Returns: `omnigent:<style>-output-rendering`.
+  /// The output rendering preference key for `style`.
   public static func renderingKey(_ style: TranscriptStyle) -> String {
     "omnigent:\(style.rawValue)-output-rendering"
   }
@@ -53,8 +49,7 @@ public final class TranscriptPreferences {
   private var renderings: [TranscriptStyle: OutputRendering]
   private let defaults: UserDefaults
 
-  /// Loads preferences.
-  /// - Parameter defaults: The store; `standard` by default.
+  /// Loads transcript preferences from `defaults`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     var errors: [ThemePreferences.ReadError] = []
@@ -93,10 +88,6 @@ public final class TranscriptPreferences {
   }
 
   /// The content width for `style`: the stored choice or the style's default.
-  /// - Parameters:
-  ///   - style: A transcript style.
-  ///   - hasHinge: Whether the device uses its full pane for the default chat width.
-  /// - Returns: The width.
   public func contentWidth(for style: TranscriptStyle, hasHinge: Bool = false)
     -> TranscriptContentWidth
   {
@@ -104,25 +95,17 @@ public final class TranscriptPreferences {
   }
 
   /// Stores the content width for `style`.
-  /// - Parameters:
-  ///   - width: The width.
-  ///   - style: A transcript style.
   public func setContentWidth(_ width: TranscriptContentWidth, for style: TranscriptStyle) {
     widths[style] = width
     defaults.set(width.rawValue, forKey: Self.widthKey(style))
   }
 
   /// The output rendering for `style`: the stored choice or the style's default.
-  /// - Parameter style: A transcript style.
-  /// - Returns: The rendering.
   public func outputRendering(for style: TranscriptStyle) -> OutputRendering {
     renderings[style] ?? .defaultValue(for: style)
   }
 
   /// Stores the output rendering for `style`.
-  /// - Parameters:
-  ///   - rendering: The rendering.
-  ///   - style: A transcript style.
   public func setOutputRendering(_ rendering: OutputRendering, for style: TranscriptStyle) {
     renderings[style] = rendering
     defaults.set(rendering.rawValue, forKey: Self.renderingKey(style))
@@ -140,11 +123,7 @@ public final class TranscriptPreferences {
     set { setOutputRendering(newValue, for: style) }
   }
 
-  /// The appearance to render with, optionally with a window's own style.
-  /// - Parameters:
-  ///   - override: A per-window style; the stored style when `nil`.
-  ///   - hasHinge: Whether the device has a hinge.
-  /// - Returns: The resolved appearance.
+  /// The resolved appearance, optionally overriding the style for a single window.
   public func appearance(style override: TranscriptStyle? = nil, hasHinge: Bool = false)
     -> TranscriptAppearance
   {
@@ -212,9 +191,7 @@ nonisolated public enum TranscriptContentWidth: String, Hashable, Sendable, Case
     }
   }
 
-  /// The default for `style`.
-  /// - Parameter style: A transcript style.
-  /// - Returns: Reading column for chat, edge to edge for CLI.
+  /// Default content width for `style`: reading column for chat, edge to edge for CLI.
   public static func defaultValue(for style: TranscriptStyle) -> Self {
     style == .cli ? .edgeToEdge : .reading
   }
@@ -250,9 +227,7 @@ nonisolated public enum OutputRendering: String, Hashable, Sendable, CaseIterabl
     }
   }
 
-  /// The default for `style`.
-  /// - Parameter style: A transcript style.
-  /// - Returns: Styled for CLI, as a terminal agent renders markdown; rich for chat.
+  /// Default output rendering for `style`: styled for CLI, rich for chat.
   public static func defaultValue(for style: TranscriptStyle) -> Self {
     style == .cli ? .styled : .rich
   }
@@ -262,14 +237,6 @@ nonisolated public enum OutputRendering: String, Hashable, Sendable, CaseIterabl
 nonisolated public struct TranscriptAppearance: Hashable, Sendable {
   /// The CLI font size range, in points.
   public static let fontSizes: ClosedRange<Double> = 10...22
-  #if os(macOS)
-    /// The default CLI font size: the Mac terminal's.
-    public static let defaultFontSize: Double = 13
-  #else
-    /// The default CLI font size, before Dynamic Type.
-    public static let defaultFontSize: Double = 15
-  #endif
-
   /// The chat text size range, in points.
   public static let chatFontSizes: ClosedRange<Double> = 12...24
   /// The default chat text size, before Dynamic Type.
@@ -287,12 +254,6 @@ nonisolated public struct TranscriptAppearance: Hashable, Sendable {
   public var outputRendering: OutputRendering
 
   /// Creates an appearance; widths and renderings default per style.
-  /// - Parameters:
-  ///   - style: Chat or CLI.
-  ///   - contentWidth: Column width; the style's default when `nil`.
-  ///   - outputRendering: Output rendering; the style's default when `nil`.
-  ///   - fontSize: CLI font size.
-  ///   - chatFontSize: Chat text size.
   public init(
     style: TranscriptStyle = .chat, contentWidth: TranscriptContentWidth? = nil,
     outputRendering: OutputRendering? = nil, fontSize: Double = Self.defaultFontSize,
@@ -333,12 +294,6 @@ public final class TranscriptWindowControls: Equatable {
   let window: TranscriptWindowStyleStore
   let hasHinge: Bool
 
-  /// Creates the controls.
-  /// - Parameters:
-  ///   - style: The window's style.
-  ///   - preferences: The device preferences.
-  ///   - window: The window's style store.
-  ///   - hasHinge: Whether the device has a hinge.
   init(
     style: TranscriptStyle, preferences: TranscriptPreferences, window: TranscriptWindowStyleStore,
     hasHinge: Bool = false
@@ -372,7 +327,6 @@ public final class TranscriptWindowControls: Equatable {
   }
 
   /// Sets the window's style without changing the device default.
-  /// - Parameter style: The style.
   @MainActor public func setStyle(_ style: TranscriptStyle) {
     window.setStyle(style == preferences.style ? "" : style.rawValue)
   }
@@ -389,8 +343,7 @@ public final class TranscriptWindowControls: Equatable {
 public struct OpenAppearanceSettingsAction: Equatable {
   let presenter: AppearanceSettingsPresenter
 
-  /// Creates the action, for a host that shows Appearance in its own Settings screen.
-  /// - Parameter presenter: The host's presenter.
+  /// Creates the action for a host that presents Appearance settings.
   public init(presenter: AppearanceSettingsPresenter) {
     self.presenter = presenter
   }
@@ -440,17 +393,7 @@ extension NativeViewContext {
     transcriptAppearance(from: preferences.transcript)
     themePreferences = preferences
     let presenter = openAppearanceSettings?.presenter ?? AppearanceSettingsPresenter()
-    #if os(macOS)
-      presenter.open = { [openSettingsPage] in openSettingsPage?() }
-    #else
-      var context = self
-      context.openAppearanceSettings = nil
-      presenter.open = {
-        context.presentSheet("Appearance") { sheet in
-          AppearanceSettingsView(preferences: preferences).makeView(in: sheet)
-        }
-      }
-    #endif
+    presenter.open = appearanceSettingsOpener(for: preferences)
     openAppearanceSettings = OpenAppearanceSettingsAction(presenter: presenter)
   }
 }
@@ -545,14 +488,6 @@ public struct TranscriptSettingsSection: SettingsContent {
   /// Applies the current preferences to the existing transcript controls.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? SettingsColumn)?.apply(context)
-  }
-
-  static var revealGesture: String {
-    #if os(macOS)
-      "hover"
-    #else
-      "long press"
-    #endif
   }
 }
 
@@ -649,9 +584,26 @@ extension NativeViewContext {
   }
 }
 
-// MARK: - TranscriptMenuItems
+// MARK: - Platform Transcript Appearance
 
 #if os(macOS)
+  nonisolated extension TranscriptAppearance {
+    /// The default CLI font size: the Mac terminal's.
+    public static let defaultFontSize: Double = 13
+  }
+
+  extension TranscriptSettingsSection {
+    static let revealGesture = "hover"
+  }
+
+  extension NativeViewContext {
+    fileprivate func appearanceSettingsOpener(
+      for preferences: ThemePreferences
+    ) -> @MainActor () -> Void {
+      { [openSettingsPage] in openSettingsPage?() }
+    }
+  }
+
   /// Native View menu groups for the key window's transcript.
   public struct TranscriptCommands {
     @WindowCommandValue(\.transcriptWindow) private var window
@@ -693,7 +645,6 @@ extension NativeViewContext {
       addPicker(
         "Content Width", to: menu, options: TranscriptContentWidth.allCases,
         selected: preferences.contentWidth(for: window.style, hasHinge: window.hasHinge),
-
         set: { preferences.setContentWidth($0, for: window.style) })
       menu.addItem(.separator())
       add("Increase Text Size", to: menu, key: textSizeShortcuts ? "+" : "") {
@@ -722,13 +673,32 @@ extension NativeViewContext {
       _ title: String, to menu: NSMenu, key: String = "",
       action: @escaping @MainActor () -> Void
     ) -> NSMenuItem {
-      let target = TranscriptMenuAction(action)
-      let item = menu.addItem(
-        withTitle: title, action: #selector(TranscriptMenuAction.performAction(_:)),
-        keyEquivalent: key)
-      item.target = target
-      item.representedObject = target
+      let item = NSMenuItem.action(title: title, keyEquivalent: key, perform: action)
+      menu.addItem(item)
       return item
+    }
+  }
+#else
+  nonisolated extension TranscriptAppearance {
+    /// The default CLI font size, before Dynamic Type.
+    public static let defaultFontSize: Double = 15
+  }
+
+  extension TranscriptSettingsSection {
+    static let revealGesture = "long press"
+  }
+
+  extension NativeViewContext {
+    fileprivate func appearanceSettingsOpener(
+      for preferences: ThemePreferences
+    ) -> @MainActor () -> Void {
+      var context = self
+      context.openAppearanceSettings = nil
+      return {
+        context.presentSheet("Appearance") { sheet in
+          AppearanceSettingsView(preferences: preferences).makeView(in: sheet)
+        }
+      }
     }
   }
 #endif

@@ -27,40 +27,22 @@ struct DiffView {
   var patchText: String { diff.lines.map(\.text).joined(separator: "\n") }
 }
 
-#if os(macOS)
-  extension DiffView: NativeControlConfiguration {
-    typealias Control = MacToolDiffPanel
-    typealias Coordinator = Void
-    func makeControl(context: Context) -> MacToolDiffPanel { MacToolDiffPanel() }
+extension DiffView: NativeControlConfiguration {
+  typealias Control = NativeToolDiffPanel
+  typealias Coordinator = Void
 
-    func refresh(_ panel: MacToolDiffPanel, context: Context) {
-      panel.show(self, environment: context.environment)
-    }
+  func makeControl(context: Context) -> NativeToolDiffPanel { NativeToolDiffPanel() }
 
-    func measure(_ proposal: ControlSizeLimit, control nsView: MacToolDiffPanel, context: Context)
-      -> CGSize?
-    {
-      let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? nsView.naturalWidth
-      return CGSize(width: width, height: nsView.height(for: width))
-    }
+  func refresh(_ panel: NativeToolDiffPanel, context: Context) {
+    panel.show(self, in: context.environment)
   }
-#else
-  extension DiffView: NativeControlConfiguration {
-    typealias Control = MobileToolDiffPanel
-    typealias Coordinator = Void
-    func makeControl(context: Context) -> MobileToolDiffPanel { MobileToolDiffPanel() }
 
-    func refresh(_ panel: MobileToolDiffPanel, context: Context) {
-      panel.show(self, in: context.environment)
-    }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control panel: MobileToolDiffPanel, context: Context
-    ) -> CGSize? {
-      panel.size(fitting: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil })
-    }
+  func measure(_ proposal: ControlSizeLimit, control panel: NativeToolDiffPanel, context: Context)
+    -> CGSize?
+  {
+    panel.size(fitting: proposal.width)
   }
-#endif
+}
 
 struct ToolGroupView: Equatable {
   let entries: [ToolEntry]
@@ -170,11 +152,6 @@ struct ToolRowDetails {
 
 /// Uses the same live segmented control, patch, fields and attachment views as the list cells.
 private final class NativeToolBody: NativeLayoutView {
-  #if os(macOS)
-    private typealias Panel = MacToolDetails
-  #else
-    private typealias Panel = MobileToolDetails
-  #endif
   private let model: ToolRowDetails
   private let panel: Panel
   private let style: TranscriptNativeTextStyle
@@ -194,13 +171,21 @@ private final class NativeToolBody: NativeLayoutView {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? Theme.transcriptWidth
-    #if os(macOS)
-      panel.show(model.entry, diff: model.found, width: width, styleSerial: style.serial)
-    #else
-      panel.show(model.entry, diff: model.found, width: width)
-    #endif
+    renderPanel(at: width)
     return CGSize(width: width, height: panel.idealHeight)
   }
+
+  #if os(macOS)
+    private typealias Panel = MacToolDetails
+    private func renderPanel(at width: CGFloat) {
+      panel.show(model.entry, diff: model.found, width: width, styleSerial: style.serial)
+    }
+  #else
+    private typealias Panel = MobileToolDetails
+    private func renderPanel(at width: CGFloat) {
+      panel.show(model.entry, diff: model.found, width: width)
+    }
+  #endif
 }
 
 // MARK: - ToolTitle
@@ -216,11 +201,7 @@ nonisolated struct ToolTitle {
 
   private static let titleCharacters = 200
 
-  /// The title of a call to `tool`.
-  /// - Parameters:
-  ///   - tool: The tool's raw name.
-  ///   - arguments: The call's arguments (JSON), when known.
-  /// - Returns: A formatted title, else the name as a sentence-case label.
+  /// Formatted title of a call to `tool`, falling back to a sentence-case label.
   static func text(tool: String, arguments: String?) -> String {
     formatted(tool: tool, arguments: arguments).label
   }
@@ -799,11 +780,6 @@ nonisolated enum ToolEditDiff {
   ]
 
   /// The diff a call's arguments describe, or `nil` when they carry no change.
-  /// - Parameters:
-  ///   - tool: The tool's name.
-  ///   - arguments: The call's arguments (JSON).
-  ///   - output: The call's output, when it finished.
-  /// - Returns: The diff.
   static func diff(tool: String, arguments: String, output: String?) -> DiffSummary? {
     if writeTools.contains(baseName(tool)) {
       return writeDiff(arguments: arguments, output: output)

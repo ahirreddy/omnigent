@@ -1,44 +1,385 @@
-#if os(macOS) || os(iOS)
-  import Observation
-  import OmnigentCoreFFI
-  import OmnigentPlatform
-#endif
+import CoreGraphics
+import Foundation
+import Observation
+import OmnigentCoreFFI
+import OmnigentPlatform
+import QuartzCore
 
 #if os(macOS)
   import AppKit
-  import QuartzCore
-#elseif os(iOS)
+  typealias TranscriptNativeRowProtocol = TranscriptTableCell
+  typealias TranscriptTableFlashCell = TranscriptFlashRow
+  typealias TranscriptTableFlashView = TranscriptFlashBackdropView
+#else
   import UIKit
+  typealias TranscriptNativeRowProtocol = TranscriptCollectionRowView
+  typealias TranscriptCollectionFlashRow = TranscriptFlashRow
 #endif
 
-#if os(macOS) || os(iOS)
-  /// Shared rendering values for visible cells and offscreen measurement.
-  @MainActor
-  @Observable
-  final class TranscriptTableEnvironment {
-    @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
-    @ObservationIgnored private(set) var version: UInt64 = 0
+/// Shared rendering values for visible cells and offscreen measurement.
+@MainActor
+@Observable
+final class TranscriptTableEnvironment {
+  @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
+  @ObservationIgnored private(set) var version: UInt64 = 0
 
-    var values: NativeViewContext? {
-      get {
-        access(keyPath: \.values)
-        return unobservedValues
+  var values: NativeViewContext? {
+    get {
+      access(keyPath: \.values)
+      return unobservedValues
+    }
+    set {
+      withMutation(keyPath: \.values) {
+        unobservedValues = newValue
+        version &+= 1
       }
-      set {
-        withMutation(keyPath: \.values) {
-          unobservedValues = newValue
-          version &+= 1
-        }
+    }
+  }
+
+  #if os(macOS)
+    var toolCodeWraps = true
+    @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = { value in
+      UserDefaults.standard.set(value, forKey: codeBlockWordWrapKey)
+    }
+  #endif
+}
+
+// MARK: - Cross-Platform Cell & View Helpers
+
+/// Top-left flipped view base with a cross-platform window-attachment hook.
+class TranscriptFlippedView: NativeView {
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      attachmentChanged()
+    }
+  #else
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      attachmentChanged()
+    }
+  #endif
+
+  func attachmentChanged() {}
+}
+
+/// Shared base class for cross-platform native transcript row cells.
+class TranscriptNativeCellView: TranscriptFlippedView {
+  var idealHeight: CGFloat = 0
+
+  #if os(macOS)
+    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
+    func settle() {}
+
+    func notifyRowSizeChanged() {
+      if let cell = self as? any TranscriptTableCell { idealSizeChanged?(cell) }
+    }
+
+    func setRowSizeChanged(_ handler: @escaping () -> Void) {
+      idealSizeChanged = { _ in handler() }
+    }
+  #else
+    var sizeChanged: ((any TranscriptCollectionRowView) -> Void)?
+    var rowView: UIView { self }
+
+    func idealHeight(at width: CGFloat) -> CGFloat { idealHeight }
+
+    func notifyRowSizeChanged() {
+      if let row = self as? any TranscriptCollectionRowView { sizeChanged?(row) }
+    }
+
+    func setRowSizeChanged(_ handler: @escaping () -> Void) {
+      sizeChanged = { _ in handler() }
+    }
+  #endif
+
+  func didLeaveScreen() {
+    (self as? any TranscriptFlashRow)?.endFlash()
+  }
+}
+
+/// Shared flash highlight protocol for macOS table cells and iOS collection rows.
+@MainActor
+protocol TranscriptFlashRow: TranscriptNativeRowProtocol where Self: NativeView {
+  var style: TranscriptNativeTextStyle { get }
+  var flashFrame: CGRect { get }
+  var flashView: NativeView? { get set }
+  var flashingRowID: String? { get set }
+  var flashFading: Task<Void, Never>? { get set }
+}
+
+extension TranscriptFlashRow {
+  static var flashHold: Duration { .seconds(0.6) }
+  static var flashFade: TimeInterval { 0.9 }
+
+  func showFlash(_ flashedRowID: String?) {
+    guard let id = shown?.id, flashedRowID == id else {
+      endFlash()
+      return
+    }
+    guard flashingRowID != id else { return }
+    flashingRowID = id
+    let view = flashView ?? makeFlashView()
+    let warning = style.environment.values.map { values in
+      ThemeColor.warning.resolve(in: values)
+        .withAlphaComponent(values.colorScheme == .dark ? 0.24 : 0.16)
+    }
+    view.setSurface(background: warning, cornerRadius: Theme.Radius.medium)
+    view.frame = flashFrame
+    view.setOpacity(1)
+    view.isHidden = false
+    flashFading?.cancel()
+    flashFading = Task { [weak self] in
+      do { try await Task.sleep(for: Theme.Timing.pause(Self.flashHold)) } catch { return }
+      self?.fadeFlash()
+    }
+  }
+
+  func endFlash() {
+    flashFading?.cancel()
+    flashFading = nil
+    flashingRowID = nil
+    flashView?.isHidden = true
+  }
+
+  func fadeFlash() {
+    guard let view = flashView else { return }
+    let reduceMotion = style.environment.values?.accessibilityReduceMotion ?? false
+    view.fadeOpacity(to: 0, duration: Self.flashFade, animated: !reduceMotion)
+  }
+
+  func makeFlashView() -> NativeView {
+    let view = TranscriptFlashBackdropView(frame: .zero)
+    view.setSurface(cornerRadius: Theme.Radius.medium)
+    insertBackdropSubview(view)
+    flashView = view
+    return view
+  }
+}
+
+final class TranscriptFlashBackdropView: NativeView {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    setUserInteractionEnabled(false)
+    configureAccessibility(isElement: false)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  #endif
+}
+
+#if os(macOS)
+  extension NativeView {
+    func fadeOpacity(
+      to value: CGFloat, duration: TimeInterval, animated: Bool,
+      completion: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+      guard animated, Theme.Motion.isEnabled else {
+        setOpacity(value)
+        completion?()
+        return
+      }
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = duration
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        animator().alphaValue = value
+      } completionHandler: {
+        MainActor.assumeIsolated { completion?() }
       }
     }
 
-    #if os(macOS)
-      var toolCodeWraps = true
-      @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = { value in
-        UserDefaults.standard.set(value, forKey: codeBlockWordWrapKey)
-      }
-    #endif
+    func setAccessibilityLabelOptional(_ label: String?) {
+      setAccessibilityLabel(label)
+      (self as? NSControl)?.cell?.setAccessibilityLabel(label)
+    }
+
+    func setAccessibilityValueOptional(_ value: String?) {
+      setAccessibilityValue(value)
+      (self as? NSControl)?.cell?.setAccessibilityValue(value)
+    }
+
+    func setAccessibilityHelpOptional(_ help: String?) {
+      setAccessibilityHelp(help)
+      (self as? NSControl)?.cell?.setAccessibilityHelp(help)
+    }
+
+    func insertBackdropSubview(_ view: NativeView) {
+      addSubview(view, positioned: .below, relativeTo: nil)
+    }
+
+    func insertSubview(_ view: NativeView, below sibling: NativeView) {
+      addSubview(view, positioned: .below, relativeTo: sibling)
+    }
+
+    func setTranscriptAccessibilityOrder(_ elements: [Any]?) {
+      setAccessibilityChildrenInNavigationOrder(
+        elements?.compactMap { $0 as? any NSAccessibilityElementProtocol })
+    }
+
+    func setTranscriptAccessibilityChildren(_ elements: [Any]) {
+      setAccessibilityChildren(elements)
+    }
+
+    func applyLayoutDirection(_ rtl: Bool) {}
+    func setUserInteractionEnabled(_ enabled: Bool) {}
+    var isMountedInSuperview: Bool { unsafe superview != nil }
   }
+
+  extension NativeButtonBase {
+    func setPrimaryAction(target: AnyObject, action: Selector) {
+      self.target = target
+      self.action = action
+    }
+
+    func setAccessibilityExpandedState(_ expanded: Bool) {
+      setAccessibilityExpanded(expanded)
+    }
+  }
+
+  typealias TranscriptOverlayToggle = TranscriptMessageActionButton
+
+  extension TranscriptOverlayToggle {
+    static func makeOverlayToggle() -> TranscriptOverlayToggle {
+      let button = TranscriptMessageActionButton()
+      button.title = ""
+      button.isBordered = false
+      return button
+    }
+
+    func setToggleHover(_ color: NativeColor?) { hoverColor = color }
+    func setPointerInteractive(_ enabled: Bool) {}
+  }
+
+  extension NativeView {
+    func setSemanticContainer() { configureAccessibility(role: .group, isElement: true) }
+  }
+
+  extension NativeLabel {
+    static var transcriptLabelInset: CGFloat { TranscriptTableFoldButton.labelInset }
+  }
+
+  extension NativeIcon {
+    func showSymbol(
+      _ name: String, pointSize: CGFloat, weight: NativeFont.Weight = .regular,
+      tint: NativeColor? = nil
+    ) {
+      image = NativeImage.symbol(name, pointSize: pointSize, weight: weight)
+      if let tint { contentTintColor = tint }
+    }
+
+    var symbolSize: CGSize { image?.size ?? .zero }
+  }
+
+  extension NativeColor {
+    static var transcriptQuaternaryLabel: NativeColor { .quaternaryLabelColor }
+    static var transcriptQuinaryFill: NativeColor { .quinaryLabelColor }
+  }
+
+  extension TranscriptTableEnvironment {
+    var toolCodeWrapBinding: NativeValue<Bool> {
+      NativeValue(
+        get: { self.toolCodeWraps },
+        set: {
+          self.toolCodeWraps = $0
+          self.saveToolCodeWrap($0)
+        })
+    }
+
+    func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {
+      _ = withObservationTracking {
+        toolCodeWraps
+      } onChange: {
+        Task { @MainActor in action() }
+      }
+    }
+  }
+#else
+  extension NativeView {
+    func fadeOpacity(
+      to value: CGFloat, duration: TimeInterval, animated: Bool,
+      completion: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+      guard animated, Theme.Motion.isEnabled else {
+        setOpacity(value)
+        completion?()
+        return
+      }
+      UIView.animate(
+        withDuration: duration, delay: 0, options: .curveEaseOut,
+        animations: { self.alpha = value },
+        completion: { _ in completion?() })
+    }
+
+    func setAccessibilityLabelOptional(_ label: String?) { accessibilityLabel = label }
+    func setAccessibilityValueOptional(_ value: String?) { accessibilityValue = value }
+    func setAccessibilityHelpOptional(_ help: String?) { accessibilityHint = help }
+    func insertBackdropSubview(_ view: NativeView) { insertSubview(view, at: 0) }
+    func insertSubview(_ view: NativeView, below sibling: NativeView) {
+      insertSubview(view, belowSubview: sibling)
+    }
+    func setTranscriptAccessibilityOrder(_ elements: [Any]?) { accessibilityElements = elements }
+    func setTranscriptAccessibilityChildren(_ elements: [Any]) { accessibilityElements = elements }
+    func applyLayoutDirection(_ rtl: Bool) {
+      semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+    }
+    func setUserInteractionEnabled(_ enabled: Bool) { isUserInteractionEnabled = enabled }
+    var isMountedInSuperview: Bool { superview != nil }
+  }
+
+  extension NativeButtonBase {
+    func setPrimaryAction(target: AnyObject, action: Selector) {
+      addTarget(target, action: action, for: .primaryActionTriggered)
+    }
+
+    func setAccessibilityExpandedState(_ expanded: Bool) {}
+  }
+
+  typealias TranscriptOverlayToggle = TouchPrimaryActionButton
+
+  extension TranscriptOverlayToggle {
+    static func makeOverlayToggle() -> TranscriptOverlayToggle {
+      TouchPrimaryActionButton(type: .custom)
+    }
+
+    func setToggleHover(_ color: NativeColor?) {}
+    func setPointerInteractive(_ enabled: Bool) { isPointerInteractionEnabled = enabled }
+  }
+
+  extension NativeView {
+    func setSemanticContainer() { accessibilityContainerType = .semanticGroup }
+  }
+
+  extension NativeLabel {
+    static var transcriptLabelInset: CGFloat { 0 }
+  }
+
+  extension NativeIcon {
+    func showSymbol(
+      _ name: String, pointSize: CGFloat, weight: NativeFont.Weight = .regular,
+      tint: NativeColor? = nil
+    ) {
+      image = NativeImage.symbol(name, pointSize: pointSize, weight: weight)
+      if let tint { tintColor = tint }
+    }
+
+    var symbolSize: CGSize { image?.size ?? .zero }
+  }
+
+  extension NativeColor {
+    static var transcriptQuaternaryLabel: NativeColor { .quaternaryLabel }
+    static var transcriptQuinaryFill: NativeColor { .quaternarySystemFill }
+  }
+
+  extension TranscriptTableEnvironment {
+    var toolCodeWraps: Bool { true }
+    func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {}
+  }
+#endif
 
   @MainActor struct TranscriptTableRowContent {
     let row: TranscriptTableRow?
@@ -95,11 +436,7 @@
       flash = nil
       if active {
         let highlight = ThemeBackdrop(.card(tint: .warning), in: context, radius: 8)
-        #if os(macOS)
-          highlight.alphaValue = 0.22
-        #else
-          highlight.alpha = 0.22
-        #endif
+        highlight.setOpacity(0.22)
         addSubview(highlight)
         flash = highlight
       }
@@ -281,13 +618,11 @@
       case disclosure(MacActivityDisclosureKind)
     #endif
 
-    /// A composite row, whose height takes a layout to know.
     var isHosted: Bool {
       if case .hosted = self { return true }
       return false
     }
   }
-#endif
 
 #if os(macOS)
   /// A table cell: it shows one row at a width and reports when its content's ideal size
@@ -307,19 +642,15 @@
   }
 
   extension TranscriptTableCellPool where Cell == any TranscriptTableCell {
-    /// A pool of the table's cells.
     init() {
       self.init(shownID: { $0.shown?.id }, kind: { $0.kind })
     }
   }
 #endif
 
-#if os(macOS) || os(iOS)
-  /// Cells not in the list, kept by the row they last showed so a row that comes back shows
-  /// without rendering again, and handed to rows of the same kind once the oldest are evicted:
-  /// the Mac table's cells, and the row hosts of the iPhone and iPad list.
-  @MainActor
-  struct TranscriptTableCellPool<Cell> {
+/// Parked cell reuse pool keyed by row id and cell kind.
+@MainActor
+struct TranscriptTableCellPool<Cell> {
     /// How many parked cells keep their row.
     var parkedLimit = 48
     /// How many spare cells of each kind are kept beyond those.
@@ -396,7 +727,6 @@
       if spares[kind, default: []].count < spareLimit { spares[kind, default: []].append(cell) }
     }
   }
-#endif
 
 // MARK: - TranscriptTableViews
 
@@ -609,17 +939,10 @@
       owner?.accessibilityRows() ?? super.accessibilityChildren()
     }
   }
-#endif
 
-// MARK: - TranscriptTableRowView
+  // MARK: - TranscriptTableRowView
 
-#if os(macOS)
-  /// A row of the table transcript, whose key view loop leads on to the rows around it.
-  ///
-  /// AppKit leaves row views out of the window's key view loop: the table enters its first row,
-  /// and each row's loop goes on past the table, so Tab missed the other rows' controls, such as
-  /// a request card in the last row. Each row's loop here starts and ends in a
-  /// ``TranscriptTableKeyLoopEdge``, which passes the keyboard on to the row above or below.
+  /// A row of the table transcript whose key view loop bridges to adjacent rows via edge views.
   final class TranscriptTableRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("transcript-row")
 

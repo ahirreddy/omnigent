@@ -238,9 +238,6 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
   public private(set) var focused: TerminalPaneKey
 
   /// A state, or `nil` for one that is not a valid split (restored as unsplit).
-  /// - Parameters:
-  ///   - layout: The tree.
-  ///   - focused: The focused pane, which must be in the tree.
   public init?(layout: TerminalSplitLayout, focused: TerminalPaneKey) {
     guard case .split = layout, layout.isValid, layout.keys.contains(focused) else { return nil }
     self.layout = layout
@@ -248,12 +245,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
   }
 
   /// Splits `state`'s focused pane (the agent's in an unsplit view) with a new shell, which
-  /// takes the focus.
-  /// - Parameters:
-  ///   - state: The current split; `nil` for the unsplit view.
-  ///   - shellID: The new shell's terminal id.
-  ///   - axis: Split Right or Split Down.
-  /// - Returns: The new state; `state` itself when the shell is already a pane.
+  /// takes the focus; returns `state` unchanged when the shell is already a pane.
   public static func splitting(
     _ state: Self?, with shellID: String, axis: TerminalSplitAxis
   ) -> Self? {
@@ -293,9 +285,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
     return focusing(keys[((index + step) % keys.count + keys.count) % keys.count])
   }
 
-  /// Drops shell panes whose terminal is gone. A shell missing from `liveShellIDs` is dropped
-  /// only when `isGone` says so, rather than not delivered yet.
-  /// - Returns: The state; `nil` once one pane is left.
+  /// Drops shell panes whose terminal is gone, returning `nil` once one pane is left.
   public func reconciled(
     liveShellIDs: Set<String>, isGone: (String) -> Bool
   ) -> Self? {

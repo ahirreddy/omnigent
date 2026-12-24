@@ -44,33 +44,13 @@ extension TabsState {
   }
 }
 
-#if os(iOS)
-  typealias TabOverviewMenu = MobileTabOverviewMenu
-
-  extension TabGridOverview: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = MobileTabOverviewController
-
-    func makeControl(context: Context) -> Control { Control() }
-    func refresh(_ control: Control, context: Context) {
-      control.show(self, environment: context.environment)
-    }
-  }
-#else
-  typealias TabOverviewMenu = MacTabOverviewMenu
-#endif
-
 /// The searchable collection, available as a page as well as a presented overview.
 public struct TabOverviewSheet {
-  private let state: TabsState
-  private let actions: TabActions
-  private let dismiss: @MainActor () -> Void
+  fileprivate let state: TabsState
+  fileprivate let actions: TabActions
+  fileprivate let dismiss: @MainActor () -> Void
 
-  /// Creates the sheet.
-  /// - Parameters:
-  ///   - state: The window's tabs.
-  ///   - actions: What the tabs do.
-  ///   - dismiss: Closes the sheet.
+  /// Creates the searchable tab overview sheet.
   public init(
     state: TabsState, actions: TabActions, dismiss: @escaping @MainActor () -> Void
   ) {
@@ -81,20 +61,14 @@ public struct TabOverviewSheet {
 
   /// Creates the searchable tab collection.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let slot = NativeSlot()
+    let slot = NativeSlot(frame: .zero)
     update(slot, in: context)
     return slot
   }
 
   /// Updates the collection while preserving its search and selection.
   public func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let slot = view as? NativeSlot else { return }
-    #if os(macOS)
-      slot.mount(
-        MacTabOverviewCollection(state: state, actions: actions, dismiss: dismiss), in: context)
-    #else
-      slot.mount(TabGridOverview(state: state, actions: actions, dismiss: dismiss), in: context)
-    #endif
+    if let slot = view as? NativeSlot { mountOverview(in: slot, context: context) }
   }
 
   /// The row's second line: the pane in a split window, the live state ("Needs you",
@@ -113,13 +87,7 @@ public struct TabOverviewSheet {
     }
   }
 
-  /// Where a row dragged in the (filtered) list lands in the whole strip.
-  /// - Parameters:
-  ///   - source: The row's position in the list.
-  ///   - destination: The list position it's inserted before.
-  ///   - visible: The list's tabs.
-  ///   - tabs: The whole strip.
-  /// - Returns: The tab and the strip index it ends up at, or `nil` when it stays.
+  /// Resolves where a dragged row in the filtered list lands in the full tab strip.
   static func move(
     from source: IndexSet, to destination: Int, visible: [TabItemState], in tabs: [TabItemState]
   ) -> (id: String, index: Int)? {
@@ -148,10 +116,7 @@ public struct TabSwitcherButton {
   private let state: TabsState
   private let actions: TabActions
 
-  /// Creates the button.
-  /// - Parameters:
-  ///   - state: The window's tabs.
-  ///   - actions: What the tabs do.
+  /// Creates the tab switcher button.
   public init(state: TabsState, actions: TabActions) {
     self.state = state
     self.actions = actions
@@ -159,7 +124,7 @@ public struct TabSwitcherButton {
 
   /// Creates a button that opens this window’s tab overview.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let anchor = TabOverviewAnchor()
+    let anchor = TabOverviewAnchor(frame: .zero)
     let button = ContentAction(
       label, symbol: symbol, iconOnly: true, in: context
     ) { [weak anchor] in
@@ -178,13 +143,8 @@ public struct TabSwitcherButton {
     let anchor = view.subviews.compactMap { $0 as? TabOverviewAnchor }.first
     anchor?.show(state: state, actions: actions, in: context)
     button.isEnabled = context.isEnabled
-    #if os(macOS)
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-      button.setAccessibilityLabel(label)
-    #else
-      button.configuration?.image = UIImage(systemName: symbol)
-      button.accessibilityLabel = label
-    #endif
+    button.setPresentation(symbol: symbol)
+    button.configureAccessibility(label: label)
   }
 
   private var label: String { "Tabs (\(state.tabs.count))" }
@@ -236,7 +196,7 @@ public struct TabOverviewPresentation {
 
   /// Creates a zero-size anchor for the presentation window.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let anchor = TabOverviewAnchor()
+    let anchor = TabOverviewAnchor(frame: .zero)
     anchor.show(self, in: context)
     return anchor
   }
@@ -251,9 +211,7 @@ final class TabOverviewAnchor: NativeSlot {
   private let observation = NativeObservation()
   private let local = NativeValue<Bool>.local(false)
   private var presenter: TabOverviewPresenter?
-  #if os(iOS)
-    private let fallback = TabPreviewCapture()
-  #endif
+  fileprivate var platformFallback: AnyObject?
 
   func show(state: TabsState, actions: TabActions, in context: NativeViewContext) {
     presenter = context.tabOverviewPresenter
@@ -273,49 +231,10 @@ final class TabOverviewAnchor: NativeSlot {
         content = nil
         return
       }
-      let dismiss: @MainActor () -> Void = { model.isPresented.value = false }
-      #if os(iOS)
-        let overview = TabGridOverview(state: model.state, actions: model.actions, dismiss: dismiss)
-        mount(MobileTabOverviewPresentation(overview: overview, fallback: fallback), in: context)
-      #else
-        let overview = MacTabOverviewCollection(
-          state: model.state, actions: model.actions, dismiss: dismiss)
-        let panel = MacAttachedPanel(
-          make: { _ in MacTabOverviewPanel(overview) },
-          update: { panel, environment in
-            overview.show(panel.overview, coordinator: panel.coordinator, environment: environment)
-          }, dismissed: dismiss)
-        mount(panel, in: context)
-      #endif
+      self.presentOverview(model, in: context) { model.isPresented.value = false }
     }
   }
 }
-
-#if os(macOS)
-  /// The window's Show All Tabs sheet, backed directly by its searchable AppKit collection.
-  final class MacTabOverviewPanel: NSPanel {
-    let coordinator: MacTabOverviewCollection.Coordinator
-    let overview: MacOverviewSheetContent
-
-    init(_ source: MacTabOverviewCollection) {
-      coordinator = source.makeCoordinator()
-      overview = source.makeContent(coordinator: coordinator)
-      let size = NSSize(width: 470, height: 420)
-      super.init(
-        contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .docModalWindow],
-        backing: .buffered, defer: false)
-      isReleasedWhenClosed = false
-      isRestorable = false
-      contentView = overview
-      // The first collection snapshot needs the viewport width to lay out its cards.
-      overview.layoutSubtreeIfNeeded()
-      defaultButtonCell = overview.done.cell as? NSButtonCell
-      initialFirstResponder = overview.search
-    }
-
-    override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
-  }
-#endif
 
 // MARK: - TabOverviewSearch
 
@@ -371,18 +290,14 @@ nonisolated public enum TabGridLayout {
   /// Columns kept however narrow or wide the window.
   public static let columnRange: ClosedRange<Int> = 2...4
 
-  /// The number of columns for a grid `width` points wide (padding included).
-  /// - Parameter width: The grid's width.
-  /// - Returns: Between 2 and 4 columns.
+  /// Returns the column count (2 to 4) for a grid of `width` points.
   public static func columns(width: CGFloat) -> Int {
     let usable = width - spacing
     let fitting = Int((usable / (minimumCardWidth + spacing)).rounded(.down))
     return min(columnRange.upperBound, max(columnRange.lowerBound, fitting))
   }
 
-  /// The width each card gets in a grid `width` points wide.
-  /// - Parameter width: The grid's width.
-  /// - Returns: The card width, at most ``maximumCardWidth``.
+  /// Returns each card's width in a grid of `width` points, capped at ``maximumCardWidth``.
   public static func cardWidth(width: CGFloat) -> CGFloat {
     let count = CGFloat(columns(width: width))
     let share = (width - spacing * (count + 1)) / count
@@ -390,9 +305,55 @@ nonisolated public enum TabGridLayout {
   }
 }
 
-// MARK: - MacTabOverviewRows
+// MARK: - Platform Overview Presentation & Rows
 
 #if os(macOS)
+  extension TabOverviewSheet {
+    fileprivate func mountOverview(in slot: NativeSlot, context: NativeViewContext) {
+      slot.mount(
+        MacTabOverviewCollection(state: state, actions: actions, dismiss: dismiss), in: context)
+    }
+  }
+
+  extension TabOverviewAnchor {
+    fileprivate func presentOverview(
+      _ model: TabOverviewPresentation, in context: NativeViewContext,
+      dismiss: @escaping @MainActor () -> Void
+    ) {
+      let overview = MacTabOverviewCollection(
+        state: model.state, actions: model.actions, dismiss: dismiss)
+      let panel = MacAttachedPanel(
+        make: { _ in MacTabOverviewPanel(overview) },
+        update: { panel, environment in
+          overview.show(panel.overview, coordinator: panel.coordinator, environment: environment)
+        }, dismissed: dismiss)
+      mount(panel, in: context)
+    }
+  }
+
+  /// The window's Show All Tabs sheet, backed directly by its searchable AppKit collection.
+  final class MacTabOverviewPanel: NSPanel {
+    let coordinator: MacTabOverviewCollection.Coordinator
+    let overview: MacOverviewSheetContent
+
+    init(_ source: MacTabOverviewCollection) {
+      coordinator = source.makeCoordinator()
+      overview = source.makeContent(coordinator: coordinator)
+      let size = NSSize(width: 470, height: 420)
+      super.init(
+        contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .docModalWindow],
+        backing: .buffered, defer: false)
+      isReleasedWhenClosed = false
+      isRestorable = false
+      contentView = overview
+      // The first collection snapshot needs the viewport width to lay out its cards.
+      overview.layoutSubtreeIfNeeded()
+      defaultButtonCell = overview.done.cell as? NSButtonCell
+      initialFirstResponder = overview.search
+    }
+
+    override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
+  }
 
   enum MacTabOverviewRow: Hashable {
     enum ID: Hashable, Sendable {
@@ -466,6 +427,34 @@ nonisolated public enum TabGridLayout {
       case .heading: return
       }
       dismiss()
+    }
+  }
+#else
+  extension TabOverviewSheet {
+    fileprivate func mountOverview(in slot: NativeSlot, context: NativeViewContext) {
+      slot.mount(TabGridOverview(state: state, actions: actions, dismiss: dismiss), in: context)
+    }
+  }
+
+  extension TabOverviewAnchor {
+    fileprivate func presentOverview(
+      _ model: TabOverviewPresentation, in context: NativeViewContext,
+      dismiss: @escaping @MainActor () -> Void
+    ) {
+      let fallback = (platformFallback as? TabPreviewCapture) ?? TabPreviewCapture()
+      platformFallback = fallback
+      let overview = TabGridOverview(state: model.state, actions: model.actions, dismiss: dismiss)
+      mount(MobileTabOverviewPresentation(overview: overview, fallback: fallback), in: context)
+    }
+  }
+
+  extension TabGridOverview: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MobileTabOverviewController
+
+    func makeControl(context: Context) -> Control { Control() }
+    func refresh(_ control: Control, context: Context) {
+      control.show(self, environment: context.environment)
     }
   }
 #endif

@@ -250,11 +250,7 @@ struct SessionLivenessRow {
       let button = ContentAction("\(title) — reconnect…", symbol: "wifi.slash", in: context) {
         sheets.shown = .reconnect
       }
-      #if os(macOS)
-        button.contentTintColor = Theme.failure.resolve(in: context)
-      #else
-        button.tintColor = Theme.failure.resolve(in: context)
-      #endif
+      button.setButtonTint(Theme.failure.resolve(in: context))
       button.explain("How to reconnect this session")
       row.append(button.named("composer-liveness-reconnect"))
     } else {

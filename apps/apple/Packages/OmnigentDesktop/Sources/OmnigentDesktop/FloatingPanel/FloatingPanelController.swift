@@ -4,30 +4,24 @@ public import Foundation
 public import Observation
 import OmnigentPlatform
 
-/// The floating New Agent panel: a small window over whatever app is in front, on the pointer's
-/// display, that takes the keyboard without making Omnigent the active app (as Spotlight does).
-/// Escape, its Close button and Command-W hide it, keeping what it holds; so does going to an
-/// Omnigent window. Showing it again while it is up gives it the keyboard back. The app keeps
-/// one for its lifetime, so its window observers are never removed.
+/// Non-activating floating New Agent panel shown over the frontmost app on the pointer's display.
 public final class FloatingPanelController {
-  /// The panel's width; its height follows its content.
+  /// Fixed panel width; height tracks content.
   public static let width: CGFloat = 680
 
   private var panel: FloatingPanelWindow?
   private var observers: [any NSObjectProtocol] = []
   private var escapeMonitor: Any?
-  /// The content answers Escape itself (the composer's completion list is open), so Escape
-  /// closes that rather than hiding the panel.
+  /// When true, Escape is handled by the panel's content instead of hiding the panel.
   public var contentClaimsEscape = false
 
-  /// Creates a controller; the panel is built on the first ``show(content:)``.
+  /// Creates a controller; the panel window is created lazily on first ``show(content:)``.
   public init() {}
 
-  /// Whether the panel is on screen.
+  /// Whether the floating panel is currently visible.
   public var isVisible: Bool { panel?.isVisible == true }
 
-  /// Shows the panel over the front app, building it with `content` the first time, and gives
-  /// it the keyboard. A panel already up only takes the keyboard back.
+  /// Shows the panel over the front app, building it on first use, and gives it keyboard focus.
   public func show(content: () -> NSView) {
     let panel = panel ?? makePanel(content: content())
     if !panel.isVisible {
@@ -37,19 +31,16 @@ public final class FloatingPanelController {
     panel.makeKey()
   }
 
-  /// Replaces what the panel shows, as after a launch that clears it.
+  /// Replaces the panel's hosted content view if the panel has been created.
   public func replaceContent(_ content: NSView) {
     if let panel { Self.install(content, in: panel) }
   }
 
-  /// Hides the panel, keeping its content for the next show.
-  public func hide() {
-    panel?.orderOut(nil)
-  }
+  /// Hides the panel while retaining its content for the next show.
+  public func hide() { panel?.orderOut(nil) }
 
   private func makePanel(content: NSView) -> FloatingPanelWindow {
-    let panel = FloatingPanelWindow(
-      contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 240))
+    let panel = FloatingPanelWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 240))
     Self.install(content, in: panel)
     panel.onHide = { [weak self] in self?.hide() }
     self.panel = panel
@@ -75,8 +66,6 @@ public final class FloatingPanelController {
     resize()
   }
 
-  /// Hides the panel when one of Omnigent's own windows takes the keyboard (not an open or save
-  /// panel the composer showed), and when Escape is pressed in it.
   private func observe(_ panel: FloatingPanelWindow) {
     observers.append(
       NotificationCenter.default.addObserver(
@@ -97,42 +86,33 @@ public final class FloatingPanelController {
     }
   }
 
-  /// Whether `window` taking the keyboard hides the panel.
   static func hidesFor(_ window: NSWindow, panel: NSWindow?) -> Bool {
     window !== panel && !(window is NSSavePanel) && window.sheetParent == nil
       && window.level == .normal
   }
 
-  /// Escape with no modifier.
   static func isBareEscape(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
     keyCode == 53 && modifiers.isDisjoint(with: [.shift, .command, .control, .option])
   }
 
-  /// The screen under the pointer, else the main one.
   private static func pointerScreen() -> NSScreen? {
     let pointer = NSEvent.mouseLocation
     return NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
   }
 
-  /// Where a panel of `size` sits on `screen`: centred, a fifth of the way down, as Spotlight.
   static func origin(size: CGSize, on screen: NSScreen?) -> CGPoint {
     guard let visible = screen?.visibleFrame else { return .zero }
     return origin(size: size, in: visible)
   }
 
-  /// Where a panel of `size` sits in `visible`, a screen's usable area.
   static func origin(size: CGSize, in visible: CGRect) -> CGPoint {
     CGPoint(
       x: (visible.midX - size.width / 2).rounded(),
       y: (visible.maxY - visible.height / 5 - size.height).rounded())
   }
-
 }
 
-/// The panel's window: non-activating, above other apps' windows, on every Space and over
-/// full-screen apps, with a transparent title bar that only holds the Close button.
 final class FloatingPanelWindow: NSPanel {
-  /// Hides the panel instead of closing it.
   var onHide: (@MainActor () -> Void)?
 
   init(contentRect: NSRect) {
@@ -157,36 +137,32 @@ final class FloatingPanelWindow: NSPanel {
 
   override var canBecomeKey: Bool { true }
 
-  // The Close button and Command-W hide the panel, keeping the draft.
   override func performClose(_ sender: Any?) { onHide?() }
   override func close() { onHide?() }
 }
 
-/// A registered system-wide shortcut, released with ``unregister()``.
+/// Registered system-wide shortcut released via ``unregister()``.
 public protocol HotKeyRegistration: AnyObject {
-  /// Releases the chord.
+  /// Releases the registered chord.
   func unregister()
 }
 
 extension SystemHotKey: HotKeyRegistration {}
 
-/// Registers a chord system-wide, calling the action on each press.
+/// Registers a global chord invoking `action` on each press.
 public typealias HotKeyRegistrar =
   @MainActor (
     _ chord: HotKeyChord, _ action: @escaping @MainActor () -> Void
   ) throws(SystemHotKeyError) -> any HotKeyRegistration
 
-/// The floating New Agent panel's system-wide shortcut, as the desktop app's Settings row
-/// "Open New Agent from anywhere" sets it: off, or a chord (⇧⌘Space by default). The chord is
-/// registered only while a signed-in server turns the panel on (`floating_composer`), and is
-/// released while Settings records a new one, so pressing the old chord records it.
+/// Manages persistence, registration, and conflict suggestions for the floating panel shortcut.
 @Observable
 public final class FloatingPanelShortcut {
-  /// The row's setting.
+  /// Shortcut preference state (off or a specific chord).
   nonisolated public enum Setting: Hashable, Sendable {
     /// No system-wide shortcut.
     case off
-    /// This chord opens the panel.
+    /// Chord that opens the panel.
     case chord(HotKeyChord)
   }
 
@@ -199,7 +175,7 @@ public final class FloatingPanelShortcut {
   @ObservationIgnored private var registration: (any HotKeyRegistration)?
   @ObservationIgnored private var registeredChord: HotKeyChord?
 
-  /// Off, or the chord. Setting it saves it and registers the new chord.
+  /// Active shortcut setting; updating saves and re-registers.
   public var setting: Setting {
     didSet {
       save()
@@ -207,46 +183,41 @@ public final class FloatingPanelShortcut {
     }
   }
 
-  /// A signed-in server turns the panel on. Settings shows the row only then.
+  /// Whether a signed-in server enables the floating panel feature.
   public var isAvailable = false {
     didSet { if oldValue != isAvailable { apply() } }
   }
 
-  /// Settings is recording a chord: the current one is released meanwhile.
+  /// Whether Settings is currently recording a replacement chord.
   public var isRecording = false {
     didSet { if oldValue != isRecording { apply() } }
   }
 
-  /// Why the chord isn't registered, when the system refused it.
+  /// Registration failure explanation, if the system refused the chord.
   public private(set) var problem: String?
 
-  /// A replacement the system accepted when the requested chord was taken.
+  /// Unoccupied fallback chord suggested when the requested chord is in use.
   public private(set) var suggestion: HotKeyChord?
 
-  /// What pressing the chord does: shows the panel.
+  /// Handler invoked when the active global shortcut fires.
   @ObservationIgnored public var onPress: @MainActor () -> Void = {}
 
-  /// The chord registered right now, if any.
+  /// Currently registered chord, if any.
   public var activeChord: HotKeyChord? { registeredChord }
 
-  /// Reads the saved setting.
+  /// Loads the saved shortcut preference and prepares registration.
   public init(
     defaults: UserDefaults = .standard, reportIssue: @escaping DesktopIssueReporter,
     register: HotKeyRegistrar? = nil
   ) {
     self.defaults = defaults
     self.reportIssue = reportIssue
-    if let register {
-      self.register = register
-    } else {
-      self.register = Self.systemRegistrar(reportIssue: reportIssue)
-    }
+    self.register = register ?? Self.systemRegistrar(reportIssue: reportIssue)
     let saved = Self.load(defaults)
     setting = saved.setting
     problem = saved.problem
   }
 
-  /// Registers chords with the system's hot keys.
   private static func systemRegistrar(reportIssue: @escaping DesktopIssueReporter)
     -> HotKeyRegistrar
   {
@@ -255,8 +226,6 @@ public final class FloatingPanelShortcut {
     }
   }
 
-  /// The saved setting: off, a chord, or ⇧⌘Space when nothing was saved. A saved chord that
-  /// can't be read keeps the default and says why.
   static func load(_ defaults: UserDefaults) -> (setting: Setting, problem: String?) {
     if defaults.string(forKey: defaultsKey) == offValue { return (.off, nil) }
     guard let data = defaults.data(forKey: defaultsKey) else {
@@ -286,7 +255,6 @@ public final class FloatingPanelShortcut {
     }
   }
 
-  /// Registers the chord that should be live, releasing any other.
   private func apply() {
     var wanted: HotKeyChord?
     if isAvailable, !isRecording, case .chord(let chord) = setting { wanted = chord }
@@ -306,6 +274,7 @@ public final class FloatingPanelShortcut {
       reportIssue(.systemShortcut(error))
     }
   }
+
   private func firstFreeAlternative(to taken: HotKeyChord) -> HotKeyChord? {
     let alternatives = [
       HotKeyChord(keyCode: 49, modifiers: [.control, .option, .shift], keyName: "Space"),
@@ -323,10 +292,8 @@ public final class FloatingPanelShortcut {
     }
     return nil
   }
-
 }
 
-/// The shortcut is available only while a signed-in server offers the floating panel.
 struct FloatingPanelShortcutSection {
   let shortcut: FloatingPanelShortcut
 
@@ -340,78 +307,73 @@ struct FloatingPanelShortcutSection {
   }
 }
 
-final class FloatingShortcutControls: NSView {
-  private let title = NSTextField(wrappingLabelWithString: "")
-  private let badge = NSTextField(labelWithString: "")
-  private let detail = NSTextField(wrappingLabelWithString: "")
-  private let toggle = NSSwitch()
-  private let shortcutLabel = NSTextField(wrappingLabelWithString: "")
-  private let recorder = NSButton(title: "", target: nil, action: nil)
-  private let refusal = NSTextField(wrappingLabelWithString: "")
-  private let warning = NSImageView()
-  private let problem = NSTextField(wrappingLabelWithString: "")
-  private let suggestion = NSButton(title: "", target: nil, action: nil)
+final class FloatingShortcutControls: NativeLayoutView {
+  private let title = NativeLabel("", font: .preferredFont(forTextStyle: .body))
+  private let badge = NativeLabel("", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  private let badgePill: NativeCardView
+  private let detail = NativeLabel("", font: .preferredFont(forTextStyle: .callout), secondary: true)
+  private let toggle = NativeToggle(id: "settings.floating-panel")
+  private let shortcutLabel = NativeLabel("", font: .preferredFont(forTextStyle: .body))
+  private let recorder = NativeButton("", id: "settings.floating-panel.shortcut")
+  private let refusal = NativeLabel("", font: .preferredFont(forTextStyle: .caption1), secondary: true)
+  private let warning = NativeIcon(symbol: "exclamationmark.triangle", pointSize: 16)
+  private let problem = NativeLabel("", font: .preferredFont(forTextStyle: .callout), secondary: true)
+  private let suggestion = NativeButton("", id: "settings.floating-panel.suggestion")
   private var shortcut: FloatingPanelShortcut?
   private var monitor: Any?
   private var locale = Locale.current
   private var rtl = false
   private var dividers: [CGFloat] = []
-  override var isFlipped: Bool { true }
 
-  init() {
-    super.init(frame: .zero)
+  override init(frame: CGRect) {
+    badgePill = NativeCardView(
+      cornerRadius: 8, borderWidth: 1, insets: ContentInsets(horizontal: 5, vertical: 1),
+      content: badge)
+    super.init(frame: frame)
+    badgePill.fillColor = .clear
+    badgePill.borderColor = .tertiaryLabel
+    badge.identify("settings.floating-panel.system-wide")
+    problem.identify("settings.floating-panel.problem")
+    recorder.font = .monospacedDigit(size: NSFont.preferredFont(forTextStyle: .body).pointSize)
+    toggle.onChange = { [weak self] isOn in
+      guard let self else { return }
+      self.shortcut?.setting = isOn ? .chord(.newAgentPanelDefault) : .off
+      self.stop()
+      self.refresh()
+    }
+    recorder.onPress = { [weak self] in self?.toggleRecording() }
+    suggestion.onPress = { [weak self] in
+      if let candidate = self?.shortcut?.suggestion { self?.shortcut?.setting = .chord(candidate) }
+      self?.refresh()
+    }
     for view in [
-      title, badge, detail, toggle, shortcutLabel, recorder, refusal, warning, problem, suggestion,
-    ] {
+      title, badgePill, detail, toggle, shortcutLabel, recorder, refusal, warning, problem,
+      suggestion,
+    ] as [NativeView] {
       addSubview(view)
     }
-    for field in [badge, detail, refusal, problem] { field.textColor = .secondaryLabelColor }
-    warning.image = NSImage(
-      systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
-    warning.contentTintColor = .secondaryLabelColor
-    warning.setAccessibilityElement(false)
-    toggle.setAccessibilityIdentifier("settings.floating-panel")
-    badge.setAccessibilityIdentifier("settings.floating-panel.system-wide")
-    recorder.setAccessibilityIdentifier("settings.floating-panel.shortcut")
-    problem.setAccessibilityIdentifier("settings.floating-panel.problem")
-    suggestion.setAccessibilityIdentifier("settings.floating-panel.suggestion")
-    toggle.target = self
-    toggle.action = #selector(toggleShortcut)
-    recorder.target = self
-    recorder.action = #selector(toggleRecording)
-    suggestion.target = self
-    suggestion.action = #selector(useSuggestion)
+    attachmentDidChange = { [weak self] attached in if !attached { self?.stop() } }
   }
-
-  required init?(coder: NSCoder) { nil }
 
   func apply(_ shortcut: FloatingPanelShortcut, in environment: NativeViewContext) {
     if self.shortcut !== shortcut { stop() }
     self.shortcut = shortcut
     locale = environment.locale
     rtl = environment.isRightToLeft
-    title.stringValue = String(localized: "Open New Agent from anywhere", locale: locale)
-    badge.stringValue = String(localized: "System-wide", locale: locale)
-    detail.stringValue = String(
+    title.value = String(localized: "Open New Agent from anywhere", locale: locale)
+    badge.value = String(localized: "System-wide", locale: locale)
+    detail.value = String(
       localized:
         "A system-wide shortcut: it opens the New Agent panel from any app, even when Omnigent is in the background.",
       locale: locale)
-    shortcutLabel.stringValue = String(localized: "Shortcut", locale: locale)
-    toggle.setAccessibilityLabel(title.stringValue)
-    toggle.setAccessibilityHelp(detail.stringValue)
-    for control in [toggle, recorder, suggestion] { control.isEnabled = environment.isEnabled }
-    for field in [title, badge, detail, shortcutLabel, refusal, problem] {
-      field.alignment = rtl ? .right : .left
+    shortcutLabel.value = String(localized: "Shortcut", locale: locale)
+    toggle.configureAccessibility(label: title.value, help: detail.value)
+    for control in [toggle, recorder, suggestion] as [NSControl] {
+      control.isEnabled = environment.isEnabled
     }
-    refusal.alignment = rtl ? .left : .right
-    title.font = .preferredFont(forTextStyle: .body)
-    shortcutLabel.font = title.font
-    detail.font = .preferredFont(forTextStyle: .callout)
-    problem.font = detail.font
-    badge.font = .preferredFont(forTextStyle: .caption1)
-    refusal.font = badge.font
-    recorder.font = .monospacedDigitSystemFont(
-      ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular)
+    let align: NSTextAlignment = rtl ? .right : .left
+    for field in [title, badge, detail, shortcutLabel, problem] { field.align(align) }
+    refusal.align(rtl ? .left : .right)
     refresh()
   }
 
@@ -419,52 +381,41 @@ final class FloatingShortcutControls: NSView {
     guard let shortcut else { return }
     let recording = shortcut.isRecording
     if case .chord(let chord) = shortcut.setting {
-      toggle.state = .on
-      recorder.title =
-        recording ? String(localized: "Type a Shortcut…", locale: locale) : chord.displayText
-      recorder.toolTip =
+      toggle.isOn = true
+      recorder.setTitle(
+        recording ? String(localized: "Type a Shortcut…", locale: locale) : chord.displayText)
+      recorder.setToolTip(
         recording
-        ? String(localized: "Press Escape to cancel", locale: locale)
-        : String(localized: "Click to record another shortcut", locale: locale)
-      recorder.setAccessibilityLabel(
-        recording
+          ? String(localized: "Press Escape to cancel", locale: locale)
+          : String(localized: "Click to record another shortcut", locale: locale))
+      recorder.configureAccessibility(
+        label: recording
           ? String(localized: "Recording a shortcut", locale: locale)
           : String(localized: "Shortcut \(chord.displayText)", locale: locale))
     } else {
-      toggle.state = .off
+      toggle.isOn = false
     }
-    recorder.isHidden = toggle.state == .off
+    recorder.isHidden = !toggle.isOn
     if recorder.isHidden { stop() }
     shortcutLabel.isHidden = recorder.isHidden
-    refusal.isHidden = monitor == nil || refusal.stringValue.isEmpty
-    problem.stringValue = shortcut.problem ?? ""
+    refusal.isHidden = monitor == nil || refusal.value.isEmpty
+    problem.value = shortcut.problem ?? ""
     problem.isHidden = shortcut.problem == nil
     warning.isHidden = problem.isHidden
     if let candidate = shortcut.suggestion {
-      suggestion.title = String(localized: "Use \(candidate.displayText) instead", locale: locale)
+      suggestion.setTitle(String(localized: "Use \(candidate.displayText) instead", locale: locale))
     }
     suggestion.isHidden = problem.isHidden || shortcut.suggestion == nil
-    needsLayout = true
+    invalidateMeasurement()
     unsafe superview?.needsLayout = true
   }
 
-  @objc private func toggleShortcut() {
-    shortcut?.setting = toggle.state == .on ? .chord(.newAgentPanelDefault) : .off
-    stop()
-    refresh()
-  }
-
-  @objc private func useSuggestion() {
-    if let candidate = shortcut?.suggestion { shortcut?.setting = .chord(candidate) }
-    refresh()
-  }
-
-  @objc private func toggleRecording() {
+  private func toggleRecording() {
     guard let shortcut else { return }
     if monitor != nil {
       stop()
     } else if !shortcut.isRecording {
-      refusal.stringValue = ""
+      refusal.value = ""
       shortcut.isRecording = true
       monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
         self?.record(
@@ -484,7 +435,7 @@ final class FloatingShortcutControls: NSView {
       shortcut?.setting = .chord(chord)
       stop()
     } else {
-      refusal.stringValue = String(localized: "Include Command, Control or Option.", locale: locale)
+      refusal.value = String(localized: "Include Command, Control or Option.", locale: locale)
     }
     refresh()
   }
@@ -496,36 +447,32 @@ final class FloatingShortcutControls: NSView {
     shortcut?.isRecording = false
   }
 
-  override func viewWillMove(toWindow newWindow: NSWindow?) {
-    if newWindow == nil { stop() }
-    super.viewWillMove(toWindow: newWindow)
-  }
-}
-
-extension FloatingShortcutControls {
   func height(at width: CGFloat, place: Bool = false) -> CGFloat {
     func position(_ view: NSView, _ leading: CGFloat, _ offset: CGFloat, _ size: CGSize) {
       if place {
-        view.frame = CGRect(
-          origin: CGPoint(x: rtl ? width - leading - size.width : leading, y: offset), size: size)
+        view.place(
+          x: rtl ? width - leading - size.width : leading, y: offset,
+          width: size.width, height: size.height)
       }
     }
-    func text(_ field: NSTextField, x leading: CGFloat, y offset: CGFloat, width: CGFloat)
+    func text(_ field: NativeLabel, x leading: CGFloat, y offset: CGFloat, width: CGFloat)
       -> CGFloat
     {
-      let rect = CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-      let height = ceil(field.cell?.cellSize(forBounds: rect).height ?? 0)
-      position(field, leading, offset, CGSize(width: rect.width, height: height))
+      let clamped = max(1, width)
+      let height = field.height(for: clamped)
+      position(field, leading, offset, CGSize(width: clamped, height: height))
       return height
     }
     if place { dividers.removeAll(keepingCapacity: true) }
     let size = toggle.fittingSize
     let available = max(1, width - size.width - 12)
-    let badgeSize = badge.intrinsicContentSize
-    let inline = title.intrinsicContentSize.width + badgeSize.width + 16 <= available
-    var top = text(title, x: 0, y: 0, width: inline ? title.intrinsicContentSize.width : available)
-    let left = inline ? title.intrinsicContentSize.width + 11 : 5
-    position(badge, left, inline ? floor((top - badgeSize.height) / 2) : top + 4, badgeSize)
+    let badgeSize = badgePill.contentSizeThatFits()
+    let titleWidth = title.lineWidth
+    let inline = titleWidth + badgeSize.width + 6 <= available
+    var top = text(title, x: 0, y: 0, width: inline ? titleWidth : available)
+    let left = inline ? titleWidth + 6 : 0
+    badgePill.cornerRadius = badgeSize.height / 2
+    position(badgePill, left, inline ? floor((top - badgeSize.height) / 2) : top + 4, badgeSize)
     if !inline { top += badgeSize.height + 6 }
     top += 4
     top += text(detail, x: 0, y: top, width: available)
@@ -555,29 +502,30 @@ extension FloatingShortcutControls {
     return top
   }
 
-  override func layout() {
-    super.layout()
-    _ = height(at: bounds.width, place: true)
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? 400
+    return CGSize(width: width, height: height(at: width))
+  }
+
+  override func arrange(in rect: CGRect) {
+    _ = height(at: rect.width, place: true)
     needsDisplay = true
   }
 
   override func draw(_ dirtyRect: NSRect) {
-    NSColor.tertiaryLabelColor.setStroke()
-    let frame = badge.frame.insetBy(dx: -5, dy: -1)
-    NSBezierPath(roundedRect: frame, xRadius: frame.height / 2, yRadius: frame.height / 2).stroke()
     NSColor.separatorColor.withAlphaComponent(0.12).setFill()
     for top in dividers { CGRect(x: 0, y: top, width: bounds.width, height: 1).fill() }
   }
 }
 
-/// A key and the modifiers held with it, as a system-wide shortcut records it.
+/// Key code and modifiers representing a recorded system-wide shortcut chord.
 nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
-  /// The modifiers, in the menu bar's order.
+  /// Modifier keys held in a hot-key chord.
   nonisolated public struct Modifiers: OptionSet, Hashable, Sendable, Codable {
-    /// The bits.
+    /// Raw bitmask representation.
     public let rawValue: Int
 
-    /// Creates modifiers from their bits.
+    /// Creates modifiers from a raw bitmask.
     public init(rawValue: Int) { self.rawValue = rawValue }
 
     /// Control (⌃).
@@ -590,26 +538,25 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     public static let command = Self(rawValue: 1 << 3)
   }
 
-  /// The virtual key code.
+  /// Virtual key code.
   public let keyCode: UInt16
-  /// The modifiers held.
+  /// Modifier keys held with the key.
   public let modifiers: Modifiers
-  /// The key's name as Settings shows it ("Space", "K").
+  /// Display label for the key (for example "Space" or "K").
   public let keyName: String
 
-  /// Space with Shift and Command, the New Agent panel's default, as on the desktop app.
+  /// Default shortcut chord (⇧⌘Space) for the floating New Agent panel.
   public static let newAgentPanelDefault = Self(
     keyCode: 49, modifiers: [.shift, .command], keyName: "Space")
 
-  /// Creates a chord.
+  /// Creates a hot-key chord.
   public init(keyCode: UInt16, modifiers: Modifiers, keyName: String) {
     self.keyCode = keyCode
     self.modifiers = modifiers
     self.keyName = keyName
   }
 
-  /// The chord a key press records, or `nil` when it holds none of Command, Control and
-  /// Option: a system-wide shortcut without one would take ordinary typing from every app.
+  /// Parses a key event into a chord, requiring at least Command, Control, or Option.
   public init?(keyCode: UInt16, flags: NSEvent.ModifierFlags, characters: String?) {
     var modifiers: Modifiers = []
     if flags.contains(.control) { modifiers.insert(.control) }
@@ -622,7 +569,7 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     self.init(keyCode: keyCode, modifiers: modifiers, keyName: name)
   }
 
-  /// The chord as the menu bar writes one: "⇧⌘Space".
+  /// Menu-bar formatted chord string (for example "⇧⌘Space").
   public var displayText: String {
     let symbols: [(Modifiers, String)] = [
       (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
@@ -630,7 +577,6 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     return symbols.filter { modifiers.contains($0.0) }.map(\.1).joined() + keyName
   }
 
-  /// Keys whose characters don't name them.
   private static let namedKeys: [UInt16: String] = [
     49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 117: "Forward Delete", 53: "Esc",
     123: "←", 124: "→", 125: "↓", 126: "↑", 115: "Home", 119: "End", 116: "Page Up",
@@ -638,7 +584,6 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
     100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
   ]
 
-  /// A key's name: its own for keys like Space, else its character upper-cased.
   static func keyName(keyCode: UInt16, characters: String?) -> String? {
     if let name = namedKeys[keyCode] { return name }
     guard let characters, characters.count == 1,
@@ -648,14 +593,14 @@ nonisolated public struct HotKeyChord: Hashable, Sendable, Codable {
   }
 }
 
-/// Why a system-wide shortcut could not be registered.
+/// Failure reason returned when registering or releasing a system-wide shortcut.
 nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvertible {
-  /// Another app already registered the chord.
+  /// Chord is already registered by another app.
   case inUse(String)
-  /// The system refused for another reason, with its status code.
+  /// Carbon hot-key call failed with a non-zero OSStatus.
   case failed(String, Int32)
 
-  /// What went wrong, for Settings.
+  /// User-facing description for Settings.
   public var description: String {
     switch self {
     case .inUse(let chord): "Another app already uses \(chord)."
@@ -664,11 +609,8 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
   }
 }
 
-/// One system-wide shortcut, registered with the Carbon hot-key API. It needs no Accessibility
-/// permission: the system hands this app only this chord, and only while it is registered.
-/// Safe to use: the Carbon reference it keeps is released exactly once and never handed out.
+/// Carbon-backed global hot key registration requiring no Accessibility permission.
 @safe public final class SystemHotKey {
-  /// Four characters that mark this app's hot keys ("OMNI").
   private static let signature: OSType = 0x4F4D_4E49
   private static var actions: [UInt32: @MainActor () -> Void] = [:]
   private static var nextID: UInt32 = 1
@@ -680,7 +622,7 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
   private let reportIssue: DesktopIssueReporter
   private var isRegistered = true
 
-  /// Registers `chord`, system-wide, to run `action` on the main actor.
+  /// Registers `chord` system-wide to invoke `action` on the main actor.
   public init(
     chord: HotKeyChord, reportIssue: @escaping DesktopIssueReporter,
     action: @escaping @MainActor () -> Void
@@ -704,7 +646,7 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
     Self.actions[id] = action
   }
 
-  /// Releases the chord; pressing it reaches other apps again. Owners call it before letting go.
+  /// Releases the global hot key registration.
   public func unregister() {
     guard isRegistered else { return }
     isRegistered = false
@@ -715,12 +657,8 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
     }
   }
 
-  /// Runs the action registered under `id`.
-  static func fire(_ id: UInt32) {
-    actions[id]?()
-  }
+  static func fire(_ id: UInt32) { actions[id]?() }
 
-  /// Carbon's modifier mask for `modifiers`.
   static func carbonModifiers(_ modifiers: HotKeyChord.Modifiers) -> UInt32 {
     var mask = 0
     if modifiers.contains(.command) { mask |= cmdKey }
@@ -730,7 +668,6 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
     return UInt32(mask)
   }
 
-  /// Listens for hot-key presses on the application's event target, once.
   private static func installHandler() throws(SystemHotKeyError) {
     guard !handlerInstalled else { return }
     var eventType = EventTypeSpec(
@@ -742,7 +679,6 @@ nonisolated public enum SystemHotKeyError: Error, Equatable, CustomStringConvert
   }
 }
 
-/// Carbon's callback for a pressed hot key, on the main thread's event loop.
 private nonisolated func handleHotKey(
   _ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?
 ) -> OSStatus {

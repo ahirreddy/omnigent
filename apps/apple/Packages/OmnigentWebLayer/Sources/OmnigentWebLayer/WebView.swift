@@ -4,8 +4,7 @@ internal import OWLProtocol
 public import Observation
 internal import os
 
-/// One browsing context in the host: embed (through `LayerHost`), navigate, zoom, evaluate,
-/// capture, and forward input (through `WebContentRenderer`).
+/// One browsing context in the host: embed, navigate, zoom, evaluate, capture, and forward input.
 @Observable
 public final class WebView {
   /// Lifecycle of the view's browser in the host.
@@ -60,17 +59,13 @@ public final class WebView {
   public var popupPolicy = WebPopupPolicy.requireUserGesture {
     didSet { sendPolicies() }
   }
-  /// Rules every navigation in this view must pass, enforced in the host (redirects and
-  /// page-initiated navigations included). Popups inherit them. Nil allows everything.
+  /// Navigation rules enforced in the host (including redirects and popups); nil allows all.
   public var navigationRules: WebNavigationRules? {
     didSet { sendPolicies() }
   }
   /// The view that opened this one, for popups.
   public internal(set) weak var opener: WebView?
-  /// Keeps the page rendering and taking input while no window shows it, for agent views that
-  /// are never on screen. Hidden Chromium widgets drop input, so such views report themselves
-  /// visible to the host regardless of where their hosting view is.
-  /// Turning it off returns the view to what its hosting view last reported.
+  /// Keeps the page rendering and taking input while off-screen; overrides hosting view visibility.
   public var rendersOffscreen = false {
     didSet { setVisible(reportedVisible) }
   }
@@ -81,8 +76,7 @@ public final class WebView {
   @ObservationIgnored public let layerHost = LayerHost()
   /// Called for events that are not state, such as blocked features.
   @ObservationIgnored public var onEvent: ((WebViewEvent) -> Void)?
-  /// Receives dialogs, permission prompts, file choosers, downloads, popups and the rest of the
-  /// browser UI a page asks for. Without one, those requests are denied (protocol 1.0 behavior).
+  /// Receives page-requested browser UI; without one, requests are denied (protocol 1.0 behavior).
   @ObservationIgnored public weak var uiDelegate: (any WebViewUIDelegate)?
   /// IME: the composition's character rects in view points, as the host last reported them.
   @ObservationIgnored public internal(set) var compositionCharacterRects: [CGRect] = []
@@ -92,12 +86,11 @@ public final class WebView {
   @ObservationIgnored public internal(set) var selectedRange = NSRange(location: 0, length: 0)
   /// The operation the page accepts for the drag over it.
   @ObservationIgnored public internal(set) var dragOperation: WebDragOperations = []
-  /// Called after any observable property changes. Lets adapters mirror state without
-  /// observation tracking.
+  /// Called after any observable property changes.
   @ObservationIgnored public var onStateChange: (() -> Void)?
   /// Frame counters.
   @ObservationIgnored public internal(set) var statistics = FrameStatistics()
-  /// Each isolated world's execution context in the current document, by the world's name.
+  /// Isolated-world execution contexts in the current document, keyed by world name.
   @ObservationIgnored var isolatedContexts: [String: Int] = [:]
 
   @ObservationIgnored var requestedURL: URL?
@@ -105,23 +98,16 @@ public final class WebView {
   @ObservationIgnored var size = CGSize(width: 800, height: 600)
   @ObservationIgnored var scale: Double = 2
   @ObservationIgnored var screenOrigin = CGPoint.zero
-  /// What the host was told. A view is hidden until a hosting view reports it on screen, so one
-  /// that never enters a window never renders.
   @ObservationIgnored var isVisible = false
-  /// What the hosting view last reported, before `rendersOffscreen` overrides it.
   @ObservationIgnored var reportedVisible = false
   @ObservationIgnored var isFocused = false
   @ObservationIgnored var createdAt = ContinuousClock.now
   @ObservationIgnored var sawFirstFrame = false
   @ObservationIgnored var pendingFind: CheckedContinuation<FindResult, Never>?
-  /// Set by `WebSurfaceView` to start a native drag the page began.
   @ObservationIgnored var agentDragCapture: AgentDragCapture?
   @ObservationIgnored var onStartDrag: ((WebDragStart) -> Void)?
-  /// Freeze diagnostics: input sent against frames received (`WebView+Freeze.swift`).
   @ObservationIgnored var freeze = FreezeDetector()
-  /// The host's last freeze report about this view.
   @ObservationIgnored var lastHostReport: HostHealthReport?
-  /// Set by `WebSurfaceView`: whether clicks and typing can reach the page.
   @ObservationIgnored var surfaceState: (() -> WebSurfaceState)?
 
   /// net::ERR_ABORTED, reported when a navigation is stopped or superseded.
@@ -158,10 +144,7 @@ public final class WebView {
   /// Stops the current load.
   public func stopLoading() { sendIfLive(.stop) }
 
-  /// Reloads the page. When the host has exited, restarts it and re-creates the view at its last
-  /// URL.
-  /// - Parameter ignoringCache: Revalidates every resource (hard reload). Hosts before 1.2 do a
-  ///   normal reload.
+  /// Reloads the page, or restarts an unavailable host; `ignoringCache` requires protocol 1.2+.
   public func reload(ignoringCache: Bool = false) {
     switch status {
     case .live:
@@ -185,8 +168,7 @@ public final class WebView {
 
   // MARK: Agent-facing calls
 
-  /// Evaluates `script` in the main frame and returns its completion value. Promises are not
-  /// awaited.
+  /// Evaluates `script` in the main frame and returns its completion value without awaiting promises.
   public func evaluateJavaScript(_ script: String) async throws(WebLayerError) -> WebScriptValue {
     let reply = try await liveRequest(.evaluate, WireEncoder().string(.script, script))
     let json = reply.string(.JSON) ?? ""
@@ -308,19 +290,20 @@ public final class WebView {
       .double(.screenY, screenOrigin.y)
   }
 
+  func requireLive() throws(WebLayerError) {
+    switch status {
+    case .live: return
+    case .closed: throw .viewClosed
+    case .unavailable(let error): throw error
+    case .waitingForHost, .creating: throw .notReady
+    }
+  }
+
   private func liveRequest(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder())
     async throws(WebLayerError) -> WireDecoder
   {
-    switch status {
-    case .live:
-      return try await session.request(kind, target: id, fields)
-    case .closed:
-      throw .viewClosed
-    case .unavailable(let error):
-      throw error
-    case .waitingForHost, .creating:
-      throw .notReady
-    }
+    try requireLive()
+    return try await session.request(kind, target: id, fields)
   }
 
   func sendIfLive(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder()) {
@@ -425,8 +408,7 @@ nonisolated public struct FrameStatistics: Sendable, Hashable {
   public var framesDropped: UInt64 = 0
   /// When dropped frames were last logged, in uptime nanoseconds: at most one line a second.
   var droppedFramesLoggedAt: UInt64 = 0
-  /// Host paint callback to presentation, per frame, in microseconds. In IOSurface mode this
-  /// ends when the client sets the layer contents; in remote-layer mode when the host commits.
+  /// Host paint callback to presentation latency per frame, in microseconds.
   public var latencyMicroseconds: [Double] = []
   /// Host GPU copy time per frame, in microseconds.
   public var copyMicroseconds: [Double] = []
@@ -502,8 +484,7 @@ nonisolated private struct WireNavigationEntry: Decodable {
 
 /// Browsing state from 1.2 hosts: favicons, history, audio.
 extension WebView {
-  /// Mutes or unmutes the view's audio. Remembered and applied once the view exists; ignored by
-  /// hosts before 1.2, which `featureBlocked` reports.
+  /// Mutes or unmutes audio; ignored by hosts before protocol 1.2 (reported as `featureBlocked`).
   public func setAudioMuted(_ muted: Bool) {
     guard muted != isAudioMuted else { return }
     isAudioMuted = muted
@@ -513,9 +494,9 @@ extension WebView {
 
   func sendMuted() {
     guard session.supportsBrowsing else {
-      lastError = .featureBlocked(
-        feature: "Muting a tab", detail: "The Chromium web host is older than protocol 1.2.")
-      onEvent?(.featureBlocked(feature: "Muting a tab", detail: "Host protocol before 1.2."))
+      reportFeatureBlocked(
+        "Muting a tab", detail: "The Chromium web host is older than protocol 1.2.",
+        eventDetail: "Host protocol before 1.2.")
       return
     }
     send(.setAudioMuted, WireEncoder().bool(.muted, isAudioMuted))
@@ -581,42 +562,32 @@ nonisolated enum WebEditingCommand: Sendable, Hashable, CaseIterable {
 }
 
 extension Session {
-  /// Whether the running host runs editing commands (Undo, Redo, Cut, Copy, Paste, Paste and
-  /// Match Style, Delete, Select All): protocol 1.6 or later. Older hosts are never sent one.
+  /// Whether the running host supports editing commands (protocol 1.6 or later).
   public var supportsEditingCommands: Bool {
     isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EDITING)
   }
 }
 
-/// Editing commands for 1.6 hosts. This is the user's path only: Cut, Copy and Paste use the
-/// user's pasteboard, so agent input has no way to reach it. See DESIGN.md, "Agent input".
+/// User-path editing commands (protocol 1.6) and isolated-world script evaluation.
 extension WebView {
-  /// Whether the page can run an editing command now: it is live and its host is 1.6 or later.
   var canPerformEditingCommands: Bool {
     status == .live && session.supportsEditingCommands
   }
 
-  /// Runs `command` in the page's focused frame. Dropped while the view is not live; an older
-  /// host is not sent it, which `featureBlocked` reports.
   func performEditingCommand(_ command: WebEditingCommand) {
     guard status == .live else { return }
     guard session.supportsEditingCommands else {
-      let feature = "Editing commands"
-      lastError = .featureBlocked(
-        feature: feature, detail: "The Chromium web host is older than protocol 1.6.")
-      onEvent?(.featureBlocked(feature: feature, detail: "Host protocol before 1.6."))
+      reportFeatureBlocked(
+        "Editing commands", detail: "The Chromium web host is older than protocol 1.6.",
+        eventDetail: "Host protocol before 1.6.")
       return
     }
     send(.editCommand, WireEncoder().u64(.editCommand, command.wire.rawValue))
   }
-  // MARK: Isolated worlds
-  // Scripts in a world of their own: an isolated world DevTools makes for the main frame's
-  // document, where the page's scripts can neither see their globals nor change the built-ins
-  // they call, as WebKit's content worlds.
 
-  /// Evaluates `script` in the main frame in the isolated world `worldName` and returns its
-  /// completion value. Promises are not awaited. The world is made for a document on first use;
-  /// a navigation retires it with its document, and the next call makes the new document's.
+  // MARK: Isolated worlds
+
+  /// Evaluates `script` in an isolated world `worldName` of the main frame without awaiting promises.
   public func evaluateIsolatedJavaScript(_ script: String, worldName: String)
     async throws(WebLayerError) -> WebScriptValue
   {
@@ -624,7 +595,6 @@ extension WebView {
       do {
         return try await evaluate(script, inContext: context)
       } catch WebLayerError.devToolsFailed {
-        // DevTools no longer finds the context: its document went, so make the new one's.
         if isolatedContexts[worldName] == context { isolatedContexts[worldName] = nil }
       }
     }
@@ -646,7 +616,6 @@ extension WebView {
     let returnByValue = true
   }
 
-  /// A new isolated world in the main frame's current document; its execution context id.
   private func makeIsolatedWorld(_ worldName: String) async throws(WebLayerError) -> Int {
     let treeMethod = "Page.getFrameTree"
     let tree = try DevToolsJSON.object(try await callDevToolsMethod(treeMethod), method: treeMethod)
@@ -654,7 +623,7 @@ extension WebView {
       let frame = frameTree["frame"] as? [String: Any], let frameID = frame["id"] as? String
     else { throw .devToolsFailed(method: treeMethod, message: "The page has no main frame.") }
     let worldMethod = "Page.createIsolatedWorld"
-    let params = try Self.json(IsolatedWorldParams(frameId: frameID, worldName: worldName))
+    let params = try WireJSON.encoded(IsolatedWorldParams(frameId: frameID, worldName: worldName))
     let reply = try DevToolsJSON.object(
       try await callDevToolsMethod(worldMethod, paramsJSON: params), method: worldMethod)
     guard let context = reply["executionContextId"] as? Int else {
@@ -666,28 +635,13 @@ extension WebView {
   private func evaluate(_ script: String, inContext context: Int)
     async throws(WebLayerError) -> WebScriptValue
   {
-    let params = try Self.json(EvaluateParams(expression: script, contextId: context))
+    let params = try WireJSON.encoded(EvaluateParams(expression: script, contextId: context))
     let json = try await callDevToolsMethod("Runtime.evaluate", paramsJSON: params)
     return try WebScriptValue.fromEvaluateResult(json: json)
   }
-
-  private static func json(_ value: some Encodable) throws(WebLayerError) -> String {
-    let data: Data
-    do {
-      data = try JSONEncoder().encode(value)
-    } catch {
-      throw .invalidArgument(
-        "DevTools parameters couldn't be encoded: \(error.localizedDescription)")
-    }
-    guard let text = String(bytes: data, encoding: .utf8) else {
-      throw .invalidArgument("DevTools parameters weren't UTF-8.")
-    }
-    return text
-  }
 }
 
-/// A navigation to a scheme the engine does not handle, such as Okta Verify's
-/// `com-okta-authenticator:` (protocol 1.3). The host never opens it; the app decides.
+/// A navigation to an external URL scheme the engine does not handle (protocol 1.3).
 nonisolated public struct WebExternalURLRequest: Sendable, Hashable {
   /// The URL to hand to the OS.
   public let url: URL
@@ -701,18 +655,17 @@ nonisolated public struct WebExternalURLRequest: Sendable, Hashable {
   }
 }
 
-/// Protocol 1.3 sign-in plumbing. See DESIGN.md, "Sign-in (protocol 1.3)".
+/// Protocol 1.3 external-scheme sign-in plumbing.
 extension WebView {
   func handleSignIn(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
     guard kind == .externalProtocol else { return false }
-    guard let url = fields.string(.URL).flatMap(URL.init(string:)) else {
-      let detail = "The host sent an external URL that does not parse."
-      lastError = .featureBlocked(feature: "Opening an external application", detail: detail)
-      onEvent?(.featureBlocked(feature: "Opening an external application", detail: detail))
+    guard let url = fields.url(.URL) else {
+      reportFeatureBlocked(
+        "Opening an external application",
+        detail: "The host sent an external URL that does not parse.")
       return true
     }
-    let request = WebExternalURLRequest(
-      url: url, origin: fields.string(.origin).flatMap(URL.init(string:)))
+    let request = WebExternalURLRequest(url: url, origin: fields.url(.origin))
     if let uiDelegate {
       uiDelegate.webView(self, wantsToOpenExternally: request)
     } else {
@@ -721,12 +674,10 @@ extension WebView {
     return true
   }
 
-  /// Records that nothing opened `request`.
   func reportUnhandledExternalURL(_ request: WebExternalURLRequest) {
-    let feature = "Opening an external application"
-    let detail = "Nothing handled \(request.url.scheme ?? "the"): link in view \(id)."
-    lastError = .featureBlocked(feature: feature, detail: detail)
-    onEvent?(.featureBlocked(feature: feature, detail: detail))
+    reportFeatureBlocked(
+      "Opening an external application",
+      detail: "Nothing handled \(request.url.scheme ?? "the"): link in view \(id).")
   }
 }
 
@@ -916,9 +867,6 @@ nonisolated public enum WebScriptValue: Hashable, Sendable {
     }
   }
 
-  /// Parses a Chrome DevTools Protocol `Runtime.evaluate` result.
-  /// - Throws: `.scriptFailed` for exceptions, `.devToolsFailed` for malformed results, and
-  ///   `.unsupportedScriptResult` for values that cannot be returned by value.
   static func fromEvaluateResult(json: String) throws(WebLayerError) -> Self {
     let root = try DevToolsJSON.object(json, method: "Runtime.evaluate")
     if let details = root["exceptionDetails"] as? [String: Any] {

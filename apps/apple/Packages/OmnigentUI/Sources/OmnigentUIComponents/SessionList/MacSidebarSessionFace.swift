@@ -3,7 +3,7 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// The reusable AppKit face for a session in the sidebar table.
+  /// Reusable AppKit face for a session row in the sidebar table.
   final class MacSidebarSessionFace: NSView {
     var editing = MacSidebarSessionEditing()
     let labels = MacSessionRowTextView(frame: .zero)
@@ -13,10 +13,8 @@
       didSet { if dropTarget != oldValue { needsDisplay = true } }
     }
     private let harness = NSImageView()
-    private let marker = NSImageView()
-    private(set) var sharingMark: NSImageView?
-    private(set) var activity: MacSidebarSessionActivity?
-    private let age = NSTextField(labelWithString: "")
+    private(set) var sharingMark: NativeIcon?
+    let activity = SidebarActivityView()
     private var height = Theme.Control.sidebarRow
     var projectBox: SidebarBoxPart? {
       didSet { if projectBox != oldValue { needsDisplay = true } }
@@ -27,21 +25,14 @@
     private var sessionMenu: SessionRowMenu?
     private(set) var controls: MacSidebarSessionControls?
     private var highlight: MacSidebarRowHighlight?
-    private var hasAge = false
     private var markKey: AgentHarnessImageKey?
-    private var tail: Tail?
-    private var tailColor: NSColor?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      for child in [harness, labels, marker, age] as [NSView] {
+      for child in [harness, labels, activity] as [NSView] {
         child.setAccessibilityElement(false)
         addSubview(child)
       }
-      age.textColor = .secondaryLabelColor
-      age.alignment = .center
-      marker.contentTintColor = .secondaryLabelColor
-      marker.imageScaling = .scaleProportionallyDown
       setAccessibilityElement(true)
       setAccessibilityRole(.group)
     }
@@ -60,9 +51,8 @@
       family.show(row, in: self, environment: environment)
       family.disclosure?.willToggle = willReadActions
       let session = row.session
-      let appearance = row.activityMarker.map {
-        MacSidebarSessionActivity.Appearance($0, in: environment)
-      }
+      let now = row.now ?? Date()
+      let indicator = SessionActivityContent(row, now: now, in: environment)
       let next = Display(
         sessionID: session.id, title: session.title, attention: session.attention,
         failure: session.failureMessage, archived: session.isArchived, pinned: session.isPinned,
@@ -73,29 +63,24 @@
         scale: environment.displayScale, contrast: environment.colorSchemeContrast,
         direction: environment.layoutDirection, size: environment.dynamicTypeSize,
         bold: environment.legibilityWeight == .bold,
-        unread: Theme.unread.resolve(in: environment), appearance: appearance)
+        unread: Theme.unread.resolve(in: environment), indicator: indicator)
       guard next != display else {
         if updatedAt != row.session.updatedAt || referenceDate != row.now { updateAge(row) }
         return
       }
-      updateLabels(row, display: next, in: environment)
-      updateHarness(row, in: environment)
-      if let status = row.activityMarker, let appearance {
-        let mark = activity ?? MacSidebarSessionActivity(frame: .zero)
-        if activity == nil {
-          activity = mark
-          addSubview(mark)
-        }
-        mark.show(status, appearance: appearance, help: row.help(for: status))
-        marker.isHidden = true
-        age.isHidden = true
-        hasAge = false
-        tail = nil
-      } else {
-        activity?.removeFromSuperview()
-        activity = nil
-        updateTail(row, in: environment)
+      display = next
+      showSharingMark(row.info.isShared)
+      labels.show(row.nativeText(row.visibleDetails), environment: environment)
+      userInterfaceLayoutDirection = next.direction == .rightToLeft ? .rightToLeft : .leftToRight
+      let nextHeight = max(Theme.Control.sidebarRow, labels.idealHeight)
+      if height != nextHeight {
+        height = nextHeight
+        invalidateIntrinsicContentSize()
       }
+      updateHarness(row, in: environment)
+      let help = row.activityMarker.map { row.help(for: $0) }
+      activity.show(indicator, marker: row.activityMarker, help: help)
+      activity.isHidden = indicator.isEmpty
       setAccessibilityIdentifier("session-row-\(row.session.id)")
       updateAge(row)
       needsLayout = true
@@ -146,30 +131,6 @@
       guard key != markKey else { return }
       markKey = key
       harness.image = key.image()
-    }
-
-    private func updateTail(_ row: SessionRow, in environment: NativeViewContext) {
-      let next = Tail(row.quietIndicator)
-      let color: NSColor? =
-        switch row.quietIndicator {
-        case .unread: Theme.unread.resolve(in: environment)
-        case .disconnected where row.info.isSandboxOff:
-          SidebarMarker.sandboxOff.disconnectedTint(contrast: environment.colorSchemeContrast)
-        default: nil
-        }
-      guard next != tail || tailColor != color else { return }
-      tail = next
-      tailColor = color
-      hasAge = next == .time
-      age.isHidden = !hasAge
-      switch next {
-      case .time, .none: marker.isHidden = true
-      case .unread, .symbol:
-        let symbol = if case .symbol(let name) = next { name } else { "circle.fill" }
-        marker.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        marker.contentTintColor = color ?? .secondaryLabelColor
-        marker.isHidden = false
-      }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -229,21 +190,11 @@
         let width = min(controls.width, max(0, end - leading))
         trailing -= width
         controls.frame = slot(trailing, width, bounds.height)
-      } else if let activity {
+      } else if !activity.isHidden {
         let size = activity.idealSize
         let width = min(size.width, max(0, end - leading))
         trailing -= width
         activity.frame = slot(trailing, width, size.height)
-      } else if hasAge {
-        let size = age.intrinsicContentSize
-        let width = max(Theme.Control.icon, ceil(size.width))
-        trailing -= width
-        age.frame = slot(trailing, width, size.height)
-      } else if !marker.isHidden {
-        let width = Theme.Control.icon
-        trailing -= width
-        marker.frame = MacSidebarSessionActivity.symbolFrame(
-          in: slot(trailing, width, width), unread: tail == .unread)
       }
       if let sharingMark, !sharingMark.isHidden {
         if trailing < end { trailing -= Theme.Spacing.extraSmall }
@@ -258,42 +209,6 @@
   }
 
   extension MacSidebarSessionFace {
-    private enum Tail: Equatable {
-      case symbol(String)
-      case unread, time, none
-
-      init(_ indicator: SessionQuietIndicator) {
-        self =
-          switch indicator {
-          case .disconnected: .symbol(SidebarMarker.disconnectedSymbol)
-          case .unread: .unread
-          case .draft: .symbol("pencil")
-          case .muted: .symbol("bell.slash")
-          case .age: .time
-          case .none: .none
-          }
-      }
-    }
-
-    private func updateLabels(
-      _ row: SessionRow, display next: Display, in environment: NativeViewContext
-    ) {
-      if display?.size != next.size || display?.bold != next.bold {
-        let font = environment.font(.caption1)
-        age.font = .monospacedDigitSystemFont(
-          ofSize: font.pointSize, weight: next.bold ? .semibold : .regular)
-      }
-      display = next
-      showSharingMark(row.info.isShared)
-      labels.show(row.nativeText(row.visibleDetails), environment: environment)
-      userInterfaceLayoutDirection = next.direction == .rightToLeft ? .rightToLeft : .leftToRight
-      let nextHeight = max(Theme.Control.sidebarRow, labels.idealHeight)
-      if height != nextHeight {
-        height = nextHeight
-        invalidateIntrinsicContentSize()
-      }
-    }
-
     /// Only the row's labels, marks and help affect this face. Its timestamp ticks separately.
     private struct Display: Equatable {
       let sessionID: String
@@ -319,19 +234,15 @@
       let size: InterfaceTextSize
       let bold: Bool
       let unread: NativeColor
-      let appearance: MacSidebarSessionActivity.Appearance?
+      let indicator: SessionActivityContent
     }
 
     func updateAge(_ row: SessionRow) {
       updatedAt = row.session.updatedAt
       referenceDate = row.now
       let now = row.now ?? Date()
-      if hasAge {
-        let next = RelativeTime.short(row.session.updatedDate, now: now)
-        if age.stringValue != next {
-          age.stringValue = next
-          needsLayout = true
-        }
+      if activity.updateAgeText(RelativeTime.short(row.session.updatedDate, now: now)) {
+        needsLayout = true
       }
       let help = SessionRowTooltip.text(
         row.session, info: row.info, now: now, family: row.familyDetail, creatorTitle: creatorTitle)
@@ -342,11 +253,8 @@
 
     private func showSharingMark(_ shared: Bool) {
       if shared, sharingMark == nil {
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "person.2", accessibilityDescription: nil)
-        icon.contentTintColor = .secondaryLabelColor
+        let icon = NativeIcon(symbol: "person.2")
         icon.imageScaling = .scaleProportionallyDown
-        icon.setAccessibilityElement(false)
         addSubview(icon)
         sharingMark = icon
       }
@@ -380,12 +288,7 @@
         needsLayout = true
       }
       sharingMark?.isHidden = showsControls || display?.info.isShared != true
-      activity?.isHidden = showsControls
-      age.isHidden = showsControls || !hasAge
-      switch tail {
-      case .some(.unread), .some(.symbol): marker.isHidden = showsControls
-      default: marker.isHidden = true
-      }
+      activity.isHidden = showsControls || activity.isEmpty
     }
   }
 
@@ -397,20 +300,10 @@
     private static let unreadFont = NSFont.systemFont(
       ofSize: titleFont.pointSize, weight: .semibold)
     private static let captionFont = NSFont.preferredFont(forTextStyle: .caption1)
-    private static let rightAligned: NSParagraphStyle = {
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.lineBreakMode = .byTruncatingTail
-      paragraph.alignment = .right
-      return paragraph
-    }()
-    private static let truncating: NSParagraphStyle = {
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.lineBreakMode = .byTruncatingTail
-      paragraph.alignment = .natural
-      return paragraph
-    }()
+    private static let rightAligned = paragraphStyle(.right)
+    private static let truncating = paragraphStyle(.natural)
 
-    static let titleHeight = lineHeight(titleFont)
+    static let titleHeight = titleFont.lineHeight
     var isEditingTitle = false {
       didSet { if isEditingTitle != oldValue { needsDisplay = true } }
     }
@@ -425,7 +318,6 @@
     }
     private var lines: [Line] = []
     private(set) var idealHeight: CGFloat = 0
-    // The table assigns the width. Only measure glyphs for callers asking for a natural width.
     var idealSize: CGSize {
       let width = lines.reduce(CGFloat.zero) { max($0, ceil($1.inset + $1.text.size().width)) }
       return CGSize(width: width, height: idealHeight)
@@ -446,6 +338,13 @@
     }
     private static var symbols = BoundedCache<Symbol, NSImage?>(limit: 32)
 
+    private static func paragraphStyle(_ alignment: NSTextAlignment) -> NSParagraphStyle {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineBreakMode = .byTruncatingTail
+      paragraph.alignment = alignment
+      return paragraph
+    }
+
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -464,9 +363,8 @@
         currentTitleFont = next.unread ? Self.unreadFont : Self.titleFont
         captionFont = Self.captionFont
       } else {
-        let font = environment.font(
+        currentTitleFont = environment.font(
           .callout, weight: next.unread || nextStyle.bold ? .semibold : .regular)
-        currentTitleFont = font
         captionFont =
           environment.font(.caption1, weight: nextStyle.bold ? .semibold : .regular)
       }
@@ -481,10 +379,6 @@
       needsDisplay = true
     }
 
-    private static func lineHeight(_ font: NSFont) -> CGFloat {
-      ceil(font.ascender - font.descender + font.leading)
-    }
-
     private func line(_ caption: SessionRowLabels.Caption, font: NSFont, color: NSColor) -> Line {
       let paragraph = style?.rtl == true ? Self.rightAligned : Self.truncating
       let text = NSAttributedString(
@@ -492,13 +386,10 @@
         attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
       let image = caption.symbol.flatMap { name in
         Self.symbols.value(for: Symbol(name: name, size: font.pointSize, color: color)) {
-          NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(
-              NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-                .applying(.init(paletteColors: [color])))
+          NativeImage.symbol(name, pointSize: font.pointSize, tint: color)
         }
       }
-      return Line(text: text, symbol: image, height: Self.lineHeight(font))
+      return Line(text: text, symbol: image, height: font.lineHeight)
     }
 
     override func draw(_ dirtyRect: NSRect) {

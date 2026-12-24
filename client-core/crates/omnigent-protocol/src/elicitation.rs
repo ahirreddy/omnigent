@@ -218,20 +218,21 @@ impl ElicitationResolved {
 
 /// One answer value: MCP's flat `str | int | float | bool | list[str] | null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(untagged)]
 pub enum ElicitationValue {
     /// `null`.
     Null,
     /// A boolean.
-    Bool(bool),
+    Bool(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] bool),
     /// An integer.
-    Integer(i64),
+    Integer(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64),
     /// A non-integer number.
-    Number(f64),
+    Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] f64),
     /// A string.
-    Text(String),
+    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
     /// A list of strings (multi-select).
-    TextList(Vec<String>),
+    TextList(#[cfg_attr(feature = "uniffi", uniffi(name = "values"))] Vec<String>),
 }
 
 /// The body of `POST /v1/sessions/{id}/elicitations/{eid}/resolve` (`ElicitationResult`).

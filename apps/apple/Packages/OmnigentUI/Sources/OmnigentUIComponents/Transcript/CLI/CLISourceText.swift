@@ -219,7 +219,7 @@ struct CLISourceText {
 
 extension NativeViewContext {
   func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
-    .monospacedSystemFont(ofSize: CLIFontSize(self).points, weight: weight)
+    .monospaced(size: CLIFontSize(self).points, weight: weight)
   }
 }
 

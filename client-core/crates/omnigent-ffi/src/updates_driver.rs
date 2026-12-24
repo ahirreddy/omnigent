@@ -3,10 +3,9 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
-use futures::channel::mpsc::{self, UnboundedSender};
+use futures::channel::mpsc::UnboundedSender;
 use omnigent_core::realtime::{
-    AttemptId, ConnectionState, UpdatesFrame, UpdatesInput, UpdatesOutput,
+    AttemptId, ConnectionState, SocketMessage, UpdatesFrame, UpdatesInput, UpdatesOutput,
 };
 use omnigent_protocol::{FromWire, SessionListItem};
 use serde_json::Value;
@@ -22,7 +21,7 @@ pub(crate) struct Socket {
     attempt: AttemptId,
     handle: Option<Arc<dyn WebSocketHandle>>,
     /// Frames to send, in order; a writer task drains it.
-    outbox: Option<UnboundedSender<String>>,
+    outbox: Option<UnboundedSender<SocketMessage>>,
 }
 
 impl Engine {
@@ -91,7 +90,7 @@ impl Engine {
                     .filter(|socket| socket.attempt == attempt)
                     .and_then(|socket| socket.outbox.as_ref())
                 {
-                    post(outbox, text);
+                    post(outbox, SocketMessage::Text(text));
                 }
             }
             UpdatesOutput::Close {
@@ -199,23 +198,19 @@ impl Engine {
                 return;
             }
         };
-        let (outbox, mut queued) = mpsc::unbounded::<String>();
+        let tx = self.sender();
+        let outbox = self
+            .host
+            .spawn_socket_writer(Arc::clone(&handle), move |error| {
+                post(
+                    &tx,
+                    Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
+                );
+            });
         self.socket = Some(Socket {
             attempt,
-            handle: Some(Arc::clone(&handle)),
+            handle: Some(handle),
             outbox: Some(outbox),
-        });
-        let tx = self.sender();
-        self.host.spawn(async move {
-            while let Some(text) = queued.next().await {
-                if let Err(error) = handle.send_text(text).await {
-                    post(
-                        &tx,
-                        Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
-                    );
-                    break;
-                }
-            }
         });
     }
 

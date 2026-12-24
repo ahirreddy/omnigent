@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
+import QuartzCore
 import UniformTypeIdentifiers
 
 #if os(macOS)
@@ -240,17 +241,7 @@ final class ComposerStatus: NativeSlot {
       model.content = menu.makeView(in: values)
       return
     }
-    #if os(macOS)
-      // Let the footer measure the full label before deciding whether to use a second row.
-      let style: MacConfigurationMenu.Style =
-        cli
-        ? .statusLine(points: CLIFontSize(context).points) : .footer(modelWidth: nil)
-      model.mount(MacConfigurationMenu(menu: menu, style: style), in: values)
-    #else
-      model.content =
-        cli
-        ? CLIStatusLine.model(menu, in: values) : menu.makeView(in: values)
-    #endif
+    mountModelMenu(menu, cli: cli, in: values)
   }
 
   private func configureGoal(_ current: ComposerGoal?, restyle: Bool, in context: NativeViewContext)
@@ -414,3 +405,113 @@ enum AttachmentLoading {
     return result
   }
 }
+
+#if os(macOS)
+  typealias ComposerPanGesture = NSPanGestureRecognizer
+
+  extension ComposerStatus {
+    fileprivate func mountModelMenu(
+      _ menu: ConfigurationMenu, cli: Bool, in values: NativeViewContext
+    ) {
+      // Let the footer measure the full label before deciding whether to use a second row.
+      let style: MacConfigurationMenu.Style =
+        cli ? .statusLine(points: CLIFontSize(values).points) : .footer(modelWidth: nil)
+      model.mount(MacConfigurationMenu(menu: menu, style: style), in: values)
+    }
+  }
+
+  extension NativeColor {
+    static var composerSelectionFill: NativeColor {
+      NSColor.selectedContentBackgroundColor.withAlphaComponent(0.18)
+    }
+  }
+
+  extension NativeView {
+    var composerLayer: CALayer? {
+      wantsLayer = true
+      return layer
+    }
+    func hideFromAccessibilityTree() { setAccessibilityChildren([]) }
+    func setAccessibilityGroup(children: [NativeView]? = nil) {
+      configureAccessibility(role: .group, isElement: true)
+      if let children { setAccessibilityChildren(children) }
+    }
+    func hideControlCellAccessibility() {
+      (self as? NSControl)?.cell?.setAccessibilityElement(false)
+    }
+    func layoutNow() { layoutSubtreeIfNeeded() }
+  }
+
+  extension ContentButton {
+    func setButtonTint(_ color: NativeColor?) { contentTintColor = color }
+    func cancelActivePress() { cancelPress() }
+  }
+
+  extension NativeSpinner {
+    func setIndicatorTint(_ color: NativeColor) {}
+  }
+
+  extension NativeIcon {
+    func scaleDown() { imageScaling = .scaleProportionallyDown }
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalScroller() {
+      scrollView.hasHorizontalScroller = false
+      scrollView.scrollerStyle = .overlay
+    }
+  }
+
+  var composerIsDictating: Bool { false }
+#else
+  typealias ComposerPanGesture = UIPanGestureRecognizer
+
+  extension ComposerStatus {
+    fileprivate func mountModelMenu(
+      _ menu: ConfigurationMenu, cli: Bool, in values: NativeViewContext
+    ) {
+      model.content = cli ? CLIStatusLine.model(menu, in: values) : menu.makeView(in: values)
+    }
+  }
+
+  extension NativeColor {
+    static var composerSelectionFill: NativeColor { .tertiarySystemFill }
+  }
+
+  extension NativeView {
+    var composerLayer: CALayer? { layer }
+    func hideFromAccessibilityTree() {
+      isUserInteractionEnabled = false
+      accessibilityElementsHidden = true
+    }
+    func setAccessibilityGroup(children: [NativeView]? = nil) {
+      accessibilityContainerType = .semanticGroup
+      if let children { accessibilityElements = children }
+    }
+    func hideControlCellAccessibility() {}
+    func layoutNow() { layoutIfNeeded() }
+  }
+
+  extension ContentButton {
+    func setButtonTint(_ color: NativeColor?) { tintColor = color }
+    func cancelActivePress() {}
+  }
+
+  extension NativeSpinner {
+    func setIndicatorTint(_ color: NativeColor) {
+      (subviews.first as? UIActivityIndicatorView)?.color = color
+    }
+  }
+
+  extension NativeIcon {
+    func scaleDown() {}
+  }
+
+  extension NativeScrollPane {
+    func hideHorizontalScroller() {
+      scrollView.showsHorizontalScrollIndicator = false
+    }
+  }
+
+  var composerIsDictating: Bool { SpeechDictation.shared.isListening }
+#endif

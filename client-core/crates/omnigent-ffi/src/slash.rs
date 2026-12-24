@@ -11,7 +11,7 @@ pub use omnigent_core::slash::{Skill, SkillCatalog, SlashAction, SlashCommand, S
 
 use crate::client::{ClientCore, MessageSent};
 use crate::configuration::SessionConfiguration;
-use crate::errors::CoreError;
+use crate::macros::session_methods;
 
 /// A draft the session would run as a shell command (a leading `!` in Claude Code and Codex
 /// native sessions).
@@ -123,193 +123,51 @@ pub fn mcp_report(servers: Option<Vec<String>>) -> String {
     core::mcp_report(servers.as_deref())
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// The skills `session_id`'s host offers it.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors (HTTP 409 while the host is not ready, 503 while
-    /// it is offline) and `MalformedResponse`.
-    pub async fn session_skills(&self, session_id: String) -> Result<SkillCatalog, CoreError> {
-        self.sessions()
-            .session_skills(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The skills `harness` would see in `path` on `host_id`, before a session exists (the
-    /// new-session composer's `/` menu).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors (503 while the host is
-    /// offline) and `MalformedResponse`.
-    pub async fn host_skills(
-        &self,
+    async fn session_skills(session_id: String) -> SkillCatalog
+        => |s| s.session_skills(&session_id);
+    /// The skills `harness` would see in `path` on `host_id`, before a session exists.
+    async fn host_skills(
         host_id: String,
         harness: String,
         path: String,
         agent_id: Option<String>,
-    ) -> Result<SkillCatalog, CoreError> {
-        self.sessions()
-            .host_skills(&host_id, &harness, &path, agent_id.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> SkillCatalog
+        => |s| s.host_skills(&host_id, &harness, &path, agent_id.as_deref());
     /// Which server-backed commands the composer may offer.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn slash_options(&self) -> Result<SlashOptions, CoreError> {
-        self.sessions()
-            .slash_options()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Turns Smart Routing on or off for `session_id`; the router then picks the model and
-    /// effort each turn.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Busy`, the configuration guards, `DeliveryUncertain` when the
-    /// acknowledgement does not show the mode, and the read and write errors.
-    pub async fn set_smart_routing(
-        &self,
+    async fn slash_options() -> SlashOptions
+        => |s| s.slash_options();
+    /// Turns Smart Routing on or off for `session_id`.
+    async fn set_smart_routing(
         session_id: String,
         enabled: bool,
-    ) -> Result<crate::sessions::SessionSummary, CoreError> {
-        self.sessions()
-            .set_smart_routing(enabled, &session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Runs `/clear`. Returns the new session a claude-sdk clear continues in, for the view to
-    /// open; a native clear returns `None` and its terminal's successor arrives on the stream.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `ReadOnly` and the read and write errors.
-    pub async fn clear_context(&self, session_id: String) -> Result<Option<String>, CoreError> {
-        self.sessions()
-            .clear_context(&session_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// `session_id`'s prompts for the `/rewind` picker, newest first, from `after` (an earlier
-    /// batch's `older_cursor`) or the newest.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `InvalidPagination`, `SessionNotFound`, the
-    /// read errors and `MalformedResponse`.
-    pub async fn rewind_prompts(
-        &self,
-        session_id: String,
-        after: Option<String>,
-    ) -> Result<RewindPrompts, CoreError> {
-        self.sessions()
-            .rewind_prompts(&session_id, after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Continues `session_id` from just before its prompt `item_id` in a new session, which
-    /// the caller opens with the prompt in its composer.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `ReadOnly`, `SessionNotFound`, the write
-    /// errors (`Rejected` while a turn runs), and `DeliveryUncertain` for an unreadable answer.
-    pub async fn rewind_session(
-        &self,
-        session_id: String,
-        item_id: String,
-    ) -> Result<Rewound, CoreError> {
-        self.sessions()
-            .rewind_session(&session_id, &item_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Puts `rewound`'s prompt back in its new session's composer: the text, then each
-    /// attachment that can be read back, staged to upload on send. A draft already there wins.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`] when not connected; files that cannot be restored are listed in
-    /// the result instead.
-    pub async fn restore_rewound_prompt(
-        &self,
-        rewound: Rewound,
-    ) -> Result<RestoredPrompt, CoreError> {
-        self.sessions()
-            .restore_rewound_prompt(&rewound)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    ) -> crate::sessions::SessionSummary
+        => into |s| s.set_smart_routing(enabled, &session_id);
+    /// Runs `/clear`. Returns the new session a claude-sdk clear continues in.
+    async fn clear_context(session_id: String) -> Option<String>
+        => |s| s.clear_context(&session_id);
+    /// `session_id`'s prompts for the `/rewind` picker, newest first.
+    async fn rewind_prompts(session_id: String, after: Option<String>) -> RewindPrompts
+        => |s| s.rewind_prompts(&session_id, after.as_deref());
+    /// Continues `session_id` from just before its prompt `item_id` in a new session.
+    async fn rewind_session(session_id: String, item_id: String) -> Rewound
+        => |s| s.rewind_session(&session_id, &item_id);
+    /// Puts `rewound`'s prompt back in its new session's composer.
+    async fn restore_rewound_prompt(rewound: Rewound) -> RestoredPrompt
+        => |s| s.restore_rewound_prompt(&rewound);
     /// Turns the server's automatic session titles on or off for this device's requests.
-    pub fn set_background_session_titles(&self, enabled: bool) {
-        self.sessions().set_background_session_titles(enabled);
-    }
-
+    fn set_background_session_titles(enabled: bool) -> ()
+        => |s| s.set_background_session_titles(enabled);
     /// Runs the skill the composer `text` invokes, through the same gate as `send_message`.
-    ///
-    /// # Errors
-    ///
-    /// As `send_message`; staged attachments are refused.
-    pub async fn run_skill(
-        &self,
+    async fn run_skill(
         session_id: String,
         text: String,
         name: String,
         arguments: String,
-    ) -> Result<MessageSent, CoreError> {
-        self.send_command(session_id, text, SendPayload::Skill { name, arguments })
-            .await
-    }
-
+    ) -> MessageSent
+        => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Skill { name, arguments });
     /// Compacts the context with the harness's compact control; `text` is the typed command.
-    ///
-    /// # Errors
-    ///
-    /// As `send_message`; staged attachments are refused.
-    pub async fn compact(
-        &self,
-        session_id: String,
-        text: String,
-    ) -> Result<MessageSent, CoreError> {
-        self.send_command(session_id, text, SendPayload::Compact)
-            .await
-    }
-}
-
-impl ClientCore {
-    async fn send_command(
-        &self,
-        session_id: String,
-        text: String,
-        payload: SendPayload,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .sessions()
-            .send_command(&session_id, &text, payload)
-            .await;
-        // A refused send's working state is gone by the time it answers.
-        self.events_published().await;
-        let sent = sent.map_err(CoreError::from)?;
-        Ok(MessageSent {
-            queued: sent.submission.queued,
-            item_id: sent.submission.item_id,
-            pending_id: sent.submission.pending_id,
-            draft: sent.draft,
-        })
-    }
+    async fn compact(session_id: String, text: String) -> MessageSent
+        => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Compact);
 }

@@ -9,25 +9,21 @@ public import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
-  /// Conversation actions for the rows below; rows read them here so their own values stay
-  /// comparable and unchanged rows skip re-rendering.
+  /// Conversation actions for the rows below.
   var conversationActions: ConversationActions {
     get { self[ConversationActionsOption.self] }
     set { self[ConversationActionsOption.self] = newValue }
   }
-
-  private enum ConversationActionsOption: NativeContextKey {
-    static let defaultValue = ConversationActions()
-  }
-  /// The width class the components lay out for. Set by ``AdaptiveWidthReader`` or the host.
+  /// The width class the components lay out for.
   public var layoutWidth: LayoutWidth {
     get { self[LayoutWidthOption.self] }
     set { self[LayoutWidthOption.self] = newValue }
   }
 
-  private enum LayoutWidthOption: NativeContextKey {
-    static let defaultValue: LayoutWidth = .regular
+  private enum ConversationActionsOption: NativeContextKey {
+    static let defaultValue = ConversationActions()
   }
+  private enum LayoutWidthOption: NativeContextKey { static let defaultValue: LayoutWidth = .regular }
 }
 
 /// How a message row is decorated: its timestamp, whether its actions stay visible, and the
@@ -245,14 +241,7 @@ struct AuthorAvatar {
     circle.append(label)
     circle.appendSpace()
     let color = NativeColor(hex: isIdle ? Self.idle : Self.color(for: name))
-    #if os(macOS)
-      circle.wantsLayer = true
-      circle.layer?.backgroundColor = color.cgColor
-      circle.layer?.cornerRadius = size / 2
-    #else
-      circle.backgroundColor = color
-      circle.layer.cornerRadius = size / 2
-    #endif
+    circle.setSurface(background: color, cornerRadius: size / 2, continuous: false)
     circle.explain(name)
     label.describeContent(isIdle ? "\(name), idle" : name)
     return SizedContent(circle, width: size, height: size)
@@ -279,9 +268,7 @@ struct InterruptedLabel {
   var identifier: String { "message-interrupted-\(rowID)" }
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(.interrupted, rowID: rowID, in: context) { return view }
-    #endif
+    if let view = MessageAccessoryHost.view(.interrupted, rowID: rowID, in: context) { return view }
     return TurnStatusRow.make(
       glyph: contentIcon(Self.symbol),
       label: contentLabel(
@@ -297,11 +284,9 @@ struct UnsupportedContentView {
   let activity: Activity
   let rowID: String
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(.unsupported(activity), rowID: rowID, in: context) {
-        return view
-      }
-    #endif
+    if let view = MessageAccessoryHost.view(.unsupported(activity), rowID: rowID, in: context) {
+      return view
+    }
     let key = "unsupported-\(rowID)-\(activity.title)"
     let disclosure = RowDisclosure(context)
     return ObservedContent {
@@ -524,13 +509,11 @@ struct UserPromptToggle {
   let toggle: @MainActor () -> Void
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(
-        .promptToggle(title: title, collapses: collapses), in: context, onToggle: toggle
-      ) {
-        return view
-      }
-    #endif
+    if let view = MessageAccessoryHost.view(
+      .promptToggle(title: title, collapses: collapses), in: context, onToggle: toggle
+    ) {
+      return view
+    }
     let button = ContentAction(title, in: context, action: toggle)
     if !collapses { button.identify("user-prompt-show-more") }
     return button
@@ -541,9 +524,7 @@ struct AttachedPathChips {
   let mentions: [UserPrompt.Mention]
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(.mentions(mentions), in: context) { return view }
-    #endif
+    if let view = MessageAccessoryHost.view(.mentions(mentions), in: context) { return view }
     let flow = FlowLayout(spacing: Theme.Spacing.extraSmall)
     for mention in mentions {
       let label = contentLabel(mention.path, font: context.font(.caption1), lines: 1)
@@ -628,12 +609,7 @@ public final class AttachmentPreviews {
   private let cache = ScopedImageCache.shared
   private let page: ScopedImageCache.Page
 
-  #if os(macOS)
-    var geometry = BoundedCache<String, TranscriptAttachmentImage.Geometry>(limit: 256)
-  #endif
-
   /// Previews over the owning session's authorized attachment reader.
-  /// - Parameter read: The bytes of one attachment, by session file or message reference.
   public init(read: @escaping @MainActor (String) async throws -> Data) {
     self.read = read
     page = cache.retain(["message-attachments", UUID().uuidString])
@@ -641,13 +617,18 @@ public final class AttachmentPreviews {
 
   isolated deinit { cache.release(page) }
 
-  /// Stop pending reads and release the session’s cached bytes when its view goes away.
+  /// Stop pending reads and release the session's cached bytes when its view goes away.
   public func invalidate() {
     cache.release(page)
-    #if os(macOS)
-      geometry.removeAll { _, _ in true }
-    #endif
+    clearPlatformCache()
   }
+
+  #if os(macOS)
+    var geometry = BoundedCache<String, TranscriptAttachmentImage.Geometry>(limit: 256)
+    private func clearPlatformCache() { geometry.removeAll { _, _ in true } }
+  #else
+    private func clearPlatformCache() {}
+  #endif
 
   /// The bytes of the attachment `reference` names.
   func data(for reference: String) async throws -> Data {
@@ -679,9 +660,7 @@ struct AttachmentStrip {
   let attachments: [Attachment]
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(.attachments(attachments), in: context) { return view }
-    #endif
+    if let view = MessageAccessoryHost.view(.attachments(attachments), in: context) { return view }
     let flow = FlowLayout(spacing: Theme.Spacing.small)
     for attachment in attachments {
       let chip = AttachmentChip(
@@ -807,5 +786,37 @@ struct ReasoningRowView {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     TranscriptInlineStep(.thought(row), in: context)
+  }
+}
+
+/// Bridges macOS table message accessories without repeating platform guards at each call site.
+@MainActor
+enum MessageAccessoryHost {
+  enum Kind {
+    case startupDelivery(StartupDelivery), interrupted, unsupported(Activity)
+    case promptToggle(title: String, collapses: Bool), mentions([UserPrompt.Mention])
+    case attachments([Attachment])
+  }
+
+  static func view(
+    _ kind: Kind, rowID: String = "", in context: NativeViewContext,
+    onToggle: (@MainActor () -> Void)? = nil
+  ) -> NativeView? {
+    #if os(macOS)
+      switch kind {
+      case .startupDelivery(let outcome):
+        MacMessageAccessory(.startupDelivery(outcome), rowID: rowID, in: context)
+      case .interrupted: MacMessageAccessory(.interrupted, rowID: rowID, in: context)
+      case .unsupported(let activity):
+        MacMessageAccessory(.unsupported(activity), rowID: rowID, in: context)
+      case .promptToggle(let title, let collapses):
+        MacMessageAccessory(
+          .promptToggle(title: title, collapses: collapses), in: context, onToggle: onToggle)
+      case .mentions(let mentions): MacMessageAccessory(.mentions(mentions), in: context)
+      case .attachments(let attachments): MacMessageAccessory(.attachments(attachments), in: context)
+      }
+    #else
+      nil
+    #endif
   }
 }

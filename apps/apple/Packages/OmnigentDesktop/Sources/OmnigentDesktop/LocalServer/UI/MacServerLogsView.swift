@@ -1,11 +1,10 @@
 public import AppKit
 import Observation
+public import OmnigentPlatform
 
-/// The native confirmation before this Mac hosts agents for another server. It is a sheet on the key
-/// window (an app-modal alert when there is none), and Cancel is the default button, because
-/// host mode lets the server run agents that execute commands and change files as this user.
+/// Native confirmation alert before this Mac hosts agents for another server.
 public enum HostModeConfirmation {
-  /// The alert's text, for tests and screenshots.
+  /// Confirmation title and message text for display and tests.
   public static func text(serverURL: URL) -> (title: String, message: String) {
     let server = serverURL.host(percentEncoded: false) ?? serverURL.absoluteString
     return (
@@ -21,40 +20,30 @@ public enum HostModeConfirmation {
     )
   }
 
-  /// Asks the user.
+  /// Presents the confirmation alert and returns `true` when the user accepts.
   public static func confirm(serverURL: URL) async -> Bool {
-    let alert = NSAlert()
-    alert.alertStyle = .warning
     let text = text(serverURL: serverURL)
-    alert.messageText = text.title
-    alert.informativeText = text.message
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Start Hosting")
-    return await DesktopAlert.present(alert) == .alertSecondButtonReturn
+    return await DesktopAlert.present(
+      title: text.title, message: text.message, style: .warning,
+      buttons: ["Cancel", "Start Hosting"]) == .alertSecondButtonReturn
   }
 }
 
-/// Offers to open a window on a local server the user just started.
+/// Alert offering to open a window on a local server the user just started.
 public enum LocalServerReadyAlert {
-  /// Asks the user.
+  /// Presents the ready prompt and returns `true` when the user chooses Open Window.
   public static func confirm(_ endpoint: LocalServerEndpoint) async -> Bool {
-    let alert = NSAlert()
-    alert.messageText = "The local server is ready"
-    alert.informativeText =
-      "Omnigent is running on this Mac at \(endpoint.url.absoluteString). Open a window on it?"
-    alert.addButton(withTitle: "Open Window")
-    alert.addButton(withTitle: "Not Now")
-    return await DesktopAlert.present(alert) == .alertFirstButtonReturn
+    await DesktopAlert.present(
+      title: "The local server is ready",
+      message:
+        "Omnigent is running on this Mac at \(endpoint.url.absoluteString). Open a window on it?",
+      buttons: ["Open Window", "Not Now"]) == .alertFirstButtonReturn
   }
 }
 
-/// Presents alerts as a sheet on the main window, or app-modally when none is open (for example
-/// when the request came from the menu bar extra, whose panel cannot hold a sheet).
-/// Runs a modal loop for a task. A loop run from inside the task's own job holds the main queue,
-/// so every other main-actor task (server streams, the transcript) waits for its answer. Started
-/// from the run loop instead, those tasks carry on underneath it.
+/// Runs a modal loop from the main run loop so other main-actor tasks continue underneath it.
 public enum ModalLoop {
-  /// Runs `body` from the main run loop so other main-actor tasks keep running underneath it.
+  /// Schedules `body` on the main run loop and awaits its result.
   public static func run<Result: Sendable>(
     _ body: @escaping @MainActor @Sendable () -> Result
   ) async -> Result {
@@ -67,6 +56,17 @@ public enum ModalLoop {
 }
 
 enum DesktopAlert {
+  static func present(
+    title: String, message: String, style: NSAlert.Style = .informational, buttons: [String]
+  ) async -> NSApplication.ModalResponse {
+    let alert = NSAlert()
+    alert.alertStyle = style
+    alert.messageText = title
+    alert.informativeText = message
+    for title in buttons { alert.addButton(withTitle: title) }
+    return await present(alert)
+  }
+
   static func present(_ alert: NSAlert) async -> NSApplication.ModalResponse {
     await present(alert, on: NSApplication.shared.mainWindow)
   }
@@ -75,8 +75,7 @@ enum DesktopAlert {
     _ alert: NSAlert, on mainWindow: NSWindow?
   ) async -> NSApplication.ModalResponse {
     NSApplication.shared.activate()
-    guard let window = mainWindow, window.isVisible, window.attachedSheet == nil
-    else {
+    guard let window = mainWindow, window.isVisible, window.attachedSheet == nil else {
       return await ModalLoop.run { alert.runModal() }
     }
     return await withCheckedContinuation { continuation in
@@ -85,13 +84,13 @@ enum DesktopAlert {
   }
 }
 
-/// The menu bar and Local Server pane use the same process colors.
+/// Shared process status colors for the menu bar and Local Server settings.
 enum LocalServiceTone {
   case off, busy, good, bad
 
   var color: NSColor {
     switch self {
-    case .off: .secondaryLabelColor.withAlphaComponent(0.5)
+    case .off: .secondaryLabel.withAlphaComponent(0.5)
     case .busy: .systemOrange
     case .good: .systemGreen
     case .bad: .systemRed
@@ -121,7 +120,7 @@ extension LocalHostStatus {
   }
 }
 
-/// Actions shared by the Server menu, Settings and the menu bar extra.
+/// Actions shared by the Server menu, Settings, and the menu bar extra.
 @MainActor
 enum LocalServerActions {
   static func startServer(_ manager: LocalServerManager) {
@@ -132,7 +131,7 @@ enum LocalServerActions {
     Task { await manager.stopServer() }
   }
 
-  /// Hosts for the local server when it runs, else for `fallback` (the key window's server).
+  /// Hosts for the local server when running, else for `fallback`.
   static func startHost(_ manager: LocalServerManager, fallback: URL?) {
     let target = manager.server.endpoint?.url ?? fallback
     Task { await manager.startHost(serverURL: target) }
@@ -142,7 +141,7 @@ enum LocalServerActions {
     Task { await manager.stopHost() }
   }
 
-  /// Opens the CLI's log folder in Finder, creating nothing.
+  /// Opens the CLI's log folder in Finder without creating it.
   static func revealLogFolder(_ manager: LocalServerManager) -> String? {
     let folder = manager.serverLogDirectory
     guard FileManager.default.fileExists(atPath: folder.path) else {
@@ -154,10 +153,8 @@ enum LocalServerActions {
 }
 
 extension DesktopController {
-  /// Shows the logs when AppKit already owns the workspace window opener.
-  public func showServerLogs() {
-    serverLogs.present()
-  }
+  /// Shows the server logs window.
+  public func showServerLogs() { serverLogs.present() }
 
   func showServerLogs(openServerWindow: @escaping (ServerWindowID) -> Void) {
     router.attachWindowOpener(openServerWindow)
@@ -165,13 +162,13 @@ extension DesktopController {
   }
 }
 
-/// Retains the selectable document as the process appends output or trims its oldest lines.
+/// Retains selectable process output as lines append or oldest lines trim.
 final class MacLogOutput: NSScrollView {
   let textView: NSTextView
   private let storage = NSTextStorage()
   private let layoutEngine = NSLayoutManager()
-  private let font = NSFont.monospacedSystemFont(
-    ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+  private let font = NativeFont.monospaced(
+    size: NativeFont.preferredFont(forTextStyle: .callout).pointSize)
   private weak var log: LocalProcessLog?
   private var firstID: Int?
   private var lineLengths: [Int] = []
@@ -197,7 +194,7 @@ final class MacLogOutput: NSScrollView {
     textView.maxSize = NSSize(
       width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     textView.textContainerInset = NSSize(width: 10, height: 10)
-    textView.setAccessibilityLabel(String(localized: "Process output"))
+    textView.configureAccessibility(label: String(localized: "Process output"))
     documentView = textView
   }
 
@@ -222,7 +219,7 @@ final class MacLogOutput: NSScrollView {
       let header =
         source.droppedLineCount > 0
         ? String(localized: "\(source.droppedLineCount) earlier lines not kept") + "\n" : ""
-      let prefix = attributed(header, color: .tertiaryLabelColor)
+      let prefix = attributed(header, color: .tertiaryLabel)
       storage.replaceCharacters(in: NSRange(location: 0, length: oldPrefix), with: prefix)
       headerLength = prefix.length
       if resets {
@@ -263,7 +260,7 @@ final class MacLogOutput: NSScrollView {
     for line in lines {
       let event = line.source == .app
       if event != isEvent {
-        storage.append(attributed(run, color: isEvent ? .controlAccentColor : .labelColor))
+        storage.append(attributed(run, color: isEvent ? .controlAccent : .primaryLabel))
         run.removeAll(keepingCapacity: true)
         isEvent = event
       }
@@ -274,7 +271,7 @@ final class MacLogOutput: NSScrollView {
       lineLengths.append(value.utf16.count + 1)
     }
     if !run.isEmpty {
-      storage.append(attributed(run, color: isEvent ? .controlAccentColor : .labelColor))
+      storage.append(attributed(run, color: isEvent ? .controlAccent : .primaryLabel))
     }
   }
 
@@ -315,26 +312,28 @@ final class MacLogOutput: NSScrollView {
   }
 }
 
-/// The server and host logs, including selection, copy, clear and follow controls.
-public final class LocalServerLogsView: NSView {
+/// Server and host logs view with copy, clear, follow, and log-folder controls.
+public final class LocalServerLogsView: NativeLayoutView {
   @Observable fileprivate final class Selection {
     var showsHost = false
   }
 
   private let manager: LocalServerManager
   private let selection = Selection()
+  private let observation = NativeObservation()
+  private let column = NativeStack(.vertical)
   private let output = MacLogOutput(frame: .zero)
-  private let picker = NSSegmentedControl(
-    labels: [String(localized: "Server"), String(localized: "Host")], trackingMode: .selectOne,
-    target: nil, action: nil)
+  private let picker = NativeSegments(label: String(localized: "Process"))
   private let follow = NSButton(
     checkboxWithTitle: String(localized: "Follow"), target: nil, action: nil)
-  private let copyButton = NSButton(title: String(localized: "Copy"), target: nil, action: nil)
-  private let clearButton = NSButton(title: String(localized: "Clear"), target: nil, action: nil)
-  private let summary = NSTextField(labelWithString: "")
-  private let dot = NSImageView()
-  private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
-  private var placeholder: NSStackView?
+  private let copyButton = NativeButton(String(localized: "Copy"))
+  private let clearButton = NativeButton(String(localized: "Clear"))
+  private let summary = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .callout), secondary: true, lines: 1)
+  private let dot = NativeIcon(symbol: "circle.fill")
+  private let descriptionLabel = NativeLabel("", secondary: true)
+  private var placeholder: NativeStack?
+  private var placeholderHost: NativeView?
   private var folderMessage: String?
 
   /// Shows server and host logs or explains why local logs are unavailable.
@@ -346,147 +345,121 @@ public final class LocalServerLogsView: NSView {
         "No Local Server", symbol: "lock.shield", detail: reason.explanation, within: self)
     } else {
       installControls()
-      observe()
+      observation.observe { [weak self] in self?.refresh() }
     }
   }
-
-  required init?(coder: NSCoder) { nil }
 
   private var log: LocalProcessLog { selection.showsHost ? manager.hostLog : manager.serverLog }
 
   private func installControls() {
-    picker.selectedSegment = 0
-    picker.target = self
-    picker.action = #selector(changeProcess)
+    picker.show([String(localized: "Server"), String(localized: "Host")], selected: 0)
     picker.controlSize = .small
-    picker.setAccessibilityLabel(String(localized: "Process"))
+    picker.onSelect = { [weak self] index in self?.selection.showsHost = index == 1 }
     follow.state = .on
     follow.target = self
     follow.action = #selector(changeFollow)
-    let folder = NSButton(
-      title: String(localized: "Open Log Folder"), target: self, action: #selector(openFolder))
-    copyButton.target = self
-    copyButton.action = #selector(copyOutput)
-    clearButton.target = self
-    clearButton.action = #selector(clearOutput)
+    let folder = NativeButton(String(localized: "Open Log Folder")) { [weak self] in
+      guard let self else { return }
+      self.folderMessage = LocalServerActions.revealLogFolder(self.manager)
+      self.updateStatus()
+    }
+    copyButton.onPress = { [weak self] in
+      guard let self else { return }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(self.log.text, forType: .string)
+    }
+    clearButton.onPress = { [weak self] in self?.log.clear() }
     for button in [follow, copyButton, clearButton, folder] { button.controlSize = .small }
-    summary.font = .preferredFont(forTextStyle: .callout)
-    summary.textColor = .secondaryLabelColor
-    summary.lineBreakMode = .byTruncatingTail
-    summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-    dot.imageScaling = .scaleProportionallyUpOrDown
-    dot.setAccessibilityElement(false)
-    let header = bar(leading: [picker], trailing: [follow])
-    let footer = bar(leading: [dot, summary], trailing: [copyButton, clearButton, folder])
-    let topDivider = NSBox()
-    let bottomDivider = NSBox()
-    for divider in [topDivider, bottomDivider] { divider.boxType = .separator }
-    let column = NSStackView(views: [header, topDivider, output, bottomDivider, footer])
-    column.orientation = .vertical
-    column.alignment = .centerX
-    column.spacing = 0
-    column.translatesAutoresizingMaskIntoConstraints = false
+
+    let header = NativeStack(
+      .horizontal, spacing: 12, insets: .init(horizontal: 12, vertical: 8), alignment: .center)
+    header.append(picker)
+    header.appendSpace()
+    header.append(follow)
+
+    let footer = NativeStack(
+      .horizontal, spacing: 8, insets: .init(horizontal: 12, vertical: 8), alignment: .center)
+    footer.append(dot, fixed: 8)
+    footer.append(summary, share: 1)
+    footer.append(copyButton)
+    footer.append(clearButton)
+    footer.append(folder)
+
+    column.append(header)
+    column.append(NativeRule())
+    column.append(output, share: 1)
+    column.append(NativeRule())
+    column.append(footer)
     addSubview(column)
-    for view in column.arrangedSubviews {
-      view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-    }
-    NSLayoutConstraint.activate([
-      column.leadingAnchor.constraint(equalTo: leadingAnchor),
-      column.trailingAnchor.constraint(equalTo: trailingAnchor),
-      column.topAnchor.constraint(equalTo: topAnchor),
-      column.bottomAnchor.constraint(equalTo: bottomAnchor),
-      dot.widthAnchor.constraint(equalToConstant: 8),
-      dot.heightAnchor.constraint(equalToConstant: 8),
-    ])
   }
 
-  private func bar(leading: [NSView], trailing: [NSView]) -> NSStackView {
-    let stack = NSStackView()
-    stack.orientation = .horizontal
-    stack.alignment = .centerY
-    stack.spacing = 12
-    stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-    stack.setViews(leading, in: .leading)
-    stack.setViews(trailing, in: .trailing)
-    stack.setHuggingPriority(.required, for: .vertical)
-    return stack
-  }
-
-  private func observe() {
-    withObservationTracking {
-      output.update(log, follow: follow.state == .on)
-      let empty = log.lines.isEmpty
-      if copyButton.isEnabled == empty { copyButton.isEnabled = !empty }
-      if clearButton.isEnabled == empty { clearButton.isEnabled = !empty }
-      if empty {
-        let process = selection.showsHost ? "host" : "server"
-        showPlaceholder(
-          "No Output Yet", symbol: "text.alignleft",
-          detail: String(localized: "Output appears here once the \(process) starts."),
-          within: output)
-      } else {
-        placeholder?.removeFromSuperview()
-        placeholder = nil
-      }
-      updateStatus()
-    } onChange: { [weak self] in
-      Task { @MainActor in self?.observe() }
+  private func refresh() {
+    output.update(log, follow: follow.state == .on)
+    let empty = log.lines.isEmpty
+    if copyButton.isEnabled == empty { copyButton.isEnabled = !empty }
+    if clearButton.isEnabled == empty { clearButton.isEnabled = !empty }
+    if empty {
+      let process = selection.showsHost ? "host" : "server"
+      showPlaceholder(
+        "No Output Yet", symbol: "text.alignleft",
+        detail: String(localized: "Output appears here once the \(process) starts."),
+        within: output)
+    } else {
+      placeholder?.removeFromSuperview()
+      placeholder = nil
+      placeholderHost = nil
     }
+    updateStatus()
   }
 
   private func updateStatus() {
     let text =
       folderMessage ?? (selection.showsHost ? manager.host.summary : manager.server.summary)
-    if summary.stringValue != text { summary.stringValue = text }
+    summary.value = text
     let color = (selection.showsHost ? manager.host.tone : manager.server.tone).color
     if dot.contentTintColor != color { dot.contentTintColor = color }
   }
 
   private func showPlaceholder(
-    _ title: LocalizedStringResource, symbol: String, detail: String, within view: NSView
+    _ title: LocalizedStringResource, symbol: String, detail: String, within view: NativeView
   ) {
-    if descriptionLabel.stringValue != detail { descriptionLabel.stringValue = detail }
-    guard placeholder == nil else { return }
-    let icon = NSImageView(
-      image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
-    icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 36, weight: .regular)
-    icon.contentTintColor = .tertiaryLabelColor
-    icon.setAccessibilityElement(false)
-    let heading = NSTextField(labelWithString: String(localized: title))
-    heading.font = .preferredFont(forTextStyle: .title2)
-    descriptionLabel.alignment = .center
-    descriptionLabel.textColor = .secondaryLabelColor
-    let stack = NSStackView(views: [icon, heading, descriptionLabel])
-    stack.orientation = .vertical
-    stack.alignment = .centerX
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    // The placeholder is a sibling so it stays centered above the scrolling document.
+    descriptionLabel.value = detail
+    placeholderHost = view
+    guard placeholder == nil else {
+      requestLayout()
+      return
+    }
+    let icon = NativeIcon(symbol: symbol, pointSize: 36, tintColor: .tertiaryLabel)
+    let heading = NativeLabel(
+      String(localized: title), font: .preferredFont(forTextStyle: .title2), lines: 1)
+    descriptionLabel.align(.center)
+    let stack = NativeStack(.vertical, spacing: 6, alignment: .center)
+    stack.append(icon)
+    stack.append(heading)
+    stack.append(descriptionLabel)
     addSubview(stack)
-    NSLayoutConstraint.activate([
-      stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-      stack.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
-    ])
     placeholder = stack
+    requestLayout()
   }
 
-  @objc private func changeProcess() { selection.showsHost = picker.selectedSegment == 1 }
+  public override func arrange(in rect: CGRect) {
+    if !column.isHidden, unsafe column.superview === self { column.place(in: rect) }
+    guard let placeholder, let host = placeholderHost else { return }
+    let area = host === self ? rect : convert(host.bounds, from: host)
+    let maxWidth = max(1, area.width - 24)
+    let size = placeholder.contentSizeThatFits(width: maxWidth)
+    placeholder.place(
+      x: area.minX + floor((area.width - size.width) / 2),
+      y: area.minY + floor((area.height - size.height) / 2),
+      width: size.width, height: size.height)
+  }
+
   @objc private func changeFollow() { output.setFollowing(follow.state == .on) }
-  @objc private func copyOutput() {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(log.text, forType: .string)
-  }
-  @objc private func clearOutput() { log.clear() }
-  @objc private func openFolder() {
-    folderMessage = LocalServerActions.revealLogFolder(manager)
-    updateStatus()
-  }
 }
 
-/// The singleton logs window, loaded only when requested.
+/// Singleton logs window loaded lazily on first presentation.
 public final class LocalServerLogsWindow: NSWindowController, NSWindowDelegate {
-  /// The window identifier and key for saving its frame.
+  /// Window identifier and autosave frame key.
   public static let id = "omnigent.local-server.logs"
   private let manager: LocalServerManager
 

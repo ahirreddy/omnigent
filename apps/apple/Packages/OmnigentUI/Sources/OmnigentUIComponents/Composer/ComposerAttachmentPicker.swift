@@ -11,13 +11,27 @@ import UniformTypeIdentifiers
 #endif
 
 /// A request attaches to the window that owns its composer, including when several chats are open.
-struct ComposerAttachmentPickerPresenter {
+struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
   enum Kind { case files, photos }
 
   let kind: Kind
   let files: (Result<[URL], any Error>) -> Void
   let photos: ([any PickedPhoto]) -> Void
   let dismiss: () -> Void
+
+  typealias Coordinator = Void
+  typealias Control = Anchor
+
+  func makeControl(context: Context) -> Anchor {
+    let view = Anchor(frame: .zero)
+    view.configureAccessibility(isElement: false)
+    view.hideFromAccessibilityTree()
+    return view
+  }
+
+  func refresh(_ view: Anchor, context: Context) { view.update(self) }
+
+  static func releaseControl(_ view: Anchor, coordinator: Void) { view.stop() }
 
   static func makePhotoPicker() -> PHPickerViewController {
     var configuration = PHPickerConfiguration()
@@ -45,221 +59,180 @@ private struct PickedMediaProvider: PickedPhoto {
   }
 }
 
-#if os(macOS)
-  extension ComposerAttachmentPickerPresenter: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = Anchor
-    func makeControl(context: Context) -> Anchor {
-      let view = Anchor()
-      view.setAccessibilityElement(false)
-      return view
+extension ComposerAttachmentPickerPresenter {
+  final class Anchor: NativeLayoutView, PHPickerViewControllerDelegate {
+    fileprivate var request: ComposerAttachmentPickerPresenter?
+    fileprivate var scheduled = false
+    #if os(macOS)
+      fileprivate var started = false
+      fileprivate var filePanel: NSOpenPanel?
+      fileprivate var photoSheet: NSWindow?
+    #else
+      fileprivate var picker: UIViewController?
+      fileprivate var finishing = false
+    #endif
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      attachmentDidChange = { [weak self] attached in if attached { self?.schedule() } }
     }
 
-    func refresh(_ view: Anchor, context: Context) {
-      view.request = self
-      view.schedule()
+    func update(_ request: ComposerAttachmentPickerPresenter) {
+      guard !blocksUpdate else { return }
+      self.request = request
+      schedule()
     }
 
-    static func releaseControl(_ view: Anchor, coordinator: ()) { view.stop() }
+    private func schedule() {
+      guard !isBusy, !scheduled, request != nil, isAttachedToWindow else { return }
+      scheduled = true
+      MainRunLoop.perform { [weak self] in MainActor.assumeIsolated { self?.present() } }
+    }
 
-    final class Anchor: NSView, PHPickerViewControllerDelegate {
-      fileprivate var request: ComposerAttachmentPickerPresenter?
-      private var started = false
-      private var scheduled = false
-      private var filePanel: NSOpenPanel?
-      private var photoSheet: NSWindow?
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+      finishPhotos(picker, providers: results.map(\.itemProvider))
+    }
 
+    #if os(macOS)
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    #endif
+  }
+}
 
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        schedule()
-      }
+#if os(macOS)
+  extension ComposerAttachmentPickerPresenter.Anchor {
+    fileprivate var blocksUpdate: Bool { false }
+    fileprivate var isBusy: Bool { started }
 
-      fileprivate func schedule() {
-        guard !started, !scheduled, request != nil, unsafe window != nil else { return }
-        scheduled = true
-        MainRunLoop.perform { [weak self] in MainActor.assumeIsolated { self?.present() } }
-      }
-
-      private func present() {
-        scheduled = false
-        guard !started, let request, let owner = unsafe window else { return }
-        started = true
-        switch request.kind {
-        case .files:
-          let panel = NSOpenPanel()
-          panel.canChooseFiles = true
-          panel.canChooseDirectories = false
-          panel.allowsMultipleSelection = true
-          panel.allowedContentTypes = [.item]
-          filePanel = panel
-          panel.beginSheetModal(for: owner) { [weak self] response in
-            guard let self, let request = self.request, let panel = self.filePanel else { return }
-            self.filePanel = nil
-            switch response {
-            case .OK: request.files(.success(panel.urls))
-            case .cancel: break
-            default: request.files(.failure(CocoaError(.fileReadUnknown)))
-            }
-            request.dismiss()
+    fileprivate func present() {
+      scheduled = false
+      guard !started, let request, let owner = unsafe window else { return }
+      started = true
+      switch request.kind {
+      case .files:
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.item]
+        filePanel = panel
+        panel.beginSheetModal(for: owner) { [weak self] response in
+          guard let self, let request = self.request, let panel = self.filePanel else { return }
+          self.filePanel = nil
+          switch response {
+          case .OK: request.files(.success(panel.urls))
+          case .cancel: break
+          default: request.files(.failure(CocoaError(.fileReadUnknown)))
           }
-        case .photos:
-          let picker = ComposerAttachmentPickerPresenter.makePhotoPicker()
-          picker.delegate = self
-          let sheet = NSWindow(contentViewController: picker)
-          sheet.title = String(localized: "Photos")
-          photoSheet = sheet
-          owner.beginSheet(sheet) { [weak self] _ in
-            guard let self, self.photoSheet === sheet else { return }
-            self.photoSheet = nil
-            self.request?.dismiss()
-          }
+          request.dismiss()
+        }
+      case .photos:
+        let picker = ComposerAttachmentPickerPresenter.makePhotoPicker()
+        picker.delegate = self
+        let sheet = NSWindow(contentViewController: picker)
+        sheet.title = String(localized: "Photos")
+        photoSheet = sheet
+        owner.beginSheet(sheet) { [weak self] _ in
+          guard let self, self.photoSheet === sheet else { return }
+          self.photoSheet = nil
+          self.request?.dismiss()
         }
       }
+    }
 
-      func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        finishPhotos(picker, providers: results.map(\.itemProvider))
-      }
+    func finishPhotos(_ picker: PHPickerViewController, providers: [NSItemProvider]) {
+      guard let sheet = photoSheet, sheet.contentViewController === picker,
+        let owner = sheet.sheetParent
+      else { return }
+      picker.delegate = nil
+      request?.pickedMedia(providers)
+      owner.endSheet(sheet)
+    }
 
-      func finishPhotos(_ picker: PHPickerViewController, providers: [NSItemProvider]) {
-        guard let sheet = photoSheet, sheet.contentViewController === picker,
-          let owner = sheet.sheetParent
-        else { return }
-        picker.delegate = nil
-        request?.pickedMedia(providers)
-        owner.endSheet(sheet)
-      }
-
-      fileprivate func stop() {
-        request = nil
-        filePanel?.cancel(nil)
-        filePanel = nil
-        if let sheet = photoSheet {
-          (sheet.contentViewController as? PHPickerViewController)?.delegate = nil
-          sheet.sheetParent?.endSheet(sheet)
-          photoSheet = nil
-        }
+    fileprivate func stop() {
+      request = nil
+      filePanel?.cancel(nil)
+      filePanel = nil
+      if let sheet = photoSheet {
+        (sheet.contentViewController as? PHPickerViewController)?.delegate = nil
+        sheet.sheetParent?.endSheet(sheet)
+        photoSheet = nil
       }
     }
   }
-#endif
+#else
+  extension ComposerAttachmentPickerPresenter.Anchor: UIDocumentPickerDelegate,
+    UIAdaptivePresentationControllerDelegate
+  {
+    fileprivate var blocksUpdate: Bool { picker != nil }
+    fileprivate var isBusy: Bool { picker != nil }
 
-#if os(iOS)
-  extension ComposerAttachmentPickerPresenter: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = Anchor
-    func makeControl(context: Context) -> Anchor {
-      let view = Anchor()
-      view.isUserInteractionEnabled = false
-      view.accessibilityElementsHidden = true
-      return view
+    fileprivate func present() {
+      scheduled = false
+      guard let request, picker == nil, window?.rootViewController != nil else { return }
+      let controller: UIViewController
+      switch request.kind {
+      case .files:
+        let documents = UIDocumentPickerViewController(
+          forOpeningContentTypes: [.item], asCopy: false)
+        documents.allowsMultipleSelection = true
+        documents.delegate = self
+        controller = documents
+      case .photos:
+        let photos = ComposerAttachmentPickerPresenter.makePhotoPicker()
+        photos.delegate = self
+        controller = photos
+      }
+      picker = controller
+      presentFromFront(controller)
+      controller.presentationController?.delegate = self
     }
 
-    func refresh(_ view: Anchor, context: Context) {
-      view.update(self)
+    func finishPhotos(_ controller: PHPickerViewController, providers: [NSItemProvider]) {
+      guard controller === picker, !finishing else { return }
+      request?.pickedMedia(providers)
+      finish(controller)
     }
 
-    static func releaseControl(_ view: Anchor, coordinator: ()) { view.stop() }
-
-    final class Anchor: UIView, UIDocumentPickerDelegate, PHPickerViewControllerDelegate,
-      UIAdaptivePresentationControllerDelegate
-    {
-      private var request: ComposerAttachmentPickerPresenter?
-      private var picker: UIViewController?
-      private var scheduled = false
-      private var finishing = false
-
-      fileprivate func update(_ request: ComposerAttachmentPickerPresenter) {
-        guard picker == nil else { return }
-        self.request = request
-        schedule()
+    fileprivate func finish(_ controller: UIViewController) {
+      guard !finishing, controller === picker, let request else { return }
+      finishing = true
+      let dismissed = { [weak self] in
+        guard let self, self.picker === controller else { return }
+        self.picker = nil
+        self.request = nil
+        self.finishing = false
+        request.dismiss()
       }
-
-      override func didMoveToWindow() {
-        super.didMoveToWindow()
-        schedule()
+      if controller.presentingViewController != nil && !controller.isBeingDismissed {
+        controller.dismiss(animated: true, completion: dismissed)
+      } else {
+        dismissed()
       }
+    }
 
-      private func schedule() {
-        guard !scheduled, picker == nil, request != nil, window != nil else { return }
-        scheduled = true
-        MainRunLoop.perform { [weak self] in
-          MainActor.assumeIsolated { self?.present() }
-        }
+    fileprivate func stop() {
+      request = nil
+      if let picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
+        picker.dismiss(animated: false)
       }
+      picker = nil
+    }
 
-      private func present() {
-        scheduled = false
-        guard let request, picker == nil, window?.rootViewController != nil else { return }
-        let controller: UIViewController
-        switch request.kind {
-        case .files:
-          let documents = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.item], asCopy: false)
-          documents.allowsMultipleSelection = true
-          documents.delegate = self
-          controller = documents
-        case .photos:
-          let photos = ComposerAttachmentPickerPresenter.makePhotoPicker()
-          photos.delegate = self
-          controller = photos
-        }
-        picker = controller
-        presentFromFront(controller)
-        controller.presentationController?.delegate = self
-      }
+    func documentPicker(
+      _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+    ) {
+      guard controller === picker, !finishing else { return }
+      if !urls.isEmpty { request?.files(.success(urls)) }
+      finish(controller)
+    }
 
-      func documentPicker(
-        _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
-      ) {
-        guard controller === picker, !finishing else { return }
-        if !urls.isEmpty { request?.files(.success(urls)) }
-        finish(controller)
-      }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      finish(controller)
+    }
 
-      func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        finish(controller)
-      }
-
-      func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        finishPhotos(picker, providers: results.map(\.itemProvider))
-      }
-
-      func finishPhotos(_ controller: PHPickerViewController, providers: [NSItemProvider]) {
-        guard controller === picker, !finishing else { return }
-        request?.pickedMedia(providers)
-        finish(controller)
-      }
-
-      func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(presentationController.presentedViewController)
-      }
-
-      private func finish(_ controller: UIViewController) {
-        guard !finishing, controller === picker, let request else { return }
-        finishing = true
-        let dismissed = { [weak self] in
-          guard let self, self.picker === controller else { return }
-          self.picker = nil
-          self.request = nil
-          self.finishing = false
-          request.dismiss()
-        }
-        if controller.presentingViewController != nil && !controller.isBeingDismissed {
-          controller.dismiss(animated: true, completion: dismissed)
-        } else {
-          dismissed()
-        }
-      }
-
-      fileprivate func stop() {
-        request = nil
-        if let picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
-          picker.dismiss(animated: false)
-        }
-        picker = nil
-      }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+      finish(presentationController.presentedViewController)
     }
   }
 #endif

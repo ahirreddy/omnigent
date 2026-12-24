@@ -1,11 +1,10 @@
+import CoreGraphics
 public import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-#else
-  import UIKit
 #endif
 
 /// The visible entries and shared actions for a project in either native sidebar.
@@ -17,14 +16,10 @@ struct ProjectFolder {
   let pages: ProjectFolderPages
   let menu: ProjectMenu
   let drop: (SidebarDragItem) -> Bool
-  /// The strongest state of its sessions, while it is collapsed.
   var folderMarker: SidebarHiddenMarker?
-  /// The strongest state of the sessions under Show more.
   var moreMarker: SidebarHiddenMarker?
-  /// The rows its page lists, without the members of collapsed families.
   let layout: SidebarFamilyLayout
   private var listed: [SessionSummary] { layout.visible }
-  /// Its New session page is open: a "New session" row leads it, collapsed or not.
   var isComposing = false
 
   var boardsEnabled = false
@@ -194,79 +189,29 @@ extension ProjectFolder {
 
 // MARK: - SidebarProjectBox
 
-/// Where a row sits in its project's box: the folder's row opens it, the folder's last row
-/// closes it, and a collapsed folder's row is the whole box.
+/// Position of a row within its project folder's grouping box.
 enum SidebarBoxPart: Hashable {
   case top
   case middle
   case bottom
   case single
 
-  /// The box starts at this row's top.
   var opens: Bool { self == .top || self == .single }
-  /// The box ends at this row's bottom.
   var closes: Bool { self == .bottom || self == .single }
 }
 
-/// A project's box around its folder's row and everything listed in it, so a project reads as a
-/// group without indenting its sessions: a source list's grouping on the Mac, an inset-grouped
-/// section on iPhone and iPad.
+/// Visual metrics for a project folder's grouping box.
 enum SidebarBoxMetrics {
-  /// Between a box's edge and a selected or hovered row inside it.
   static let padding = Theme.Spacing.extraSmall
-  /// Between a box and the rows above and below it.
   static let gap = Theme.Spacing.tiny
-  #if os(macOS)
-    /// From the list's row edges to the box: a selection's own inset, less the padding.
-    static let rowInset = Theme.Spacing.medium
-    static let inset = rowInset - padding
-    static let contentInset = rowInset + padding
-    /// The box's corners, around a selection's.
-    static let radius = Theme.Radius.small + padding
-  #else
-    static let radius = Theme.Radius.large
-  #endif
+  static let rowInset = Theme.Spacing.medium
+  static let inset = rowInset - padding
+  static let contentInset = rowInset + padding
 }
-
-#if os(macOS)
-  extension SidebarBoxPart {
-    func draw(in bounds: CGRect, context: CGContext) {
-      let inset = SidebarBoxMetrics.inset
-      let top = opens ? SidebarBoxMetrics.gap : 0
-      let bottom = closes ? SidebarBoxMetrics.gap : 0
-      let fill = CGRect(
-        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
-      guard !fill.isEmpty else { return }
-      context.saveGState()
-      defer { context.restoreGState() }
-      context.clip(to: fill)
-      // Extend open ends beyond the clip so adjacent cells share straight edges.
-      let radius = SidebarBoxMetrics.radius
-      let start: CGFloat = opens ? 0 : radius
-      let end: CGFloat = closes ? 0 : radius
-      let box = CGRect(
-        x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
-      // A cell can inherit copy mode, which replaces the sidebar instead of tinting it.
-      context.setBlendMode(.normal)
-      let primary = NSColor.primaryText
-      context.setFillColor(primary.withAlphaComponent(0.04).cgColor)
-      context.addPath(NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).cgPath)
-      context.fillPath()
-      context.setStrokeColor(primary.withAlphaComponent(0.10).cgColor)
-      context.setLineWidth(1)
-      context.addPath(
-        NSBezierPath(
-          roundedRect: box.insetBy(dx: 0.5, dy: 0.5),
-          xRadius: radius - 0.5, yRadius: radius - 0.5
-        ).cgPath)
-      context.strokePath()
-    }
-  }
-#endif
 
 // MARK: - ProjectFolderEntry
 
-/// The identity of each visible line stays stable as related sessions and server pages arrive.
+/// Stable row identity for each visible line inside a project folder.
 enum ProjectFolderEntry: Identifiable {
   case folder
   case composing
@@ -298,6 +243,43 @@ enum ProjectFolderEntry: Identifiable {
 }
 
 #if os(macOS)
+  extension SidebarBoxMetrics {
+    static let radius = Theme.Radius.small + padding
+  }
+
+  extension SidebarBoxPart {
+    func draw(in bounds: CGRect, context: CGContext) {
+      let inset = SidebarBoxMetrics.inset
+      let top = opens ? SidebarBoxMetrics.gap : 0
+      let bottom = closes ? SidebarBoxMetrics.gap : 0
+      let fill = CGRect(
+        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
+      guard !fill.isEmpty else { return }
+      context.saveGState()
+      defer { context.restoreGState() }
+      context.clip(to: fill)
+      // Extend open ends beyond the clip so adjacent cells share straight edges.
+      let radius = SidebarBoxMetrics.radius
+      let start: CGFloat = opens ? 0 : radius
+      let end: CGFloat = closes ? 0 : radius
+      let box = CGRect(
+        x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
+      context.setBlendMode(.normal)
+      let primary = NSColor.primaryText
+      context.setFillColor(primary.withAlphaComponent(0.04).cgColor)
+      context.addPath(NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).cgPath)
+      context.fillPath()
+      context.setStrokeColor(primary.withAlphaComponent(0.10).cgColor)
+      context.setLineWidth(1)
+      context.addPath(
+        NSBezierPath(
+          roundedRect: box.insetBy(dx: 0.5, dy: 0.5),
+          xRadius: radius - 0.5, yRadius: radius - 0.5
+        ).cgPath)
+      context.strokePath()
+    }
+  }
+
   extension ProjectFolderEntry {
     func tableRow(
       project: SessionProject, opensBoard: Bool,
@@ -319,40 +301,32 @@ enum ProjectFolderEntry: Identifiable {
         tag = nil
         title = nil
       }
-      return .init(
-        id: .projectEntry(project.id, id), destination: tag, title: title)
+      return .init(id: .projectEntry(project.id, id), destination: tag, title: title)
     }
+  }
+#else
+  extension SidebarBoxMetrics {
+    static let radius = Theme.Radius.large
   }
 #endif
 
 // MARK: - ProjectFolderPages
 
-/// The paging of one folder: its members are read from the server a page at a time (the web's
-/// `?project=` read), and listed ten more per Show more, or all of them.
+/// Server-backed paging state for one project folder.
 struct ProjectFolderPages {
-  /// Rows listed.
   let visibleCount: Int
-  /// Members left on the server.
   let hasMore: Bool
   let isLoading: Bool
-  /// The first page was read.
   let isLoaded: Bool
-  /// Reveal ten more rows, reading the next page when the loaded ones run out.
   let showMore: () -> Void
-  /// Read the folder's first page, or its next.
   let load: (() -> Void)?
   var waitsForSessions: Bool { isLoading || (load != nil && !isLoaded) }
-  /// Its board is shown.
   var isBoardShown = false
-  /// Show All Sessions is on: every member is listed and every page read.
   var showsAll = false
-  /// Turns Show All Sessions on or off, and keeps it.
   var setShowsAll: (Bool) -> Void = { _ in }
 }
 
 extension ProjectFolderPages {
-  /// A folder's rows and pages: Show more lists ten more and reads the next server page once
-  /// the loaded rows run out. `shown` is nil until Show more or the menu sets it.
   @MainActor init(
     project: SessionProject, sessions: [SessionSummary], paging: SidebarPaging, shown: Int?,
     selection: SidebarDestination?, account: String? = nil,

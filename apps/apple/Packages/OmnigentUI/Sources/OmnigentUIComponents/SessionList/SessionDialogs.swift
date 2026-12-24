@@ -9,8 +9,7 @@ public import OmnigentPlatform
   import UIKit
 #endif
 
-/// The sidebar's session prompts: Rename, and the Delete, bulk Delete, Leave and Stop
-/// confirmations.
+/// The sidebar's session prompts: Rename, Delete, bulk Delete, Leave, and Stop confirmations.
 struct SessionDialogs {
   @NativeValue var renaming: SessionSummary?
   @NativeValue var renameText: String
@@ -18,14 +17,10 @@ struct SessionDialogs {
   @NativeValue var confirmingBulkDelete: [SessionSummary]
   @NativeValue var confirmingLeave: SessionSummary?
   @NativeValue var confirmingStop: SessionSummary?
-  /// Per-session facts: whether Stop also stops a runner, and the worktree branch a delete
-  /// can clean up.
   let rowInfo: [String: SessionRowInfo]
   let actions: SessionListActions
-  /// Runs after a bulk delete is confirmed.
   let deletedMany: () -> Void
 
-  /// The server's limit.
   static let maxTitleLength = 120
 
   @discardableResult
@@ -146,74 +141,7 @@ extension NativeViewContext {
     return showTitleEditor(text, finish: finish)
   }
 
-  #if os(macOS)
-    private func showTitleEditor(
-      _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
-    )
-      -> Bool
-    {
-      let title = "Rename Session"
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
-      let alert = NSAlert()
-      alert.messageText = title
-      let accept = alert.addButton(withTitle: "Rename")
-      accept.isEnabled = Self.sessionTitle(text.value) != nil
-      alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-      let edit = NativeValue(
-        get: { text.value },
-        set: { [weak accept] value in
-          text.value = value
-          accept?.isEnabled = Self.sessionTitle(value) != nil
-        })
-      let editor = ContentField("Title", text: edit, in: self)
-      editor.frame = CGRect(x: 0, y: 0, width: 300, height: editor.intrinsicContentSize.height)
-      editor.onSubmit = { [weak accept] in accept?.performClick(nil) }
-      alert.accessoryView = editor
-      alert.window.initialFirstResponder = editor.field
-      alert.beginSheetModal(for: window) { finish($0 == .alertFirstButtonReturn) }
-      if window.attachedSheet === alert.window {
-        editor.focus()
-        editor.field.selectText(nil)
-      }
-      return true
-    }
-  #else
-    private func showTitleEditor(
-      _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
-    )
-      -> Bool
-    {
-      let title = "Rename Session"
-      guard let anchor = presentationAnchor, let window = anchor.window,
-        let owner = anchor.containingController ?? window.rootViewController,
-        owner.presentedViewController == nil
-      else { return false }
-      let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-      let accept = UIAlertAction(title: "Rename", style: .default) { _ in finish(true) }
-      accept.isEnabled = Self.sessionTitle(text.value) != nil
-      alert.addTextField { [weak accept] field in
-        field.placeholder = "Title"
-        field.text = text.value
-        field.addAction(
-          UIAction { [weak field, weak accept] _ in
-            guard let field, field.markedTextRange == nil else { return }
-            text.value = field.text ?? ""
-            accept?.isEnabled = Self.sessionTitle(text.value) != nil
-          }, for: .editingChanged)
-      }
-      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in finish(false) })
-      alert.addAction(accept)
-      alert.preferredAction = accept
-      owner.present(alert, animated: true) { [weak alert] in
-        alert?.textFields?.first?.selectAll(nil)
-      }
-      return true
-    }
-  #endif
-
-  private static func sessionTitle(_ text: String) -> String? {
+  fileprivate static func sessionTitle(_ text: String) -> String? {
     let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return !value.isEmpty && value.count <= SessionDialogs.maxTitleLength ? value : nil
   }
@@ -221,20 +149,14 @@ extension NativeViewContext {
 
 // MARK: - ArchiveWorktreePrompt
 
-/// What archiving does with the sessions' git worktrees, as the web's `useArchiveWorktreePrompt`:
-/// remove them, keep them, or ask, from Settings › Git's "When archiving a worktree session".
+/// Archive worktree cleanup decision derived from server support and user preference.
 nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
-  /// Archive now, removing the worktrees of these sessions (none to archive only).
+  /// Archive now, removing worktrees for the specified session IDs.
   case archive(deletingWorktrees: Set<String>)
-  /// Ask first; these sessions have worktrees.
+  /// Prompt the user before archiving the specified worktree sessions.
   case ask(worktreeSessionIDs: Set<String>)
 
-  /// The decision for archiving sessions.
-  /// - Parameters:
-  ///   - worktreeSessionIDs: The sessions being archived that have a git worktree.
-  ///   - cleanupSupported: The server can remove worktrees on archive.
-  ///   - preference: The saved ``GitPreferences/deleteWorktreesOnArchiveKey`` value.
-  /// - Returns: The decision.
+  /// Resolves the worktree cleanup decision for a set of sessions.
   public static func resolve(
     worktreeSessionIDs: Set<String>, cleanupSupported: Bool, preference: String?
   ) -> Self {
@@ -249,20 +171,17 @@ nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
   }
 }
 
-/// An archive waiting on the worktree question.
+/// Pending archive waiting on the worktree deletion confirmation.
 nonisolated public struct ArchiveWorktreeRequest: Hashable, Sendable, Identifiable {
-  /// The sessions being archived.
+  /// Sessions being archived.
   public var sessionIDs: [String]
-  /// Those of them with a git worktree.
+  /// Subset of sessions with a git worktree.
   public var worktreeSessionIDs: Set<String>
 
-  /// The sessions, as the dialog's identity.
+  /// Dialog identity derived from the session IDs.
   public var id: [String] { sessionIDs }
 
-  /// Creates a request.
-  /// - Parameters:
-  ///   - sessionIDs: The sessions being archived.
-  ///   - worktreeSessionIDs: Those with a worktree.
+  /// Creates an archive worktree request.
   public init(sessionIDs: [String], worktreeSessionIDs: Set<String>) {
     self.sessionIDs = sessionIDs
     self.worktreeSessionIDs = worktreeSessionIDs
@@ -345,99 +264,20 @@ extension NativeViewContext {
       request.value = nil
       choose(pending, delete, remember)
     }
-    #if os(macOS)
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
-      let alert = NSAlert()
-      alert.messageText = title
-      alert.informativeText = message
-      alert.showsSuppressionButton = true
-      alert.suppressionButton?.title = "Remember my choice"
-      let remove = alert.addButton(withTitle: destructive)
-      remove.identify("archive-worktree-delete")
-      remove.hasDestructiveAction = true
-      remove.keyEquivalent = ""
-      let keep = alert.addButton(withTitle: "Archive Only")
-      keep.identify("archive-worktree-keep")
-      keep.keyEquivalent = "\r"
-      alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-      alert.beginSheetModal(for: window) { reply in
-        let remember = alert.suppressionButton?.state == .on
-        switch reply {
-        case .alertFirstButtonReturn: finish(true, remember)
-        case .alertSecondButtonReturn: finish(false, remember)
-        default: request.value = nil
-        }
-      }
-      return true
-    #else
-      return ArchiveWorktreeOptions(title: title, message: message, destructive: destructive)
-        .present(
-          in: self, cancel: { if request.value == pending { request.value = nil } }, finish: finish)
-    #endif
+    return presentArchiveWorktree(
+      title: title, message: message, destructive: destructive,
+      cancel: { if request.value == pending { request.value = nil } }, finish: finish)
   }
 }
 
-#if os(iOS)
-  private struct ArchiveWorktreeOptions {
-    let title: String
-    let message: String
-    let destructive: String
-
-    func present(
-      in context: NativeViewContext, cancel: @escaping @MainActor () -> Void,
-      finish: @escaping @MainActor (Bool, Bool) -> Void
-    ) -> Bool {
-      var remember = false
-      return context.presentSheet(
-        title, size: CGSize(width: 420, height: 380),
-        showsDone: false, onDismiss: cancel
-      ) { sheet in
-        let body = NativeStack(.vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(20))
-        body.append(contentLabel(message, font: sheet.font(.body)))
-        body.append(
-          SidebarOption(
-            "Remember my choice",
-            value: NativeValue(get: { remember }, set: { remember = $0 }),
-            id: "archive-worktree-remember", in: sheet))
-        body.append(
-          SidebarDialog.button(
-            destructive, role: .destructive,
-            id: "archive-worktree-delete", in: sheet
-          ) {
-            sheet.dismiss()
-            finish(true, remember)
-          })
-        body.append(
-          SidebarDialog.button(
-            "Archive Only", role: .accept,
-            id: "archive-worktree-keep", in: sheet
-          ) {
-            sheet.dismiss()
-            finish(false, remember)
-          })
-        body.append(SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss))
-        return NativeScrollPane(content: body)
-      } != nil
-    }
-  }
-#endif
-
 // MARK: - DeleteSessionsSheet
 
-/// The web's delete confirmation for sessions with worktrees: a table of each session's local
-/// git branch with a checkbox to delete it too (opt-in, since it cannot be undone), and an
-/// All checkbox for several.
+/// Delete confirmation sheet for worktree sessions with optional local branch deletion.
 struct DeleteSessionsSheet {
-  /// The sessions to delete.
   let sessions: [SessionSummary]
-  /// Each session's worktree branch, by session id; sessions without one are not listed.
   let branches: [String: String]
-  /// Deletes, with the ids whose branch to delete.
   let delete: @MainActor (_ branchIDs: Set<String>) -> Void
   let cancel: @MainActor () -> Void
-  /// That automations running from some of these sessions are deleted too.
   var automationNotice: String?
 
   private var withBranch: [SessionSummary] { sessions.filter { branches[$0.id] != nil } }
@@ -447,8 +287,6 @@ struct DeleteSessionsSheet {
     return automationNotice == nil ? "Delete this session?" : "Delete session and automation?"
   }
 
-  /// The web's warning that deleting sessions an automation runs from deletes the automations:
-  /// `count` of the `total` sessions run one; `nil` when none does.
   static func automationNotice(count: Int, total: Int) -> String? {
     switch count {
     case 0: nil
@@ -567,46 +405,14 @@ struct DeleteSessionsSheet {
 
 /// The same option is a checkbox on Mac and a labeled switch on touch screens.
 final class SidebarOption: NativeSlot {
-  private let observation = NativeObservation()
+  fileprivate let observation = NativeObservation()
 
   init(
     _ title: String, value: NativeValue<Bool>, id: String, label: String? = nil,
     font: NativeFont? = nil, in context: NativeViewContext
   ) {
     super.init(frame: .zero)
-    #if os(macOS)
-      let button = ContentAction(title, in: context) { value.value.toggle() }
-      button.setButtonType(.switch)
-      button.font = font ?? context.font(.body)
-      button.setAccessibilityLabel(label ?? title)
-      button.identify(id)
-      content = button
-      observation.bind {
-        value.value
-      } update: { [weak button] in
-        button?.state = $0 ? .on : .off
-      }
-    #else
-      let toggle = UISwitch()
-      toggle.accessibilityLabel = label ?? title
-      toggle.isEnabled = context.isEnabled
-      toggle.identify(id)
-      toggle.addAction(
-        UIAction { [weak toggle] _ in
-          if let toggle { value.value = toggle.isOn }
-        }, for: .valueChanged)
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      let caption = contentLabel(title, font: font ?? context.font(.body))
-      caption.isAccessibilityElement = false
-      row.append(caption, share: 1)
-      row.append(toggle)
-      content = row
-      observation.bind {
-        value.value
-      } update: { [weak toggle] in
-        toggle?.isOn = $0
-      }
-    #endif
+    installPlatformOption(title, value: value, id: id, label: label, font: font, in: context)
   }
 
   @available(*, unavailable)
@@ -622,14 +428,7 @@ enum SidebarDialog {
   ) -> ContentAction {
     let button = ContentAction(title, in: context, action: action)
     button.identify(id)
-    #if os(macOS)
-      button.isBordered = true
-      button.bezelStyle = .push
-      button.hasDestructiveAction = role == .destructive
-      button.keyEquivalent = role == .cancel ? "\u{1b}" : "\r"
-    #else
-      if role == .destructive { button.tintColor = .systemRed }
-    #endif
+    stylePlatformButton(button, role: role)
     return button
   }
 
@@ -640,6 +439,191 @@ enum SidebarDialog {
     return footer
   }
 }
+
+#if os(macOS)
+  extension NativeViewContext {
+    fileprivate func showTitleEditor(
+      _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
+    ) -> Bool {
+      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
+        return false
+      }
+      let alert = NSAlert()
+      alert.messageText = "Rename Session"
+      let accept = alert.addButton(withTitle: "Rename")
+      accept.isEnabled = Self.sessionTitle(text.value) != nil
+      alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+      let edit = NativeValue(
+        get: { text.value },
+        set: { [weak accept] value in
+          text.value = value
+          accept?.isEnabled = Self.sessionTitle(value) != nil
+        })
+      let editor = ContentField("Title", text: edit, in: self)
+      editor.frame = CGRect(x: 0, y: 0, width: 300, height: editor.intrinsicContentSize.height)
+      editor.onSubmit = { [weak accept] in accept?.performClick(nil) }
+      alert.accessoryView = editor
+      alert.window.initialFirstResponder = editor.field
+      alert.beginSheetModal(for: window) { finish($0 == .alertFirstButtonReturn) }
+      if window.attachedSheet === alert.window {
+        editor.focus()
+        editor.field.selectText(nil)
+      }
+      return true
+    }
+
+    fileprivate func presentArchiveWorktree(
+      title: String, message: String, destructive: String,
+      cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void
+    ) -> Bool {
+      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
+        return false
+      }
+      let alert = NSAlert()
+      alert.messageText = title
+      alert.informativeText = message
+      alert.showsSuppressionButton = true
+      alert.suppressionButton?.title = "Remember my choice"
+      let remove = alert.addButton(withTitle: destructive)
+      remove.identify("archive-worktree-delete")
+      remove.hasDestructiveAction = true
+      remove.keyEquivalent = ""
+      let keep = alert.addButton(withTitle: "Archive Only")
+      keep.identify("archive-worktree-keep")
+      keep.keyEquivalent = "\r"
+      alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+      alert.beginSheetModal(for: window) { reply in
+        let remember = alert.suppressionButton?.state == .on
+        switch reply {
+        case .alertFirstButtonReturn: finish(true, remember)
+        case .alertSecondButtonReturn: finish(false, remember)
+        default: cancel()
+        }
+      }
+      return true
+    }
+  }
+
+  extension SidebarOption {
+    fileprivate func installPlatformOption(
+      _ title: String, value: NativeValue<Bool>, id: String, label: String?,
+      font: NativeFont?, in context: NativeViewContext
+    ) {
+      let button = ContentAction(title, in: context) { value.value.toggle() }
+      button.setButtonType(.switch)
+      button.font = font ?? context.font(.body)
+      button.setAccessibilityLabel(label ?? title)
+      button.identify(id)
+      content = button
+      observation.bind {
+        value.value
+      } update: { [weak button] in
+        button?.state = $0 ? .on : .off
+      }
+    }
+  }
+
+  extension SidebarDialog {
+    fileprivate static func stylePlatformButton(_ button: ContentAction, role: Role) {
+      button.isBordered = true
+      button.bezelStyle = .push
+      button.hasDestructiveAction = role == .destructive
+      button.keyEquivalent = role == .cancel ? "\u{1b}" : "\r"
+    }
+  }
+#else
+  extension NativeViewContext {
+    fileprivate func showTitleEditor(
+      _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
+    ) -> Bool {
+      guard let anchor = presentationAnchor, let window = anchor.window,
+        let owner = anchor.containingController ?? window.rootViewController,
+        owner.presentedViewController == nil
+      else { return false }
+      let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
+      let accept = UIAlertAction(title: "Rename", style: .default) { _ in finish(true) }
+      accept.isEnabled = Self.sessionTitle(text.value) != nil
+      alert.addTextField { [weak accept] field in
+        field.placeholder = "Title"
+        field.text = text.value
+        field.addAction(
+          UIAction { [weak field, weak accept] _ in
+            guard let field, field.markedTextRange == nil else { return }
+            text.value = field.text ?? ""
+            accept?.isEnabled = Self.sessionTitle(text.value) != nil
+          }, for: .editingChanged)
+      }
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in finish(false) })
+      alert.addAction(accept)
+      alert.preferredAction = accept
+      owner.present(alert, animated: true) { [weak alert] in
+        alert?.textFields?.first?.selectAll(nil)
+      }
+      return true
+    }
+
+    fileprivate func presentArchiveWorktree(
+      title: String, message: String, destructive: String,
+      cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void
+    ) -> Bool {
+      var remember = false
+      return presentSheet(
+        title, size: CGSize(width: 420, height: 380), showsDone: false, onDismiss: cancel
+      ) { sheet in
+        let body = NativeStack(.vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(20))
+        body.append(contentLabel(message, font: sheet.font(.body)))
+        body.append(
+          SidebarOption(
+            "Remember my choice",
+            value: NativeValue(get: { remember }, set: { remember = $0 }),
+            id: "archive-worktree-remember", in: sheet))
+        body.append(
+          SidebarDialog.button(
+            destructive, role: .destructive, id: "archive-worktree-delete", in: sheet
+          ) {
+            sheet.dismiss()
+            finish(true, remember)
+          })
+        body.append(
+          SidebarDialog.button(
+            "Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet
+          ) {
+            sheet.dismiss()
+            finish(false, remember)
+          })
+        body.append(SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss))
+        return NativeScrollPane(content: body)
+      } != nil
+    }
+  }
+
+  extension SidebarOption {
+    fileprivate func installPlatformOption(
+      _ title: String, value: NativeValue<Bool>, id: String, label: String?,
+      font: NativeFont?, in context: NativeViewContext
+    ) {
+      let toggle = NativeToggle(label: label ?? title, id: id) { value.value = $0 }
+      toggle.isEnabled = context.isEnabled
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      let caption = contentLabel(title, font: font ?? context.font(.body))
+      caption.configureAccessibility(isElement: false)
+      row.append(caption, share: 1)
+      row.append(toggle)
+      content = row
+      observation.bind {
+        value.value
+      } update: { [weak toggle] in
+        toggle?.isOn = $0
+      }
+    }
+  }
+
+  extension SidebarDialog {
+    fileprivate static func stylePlatformButton(_ button: ContentAction, role: Role) {
+      if role == .destructive { button.tintColor = .systemRed }
+    }
+  }
+#endif
 
 // MARK: - ProjectDeleteRunningPrompt
 

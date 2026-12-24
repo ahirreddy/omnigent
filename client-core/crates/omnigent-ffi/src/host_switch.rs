@@ -8,6 +8,7 @@ use crate::client::ClientCore;
 use crate::creation::CreationGit;
 use crate::errors::CoreError;
 use crate::fork::RunnerLaunch;
+use crate::macros::session_methods;
 use crate::sandbox::SandboxProviderOption;
 
 /// How a move into a new sandbox went once the old host let go of the session.
@@ -20,6 +21,33 @@ pub enum SandboxMoveOutcome {
         /// Why.
         error: CoreError,
     },
+}
+
+session_methods! {
+    /// Moves `session_id` (owned) to the online `host_id`, starting its runner in `workspace`.
+    async fn switch_session_host(
+        session_id: String,
+        host_id: String,
+        workspace: String,
+    ) -> RunnerLaunch
+        => into |s| s.switch_session_host(&session_id, &host_id, &workspace);
+    /// Starts `session_id` (owned, bound to no runner) on the online `host_id` in `workspace`.
+    async fn resume_session_on_host(
+        session_id: String,
+        host_id: String,
+        workspace: String,
+        git: Option<CreationGit>,
+    ) -> String
+        => |s| async move {
+            let git = git.map(|mut git| {
+                git.base_branch = git.base_branch.filter(|base| !base.trim().is_empty());
+                git
+            });
+            s.resume_session_on_host(&session_id, &host_id, &workspace, git.as_ref()).await
+        };
+    /// The sign-in the session's terminal waits on now, asked of its host at click time.
+    async fn session_sign_in_link(session_id: String) -> SessionSignInLink
+        => |s| s.session_sign_in_link(&session_id);
 }
 
 #[uniffi::export]
@@ -79,68 +107,5 @@ impl ClientCore {
                 error: error.into(),
             },
         })
-    }
-
-    /// Moves `session_id` (owned) to the online `host_id`, starting its runner in `workspace`:
-    /// releases the current runner and its host-bound model override, then launches. A launch
-    /// that fails after the release is `Ok(RunnerLaunch::Failed)`: the session runs nowhere
-    /// until a launch on any host, the old one included, succeeds.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, `ReadOnly` (not the owner) and kind
-    /// `Creation` (path not absolute, host unknown, a sandbox or offline) before any write; the
-    /// release's write errors, after which nothing moved.
-    pub async fn switch_session_host(
-        &self,
-        session_id: String,
-        host_id: String,
-        workspace: String,
-    ) -> Result<RunnerLaunch, CoreError> {
-        self.sessions()
-            .switch_session_host(&session_id, &host_id, &workspace)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
-    /// Starts `session_id` (owned, bound to no runner) on the online `host_id` in `workspace`,
-    /// in a new worktree when `git` names a branch. Returns the runner id.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::switch_session_host`] before any write, also kind `Creation` for an invalid
-    /// branch; then the launch's write errors.
-    pub async fn resume_session_on_host(
-        &self,
-        session_id: String,
-        host_id: String,
-        workspace: String,
-        git: Option<CreationGit>,
-    ) -> Result<String, CoreError> {
-        let git = git.map(|mut git| {
-            git.base_branch = git.base_branch.filter(|base| !base.trim().is_empty());
-            git
-        });
-        self.sessions()
-            .resume_session_on_host(&session_id, &host_id, &workspace, git.as_ref())
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The sign-in the session's terminal waits on now, asked of its host at click time.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors (an offline runner
-    /// included) and `MalformedResponse`.
-    pub async fn session_sign_in_link(
-        &self,
-        session_id: String,
-    ) -> Result<SessionSignInLink, CoreError> {
-        self.sessions()
-            .session_sign_in_link(&session_id)
-            .await
-            .map_err(CoreError::from)
     }
 }

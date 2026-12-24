@@ -1,5 +1,7 @@
+import CoreGraphics
 import OmnigentCoreFFI
 import OmnigentPlatform
+import QuartzCore
 
 #if os(macOS)
   import AppKit
@@ -317,11 +319,9 @@ final class TranscriptPieceSlot: NativeSlot {
       present(root)
     }
   }
-#endif
 
-// MARK: - TranscriptTableGridView
+  // MARK: - TranscriptTableGridView
 
-#if os(macOS)
   /// The scroll view redraws its own backing layer, so a plain view owns each panel.
   class TranscriptTablePanel: NSView {
     enum Surface { case card, grid }
@@ -463,13 +463,10 @@ final class TranscriptPieceSlot: NativeSlot {
       if controls.frame != controlsFrame { controls.frame = controlsFrame }
       return gridFrame.maxY + inset
     }
-
   }
-#endif
 
-// MARK: - TranscriptTableFittedCell
+  // MARK: - TranscriptTableFittedCell
 
-#if os(macOS)
   final class TranscriptTableFittedCell: NativeLayoutView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?

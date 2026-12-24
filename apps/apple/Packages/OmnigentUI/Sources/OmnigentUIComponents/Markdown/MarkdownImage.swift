@@ -134,13 +134,8 @@ struct MarkdownImageView {
       message = contentLabel(title, font: context.font(.callout), color: .secondaryText)
       description = "\(title), not shown: \(reason)"
     }
-    #if os(macOS)
-      message.setAccessibilityLabel(description)
-      message.toolTip = reason
-    #else
-      message.accessibilityLabel = description
-      message.accessibilityHint = reason
-    #endif
+    message.configureAccessibility(label: description, help: reason)
+    message.setToolTip(reason)
     surface.append(message, share: 1)
     return surface
   }
@@ -190,12 +185,6 @@ private final class ImageSlot: NativeSlot {
     let attachments: ObjectIdentifier?
   }
 
-  #if os(macOS)
-    private typealias Photo = MacChatPhoto
-  #else
-    private typealias Photo = MobileChatPhoto
-  #endif
-
   private var source: Source?
   private var request: Task<Void, Never>?
   private var image: LoadedImageView?
@@ -232,18 +221,8 @@ private final class ImageSlot: NativeSlot {
       do {
         let data = try await image.load()
         try Task.checkCancellation()
-        #if os(macOS)
-          let preview = try await MacChatPhoto.preview(from: data)
-          try Task.checkCancellation()
-          self?.photo = MacChatPhoto(data: data, image: preview, suggestedName: image.suggestedName)
-        #else
-          let photo = try MobileChatPhoto(
-            data: data, suggestedName: image.suggestedName, scale: context.displayScale)
-          self?.photo = photo
-          self?.refresh()
-          try await photo.preparePreview()
-          try Task.checkCancellation()
-        #endif
+        try await self?.loadPhoto(
+          from: data, suggestedName: image.suggestedName, scale: context.displayScale)
         self?.refresh()
       } catch is CancellationError {
         return
@@ -261,17 +240,41 @@ private final class ImageSlot: NativeSlot {
       content = image.unavailable(failure)
       return
     }
-    #if os(macOS)
+    installPhoto(image)
+  }
+
+  #if os(macOS)
+    private typealias Photo = MacChatPhoto
+
+    private func loadPhoto(from data: Data, suggestedName: String?, scale: CGFloat) async throws {
+      let preview = try await MacChatPhoto.preview(from: data)
+      try Task.checkCancellation()
+      photo = MacChatPhoto(data: data, image: preview, suggestedName: suggestedName)
+    }
+
+    private func installPhoto(_ image: LoadedImageView) {
       guard let photo else {
         content = LoadingCaptionView(title: "Loading image \(image.alt)")
         return
       }
-      let value = MacMarkdownImagePreview(photo: photo, title: image.alt)
-    #else
-      let value = MobileMarkdownImagePreview(photo: photo, title: image.alt, image: photo?.preview)
-    #endif
-    install(value)
-  }
+      install(MacMarkdownImagePreview(photo: photo, title: image.alt))
+    }
+  #else
+    private typealias Photo = MobileChatPhoto
+
+    private func loadPhoto(from data: Data, suggestedName: String?, scale: CGFloat) async throws {
+      let loaded = try MobileChatPhoto(
+        data: data, suggestedName: suggestedName, scale: scale)
+      photo = loaded
+      refresh()
+      try await loaded.preparePreview()
+      try Task.checkCancellation()
+    }
+
+    private func installPhoto(_ image: LoadedImageView) {
+      install(MobileMarkdownImagePreview(photo: photo, title: image.alt, image: photo?.preview))
+    }
+  #endif
 
   private func install<Preview: NativeControlConfiguration>(_ preview: Preview) {
     if let current = content as? BoundControl<Preview> {

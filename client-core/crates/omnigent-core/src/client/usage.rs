@@ -88,11 +88,12 @@ pub struct UsageWindow {
     pub by_model: Vec<CostShare>,
 }
 
-/// The `YYYY-MM-DD` UTC day of Unix second `seconds`.
+/// The `YYYY-MM-DD` UTC day of Unix second `now`.
 #[must_use]
-pub fn utc_day(seconds: i64) -> String {
+#[cfg_attr(feature = "uniffi", uniffi::export(name = "usage_day"))]
+pub fn utc_day(now: i64) -> String {
     // Howard Hinnant's `civil_from_days`.
-    let days = seconds.div_euclid(86_400) + 719_468;
+    let days = now.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;
     let year_of_era =

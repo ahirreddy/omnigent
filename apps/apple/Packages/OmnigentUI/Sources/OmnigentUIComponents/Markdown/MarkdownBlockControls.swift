@@ -62,28 +62,7 @@ final class TableCardView: NativeLayoutView {
   private static func grid(
     _ block: MarkdownTableBlock, in context: NativeViewContext, reusing previous: NativeView? = nil
   ) -> NativeView {
-    let table = block.table.linking(in: context)
-    #if os(macOS)
-      let next = MacMarkdownTable(table: table, measurement: block.measurement)
-      if let grid = previous as? BoundControl<MacMarkdownTable> {
-        grid.apply(next, in: context)
-        return grid
-      }
-      return next.makeView(in: context)
-    #else
-      if let compact = MobileMarkdownTable(table, environment: context) {
-        if let grid = previous as? BoundControl<MobileMarkdownTable> {
-          grid.apply(compact, in: context)
-          return grid
-        }
-        return compact.makeView(in: context)
-      }
-      if let rich = previous as? MobileRichTable {
-        rich.update(table: table, context: context)
-        return rich
-      }
-      return MobileRichTable(table: table, context: context, expanded: false)
-    #endif
+    makePlatformGrid(block, table: block.table.linking(in: context), in: context, reusing: previous)
   }
 
   private func style(in context: NativeViewContext) {
@@ -95,17 +74,9 @@ final class TableCardView: NativeLayoutView {
   }
 
   private func round(_ view: NativeView, radius: CGFloat, fill: NativeColor, border: NativeColor) {
-    #if os(macOS)
-      view.wantsLayer = true
-      guard let layer = view.layer else { return }
-    #else
-      let layer = view.layer
-    #endif
-    layer.backgroundColor = fill.cgColor
-    layer.borderColor = border.cgColor
-    layer.borderWidth = 1
-    layer.cornerRadius = radius
-    layer.masksToBounds = true
+    view.setSurface(
+      background: fill, border: border, borderWidth: 1, cornerRadius: radius, continuous: false)
+    Self.clipLayerBounds(view)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -251,6 +222,24 @@ struct MarkdownTableControls {
 }
 
 #if os(macOS)
+  extension TableCardView {
+    fileprivate static func makePlatformGrid(
+      _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
+      reusing previous: NativeView?
+    ) -> NativeView {
+      let next = MacMarkdownTable(table: table, measurement: block.measurement)
+      if let grid = previous as? BoundControl<MacMarkdownTable> {
+        grid.apply(next, in: context)
+        return grid
+      }
+      return next.makeView(in: context)
+    }
+
+    fileprivate static func clipLayerBounds(_ view: NativeView) {
+      view.layer?.masksToBounds = true
+    }
+  }
+
   extension MarkdownTableControls: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MessageTableControlsView
@@ -272,6 +261,30 @@ struct MarkdownTableControls {
     ) -> CGSize? { size }
   }
 #else
+  extension TableCardView {
+    fileprivate static func makePlatformGrid(
+      _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
+      reusing previous: NativeView?
+    ) -> NativeView {
+      if let compact = MobileMarkdownTable(table, environment: context) {
+        if let grid = previous as? BoundControl<MobileMarkdownTable> {
+          grid.apply(compact, in: context)
+          return grid
+        }
+        return compact.makeView(in: context)
+      }
+      if let rich = previous as? MobileRichTable {
+        rich.update(table: table, context: context)
+        return rich
+      }
+      return MobileRichTable(table: table, context: context, expanded: false)
+    }
+
+    fileprivate static func clipLayerBounds(_ view: NativeView) {
+      view.clipsToBounds = true
+    }
+  }
+
   extension MarkdownTableControls: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MessageTextTableControls

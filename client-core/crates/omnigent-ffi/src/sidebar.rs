@@ -2,6 +2,10 @@
 //! order, and name where each session runs; and a project's settings and icon.
 
 use omnigent_core::creation as core_creation;
+pub use omnigent_core::project_repository::{
+    FolderProject as FolderProjectRequest, ProjectTarget as ProjectRunTarget,
+    RepositoryProject as RepositoryProjectRequest,
+};
 use omnigent_core::project_settings as core_settings;
 pub use omnigent_core::project_settings::{ProjectSettings, ProjectSortMode};
 use omnigent_core::session_environment as environment;
@@ -10,6 +14,7 @@ pub use omnigent_core::session_environment::SessionEnvironment;
 use crate::client::ClientCore;
 use crate::creation::CreationHost;
 use crate::errors::CoreError;
+use crate::macros::{map_vec, session_methods};
 use crate::sessions::ProjectSummary;
 
 /// One host's environment.
@@ -32,7 +37,7 @@ pub fn host_environments(
     server_url: String,
     this_machine_host_id: Option<String>,
 ) -> Vec<HostEnvironment> {
-    let hosts: Vec<core_creation::CreationHost> = hosts.into_iter().map(Into::into).collect();
+    let hosts: Vec<core_creation::CreationHost> = map_vec(hosts);
     let this_machine = environment::this_machine_host_id(
         this_machine_host_id.as_deref(),
         environment::server_is_local(&server_url),
@@ -58,42 +63,54 @@ pub fn project_sandbox_host_choice() -> String {
     core_settings::SANDBOX_HOST_CHOICE.to_owned()
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// The stored new-session defaults of `project` (none for a label-only project).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn project_settings(
-        &self,
-        project: ProjectSummary,
-    ) -> Result<ProjectSettings, CoreError> {
-        self.sessions()
-            .project_settings(&project)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Saves `settings` as `project`'s defaults, keeping other stored keys; the worktree choice
-    /// is stored only when it differs from `always_use_worktree`. Returns the project with its
-    /// id (a label-only one is promoted).
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the promotion's, read and write errors.
-    pub async fn save_project_settings(
-        &self,
+    async fn project_settings(project: ProjectSummary) -> ProjectSettings
+        => |s| s.project_settings(&project);
+    /// Saves `settings` as `project`'s defaults, keeping other stored keys.
+    async fn save_project_settings(
         project: ProjectSummary,
         settings: ProjectSettings,
         always_use_worktree: bool,
-    ) -> Result<ProjectSummary, CoreError> {
-        self.sessions()
-            .save_project_settings(&project, &settings, always_use_worktree)
-            .await
-            .map_err(CoreError::from)
-    }
+    ) -> ProjectSummary
+        => |s| s.save_project_settings(&project, &settings, always_use_worktree);
+    /// Sets or clears `project`'s emoji icon.
+    async fn set_project_icon(project: ProjectSummary, icon: Option<String>) -> ProjectSummary
+        => |s| s.set_project_icon(&project, icon.as_deref());
+    /// How projects are sorted.
+    async fn project_sort_mode() -> ProjectSortMode
+        => |s| s.project_sort_mode();
+    /// Drops the saved project order, so projects sort by name again.
+    async fn sort_projects_alphabetically() -> ()
+        => |s| s.sort_projects_alphabetically();
+    /// Moves `session_id` into `target_id`'s slot of the Pinned section.
+    async fn move_pin(session_id: String, target_id: String) -> ()
+        => publish |this, s| s.move_pin(&session_id, &target_id, this.unix_ms());
+    /// Moves `session_id` into the nest of `destination_id`, or out of its nest with `None`.
+    async fn move_to_nest(session_id: String, destination_id: Option<String>) -> ()
+        => publish unit |_this, s| s.move_to_nest(&session_id, destination_id.as_deref());
+    /// Puts the pinned sessions named in `session_ids` into that order.
+    async fn set_pin_order(session_ids: Vec<String>) -> ()
+        => publish |this, s| s.set_pin_order(&session_ids, this.unix_ms());
+    /// Saves `projects` as the caller's project order, promoting label-only ones.
+    async fn save_project_order(projects: Vec<ProjectSummary>) -> Vec<ProjectSummary>
+        => publish |_this, s| s.save_project_order(&projects);
+    /// The server's hosts.
+    async fn hosts() -> Vec<CreationHost>
+        => vec |s| s.hosts();
+    /// Makes a project from a repository: clones it onto a host first, then creates the project.
+    async fn create_repository_project(request: RepositoryProjectRequest) -> ProjectSummary
+        => publish |_this, s| s.create_repository_project(&request);
+    /// Creates the folder `~/<name>` on `host_id` for a new project and returns its path.
+    async fn create_project_folder(host_id: String, name: String) -> String
+        => |s| s.create_project_folder(&host_id, &name);
+    /// Makes a project whose sessions start on a host, in a working directory when given.
+    async fn create_folder_project(request: FolderProjectRequest) -> ProjectSummary
+        => publish |_this, s| s.create_folder_project(&request);
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// Saves the viewer's project mute without changing its other settings.
     ///
     /// # Errors
@@ -109,126 +126,5 @@ impl ClientCore {
             crate::list_driver::ListMsg::RefreshProjects,
         ));
         Ok(project)
-    }
-
-    /// Sets or clears `project`'s emoji icon.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the promotion's, read and write errors.
-    pub async fn set_project_icon(
-        &self,
-        project: ProjectSummary,
-        icon: Option<String>,
-    ) -> Result<ProjectSummary, CoreError> {
-        self.sessions()
-            .set_project_icon(&project, icon.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// How projects are sorted.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn project_sort_mode(&self) -> Result<ProjectSortMode, CoreError> {
-        self.sessions()
-            .project_sort_mode()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Drops the saved project order, so projects sort by name again.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the write errors.
-    pub async fn sort_projects_alphabetically(&self) -> Result<(), CoreError> {
-        self.sessions()
-            .sort_projects_alphabetically()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Moves `session_id` into `target_id`'s slot of the Pinned section, pinning it when it is
-    /// not pinned yet (the web's drag onto a pinned row). It answers once the rows it changed,
-    /// or put back, are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `ReadOnly` without view permission; the read and write errors.
-    pub async fn move_pin(&self, session_id: String, target_id: String) -> Result<(), CoreError> {
-        let moved = self
-            .sessions()
-            .move_pin(&session_id, &target_id, self.unix_ms())
-            .await;
-        self.events_published().await;
-        moved.map_err(CoreError::from)
-    }
-
-    /// Moves `session_id` into the nest of `destination_id`, or out of its nest with `None`
-    /// (servers that report `session_nest_moves`). It answers once the moved row and the
-    /// members of both nests read again are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any write; `ReadOnly` for a session
-    /// the caller doesn't own; the write errors.
-    pub async fn move_to_nest(
-        &self,
-        session_id: String,
-        destination_id: Option<String>,
-    ) -> Result<(), CoreError> {
-        let moved = self
-            .sessions()
-            .move_to_nest(&session_id, destination_id.as_deref())
-            .await;
-        self.events_published().await;
-        moved.map(|_| ()).map_err(CoreError::from)
-    }
-
-    /// Puts the pinned sessions named in `session_ids` into that order, in the slots they hold
-    /// now; pins that are not named keep their place. It answers once the rows it changed, or
-    /// put back, are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `ReadOnly` without view permission; the write errors.
-    pub async fn set_pin_order(&self, session_ids: Vec<String>) -> Result<(), CoreError> {
-        let ordered = self
-            .sessions()
-            .set_pin_order(&session_ids, self.unix_ms())
-            .await;
-        self.events_published().await;
-        ordered.map_err(CoreError::from)
-    }
-
-    /// Saves `projects` as the caller's project order, promoting label-only ones; returns them
-    /// with their ids. It answers once the rows a promotion re-filed are published.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the promotion's and the write's errors.
-    pub async fn save_project_order(
-        &self,
-        projects: Vec<ProjectSummary>,
-    ) -> Result<Vec<ProjectSummary>, CoreError> {
-        let saved = self.sessions().save_project_order(&projects).await;
-        self.events_published().await;
-        saved.map_err(CoreError::from)
-    }
-
-    /// The server's hosts.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn hosts(&self) -> Result<Vec<CreationHost>, CoreError> {
-        self.sessions()
-            .hosts()
-            .await
-            .map(|hosts| hosts.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
     }
 }

@@ -5,7 +5,7 @@
   import UniformTypeIdentifiers
 
   final class MacSidebarSessionCell: NSTableCellView {
-    private var creatorLookup: SidebarCreatorTooltip?
+    private let creator = SidebarCreatorTracker()
     private let feed = SidebarSessionFeed()
     let face = MacSidebarSessionFace()
     private var source: SidebarSessionSource?
@@ -105,12 +105,7 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      guard area == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
-        owner: self)
-      addTrackingArea(area)
-      self.area = area
+      installHoverTracking(&area)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -141,28 +136,19 @@
     }
 
     private func updateCreatorTooltip() {
-      guard let row = current, let lookup = row.creatorLookup,
-        let request = lookup.request(
-          for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered)
-      else {
+      guard let row = current else {
         clearCreatorTooltip()
         return
       }
-      if creatorLookup?.request == request { return }
-      face.creatorTitle = "…"
-      face.updateAge(row)
-      creatorLookup = SidebarCreatorTooltip(request, lookup: lookup) { [weak self] title in
-        guard let self, self.creatorLookup?.request == request, let current = self.current else {
-          return
-        }
-        self.face.creatorTitle = title
+      creator.update(for: row, hovered: hovered) { [weak self] in
+        guard let self, let current = self.current else { return }
+        self.face.creatorTitle = self.creator.title
         self.face.updateAge(current)
       }
     }
 
     private func clearCreatorTooltip() {
-      guard creatorLookup != nil else { return }
-      creatorLookup = nil
+      guard creator.clear() else { return }
       face.creatorTitle = nil
       if let current { face.updateAge(current) }
     }
@@ -188,9 +174,8 @@
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       bindIfNeeded()
-      guard droppedItem(sender) != nil else { return [] }
-      let mask = sender.draggingSourceOperationMask
-      let operation: NSDragOperation = mask.contains(.move) ? .move : mask.intersection(.copy)
+      guard sender.sidebarDragItem != nil else { return [] }
+      let operation = sender.sidebarDropOperation
       if !operation.isEmpty {
         face.dropTarget =
           face.hasNestTarget
@@ -205,7 +190,7 @@
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       face.dropTarget = nil
-      guard let item = droppedItem(sender) else { return false }
+      guard let item = sender.sidebarDragItem else { return false }
       return drop(item, at: face.convert(sender.draggingLocation, from: nil).y)
     }
 
@@ -217,200 +202,56 @@
         ? SidebarRowDropZone.at(offset, height: Theme.Control.sidebarRow) : .row
       return source.drop(item, zone)
     }
+  }
 
-    private func droppedItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
-      sender.draggingPasteboard.string(forType: .string).flatMap(SidebarDragItem.init(payload:))
+  // MARK: - MacSidebarHelpers
+
+  extension NSTableView {
+    func reuseCell<Cell: NSTableCellView>(_ identifier: String, make: () -> Cell = { Cell() })
+      -> Cell
+    {
+      let id = NSUserInterfaceItemIdentifier(identifier)
+      let cell = makeView(withIdentifier: id, owner: nil) as? Cell ?? make()
+      cell.identifier = id
+      return cell
     }
   }
 
-  // MARK: - MacSidebarSessionActivity
+  extension NSView {
+    func installHoverTracking(_ area: inout NSTrackingArea?) {
+      guard area == nil else { return }
+      let tracking = NSTrackingArea(
+        rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
+        owner: self)
+      addTrackingArea(tracking)
+      area = tracking
+    }
+  }
 
-  /// The trailing indicator in an unselected session's table row.
-  final class MacSidebarSessionActivity: NSView {
-    struct Appearance: Equatable {
-      let tint: NativeColor
-      let fill: NativeColor?
-      let surface: NativeColor?
-      let locale: Locale
-      let animates: Bool
+  extension NSDraggingInfo {
+    var sidebarDragItem: SidebarDragItem? {
+      draggingPasteboard.string(forType: .string).flatMap(SidebarDragItem.init(payload:))
+    }
 
-      init(_ marker: SidebarMarker, in values: NativeViewContext) {
-        switch marker {
-        case .needsYou:
-          tint = Theme.attention.resolve(in: values)
-          fill = ThemeColor.attentionFill.resolve(in: values)
-          surface = ThemeColor.surface.resolve(in: values)
-        case .unread:
-          tint = Theme.unread.resolve(in: values)
-          (fill, surface) = (nil, nil)
-        case .working, .background:
-          tint = Theme.success.resolve(in: values)
-          (fill, surface) = (nil, nil)
-        case .sandboxOff:
-          tint = marker.disconnectedTint(contrast: values.colorSchemeContrast)
-          (fill, surface) = (nil, nil)
-        case .failed:
-          tint = Theme.failure.resolve(in: values)
-          (fill, surface) = (nil, nil)
-        default:
-          tint = .secondaryText
-          (fill, surface) = (nil, nil)
-        }
-        locale = values.locale
-        animates =
-          marker == .working && !values.accessibilityReduceMotion && values.appearsActive
-          && values.windowIsActive
+    var sidebarDropOperation: NSDragOperation {
+      let mask = draggingSourceOperationMask
+      return mask.contains(.move) ? .move : mask.intersection(.copy)
+    }
+  }
+
+  extension NSButton {
+    func configureSidebarIcon(symbol: String? = nil, target: AnyObject?, action: Selector) {
+      title = ""
+      isBordered = false
+      imagePosition = .imageOnly
+      setButtonType(.momentaryPushIn)
+      imageScaling = .scaleProportionallyDown
+      contentTintColor = .secondaryLabelColor
+      if let symbol {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
       }
-    }
-
-    private(set) var marker: SidebarMarker?
-    private(set) var idealSize = CGSize.zero
-    private let image = NSImageView()
-    private var spinner: NSProgressIndicator?
-    private var markerAppearance: Appearance?
-    private var title: NSAttributedString?
-    private var count: NSAttributedString?
-    private static let fontSize = NSFont.preferredFont(forTextStyle: .caption2).pointSize
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      setAccessibilityElement(false)
-      image.setAccessibilityElement(false)
-      image.imageScaling = .scaleProportionallyDown
-      addSubview(image)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ next: SidebarMarker, appearance: Appearance, help: String) {
-      toolTip = help
-      guard next != marker || markerAppearance != appearance else { return }
-      marker = next
-      markerAppearance = appearance
-      title = nil
-      count = nil
-      switch next {
-      case .needsYou(let requests):
-        var resource = NeedsYouCapsule.title
-        resource.locale = appearance.locale
-        let tint = appearance.tint
-        let title = NSAttributedString(
-          string: String(localized: resource),
-          attributes: [
-            .font: NSFont.systemFont(ofSize: Self.fontSize, weight: .semibold),
-            .foregroundColor: tint,
-          ])
-        self.title = title
-        if requests > 1 {
-          count = NSAttributedString(
-            string: requests.formatted(.number.locale(appearance.locale)),
-            attributes: [
-              .font: NSFont.monospacedDigitSystemFont(ofSize: Self.fontSize, weight: .semibold),
-              .foregroundColor: tint,
-            ])
-        }
-        let textWidth =
-          title.size().width + (count.map { Theme.Spacing.tiny + $0.size().width } ?? 0)
-        idealSize = CGSize(
-          width: ceil(textWidth + Theme.Spacing.small * 2),
-          height: ceil(title.size().height + NeedsYouCapsule.verticalPadding * 2))
-        image.isHidden = true
-      case .working: showSymbol("progress.indicator")
-      case .background: showSymbol("terminal")
-      case .failed: showSymbol("exclamationmark.circle.fill")
-      case .disconnected, .sandboxOff: showSymbol(SidebarMarker.disconnectedSymbol)
-      case .unread: showSymbol("circle.fill")
-      }
-      refreshSpinner()
-      needsLayout = true
-      needsDisplay = true
-    }
-
-    private func showSymbol(_ name: String) {
-      image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-      image.contentTintColor =
-        markerAppearance?.tint == .secondaryText
-        ? .secondaryLabelColor : markerAppearance.map { $0.tint }
-      image.isHidden = false
-      idealSize = CGSize(width: Theme.Control.icon, height: Theme.Control.icon)
-    }
-
-    static func symbolFrame(in slot: CGRect, unread: Bool) -> CGRect {
-      let side = min(unread ? 9 : 14, slot.width, slot.height)
-      return CGRect(x: slot.midX - side / 2, y: slot.midY - side / 2, width: side, height: side)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-      super.draw(dirtyRect)
-      guard let title, let fill = markerAppearance?.fill, let surface = markerAppearance?.surface
-      else {
-        return
-      }
-      let radius = bounds.height / 2
-      let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-      surface.setFill()
-      path.fill()
-      fill.setFill()
-      path.fill()
-      let labelX = bounds.minX + Theme.Spacing.small
-      let labelY = floor(bounds.midY - title.size().height / 2)
-      title.draw(at: CGPoint(x: labelX, y: labelY))
-      count?.draw(at: CGPoint(x: labelX + title.size().width + Theme.Spacing.tiny, y: labelY))
-    }
-
-    override func layout() {
-      super.layout()
-      let frame = Self.symbolFrame(in: bounds, unread: marker == .unread)
-      image.frame = frame
-      spinner?.frame = frame
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-      super.viewWillMove(toWindow: newWindow)
-      let notice = NSWindow.didChangeOcclusionStateNotification
-      NotificationCenter.default.removeObserver(self, name: notice, object: nil)
-      if let newWindow {
-        NotificationCenter.default.addObserver(
-          self, selector: #selector(refreshSpinner), name: notice, object: newWindow)
-      }
-    }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      refreshSpinner()
-    }
-
-    override func viewDidHide() {
-      super.viewDidHide()
-      refreshSpinner()
-    }
-
-    override func viewDidUnhide() {
-      super.viewDidUnhide()
-      refreshSpinner()
-    }
-
-    @objc private func refreshSpinner() {
-      let visible = unsafe window?.occlusionState.contains(.visible) == true
-      if markerAppearance?.animates == true, visible, !isHiddenOrHasHiddenAncestor {
-        image.isHidden = true
-        guard spinner == nil else { return }
-        let indicator = NSProgressIndicator()
-        indicator.style = .spinning
-        indicator.controlSize = .mini
-        indicator.setAccessibilityElement(false)
-        addSubview(indicator)
-        indicator.frame = Self.symbolFrame(in: bounds, unread: false)
-        indicator.startAnimation(nil)
-        spinner = indicator
-        image.isHidden = true
-      } else if let spinner {
-        spinner.stopAnimation(nil)
-        spinner.removeFromSuperview()
-        self.spinner = nil
-        image.isHidden = title != nil
-      }
+      self.target = target
+      self.action = action
     }
   }
 
@@ -430,14 +271,7 @@
         (pin, #selector(togglePin)), (archive, #selector(toggleArchive)),
         (more, #selector(openMenu)),
       ] {
-        button.title = ""
-        button.imagePosition = .imageOnly
-        button.isBordered = false
-        button.setButtonType(.momentaryPushIn)
-        button.imageScaling = .scaleProportionallyDown
-        button.contentTintColor = .secondaryLabelColor
-        button.target = self
-        button.action = action
+        button.configureSidebarIcon(target: self, action: action)
         addSubview(button)
       }
       set(more, title: String(localized: "More actions"), symbol: "ellipsis")
@@ -560,7 +394,7 @@
 
   /// Controls that appear while checking session rows or editing one title.
   struct MacSidebarSessionEditing {
-    private var check: NSImageView?
+    private var check: NativeIcon?
     private(set) var field: MacSidebarTitleField?
     private(set) var checked = false
     var isSelecting: Bool { check != nil }
@@ -570,16 +404,14 @@
       if isSelecting != row.isSelecting || checked != row.isChecked {
         checked = row.isChecked
         if row.isSelecting {
-          let image = check ?? NSImageView()
+          let image = check ?? NativeIcon()
           if check == nil {
-            image.setAccessibilityElement(false)
             face.addSubview(image)
             check = image
           }
-          image.image = NSImage(
-            systemSymbolName: checked ? "checkmark.circle.fill" : "circle",
-            accessibilityDescription: nil)
-          image.contentTintColor = checked ? .controlAccentColor : .secondaryLabelColor
+          image.show(
+            symbol: checked ? "checkmark.circle.fill" : "circle",
+            tintColor: checked ? .controlAccentColor : .secondaryLabelColor)
         } else {
           check?.removeFromSuperview()
           check = nil
@@ -758,6 +590,24 @@
       context.addPath(connector.path(in: rect))
       context.strokePath()
       context.restoreGState()
+    }
+  }
+
+  extension SessionRow: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = MacSidebarSessionCell
+    func makeControl(context: Context) -> MacSidebarSessionCell { MacSidebarSessionCell() }
+
+    func refresh(_ cell: MacSidebarSessionCell, context: Context) {
+      cell.show(standaloneSource, id: .session(session.id), environment: context.environment)
+    }
+
+    func measure(
+      _ proposal: ControlSizeLimit, control cell: MacSidebarSessionCell, context: Context
+    ) -> CGSize? {
+      let height = cell.face.intrinsicContentSize.height
+      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cell.fittingSize.width
+      return CGSize(width: width, height: height)
     }
   }
 #endif

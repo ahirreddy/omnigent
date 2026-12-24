@@ -28,7 +28,6 @@ extension WebView {
     changed()
   }
 
-  /// `error` is nil after a requested shutdown.
   func hostBecameUnavailable(_ error: WebLayerError?) {
     guard status != .closed else { return }
     layerHost.reset()
@@ -63,9 +62,7 @@ extension WebView {
       agentDragCapture?.event = message.fields.string(.JSON) ?? ""
       return
     }
-    if handleRendering(kind, message) {
-      return
-    }
+    if handleRendering(kind, message) { return }
     if handleNavigation(kind, message.fields) || handlePageEvent(kind, message.fields)
       || handleBrowserUI(kind, message.fields) || handleBrowsing(kind, message.fields)
       || handleSignIn(kind, message.fields)
@@ -81,7 +78,7 @@ extension WebView {
     case .viewCreated:
       viewCreated()
     case .urlChanged:
-      url = fields.string(.URL).flatMap(URL.init(string:))
+      url = fields.url(.URL)
     case .titleChanged:
       title = fields.string(.title) ?? ""
     case .loadingState:
@@ -106,10 +103,10 @@ extension WebView {
   }
 
   private func loadFailed(_ fields: WireDecoder) {
-    let failedURL = fields.string(.URL).flatMap(URL.init(string:))
+    let failedURL = fields.url(.URL)
     let code = Int(fields.i64(.errorCode) ?? 0)
     if code == Self.netErrorAborted, case .navigationBlocked = lastError {
-      return  // The rules aborted it; keep the reason rather than a plain cancellation.
+      return  // Keep the navigation rule block reason rather than a plain cancellation.
     }
     lastError =
       code == Self.netErrorAborted
@@ -123,21 +120,18 @@ extension WebView {
       let termination = RendererTermination(
         status: fields.i64(.status) ?? 0, code: fields.i64(.errorCode) ?? 0,
         hostMessage: fields.string(.message) ?? "")
-      // The raw numbers go to the log, where a crash report can be matched to them.
       Logger.view.error(
         "View \(self.id)'s renderer ended: status \(termination.status), code \(termination.code).")
       let detail = termination.summary
       lastError = .rendererTerminated(detail)
       onEvent?(.rendererTerminated(detail))
     case .downloadBlocked:
-      let blocked = fields.string(.URL).flatMap(URL.init(string:))
+      let blocked = fields.url(.URL)
       lastError = .downloadBlocked(url: blocked)
       onEvent?(.downloadBlocked(blocked))
     case .featureBlocked:
-      let feature = fields.string(.feature) ?? "A browser feature"
-      let detail = fields.string(.message) ?? ""
-      lastError = .featureBlocked(feature: feature, detail: detail)
-      onEvent?(.featureBlocked(feature: feature, detail: detail))
+      reportFeatureBlocked(
+        fields.string(.feature) ?? "A browser feature", detail: fields.string(.message) ?? "")
     case .cursorChanged:
       cursor = WebCursor(wire: fields.u64(.cursor) ?? 0)
     case .layerContext:
@@ -159,9 +153,7 @@ extension WebView {
     case .healthReport:
       session.noteHostReport(fields, view: self)
     case .popupVisibility:
-      if let released = layerHost.setPopupVisible(fields.bool(.visible)) {
-        acknowledge(released)
-      }
+      if let released = layerHost.setPopupVisible(fields.bool(.visible)) { acknowledge(released) }
     case .findResult:
       if fields.bool(.finalUpdate) {
         let count = Int(fields.i64(.count) ?? 0)
@@ -178,7 +170,6 @@ extension WebView {
 
   private func viewCreated() {
     status = .live
-    // Geometry, visibility and focus may have changed while the browser was being created.
     sendIfLive(.viewResize, geometryFields())
     sendIfLive(.viewVisibility, WireEncoder().bool(.visible, isVisible))
     if isFocused { sendIfLive(.viewFocus, WireEncoder().bool(.focused, true)) }
@@ -224,21 +215,28 @@ extension WebView {
       scale: fields.double(.scale) ?? scale,
       popupOrigin: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0),
       popupVisible: fields.bool(.visible))
-    for released in layerHost.present(frame) {
-      acknowledge(released)
-    }
-    let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-    let paint = fields.u64(.hostTimestampNanos) ?? now
-    noteDroppedFrames(fields.u64(.droppedFrames))
-    statistics.record(
-      latency: Double(now &- paint) / 1000,
-      copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
-    noteFrame()
-    noteFirstFrame()
+    for released in layerHost.present(frame) { acknowledge(released) }
+    recordFrameMetrics(fields, presentedNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
   }
 
-  /// Takes the host's count of frames it dropped because every buffer was busy, and says so in
-  /// the log when it grew: a page that looks frozen may be one whose last frame was dropped.
+  private func recordPresented(_ fields: WireDecoder) {
+    let paint = fields.u64(.hostTimestampNanos) ?? 0
+    recordFrameMetrics(fields, presentedNanos: fields.u64(.presentedNanos) ?? paint)
+  }
+
+  private func recordFrameMetrics(_ fields: WireDecoder, presentedNanos: UInt64) {
+    let paint = fields.u64(.hostTimestampNanos) ?? presentedNanos
+    noteDroppedFrames(fields.u64(.droppedFrames))
+    statistics.record(
+      latency: Double(presentedNanos &- paint) / 1000,
+      copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
+    noteFrame()
+    if !sawFirstFrame {
+      sawFirstFrame = true
+      onEvent?(.firstFramePresented(ContinuousClock.now - createdAt))
+    }
+  }
+
   private func noteDroppedFrames(_ total: UInt64?) {
     guard let total, total != statistics.framesDropped else { return }
     let added = total &- statistics.framesDropped
@@ -249,45 +247,27 @@ extension WebView {
     Logger.view.notice("View \(self.id): the host dropped \(added) frame(s), \(total) in all.")
   }
 
-  private func recordPresented(_ fields: WireDecoder) {
-    let paint = fields.u64(.hostTimestampNanos) ?? 0
-    let presented = fields.u64(.presentedNanos) ?? paint
-    noteDroppedFrames(fields.u64(.droppedFrames))
-    statistics.record(
-      latency: Double(presented &- paint) / 1000,
-      copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
-    noteFrame()
-    noteFirstFrame()
-  }
-
-  private func noteFirstFrame() {
-    guard !sawFirstFrame else { return }
-    sawFirstFrame = true
-    onEvent?(.firstFramePresented(ContinuousClock.now - createdAt))
-  }
-
   private func acknowledge(_ surfaceID: UInt32) {
     sendIfLive(.frameAck, WireEncoder().u64(.surfaceIndex, UInt64(surfaceID)))
   }
+
+  func reportFeatureBlocked(_ feature: String, detail: String, eventDetail: String? = nil) {
+    lastError = .featureBlocked(feature: feature, detail: detail)
+    onEvent?(.featureBlocked(feature: feature, detail: eventDetail ?? detail))
+  }
 }
 
-/// A drag the page started, for `WebSurfaceView` to run natively.
 struct WebDragStart {
   let data: WebDragData
   let operations: WebDragOperations
-  /// Where the drag started, in view points.
   let location: CGPoint
-  /// The drag image as PNG, when the page provided one.
   let image: Data?
 }
 
-/// Protocol 1.1 host requests: prompts, popups, policies, IME state and drags. See DESIGN.md,
-/// "Browser UI over the channel".
+/// Protocol 1.1 host requests: prompts, popups, policies, IME state, and drags.
 extension WebView {
   private func handleBrowserUI(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
-    if handlePromptRequest(kind, fields) {
-      return true
-    }
+    if handlePromptRequest(kind, fields) { return true }
     switch kind {
     case .promptCancelled:
       withdrawPrompt(
@@ -297,7 +277,7 @@ extension WebView {
     case .popupBlocked:
       popupBlocked(fields)
     case .navigationBlocked:
-      let url = fields.string(.URL).flatMap(URL.init(string:))
+      let url = fields.url(.URL)
       let reason = fields.string(.reason) ?? "Blocked by the navigation rules."
       lastError = .navigationBlocked(url: url, reason: reason)
       onEvent?(.navigationBlocked(url: url, reason: reason))
@@ -359,38 +339,9 @@ extension WebView {
     uiDelegate.webView(self, didRequest: prompt)
   }
 
-  /// Protocol 1.0 behavior for apps without UI: deny, and report it.
   private func denyWithoutDelegate(_ prompt: WebPrompt) {
-    let feature: String
-    switch prompt {
-    case .dialog(let request):
-      feature = "JavaScript dialog"
-      request.cancel()
-    case .permission(let request):
-      feature = "Permission prompt"
-      request.deny()
-    case .fileChooser(let request):
-      feature = "File chooser"
-      request.cancel()
-    case .download(let request):
-      feature = "Download"
-      request.cancel()
-    case .authentication(let request):
-      feature = "HTTP authentication"
-      request.cancel()
-    case .certificateError(let request):
-      feature = "Certificate error"
-      request.cancel()
-    case .contextMenu(let request):
-      feature = "Context menu"
-      request.dismiss()
-    case .color(let request):
-      feature = "Color chooser"
-      request.cancel()
-    }
-    let detail = "No WebViewUIDelegate is set for view \(id)."
-    lastError = .featureBlocked(feature: feature, detail: detail)
-    onEvent?(.featureBlocked(feature: feature, detail: detail))
+    let feature = prompt.denyByDefault()
+    reportFeatureBlocked(feature, detail: "No WebViewUIDelegate is set for view \(id).")
   }
 
   func promptFinished(_ request: WebPromptRequest) {
@@ -399,21 +350,16 @@ extension WebView {
   }
 
   private func withdrawPrompt(id: UInt64, reason: String) {
-    guard let prompt = pendingPrompts.first(where: { $0.id == id }) else {
-      return  // Answered already; the host's cancel crossed our reply.
-    }
+    guard let prompt = pendingPrompts.first(where: { $0.id == id }) else { return }
     prompt.request.withdraw(reason: reason)
     pendingPrompts.removeAll { $0.id == id }
     uiDelegate?.webView(self, didCancel: prompt, reason: reason)
   }
 
   func withdrawPrompts(reason: String) {
-    for prompt in pendingPrompts {
-      withdrawPrompt(id: prompt.id, reason: reason)
-    }
+    for prompt in pendingPrompts { withdrawPrompt(id: prompt.id, reason: reason) }
   }
 
-  /// Sends the popup policy and navigation rules to a 1.1 host.
   func sendPolicies() {
     guard status == .live, session.supportsBrowserUI else { return }
     send(.setPopupPolicy, WireEncoder().u64(.popupPolicy, popupPolicy.wire.rawValue))
@@ -422,14 +368,14 @@ extension WebView {
     send(.setNavigationRules, rules)
   }
 
-  /// A host-created popup arrived for this opener.
   func didOpen(_ popup: WebPopup) {
     guard let uiDelegate else {
-      let detail =
-        "No WebViewUIDelegate adopted the popup for \(popup.targetURL?.absoluteString ?? "a page")."
       popup.webView.close()
-      lastError = .featureBlocked(feature: "Popup", detail: detail)
-      onEvent?(.featureBlocked(feature: "Popup", detail: detail))
+      reportFeatureBlocked(
+        "Popup",
+        detail:
+          "No WebViewUIDelegate adopted the popup for \(popup.targetURL?.absoluteString ?? "a page")."
+      )
       return
     }
     uiDelegate.webView(self, didOpen: popup)
@@ -437,7 +383,7 @@ extension WebView {
 
   private func popupBlocked(_ fields: WireDecoder) {
     let blocked = WebBlockedPopup(
-      url: fields.string(.URL).flatMap(URL.init(string:)),
+      url: fields.url(.URL),
       disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0),
       userGesture: fields.bool(.userGesture),
       reason: fields.string(.reason) ?? "Blocked by the popup policy.")
@@ -465,7 +411,6 @@ extension WebView {
       image: fields.data(.image))
     onEvent?(.dragStarted(data))
     guard let onStartDrag else {
-      // No view on screen to drag from (an agent view): end it at once.
       renderer.dragSourceEnded(at: start.location, operation: [])
       return
     }
@@ -486,20 +431,14 @@ extension WebView {
       value.count == 4 ? CGRect(x: value[0], y: value[1], width: value[2], height: value[3]) : nil
     }
   }
-  // MARK: Freeze diagnostics
-  // Freeze diagnostics for one view: what the client sent and got back, and the lines it writes.
-  // See DESIGN.md, "Freeze diagnostics".
 
-  /// Counts an input aimed at the page, whether or not the view could send it.
+  // MARK: Freeze diagnostics
+
   func noteInput(_ input: OWLInputClass) {
     freeze.noteInput(input, sent: status == .live, now: session.uptimeNanos())
   }
 
-  /// A user's input reached the view. `happened` is the event's own time, in seconds of
-  /// uptime: when that was long ago the app's main thread was busy, the page got nothing
-  /// meanwhile, and a line says so.
   func noteInputDelivery(happened: TimeInterval) {
-    // Events built without a time carry zero; nothing can be said about those.
     guard happened > 0, happened < 1e9 else { return }
     let now = session.uptimeNanos()
     guard let late = freeze.noteDelivery(happened: UInt64(happened * 1e9), now: now) else {
@@ -511,12 +450,8 @@ extension WebView {
         + session.freezeStateText(now: now))
   }
 
-  /// A frame reached the screen (remote layer) or this process (IOSurface).
-  func noteFrame() {
-    freeze.noteFrame(now: session.uptimeNanos())
-  }
+  func noteFrame() { freeze.noteFrame(now: session.uptimeNanos()) }
 
-  /// One tick of the session's freeze timer.
   func freezeTick(now: UInt64) {
     switch freeze.tick(now: now) {
     case .quiet:
@@ -532,9 +467,6 @@ extension WebView {
     checkFramesAreSeen(now: now)
   }
 
-  /// Frames the host presents into a layer that is in no window, or has no size, change nothing
-  /// on screen: the page looks frozen while both processes count frames. Agent pages are never
-  /// shown and are left out.
   private func checkFramesAreSeen(now: UInt64) {
     guard !rendersOffscreen else { return }
     let showable = layerHost.isShowable && surfaceState?().inWindow == true
@@ -550,7 +482,6 @@ extension WebView {
     }
   }
 
-  /// What the app believes about this view, as `key=value` pairs. Never a URL or page content.
   func freezeStateText(now: UInt64) -> String {
     let surface = surfaceState?().text ?? "none"
     let report = lastHostReport.map {
@@ -570,13 +501,11 @@ extension WebView {
     ].joined(separator: " ")
   }
 
-  /// Milliseconds from `then` to `now`, or -1 when `then` is never.
   nonisolated static func ageMilliseconds(_ now: UInt64, _ then: UInt64) -> Int64 {
     guard then != 0 else { return -1 }
     return now > then ? Int64((now - then) / 1_000_000) : 0
   }
 
-  /// The page's host name, or its scheme when it has none. Nothing else of the URL is logged.
   private var freezeSite: String {
     guard let url else { return "-" }
     let site = url.host() ?? url.scheme.map { "\($0):" } ?? "-"
@@ -596,10 +525,24 @@ extension WebView {
     }
   }
 
-  /// Writes what was just told to the host about visibility or focus.
   func logFreezeTransition(_ what: String) {
     session.logFreeze(
       "kind=client-\(what) view=\(id) status=\(freezeStatusName) "
         + "surface=\(surfaceState?().text ?? "none")")
+  }
+}
+
+private extension WebPrompt {
+  func denyByDefault() -> String {
+    switch self {
+    case .dialog(let request): request.cancel(); return "JavaScript dialog"
+    case .permission(let request): request.deny(); return "Permission prompt"
+    case .fileChooser(let request): request.cancel(); return "File chooser"
+    case .download(let request): request.cancel(); return "Download"
+    case .authentication(let request): request.cancel(); return "HTTP authentication"
+    case .certificateError(let request): request.cancel(); return "Certificate error"
+    case .contextMenu(let request): request.dismiss(); return "Context menu"
+    case .color(let request): request.cancel(); return "Color chooser"
+    }
   }
 }

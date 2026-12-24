@@ -8,9 +8,11 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use omnigent_core as core;
+pub use omnigent_core::auth::{SecureStoreError, SecureStoreKey};
+pub use omnigent_core::realtime::SocketMessage;
 
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 
@@ -153,48 +155,9 @@ impl CoreTask {
 impl CoreTask {
     /// Runs the work. A second call returns at once.
     pub async fn run(&self) {
-        let future = self
-            .future
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let future = crate::engine::lock(&self.future).take();
         if let Some(future) = future {
             future.await;
-        }
-    }
-}
-
-/// Where a secret lives: on Apple `namespace` selects the Keychain service and `account` the
-/// item's account. Items are device-only and readable once the device is unlocked.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct SecureStoreKey {
-    /// The owning flow: `oidc`, `accounts` or `databricks`.
-    pub namespace: String,
-    /// The item within the namespace.
-    pub account: String,
-}
-
-/// Why the host's secure store failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
-pub enum SecureStoreError {
-    /// The store cannot be read now, typically because the device is locked.
-    #[error("secure storage unavailable: {message}")]
-    Unavailable {
-        /// Host detail, for example the `OSStatus`.
-        message: String,
-    },
-    /// Any other failure.
-    #[error("secure storage failed: {message}")]
-    Other {
-        /// Host detail.
-        message: String,
-    },
-}
-
-impl From<uniffi::UnexpectedUniFFICallbackError> for SecureStoreError {
-    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Other {
-            message: format!("unexpected secure store error: {}", error.reason),
         }
     }
 }
@@ -362,26 +325,11 @@ pub enum SocketEnd {
     },
 }
 
-/// One WebSocket data frame.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum SocketMessage {
-    /// A text frame.
-    Text {
-        /// The text.
-        text: String,
-    },
-    /// A binary frame.
-    Binary {
-        /// The bytes.
-        bytes: Vec<u8>,
-    },
-}
-
 /// One callback a [`MessageSink`] received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SocketEvent {
     Opened,
-    Message(core::realtime::SocketMessage),
+    Message(SocketMessage),
     Ended(core::realtime::SocketEnd),
 }
 
@@ -415,7 +363,7 @@ impl MessageSink {
 
     /// One inbound data frame.
     pub fn message(&self, message: SocketMessage) {
-        (self.deliver)(SocketEvent::Message(message.into()));
+        (self.deliver)(SocketEvent::Message(message));
     }
 
     /// The connection is over.
@@ -450,15 +398,6 @@ impl From<SocketEnd> for core::realtime::SocketEnd {
     }
 }
 
-impl From<SocketMessage> for core::realtime::SocketMessage {
-    fn from(message: SocketMessage) -> Self {
-        match message {
-            SocketMessage::Text { text } => Self::Text(text),
-            SocketMessage::Binary { bytes } => Self::Binary(bytes),
-        }
-    }
-}
-
 /// The host transport as the core's `HttpTransport`.
 #[derive(Clone)]
 pub(crate) struct ForeignHttp(pub(crate) Arc<dyn HttpTransport>);
@@ -489,46 +428,27 @@ impl fmt::Debug for ForeignStore {
     }
 }
 
-fn store_error(error: SecureStoreError) -> core::auth::SecureStoreError {
-    match error {
-        SecureStoreError::Unavailable { message } => {
-            core::auth::SecureStoreError::Unavailable { message }
-        }
-        SecureStoreError::Other { message } => core::auth::SecureStoreError::Other { message },
-    }
-}
-
-fn store_key(key: core::auth::SecureStoreKey) -> SecureStoreKey {
-    SecureStoreKey {
-        namespace: key.namespace,
-        account: key.account,
-    }
-}
-
 impl core::auth::SecureStore for ForeignStore {
     fn get(
         &self,
-        key: core::auth::SecureStoreKey,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, core::auth::SecureStoreError>> {
+        key: SecureStoreKey,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, SecureStoreError>> {
         let store = Arc::clone(&self.0);
-        async move { store.get(store_key(key)).await.map_err(store_error) }
+        async move { store.get(key).await }
     }
 
     fn set(
         &self,
-        key: core::auth::SecureStoreKey,
+        key: SecureStoreKey,
         value: Vec<u8>,
-    ) -> impl Future<Output = Result<(), core::auth::SecureStoreError>> {
+    ) -> impl Future<Output = Result<(), SecureStoreError>> {
         let store = Arc::clone(&self.0);
-        async move { store.set(store_key(key), value).await.map_err(store_error) }
+        async move { store.set(key, value).await }
     }
 
-    fn delete(
-        &self,
-        key: core::auth::SecureStoreKey,
-    ) -> impl Future<Output = Result<(), core::auth::SecureStoreError>> {
+    fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>> {
         let store = Arc::clone(&self.0);
-        async move { store.delete(store_key(key)).await.map_err(store_error) }
+        async move { store.delete(key).await }
     }
 }
 

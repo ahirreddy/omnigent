@@ -12,9 +12,14 @@ use omnigent_core::schedule as rules;
 pub use omnigent_core::schedule::{
     ScheduleEnd, ScheduleFrequency, ScheduleModel, SchedulePreset, Weekday,
 };
+use omnigent_core::workflows::automation_runs as run_steps;
+pub use omnigent_core::workflows::automation_runs::AutomationRunSteps;
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::{map_struct, session_methods};
+use crate::session_journal::StepStatus;
+use crate::workflows::WorkflowRun;
 
 /// One UI feature default explicitly advertised by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -285,21 +290,14 @@ impl From<core::RunPullRequests> for RunPullRequests {
 
 impl From<core::AutomationRun> for AutomationRun {
     fn from(run: core::AutomationRun) -> Self {
-        Self {
-            id: run.id,
-            in_flight_label: run.status.in_flight_label().map(str::to_owned),
-            status: run.status,
-            started_at: run.started_at,
-            duration: run.duration,
-            session_id: run.session_id,
-            failure_stage: run.failure_stage,
-            failure_reason: run.failure_reason,
-            unread: run.unread,
-            session_cost: run.session_cost,
-            needs_approval: run.needs_approval,
-            error_detail: run.error_detail,
-            session_running: run.session_running,
-        }
+        let in_flight_label = run.status.in_flight_label().map(str::to_owned);
+        map_struct!(run => Self {
+            same: [
+                id, status, started_at, duration, session_id, failure_stage, failure_reason,
+                unread, session_cost, needs_approval, error_detail, session_running,
+            ],
+            set: { in_flight_label: in_flight_label },
+        })
     }
 }
 
@@ -392,21 +390,97 @@ pub fn default_schedule_model() -> ScheduleModel {
     ScheduleModel::default()
 }
 
+session_methods! {
+    /// A branding logo's bytes, by the path the server's branding gave.
+    async fn branding_logo(path: String) -> Vec<u8> => |s| s.branding_logo(&path);
+    /// One page of the automations other users shared with the caller, after `after`.
+    async fn shared_automations(after: Option<String>) -> SharedAutomationsPage
+        => |s| s.shared_automations(after.as_deref());
+    /// The PRs the newest runs of automation `id` created or worked on.
+    async fn automation_run_pull_requests(id: String) -> Vec<RunPullRequests>
+        => vec |s| s.automation_run_pull_requests(&id);
+    /// Everyone automation `id` is shared with; only its owner may list them.
+    async fn automation_grants(id: String) -> Vec<AutomationGrant> => |s| s.automation_grants(&id);
+    /// Shares automation `id` with `user_id` at read access. Never retried.
+    async fn grant_automation_access(id: String, user_id: String) -> ()
+        => |s| s.grant_automation_access(&id, &user_id);
+    /// Stops sharing automation `id` with `user_id`. Never retried.
+    async fn revoke_automation_access(id: String, user_id: String) -> ()
+        => |s| s.revoke_automation_access(&id, &user_id);
+    /// The hosts that deliver long session messages, for a trigger's message budget.
+    async fn long_message_hosts() -> Vec<String> => |s| s.long_message_hosts();
+    /// The caller's automations.
+    async fn automations() -> Vec<Automation> => |s| s.automations();
+    /// Creates an automation.
+    async fn create_automation(draft: AutomationDraft) -> Automation
+        => |s| s.create_automation(&draft);
+    /// Saves the edits of `saved`, sending only what changed.
+    async fn update_automation(saved: Automation, draft: AutomationDraft) -> Automation
+        => |s| s.update_automation(&saved, &draft);
+    /// An automation's runs, newest first.
+    async fn automation_runs(id: String) -> Vec<AutomationRun> => vec |s| s.automation_runs(&id);
+    /// Pauses or resumes an automation.
+    async fn set_automation_paused(id: String, paused: bool) -> Automation
+        => |s| s.set_automation_paused(&id, paused);
+    /// Starts a run now.
+    async fn run_automation(id: String) -> () => |s| s.run_automation(&id);
+    /// Starts a run now and returns its id; `nil` from servers that don't say.
+    async fn start_automation_run(id: String) -> Option<String> => |s| s.start_automation_run(&id);
+    /// Deletes an automation; its sessions stay.
+    async fn delete_automation(id: String) -> () => |s| s.delete_automation(&id);
+    /// Deletes the automation that runs from a session about to be deleted.
+    async fn delete_source_automation(id: String) -> () => |s| s.delete_source_automation(&id);
+    /// Records this device's IANA time zone as the one agent-created automations run in.
+    async fn report_automation_timezone(timezone: String) -> ()
+        => |s| s.report_automation_timezone(&timezone);
+    /// The plans the newest runs of automation `id` follow; a viewer gets none.
+    async fn automation_run_steps(id: String) -> Vec<AutomationRunSteps>
+        => |s| s.automation_run_steps(&id);
+}
+
+/// What a run's agent last wrote about its work.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct RunStatusText {
+    /// The status it wrote.
+    pub status: StepStatus,
+    /// The status's label: "Done", "Waiting for you".
+    pub label: String,
+    /// Its words, e.g. "Opened 2 PRs".
+    pub text: String,
+}
+
+/// The newest status words a run's agent wrote; `nil` when none gave any.
+#[uniffi::export]
+#[must_use]
+pub fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> {
+    run_steps::latest_status_text(&steps.statuses).map(|found| RunStatusText {
+        status: found.status,
+        label: found.status.label().to_owned(),
+        text: found.text,
+    })
+}
+
+/// Whether the run stops, continues or acts on its tasks.
+#[uniffi::export]
+#[must_use]
+pub fn automation_run_takes_actions(steps: AutomationRunSteps) -> bool {
+    steps.takes_actions()
+}
+
+/// The run as a workflow run of `session_id`, for its strip, graph and plan control.
+#[uniffi::export]
+#[must_use]
+pub fn automation_run_workflow_run(
+    steps: AutomationRunSteps,
+    session_id: String,
+    started_at: i64,
+    session_working: bool,
+) -> WorkflowRun {
+    steps.as_workflow_run(&session_id, started_at, session_working)
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// A branding logo's bytes, by the path the server's branding gave.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` for another path, `MalformedResponse` for an
-    /// empty or oversized image, and the read errors.
-    pub async fn branding_logo(&self, path: String) -> Result<Vec<u8>, CoreError> {
-        self.sessions()
-            .branding_logo(&path)
-            .await
-            .map_err(CoreError::from)
-    }
-
     /// Which top-level pages the server offers.
     ///
     /// # Errors
@@ -418,277 +492,38 @@ impl ClientCore {
             .server_pages_and_branding()
             .await
             .map_err(CoreError::from)?;
-        Ok(ServerPages {
-            ui_feature_defaults: pages
-                .ui_feature_defaults
-                .advertised()
-                .map(|(name, enabled)| UiFeatureDefault {
-                    name: name.to_owned(),
-                    enabled,
-                })
-                .collect(),
-            branding,
-            automations: pages.automations,
-            automation_session_modes: pages.automation_session_modes,
-            usage: pages.usage,
-            archive_worktree_cleanup: pages.archive_worktree_cleanup,
-            sharing: pages.sharing,
-            sharing_disabled: pages.sharing_disabled,
-            gadgets: pages.gadgets,
-            gadget_shared_list: pages.gadget_shared_list,
-            gadget_shared_from_opened: pages.gadget_shared_from_opened,
-            canvas: pages.canvas,
-            automations_v2: pages.automations_v2,
-            automation_projects: pages.automation_projects,
-            managed_sandboxes: pages.managed_sandboxes,
-            automation_triggers: pages.automation_triggers,
-            sibling_sessions: pages.sibling_sessions,
-            session_nest_moves: pages.session_nest_moves,
-            sibling_session_destinations: Some(pages.sibling_destinations),
-            inbox_items: pages.inbox_items,
-            inbox_mark_all_read: pages.inbox_mark_all_read,
-            automation_inbox: pages.automation_inbox,
-            advisor: pages.advisor,
-            public_sharing: pages.public_sharing,
-            sharing_read_only: pages.sharing_read_only,
-            sharing_restricted: pages.sharing_restricted,
-            public_edit: pages.public_edit,
-            project_repository_creation: pages.project_repository_creation,
-            project_kanban: pages.project_kanban,
-            session_overview: pages.session_overview,
-            import_review: pages.import_review,
-            floating_composer: pages.floating_composer,
-            splittable_terminal_view: pages.splittable_terminal_view,
-            automation_subhour: pages.automation_subhour,
-            automation_subhour_new_sandbox: pages.automation_subhour_new_sandbox,
-            automation_trigger_headers: pages.automation_trigger_headers,
-            automation_trigger_poll_minutes: pages.automation_trigger_poll_minutes,
-            session_message_max_chars: pages.session_message_max_chars,
-            automation_mcp_services: pages.automation_mcp_services,
-            automation_source_sessions: pages.automation_source_sessions,
-            automation_sharing: pages.automation_sharing,
-            automation_shared_with_me: pages.automation_shared_with_me,
-            automation_clone: pages.automation_clone,
-            automation_default_timezone: pages.automation_default_timezone,
-            automation_run_pull_requests: pages.automation_run_pull_requests,
-            automation_harness_settings: pages.automation_harness_settings,
-            automation_approval_skipping_modes: pages.automation_approval_skipping_modes,
-            session_create_permission_modes: pages.session_create_permission_modes,
-            workflows: pages.workflows,
-            workflow_sharing: pages.workflow_sharing,
-            session_create_workflow_id: pages.session_create_workflow_id,
-            scheduled_task_workflow_id: pages.scheduled_task_workflow_id,
-            session_mute: pages.session_mute,
-            project_mute: pages.project_mute,
-            session_grids: pages.session_grids,
-            sidebar_saved_views: pages.sidebar_saved_views,
-        })
-    }
-
-    /// One page of the automations other users shared with the caller, after `after`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn shared_automations(
-        &self,
-        after: Option<String>,
-    ) -> Result<SharedAutomationsPage, CoreError> {
-        self.sessions()
-            .shared_automations(after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The PRs the newest runs of automation `id` created or worked on.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the read errors and `MalformedResponse`.
-    pub async fn automation_run_pull_requests(
-        &self,
-        id: String,
-    ) -> Result<Vec<RunPullRequests>, CoreError> {
-        self.sessions()
-            .automation_run_pull_requests(&id)
-            .await
-            .map(|runs| runs.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// Everyone automation `id` is shared with; only its owner may list them.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors, `MalformedResponse` and
-    /// `InvalidPagination`.
-    pub async fn automation_grants(&self, id: String) -> Result<Vec<AutomationGrant>, CoreError> {
-        self.sessions()
-            .automation_grants(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Shares automation `id` with `user_id` at read access. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors
-    /// (`Rejected` with the server's reason, `Forbidden`).
-    pub async fn grant_automation_access(
-        &self,
-        id: String,
-        user_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .grant_automation_access(&id, &user_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Stops sharing automation `id` with `user_id`. Never retried.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier` before any request, and the write errors.
-    pub async fn revoke_automation_access(
-        &self,
-        id: String,
-        user_id: String,
-    ) -> Result<(), CoreError> {
-        self.sessions()
-            .revoke_automation_access(&id, &user_id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The hosts that deliver long session messages, for a trigger's message budget.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn long_message_hosts(&self) -> Result<Vec<String>, CoreError> {
-        self.sessions()
-            .long_message_hosts()
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// The caller's automations.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors and `MalformedResponse`.
-    pub async fn automations(&self) -> Result<Vec<Automation>, CoreError> {
-        self.sessions().automations().await.map_err(CoreError::from)
-    }
-
-    /// Creates an automation.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for an incomplete or refused draft; the write errors.
-    pub async fn create_automation(&self, draft: AutomationDraft) -> Result<Automation, CoreError> {
-        self.sessions()
-            .create_automation(&draft)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Saves the edits of `saved`, sending only what changed.
-    ///
-    /// # Errors
-    ///
-    /// As `create_automation`, plus `InvalidIdentifier`.
-    pub async fn update_automation(
-        &self,
-        saved: Automation,
-        draft: AutomationDraft,
-    ) -> Result<Automation, CoreError> {
-        self.sessions()
-            .update_automation(&saved, &draft)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// An automation's runs, newest first.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the read errors and `MalformedResponse`.
-    pub async fn automation_runs(&self, id: String) -> Result<Vec<AutomationRun>, CoreError> {
-        self.sessions()
-            .automation_runs(&id)
-            .await
-            .map(|runs| runs.into_iter().map(Into::into).collect())
-            .map_err(CoreError::from)
-    }
-
-    /// Pauses or resumes an automation.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the write errors.
-    pub async fn set_automation_paused(
-        &self,
-        id: String,
-        paused: bool,
-    ) -> Result<Automation, CoreError> {
-        self.sessions()
-            .set_automation_paused(&id, paused)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Starts a run now.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; `Rejected` while a run is starting; the write
-    /// errors.
-    pub async fn run_automation(&self, id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .run_automation(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Starts a run now and returns its id, which the history highlights; `nil` from servers
-    /// that don't say.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: as [`Self::run_automation`].
-    pub async fn start_automation_run(&self, id: String) -> Result<Option<String>, CoreError> {
-        self.sessions()
-            .start_automation_run(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Deletes an automation; its sessions stay.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the write errors.
-    pub async fn delete_automation(&self, id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .delete_automation(&id)
-            .await
-            .map_err(CoreError::from)
-    }
-
-    /// Deletes the automation that runs from a session about to be deleted; one already gone
-    /// counts as deleted.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`; the write errors other than 404.
-    pub async fn delete_source_automation(&self, id: String) -> Result<(), CoreError> {
-        self.sessions()
-            .delete_source_automation(&id)
-            .await
-            .map_err(CoreError::from)
+        let ui_feature_defaults = pages
+            .ui_feature_defaults
+            .advertised()
+            .map(|(name, enabled)| UiFeatureDefault {
+                name: name.to_owned(),
+                enabled,
+            })
+            .collect();
+        Ok(map_struct!(pages => ServerPages {
+            same: [
+                automations, automation_session_modes, usage, archive_worktree_cleanup, sharing,
+                sharing_disabled, gadgets, gadget_shared_list, gadget_shared_from_opened, canvas,
+                automations_v2, automation_projects, managed_sandboxes, automation_triggers,
+                sibling_sessions, session_nest_moves, inbox_items, inbox_mark_all_read,
+                automation_inbox, advisor, public_sharing, sharing_read_only, sharing_restricted,
+                public_edit, project_repository_creation, project_kanban, session_overview,
+                import_review, floating_composer, splittable_terminal_view, automation_subhour,
+                automation_subhour_new_sandbox, automation_trigger_headers,
+                automation_trigger_poll_minutes, session_message_max_chars,
+                automation_mcp_services, automation_source_sessions, automation_sharing,
+                automation_shared_with_me, automation_clone, automation_default_timezone,
+                automation_run_pull_requests, automation_harness_settings,
+                automation_approval_skipping_modes, session_create_permission_modes, workflows,
+                workflow_sharing, session_create_workflow_id, scheduled_task_workflow_id,
+                session_mute, project_mute, session_grids, sidebar_saved_views,
+            ],
+            set: {
+                ui_feature_defaults: ui_feature_defaults,
+                branding: branding,
+                sibling_session_destinations: Some(pages.sibling_destinations),
+            },
+        }))
     }
 
     /// Copies an automation under a new id, with its settings and schedule and none of its runs.
@@ -721,18 +556,5 @@ impl ClientCore {
                     other => other,
                 }
             })
-    }
-
-    /// Records this device's IANA time zone as the one agent-created automations run in.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Rejected` for an empty zone (nothing is sent) or one the server
-    /// refuses; the write errors.
-    pub async fn report_automation_timezone(&self, timezone: String) -> Result<(), CoreError> {
-        self.sessions()
-            .report_automation_timezone(&timezone)
-            .await
-            .map_err(CoreError::from)
     }
 }

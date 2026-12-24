@@ -127,8 +127,6 @@ public protocol FocusedActions {
   var menuSignature: MenuSignature { get }
 
   /// A copy whose closures call the same closures of the actions `latest` returns.
-  /// - Parameter latest: The newest actions.
-  /// - Returns: The forwarding copy.
   func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self
 }
 
@@ -150,9 +148,7 @@ public final class FocusedActionsRelay<Actions: FocusedActions> {
   /// Creates a relay.
   public init() {}
 
-  /// The value to publish for `actions`: the last one while the menus would look the same.
-  /// - Parameter actions: The current actions, or `nil` for none.
-  /// - Returns: The value for `focusedSceneValue`.
+  /// Returns the published value for `actions`, reusing the last while the menus would match.
   public func publish(_ actions: Actions?) -> Actions? {
     latest = actions
     guard let actions else {
@@ -197,8 +193,6 @@ extension SessionCommandActions: FocusedActions {
   }
 
   /// A copy whose commands call `latest`'s.
-  /// - Parameter latest: The newest commands.
-  /// - Returns: The forwarding copy.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     var copy = Self(
       send: Self.forward(send, \.send, to: latest),
@@ -236,8 +230,6 @@ extension PaletteCommandActions: FocusedActions {
   public var menuSignature: Bool { true }
 
   /// A copy whose actions call `latest`'s.
-  /// - Parameter latest: The newest actions.
-  /// - Returns: The forwarding copy.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     Self(
       openPalette: { latest()?.openPalette() }, openShortcuts: { latest()?.openShortcuts() },
@@ -270,8 +262,6 @@ extension TabCommandActions: FocusedActions {
   }
 
   /// A copy whose commands call `latest`'s.
-  /// - Parameter latest: The newest commands.
-  /// - Returns: The forwarding copy.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     var copy = Self(
       newTab: { latest()?.newTab() },
@@ -318,11 +308,7 @@ public struct ServerCommandActions {
   /// Open another window on this server (Shift-Command-N), where the platform has windows.
   public var newWindow: (@MainActor () -> Void)?
 
-  /// Creates the actions.
-  /// - Parameters:
-  ///   - reconnect: Reconnect.
-  ///   - changeServer: Change server.
-  ///   - signOut: Sign out.
+  /// Creates server command actions.
   public init(
     reconnect: (@MainActor () -> Void)? = nil, changeServer: (@MainActor () -> Void)? = nil,
     signOut: (@MainActor () -> Void)? = nil
@@ -468,9 +454,7 @@ extension OmnigentCommands {
       if isEnabled { run() }
     }
   }
-#endif
-
-#if os(iOS)
+#else
   /// The scene’s menu bar and hardware-keyboard responder. All actions stay in the current scene.
   open class OmnigentCommandController: UIViewController {
     /// Resolves the active pane at validation and dispatch time.

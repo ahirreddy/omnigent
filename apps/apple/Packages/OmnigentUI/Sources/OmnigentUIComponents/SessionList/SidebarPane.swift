@@ -22,11 +22,7 @@ private struct SidebarInputs: Equatable {
   let harnessIcon: HarnessIconStyle
   let boardsEnabled: Bool
   let pins: SidebarGadgets.Snapshot
-  #if os(iOS)
-    let section: PhoneSidebarSection?
-  #else
-    let quickActions: Bool
-  #endif
+  let platform: SidebarPane.PlatformInputs
 
   init(_ sidebar: SidebarView) {
     let memory = sidebar.memory
@@ -42,11 +38,7 @@ private struct SidebarInputs: Equatable {
     harnessIcon = memory.harnessIcon.value
     boardsEnabled = memory.boardsEnabled.value
     pins = memory.pins
-    #if os(iOS)
-      section = sidebar.phoneSection?.value
-    #else
-      quickActions = memory.quickActions.value
-    #endif
+    platform = SidebarPane.PlatformInputs(sidebar)
   }
 }
 
@@ -61,11 +53,9 @@ final class SidebarPane: NativeLayoutView {
   private let undo = NativeSlot(frame: .zero)
   private let notice = NativeSlot(frame: .zero)
   private let footer = NativeSlot(frame: .zero)
-  #if os(macOS)
-    var titlebarInset: CGFloat = 0 {
-      didSet { if titlebarInset != oldValue { needsLayout = true } }
-    }
-  #endif
+  var titlebarInset: CGFloat = 0 {
+    didSet { if titlebarInset != oldValue { requestLayout() } }
+  }
   private let backdrop = ThemeBackdrop(.sidebar, in: .init())
   private let forms = ProjectFormPresenter()
   private let relay = SearchTextRelay(.constant(""))
@@ -82,20 +72,7 @@ final class SidebarPane: NativeLayoutView {
     addSubview(stack)
     headerArea.append(header)
     stack.append(headerArea)
-    #if os(macOS)
-      let searchArea = NativeStack(
-        insets: .init(
-          leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-          trailing: Theme.Spacing.medium), views: [search])
-      stack.append(searchArea)
-      addTrackingArea(
-        NSTrackingArea(
-          rect: .zero,
-          options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
-          owner: self, userInfo: nil))
-    #else
-      stack.append(search)
-    #endif
+    configurePlatformSearch()
     stack.append(list, share: 1)
     for slot in [selection, undo, notice, footer] { stack.append(slot) }
   }
@@ -187,14 +164,7 @@ final class SidebarPane: NativeLayoutView {
       sidebar.actions.setOpenProjects?(sidebar.expandedProjects)
     }
     let standard = SidebarHeader(state: sidebar.state, actions: sidebar.actions)
-    #if os(macOS)
-      headerArea.insets = standard.insets
-      header.mount(standard.content(in: context), in: context)
-      search.mount(SidebarSearchBox(text: relay.binding), in: context)
-      list.mount(sidebar.table, in: context)
-    #else
-      updateMobile(sidebar, inputs: inputs, standard: standard)
-    #endif
+    refreshPlatformContent(sidebar, inputs: inputs, standard: standard)
     selection.show(sidebar.bottomBars.selection?.bar, in: context)
     context.pagePaletteActions(on: selection) { [weak self] in
       self?.current?.bottomBars.selection?.paletteActions ?? []
@@ -203,6 +173,33 @@ final class SidebarPane: NativeLayoutView {
   }
 
   #if os(macOS)
+    fileprivate struct PlatformInputs: Equatable {
+      let quickActions: Bool
+      init(_ sidebar: SidebarView) { quickActions = sidebar.memory.quickActions.value }
+    }
+
+    private func configurePlatformSearch() {
+      let searchArea = NativeStack(
+        insets: .init(
+          leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
+          trailing: Theme.Spacing.medium), views: [search])
+      stack.append(searchArea)
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero,
+          options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
+          owner: self, userInfo: nil))
+    }
+
+    private func refreshPlatformContent(
+      _ sidebar: SidebarView, inputs: SidebarInputs, standard: SidebarHeader
+    ) {
+      headerArea.insets = standard.insets
+      header.mount(standard, in: context)
+      search.mount(SidebarSearchBox(text: relay.binding), in: context)
+      list.mount(sidebar.table, in: context)
+    }
+
     // Carry the sidebar material through the window controls without covering the header.
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
@@ -217,6 +214,15 @@ final class SidebarPane: NativeLayoutView {
       current.memory.behavior.pointer(inside: inside, sessions: current.state.list.sessions)
     }
   #else
+    fileprivate struct PlatformInputs: Equatable {
+      let section: PhoneSidebarSection?
+      init(_ sidebar: SidebarView) { section = sidebar.phoneSection?.value }
+    }
+
+    private func configurePlatformSearch() {
+      stack.append(search)
+    }
+
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
       stack.place(in: rect.inset(by: safeAreaInsets))
@@ -227,7 +233,7 @@ final class SidebarPane: NativeLayoutView {
       setNeedsLayout()
     }
 
-    private func updateMobile(
+    private func refreshPlatformContent(
       _ sidebar: SidebarView, inputs: SidebarInputs, standard: SidebarHeader
     ) {
       if let section = sidebar.phoneSection {
@@ -235,14 +241,14 @@ final class SidebarPane: NativeLayoutView {
         header.mount(sidebar.phoneHeader(section: section), in: context)
       } else {
         headerArea.insets = standard.insets
-        header.mount(standard.content(in: context), in: context)
+        header.mount(standard, in: context)
       }
-      if sidebar.openCommandPalette == nil, inputs.section != .projects {
+      if sidebar.openCommandPalette == nil, inputs.platform.section != .projects {
         search.mount(MobileSidebarSearchBar(text: inputs.search, relay: relay), in: context)
       } else {
         search.content = nil
       }
-      switch inputs.section {
+      switch inputs.platform.section {
       case .home:
         if let section = sidebar.phoneSection {
           list.mount(MobileSidebarHome(sidebar: sidebar, section: section), in: context)

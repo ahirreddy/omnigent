@@ -318,12 +318,10 @@
       super.init(frame: .zero)
       wrapButton.setButtonType(.pushOnPushOff)
       wrapButton.state = .on
-      wrapButton.setAccessibilityLabel("Wrap code lines")
       wrapButton.target = self
       wrapButton.action = #selector(toggleWrap)
-      downloadButton.toolTip = "Download code"
-      downloadButton.setAccessibilityLabel("Download code")
-      downloadButton.setAccessibilityIdentifier("markdown.code.download")
+      downloadButton.setToolTip("Download code")
+      downloadButton.configureAccessibility(id: "markdown.code.download", label: "Download code")
       downloadButton.target = self
       downloadButton.action = #selector(download)
       copyButton.isBordered = false
@@ -331,7 +329,7 @@
       copyButton.imageHugsTitle = true
       copyButton.font = palette.sectionFont
       copyButton.contentTintColor = palette.secondary
-      copyButton.toolTip = "Copy code"
+      copyButton.setToolTip("Copy code")
       copyButton.target = self
       copyButton.action = #selector(copyCode)
       for button in [wrapButton, downloadButton] { button.contentTintColor = palette.secondary }
@@ -586,9 +584,8 @@
       }
       button.imagePosition = .imageOnly
       button.contentTintColor = .secondaryLabelColor
-      button.toolTip = control.label
-      button.setAccessibilityLabel(control.label)
-      button.setAccessibilityIdentifier(control.identifier)
+      button.setToolTip(control.label)
+      button.configureAccessibility(id: control.identifier, label: control.label)
     }
 
     @objc private func performItem(_ item: NSMenuItem) {
@@ -613,7 +610,6 @@
   /// A borderless button with ``View/hoverHighlight(cornerRadius:)``'s fill under the pointer.
   final class MessageHoverButton: NSButton {
     private let highlight: NSColor
-    private var hoverArea: NSTrackingArea?
     /// Whether the pointer is over it, for tests.
     private(set) var isHovered = false {
       didSet { if isHovered != oldValue { needsDisplay = true } }
@@ -623,31 +619,12 @@
       self.highlight = highlight
       super.init(frame: .zero)
       title = ""
+      onHover { [weak self] inside in self?.isHovered = inside }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
       fatalError("init(coder:) is not supported")
-    }
-
-    override func updateTrackingAreas() {
-      super.updateTrackingAreas()
-      guard hoverArea == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-        owner: self)
-      addTrackingArea(area)
-      hoverArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-      super.mouseEntered(with: event)
-      isHovered = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-      super.mouseExited(with: event)
-      isHovered = false
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {

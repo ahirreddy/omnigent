@@ -10,6 +10,7 @@ pub use omnigent_core::workspace_comparison::{
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::session_methods;
 use crate::workspace::{FileDiff, WorkspaceChanges, changes, workspace_error};
 
 fn failure(error: omnigent_core::SessionError) -> CoreError {
@@ -38,21 +39,22 @@ impl WorkspaceComparisonListing {
     }
 }
 
+session_methods! {
+    /// Read the host's comparison methods, gated on server support.
+    async fn workspace_comparison_capabilities(
+        session_id: String,
+    ) -> WorkspaceComparisonCapabilities
+        => err(failure) |s| s.comparison_capabilities(&session_id);
+    /// Branches/tags or commits for this session's repository.
+    async fn workspace_revision_suggestions(
+        session_id: String,
+        commits: bool,
+    ) -> Vec<WorkspaceRevisionSuggestion>
+        => err(failure) |s| s.comparison_suggestions(&session_id, commits);
+}
+
 #[uniffi::export]
 impl ClientCore {
-    /// Read the host's comparison methods, gated on server support.
-    ///
-    /// # Errors
-    /// Returns a connection, access or host error.
-    pub async fn workspace_comparison_capabilities(
-        &self,
-        session_id: String,
-    ) -> Result<WorkspaceComparisonCapabilities, CoreError> {
-        self.sessions()
-            .comparison_capabilities(&session_id)
-            .await
-            .map_err(failure)
-    }
     /// An explicit base and head (empty for the working copy), or the default branch point.
     ///
     /// # Errors
@@ -70,20 +72,7 @@ impl ClientCore {
             .map_err(failure)?;
         Ok(Arc::new(WorkspaceComparisonListing { snapshot }))
     }
-    /// Branches/tags or commits for this session's repository.
-    ///
-    /// # Errors
-    /// Returns a connection, access or host error.
-    pub async fn workspace_revision_suggestions(
-        &self,
-        session_id: String,
-        commits: bool,
-    ) -> Result<Vec<WorkspaceRevisionSuggestion>, CoreError> {
-        self.sessions()
-            .comparison_suggestions(&session_id, commits)
-            .await
-            .map_err(failure)
-    }
+
     /// The exact file sides in the supplied comparison.
     ///
     /// # Errors

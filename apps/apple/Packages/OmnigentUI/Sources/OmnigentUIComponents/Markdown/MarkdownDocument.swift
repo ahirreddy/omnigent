@@ -419,22 +419,15 @@ nonisolated struct MarkdownStream<Element> {
   private var scannedSource = ""
   private var hasDefinitions = false
 
-  /// Creates a stream.
-  /// - Parameter convert: Converts parsed top-level blocks to the output.
   init(convert: @escaping Convert) {
     self.convert = convert
   }
 
-  /// The UTF-8 offset where the open block starts.
   var closedLength: Int { closedSource.utf8.count }
 
-  /// How many leading elements belong to closed blocks.
   var closedCount: Int { closed.count }
 
-  /// The output for `text`, reusing the closed blocks of the previous text when `text` extends
-  /// it.
-  /// - Parameter text: The whole text so far.
-  /// - Returns: What a parse of the whole text would give.
+  /// Returns the output for `text`, reusing already-closed blocks when `text` extends them.
   mutating func elements(for text: String) -> [Element] {
     if !text.utf8.starts(with: closedSource.utf8) { reset() }
     // Math rewriting can shrink or change the open block's text; scan it again from the start.

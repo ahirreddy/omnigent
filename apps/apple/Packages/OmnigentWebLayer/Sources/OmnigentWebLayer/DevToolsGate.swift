@@ -4,36 +4,26 @@ internal import Network
 internal import Synchronization
 internal import os
 
-/// Where an agent's DevTools proxy reaches this Mac's browser: `ws://127.0.0.1:<port><path>`.
-/// The path carries a secret for one scope, so treat it like a password: never log it.
+/// Loopback WebSocket endpoint (`ws://127.0.0.1:<port><path>`) carrying a per-scope secret.
 nonisolated public struct AgentDevToolsEndpoint: Sendable, Equatable, CustomStringConvertible,
   CustomDebugStringConvertible
 {
-  /// The loopback TCP port.
+  /// Loopback TCP port.
   public let port: Int
-  /// `/devtools/browser/<secret>`.
+  /// Secret request path (`/devtools/browser/<secret>`).
   public let path: String
 
-  /// The port only: interpolating an endpoint into a log line must not leak its secret.
+  /// Formatted endpoint withholding the secret path.
   public var description: String { "127.0.0.1:\(port) (secret path withheld)" }
-  /// Same as `description`.
+  /// Debug description withholding the secret path.
   public var debugDescription: String { description }
 }
 
-/// The loopback WebSocket front of Chromium's DevTools pipe.
-///
-/// It listens only while an agent needs it: the first `endpoint(scope:)` opens it, and it closes
-/// once no connection has been open for `idleTimeout`. Each scope (an Omnigent session) gets its
-/// own random secret, which the request path must carry; anything else is refused before the
-/// WebSocket opens, as is any request from a web page (an `Origin` header) or for another host.
-/// Accepted connections share the pipe through `DevToolsMultiplexer`.
+/// On-demand loopback WebSocket gate fronting Chromium's DevTools pipe with per-scope secrets.
 nonisolated final class DevToolsGate: Sendable {
-  /// The log of the agent DevTools pieces. Never given a secret or a message's content.
   static let log = Logger(subsystem: "ai.omnigent.weblayer", category: "devtools")
   static let pathPrefix = "/devtools/browser/"
-  /// Largest request head accepted before the request is refused.
   static let maximumHeadBytes = 16 * 1024
-  /// Largest message an agent may send.
   static let maximumMessageBytes = 64 * 1024 * 1024
 
   private struct State {
@@ -42,7 +32,6 @@ nonisolated final class DevToolsGate: Sendable {
     var startWaiters: [CheckedContinuation<Result<UInt16, WebLayerError>, Never>] = []
     var secrets: [String: String] = [:]
     var connections: [ObjectIdentifier: GateConnection] = [:]
-    /// Bumped by every connection and idle check, so only the latest check may close.
     var idleGeneration = 0
     var closed = false
   }
@@ -52,24 +41,14 @@ nonisolated final class DevToolsGate: Sendable {
   private let queue = DispatchQueue(label: "ai.omnigent.weblayer.devtools-gate")
   private let state = Mutex(State())
 
-  /// Creates a gate. Nothing listens until `endpoint(scope:)`.
-  /// - Parameters:
-  ///   - multiplexer: The pipe's multiplexer.
-  ///   - idleTimeout: How long the gate stays open with no connection.
   init(multiplexer: DevToolsMultiplexer, idleTimeout: Duration = .seconds(60)) {
     self.multiplexer = multiplexer
     self.idleTimeout = idleTimeout
   }
 
-  /// Whether the gate is listening.
   var isListening: Bool { state.withLock { $0.listener != nil } }
-
-  /// How many WebSocket connections are open.
   var connectionCount: Int { state.withLock { $0.connections.count } }
 
-  /// Opens the gate if needed and returns `scope`'s endpoint. A scope keeps its secret while the
-  /// gate stays open.
-  /// - Throws: `.devToolsFailed` when no loopback port can be opened.
   func endpoint(scope: String) async throws(WebLayerError) -> AgentDevToolsEndpoint {
     let port = try await listen().get()
     let secret = state.withLock { state in
@@ -82,7 +61,6 @@ nonisolated final class DevToolsGate: Sendable {
     return AgentDevToolsEndpoint(port: Int(port), path: Self.pathPrefix + secret)
   }
 
-  /// Stops listening, closes every connection and forgets every secret.
   func close() {
     let closing = state.withLock { state in
       let open = state
@@ -96,13 +74,11 @@ nonisolated final class DevToolsGate: Sendable {
     }
   }
 
-  /// Closes the gate for good, when the browser behind it is gone.
   func shutDown() {
     state.withLock { $0.closed = true }
     close()
   }
 
-  /// The scope a request path's secret opens, if any. Compares in constant time.
   func scope(forPath path: String) -> String? {
     guard path.hasPrefix(Self.pathPrefix) else { return nil }
     let offered = Data(path.dropFirst(Self.pathPrefix.count).utf8)
@@ -127,14 +103,10 @@ nonisolated final class DevToolsGate: Sendable {
         return state.listener == nil ? .start : .wait
       }
       switch action {
-      case .fail:
-        continuation.resume(returning: .failure(Self.failure("The browser has exited.")))
-      case .ready(let port):
-        continuation.resume(returning: .success(port))
-      case .wait:
-        break
-      case .start:
-        startListener()
+      case .fail: continuation.resume(returning: .failure(Self.failure("The browser has exited.")))
+      case .ready(let port): continuation.resume(returning: .success(port))
+      case .wait: break
+      case .start: startListener()
       }
     }
   }
@@ -212,9 +184,7 @@ nonisolated final class DevToolsGate: Sendable {
       state.idleGeneration += 1
       return state.idleGeneration
     }
-    let seconds =
-      Double(idleTimeout.components.seconds) + Double(idleTimeout.components.attoseconds) / 1e18
-    queue.asyncAfter(deadline: .now() + seconds) { [weak self] in
+    queue.asyncAfter(deadline: .now() + idleTimeout.seconds) { [weak self] in
       guard let self else { return }
       let idle = state.withLock { state in
         state.idleGeneration == generation && state.connections.isEmpty && state.listener != nil
@@ -227,10 +197,7 @@ nonisolated final class DevToolsGate: Sendable {
 
   // MARK: Helpers
 
-  static func randomSecret() -> String {
-    var generator = SystemRandomNumberGenerator()
-    return (0..<32).map { _ in UInt8.random(in: 0...255, using: &generator).hexByte }.joined()
-  }
+  static func randomSecret() -> String { randomHex(bytes: 32) }
 
   static func constantTimeEqual(_ left: Data, _ right: Data) -> Bool {
     guard left.count == right.count else { return false }
@@ -244,12 +211,9 @@ nonisolated final class DevToolsGate: Sendable {
   }
 }
 
-/// One TCP connection to the DevTools gate: the HTTP upgrade (`GateHandshake`), then RFC 6455
-/// frames (`WebSocketFrame`) whose text messages go to the multiplexer.
+/// One TCP connection to the DevTools gate handling HTTP upgrade and RFC 6455 frames.
 nonisolated final class GateConnection: Sendable {
-  private enum Phase {
-    case head, open, closed
-  }
+  private enum Phase { case head, open, closed }
 
   private struct State {
     var phase = Phase.head
@@ -265,11 +229,6 @@ nonisolated final class GateConnection: Sendable {
   private let scopeForPath: @Sendable (String) -> String?
   private let state = Mutex(State())
 
-  /// Wraps an accepted connection.
-  /// - Parameters:
-  ///   - connection: The TCP connection.
-  ///   - multiplexer: The pipe's multiplexer.
-  ///   - scopeForPath: The scope a request path's secret opens, or `nil`.
   init(
     connection: NWConnection, multiplexer: DevToolsMultiplexer,
     scopeForPath: @escaping @Sendable (String) -> String?
@@ -279,7 +238,6 @@ nonisolated final class GateConnection: Sendable {
     self.scopeForPath = scopeForPath
   }
 
-  /// Starts reading; `onEnd` runs once when the connection ends.
   func start(queue: DispatchQueue, onEnd: @escaping @Sendable () -> Void) {
     state.withLock { $0.onEnd = onEnd }
     connection.stateUpdateHandler = { [weak self] newState in
@@ -292,13 +250,11 @@ nonisolated final class GateConnection: Sendable {
     receive()
   }
 
-  /// Drops the connection.
   func cancel() {
     connection.cancel()
     finish()
   }
 
-  /// Sends one text message.
   func sendText(_ payload: Data) {
     send(WebSocketFrame.encode(opcode: WebSocketFrame.text, payload))
   }
@@ -346,10 +302,8 @@ nonisolated final class GateConnection: Sendable {
       return
     }
     switch GateHandshake.check(head, scopeForPath: scopeForPath) {
-    case .failure(let refusal):
-      refuse(refusal)
-    case .success(let accepted):
-      open(accepted)
+    case .failure(let refusal): refuse(refusal)
+    case .success(let accepted): open(accepted)
     }
   }
 
@@ -378,8 +332,7 @@ nonisolated final class GateConnection: Sendable {
     while true {
       let next = state.withLock { state in WebSocketFrame.take(from: &state.buffer) }
       switch next {
-      case nil:
-        return
+      case nil: return
       case .failure(let problem):
         close(code: problem.code, reason: problem.reason)
         return
@@ -389,7 +342,6 @@ nonisolated final class GateConnection: Sendable {
     }
   }
 
-  /// Handles one frame; returns false once the connection is closing.
   private func handle(_ frame: WebSocketFrame) -> Bool {
     switch frame.opcode {
     case WebSocketFrame.continuation, WebSocketFrame.text, WebSocketFrame.binary:
@@ -408,7 +360,6 @@ nonisolated final class GateConnection: Sendable {
     }
   }
 
-  /// Adds a data frame to the message it belongs to and passes on a finished message.
   private func collect(_ frame: WebSocketFrame) -> Bool {
     let finished = state.withLock { state -> Data? in
       if frame.opcode != WebSocketFrame.continuation {
@@ -467,9 +418,8 @@ nonisolated final class GateConnection: Sendable {
   }
 }
 
-/// The DevTools gate's HTTP upgrade: which requests may open a WebSocket, and the answers.
+/// Validates WebSocket upgrade requests and formats HTTP responses for the DevTools gate.
 nonisolated enum GateHandshake {
-  /// Why a request is refused, as an HTTP status (or, once open, a WebSocket close code).
   struct Refusal: Error, Equatable {
     let code: UInt16
     let reason: String
@@ -477,17 +427,11 @@ nonisolated enum GateHandshake {
     static let forbidden = Self(code: 403, reason: "Forbidden")
   }
 
-  /// An accepted upgrade: the scope its secret opens and its WebSocket key.
   struct Accepted: Equatable {
     let scope: String
     let key: String
   }
 
-  /// Checks an upgrade request's head (without the blank line).
-  /// - Parameters:
-  ///   - head: The request line and headers.
-  ///   - scopeForPath: The scope a path's secret opens, or `nil`.
-  /// - Returns: The accepted upgrade, or the refusal to send.
   static func check(_ head: Data, scopeForPath: (String) -> String?) -> Result<Accepted, Refusal> {
     guard let text = String(bytes: head, encoding: .utf8) else {
       return .failure(Refusal(code: 400, reason: "Bad Request"))
@@ -498,7 +442,7 @@ nonisolated enum GateHandshake {
       return .failure(Refusal(code: 405, reason: "Method Not Allowed"))
     }
     let headers = Self.headers(lines.dropFirst())
-    // A web page can open WebSockets to loopback; browsers always send its origin.
+    // Web pages always send Origin; reject cross-origin loopback WebSocket attempts.
     guard headers["origin"] == nil else { return .failure(.forbidden) }
     let host = headers["host"]?.split(separator: ":").first.map(String.init) ?? ""
     guard host == "127.0.0.1" || host == "localhost" else { return .failure(.forbidden) }
@@ -510,7 +454,6 @@ nonisolated enum GateHandshake {
     return .success(Accepted(scope: scope, key: key))
   }
 
-  /// The 101 answer for `key`.
   static func switchingProtocols(key: String) -> String {
     let accept = Data(
       Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
@@ -519,7 +462,6 @@ nonisolated enum GateHandshake {
       + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
   }
 
-  /// The answer that refuses a request.
   static func refusal(_ refusal: Refusal) -> String {
     "HTTP/1.1 \(refusal.code) \(refusal.reason)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
   }
@@ -535,7 +477,7 @@ nonisolated enum GateHandshake {
   }
 }
 
-/// One RFC 6455 frame: parsing a client's (masked) frames and encoding the server's.
+/// RFC 6455 WebSocket frame parser (masked client frames) and encoder (unmasked server frames).
 nonisolated struct WebSocketFrame: Equatable {
   static let continuation: UInt8 = 0x0
   static let text: UInt8 = 0x1
@@ -548,16 +490,13 @@ nonisolated struct WebSocketFrame: Equatable {
   let opcode: UInt8
   let payload: Data
 
-  /// Takes one complete client frame off the front of `buffer`.
-  /// - Returns: The frame, a close code for a malformed one, or `nil` while it is incomplete.
   static func take(from buffer: inout Data) -> Result<Self, GateHandshake.Refusal>? {
     let bytes = [UInt8](buffer.prefix(14))
     guard bytes.count >= 2 else { return nil }
     guard bytes[1] & 0x80 != 0 else {
       return .failure(GateHandshake.Refusal(code: 1002, reason: "Client frames must be masked"))
     }
-    guard let encodedLength = payloadLength(bytes) else { return nil }
-    let (length, lengthBytes) = encodedLength
+    guard let (length, lengthBytes) = payloadLength(bytes) else { return nil }
     guard length <= UInt64(DevToolsGate.maximumMessageBytes) else {
       return .failure(GateHandshake.Refusal(code: 1009, reason: "Message too big"))
     }
@@ -574,7 +513,6 @@ nonisolated struct WebSocketFrame: Equatable {
       Self(final: bytes[0] & 0x80 != 0, opcode: bytes[0] & 0x0F, payload: Data(payload)))
   }
 
-  /// The payload length and how many extra bytes encoded it; `nil` while they have not arrived.
   private static func payloadLength(_ bytes: [UInt8]) -> (UInt64, Int)? {
     let short = UInt64(bytes[1] & 0x7F)
     switch short {
@@ -589,7 +527,6 @@ nonisolated struct WebSocketFrame: Equatable {
     }
   }
 
-  /// One unmasked, final server frame.
   static func encode(opcode: UInt8, _ payload: Data) -> Data {
     var frame = Data([0x80 | opcode])
     switch payload.count {

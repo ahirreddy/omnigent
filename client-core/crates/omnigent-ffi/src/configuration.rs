@@ -3,13 +3,15 @@
 //! Records, and the pure rules the composer's menus use. The REST calls are
 //! [`crate::client::ClientCore`] methods; the rules are `omnigent_core::config::session`'s.
 
+use omnigent_core::config::approval as approval_core;
+pub use omnigent_core::config::approval::{ApprovalModeOption, ApprovalRisk};
 use omnigent_core::config::session as core;
 pub use omnigent_core::config::session::ReasoningChoice;
 pub use omnigent_core::creation::HarnessReadiness;
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
-use crate::sandbox_state::SandboxLaunch;
+use crate::macros::{bidi_struct_from, session_methods};
+use crate::sandbox::SandboxLaunch;
 use crate::sessions::SessionSummary;
 
 /// One model-picker row (a session's `model_options`, or a host's model preview).
@@ -182,141 +184,46 @@ pub struct ConfigurationLabels {
     pub identity: String,
 }
 
-impl From<core::ModelChoice> for ModelChoice {
-    fn from(choice: core::ModelChoice) -> Self {
-        Self {
+bidi_struct_from! {
+    core::ModelChoice, ModelChoice {
+        same: [
+            id, model, display_name, description, hidden, is_default,
+            default_reasoning_effort, supported_reasoning_efforts,
+        ],
+        pre_b(choice): {
             title: choice.title().to_owned(),
             value: choice.value().to_owned(),
-            id: choice.id,
-            model: choice.model,
-            display_name: choice.display_name,
-            description: choice.description,
-            hidden: choice.hidden,
-            is_default: choice.is_default,
-            default_reasoning_effort: choice.default_reasoning_effort,
-            supported_reasoning_efforts: choice.supported_reasoning_efforts,
-        }
+        },
     }
 }
 
-impl From<ModelChoice> for core::ModelChoice {
-    fn from(choice: ModelChoice) -> Self {
-        Self {
-            id: choice.id,
-            model: choice.model,
-            display_name: choice.display_name,
-            description: choice.description,
-            hidden: choice.hidden,
-            is_default: choice.is_default,
-            default_reasoning_effort: choice.default_reasoning_effort,
-            supported_reasoning_efforts: choice.supported_reasoning_efforts,
-        }
+bidi_struct_from! {
+    core::SessionConfiguration, SessionConfiguration {
+        same: [
+            agent_id, harness, wrapper, model_override, base_model, effort,
+            model_reported, effort_reported, reported_reasoning_effort, host_id,
+            host_online, runner_online, runner_bound, host_resumable, parent_id,
+            routing_mode, approval_mode, git_branch, sandbox_launching,
+            sandbox_launch, inference_configured,
+        ],
+        vec_into: [models],
     }
 }
 
-impl From<core::SessionConfiguration> for SessionConfiguration {
-    fn from(configuration: core::SessionConfiguration) -> Self {
-        Self {
-            agent_id: configuration.agent_id,
-            harness: configuration.harness,
-            wrapper: configuration.wrapper,
-            model_override: configuration.model_override,
-            base_model: configuration.base_model,
-            effort: configuration.effort,
-            model_reported: configuration.model_reported,
-            effort_reported: configuration.effort_reported,
-            reported_reasoning_effort: configuration.reported_reasoning_effort,
-            models: configuration.models.into_iter().map(Into::into).collect(),
-            host_id: configuration.host_id,
-            host_online: configuration.host_online,
-            runner_online: configuration.runner_online,
-            runner_bound: configuration.runner_bound,
-            host_resumable: configuration.host_resumable,
-            parent_id: configuration.parent_id,
-            routing_mode: configuration.routing_mode,
-            approval_mode: configuration.approval_mode,
-            git_branch: configuration.git_branch,
-            sandbox_launching: configuration.sandbox_launching,
-            sandbox_launch: configuration.sandbox_launch,
-            inference_configured: configuration.inference_configured,
-        }
+bidi_struct_from! {
+    core::ConfigurationEdit, ConfigurationEdit {
+        same: [model_selected, effort_selected, model, effort],
+        into: [baseline],
     }
 }
 
-impl From<SessionConfiguration> for core::SessionConfiguration {
-    fn from(configuration: SessionConfiguration) -> Self {
-        Self {
-            agent_id: configuration.agent_id,
-            harness: configuration.harness,
-            wrapper: configuration.wrapper,
-            model_override: configuration.model_override,
-            base_model: configuration.base_model,
-            effort: configuration.effort,
-            model_reported: configuration.model_reported,
-            effort_reported: configuration.effort_reported,
-            reported_reasoning_effort: configuration.reported_reasoning_effort,
-            models: configuration.models.into_iter().map(Into::into).collect(),
-            host_id: configuration.host_id,
-            host_online: configuration.host_online,
-            runner_online: configuration.runner_online,
-            runner_bound: configuration.runner_bound,
-            host_resumable: configuration.host_resumable,
-            parent_id: configuration.parent_id,
-            routing_mode: configuration.routing_mode,
-            approval_mode: configuration.approval_mode,
-            git_branch: configuration.git_branch,
-            sandbox_launching: configuration.sandbox_launching,
-            sandbox_launch: configuration.sandbox_launch,
-            inference_configured: configuration.inference_configured,
-        }
-    }
-}
-
-impl From<core::ConfigurationEdit> for ConfigurationEdit {
-    fn from(edit: core::ConfigurationEdit) -> Self {
-        Self {
-            baseline: edit.baseline.into(),
-            model_selected: edit.model_selected,
-            effort_selected: edit.effort_selected,
-            model: edit.model,
-            effort: edit.effort,
-        }
-    }
-}
-
-impl From<ConfigurationEdit> for core::ConfigurationEdit {
-    fn from(edit: ConfigurationEdit) -> Self {
-        Self {
-            baseline: edit.baseline.into(),
-            model_selected: edit.model_selected,
-            effort_selected: edit.effort_selected,
-            model: edit.model,
-            effort: edit.effort,
-        }
-    }
-}
-
-impl From<core::HarnessChoice> for HarnessChoice {
-    fn from(choice: core::HarnessChoice) -> Self {
-        Self {
+bidi_struct_from! {
+    core::HarnessChoice, HarnessChoice {
+        same: [id, name, harness, builtin],
+        pre_b(choice): {
             title: choice.title(),
             preserves_history: choice.preserves_history(),
-            id: choice.id,
-            name: choice.name,
-            harness: choice.harness,
-            builtin: choice.builtin,
-        }
-    }
-}
-
-impl From<HarnessChoice> for core::HarnessChoice {
-    fn from(choice: HarnessChoice) -> Self {
-        Self {
-            id: choice.id,
-            name: choice.name,
-            harness: choice.harness,
-            builtin: choice.builtin,
-        }
+        },
     }
 }
 
@@ -336,49 +243,19 @@ pub(crate) fn harness_map(statuses: Vec<HarnessStatus>) -> Harnesses {
         .collect()
 }
 
-impl From<core::ConfigurationHost> for ConfigurationHost {
-    fn from(host: core::ConfigurationHost) -> Self {
-        Self {
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            configured_harnesses: host.configured_harnesses.map(harness_statuses),
-        }
+bidi_struct_from! {
+    core::ConfigurationHost, ConfigurationHost {
+        same: [host_id, name, status],
+        to_b(host): { configured_harnesses: host.configured_harnesses.map(harness_statuses) },
+        to_a(host): { configured_harnesses: host.configured_harnesses.map(harness_map) },
     }
 }
 
-impl From<ConfigurationHost> for core::ConfigurationHost {
-    fn from(host: ConfigurationHost) -> Self {
-        Self {
-            host_id: host.host_id,
-            name: host.name,
-            status: host.status,
-            configured_harnesses: host.configured_harnesses.map(harness_map),
-        }
-    }
-}
-
-impl From<core::ConfigurationCatalog> for ConfigurationCatalog {
-    fn from(catalog: core::ConfigurationCatalog) -> Self {
-        Self {
-            agents: catalog.agents.into_iter().map(Into::into).collect(),
-            host: catalog.host.map(Into::into),
-            model_options: catalog.model_options.into_iter().map(Into::into).collect(),
-            model_options_error: catalog.model_options_error,
-            model_options_identity: catalog.model_options_identity.map(Into::into),
-        }
-    }
-}
-
-impl From<ConfigurationCatalog> for core::ConfigurationCatalog {
-    fn from(catalog: ConfigurationCatalog) -> Self {
-        Self {
-            agents: catalog.agents.into_iter().map(Into::into).collect(),
-            host: catalog.host.map(Into::into),
-            model_options: catalog.model_options.into_iter().map(Into::into).collect(),
-            model_options_error: catalog.model_options_error,
-            model_options_identity: catalog.model_options_identity.map(Into::into),
-        }
+bidi_struct_from! {
+    core::ConfigurationCatalog, ConfigurationCatalog {
+        same: [model_options_error],
+        opt_into: [host, model_options_identity],
+        vec_into: [agents, model_options],
     }
 }
 
@@ -501,80 +378,70 @@ pub fn harness_switch_unavailable_reason(
     core::ConfigurationCatalog::from(catalog).unavailable_reason(&target.into(), &current.into())
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// A fresh summary (with its configuration) of `session_id` for the settings menus. Also
     /// published as a `SessionListChanged` upsert.
-    ///
-    /// # Errors
-    ///
-    /// The read errors, and [`CoreError::Session`] kind `Configuration` when the session's
-    /// metadata changed while the read was in flight (the newer state is kept).
-    pub async fn configuration_snapshot(
-        &self,
-        session_id: String,
-    ) -> Result<SessionSummary, CoreError> {
-        self.sessions()
-            .configuration_snapshot(&session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn configuration_snapshot(session_id: String) -> SessionSummary
+        => into |s| s.configuration_snapshot(&session_id);
     /// What `session_id` may switch to, its host, and the host's model preview when the runner
     /// reported no models. A failed preview is in `model_options_error`.
-    ///
-    /// # Errors
-    ///
-    /// The snapshot, hosts and agents read errors.
-    pub async fn configuration_catalog(
-        &self,
-        session_id: String,
-    ) -> Result<ConfigurationCatalog, CoreError> {
-        self.sessions()
-            .configuration_catalog(&session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn configuration_catalog(session_id: String) -> ConfigurationCatalog
+        => into |s| s.configuration_catalog(&session_id);
     /// Applies `edit` to `session_id`: the model first, then the effort, one `PATCH` each. Never
     /// retried; an unclear outcome is `delivery_uncertain`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Busy` while another change is in flight, the guards (`ReadOnly`,
-    /// `Archived`, `Busy`, `StreamNotReady`, `Configuration`), `DeliveryUncertain`, and the read
-    /// and write errors.
-    pub async fn apply_configuration(
-        &self,
-        session_id: String,
-        edit: ConfigurationEdit,
-    ) -> Result<SessionSummary, CoreError> {
-        self.sessions()
-            .apply_configuration(&edit.into(), &session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn apply_configuration(session_id: String, edit: ConfigurationEdit) -> SessionSummary
+        => into |s| s.apply_configuration(&edit.into(), &session_id);
     /// Switches `session_id` in place to the built-in agent `target_id`, keeping its history.
     /// `baseline` is the configuration the user saw.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `Busy`, the guards, `Configuration` when the selection moved or the
-    /// target cannot be switched to, `DeliveryUncertain` when the acknowledgement does not show it.
-    pub async fn switch_harness(
-        &self,
+    async fn switch_harness(
         session_id: String,
         target_id: String,
         baseline: SessionConfiguration,
-    ) -> Result<SessionSummary, CoreError> {
-        self.sessions()
-            .switch_harness(&target_id, &baseline.into(), &session_id)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+    ) -> SessionSummary => into |s| s.switch_harness(&target_id, &baseline.into(), &session_id);
+    /// Switches `session_id`'s live approval mode to `value`, also while a turn runs. Never retried.
+    async fn set_approval_mode(session_id: String, value: String) -> SessionSummary
+        => into |s| s.set_approval_mode(&value, &session_id);
+}
+
+/// A session's approval modes and the current one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct ApprovalModeMenu {
+    /// The harness display label, for example `Codex`.
+    pub harness: String,
+    /// The switchable modes in the harness's order, then the current mode when it is not
+    /// switchable.
+    pub options: Vec<ApprovalModeOption>,
+    /// The current wire value; `None` when not reported.
+    pub selected: Option<String>,
+    /// The switchable mode after the current one (shift+tab); `None` when the current mode is
+    /// unknown or not switchable.
+    pub next: Option<String>,
+}
+
+/// The approval-mode menu for `configuration`, or `None` when its harness has no live switch.
+#[must_use]
+#[uniffi::export]
+pub fn approval_mode_menu(configuration: SessionConfiguration) -> Option<ApprovalModeMenu> {
+    let menu = approval_core::approval_mode_menu(&core::SessionConfiguration::from(configuration))?;
+    let next = menu.next().map(|option| option.value.clone());
+    Some(ApprovalModeMenu {
+        harness: menu.harness,
+        options: menu.options,
+        selected: menu.selected,
+        next,
+    })
+}
+
+/// The approval modes a new session of `wrapper` can launch in, its default selected; `None`
+/// when the harness takes no launch mode.
+#[must_use]
+#[uniffi::export]
+pub fn launch_approval_mode_menu(wrapper: Option<String>) -> Option<ApprovalModeMenu> {
+    let menu = approval_core::launch_approval_mode_menu(wrapper.as_deref())?;
+    Some(ApprovalModeMenu {
+        harness: menu.harness,
+        options: menu.options,
+        selected: menu.selected,
+        next: None,
+    })
 }

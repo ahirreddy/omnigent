@@ -234,9 +234,9 @@ fn edits_are_refused_while_the_updates_link_is_down_and_made_again_once_it_is_ba
     );
     let (_, sink, _) = harness.sockets.last();
     sink.opened();
-    sink.message(SocketMessage::Text {
-        text: r#"{"type":"snapshot","items":[]}"#.into(),
-    });
+    sink.message(SocketMessage::Text(
+        r#"{"type":"snapshot","items":[]}"#.into(),
+    ));
     harness.pump();
     let saved = start_edit(&mut harness, FIRST, rename);
     assert_eq!(saved.borrow_mut().take().unwrap().unwrap().title, "New");

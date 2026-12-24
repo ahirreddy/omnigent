@@ -12,6 +12,7 @@ pub use omnigent_core::mcp_tools::{McpConnection, McpTool};
 
 use crate::client::ClientCore;
 use crate::errors::CoreError;
+use crate::macros::{bidi_struct_from, map_struct, map_vec, session_methods};
 
 /// An MCP server row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -41,38 +42,20 @@ pub struct InventoryMcpServer {
     pub switch_locked: bool,
 }
 
-impl From<McpRow> for InventoryMcpServer {
-    fn from(row: McpRow) -> Self {
-        Self {
+bidi_struct_from! {
+    McpRow, InventoryMcpServer {
+        same: [id, title, detail, is_off, name, plugin, source_id],
+        to_b(row): {
             switch_harness: row.switch.as_ref().map(|switch| switch.harness.clone()),
             switch_locked: row.switch.as_ref().is_some_and(|switch| switch.locked),
-            id: row.id,
-            title: row.title,
-            detail: row.detail,
-            is_off: row.is_off,
-            name: row.name,
-            plugin: row.plugin,
-            source_id: row.source_id,
-        }
-    }
-}
-
-impl From<InventoryMcpServer> for McpRow {
-    fn from(server: InventoryMcpServer) -> Self {
-        Self {
+        },
+        to_a(server): {
             switch: server.switch_harness.map(|harness| McpSwitch {
                 harness,
                 enabled: !server.is_off,
                 locked: server.switch_locked,
             }),
-            id: server.id,
-            title: server.title,
-            detail: server.detail,
-            plugin: server.plugin,
-            is_off: server.is_off,
-            name: server.name,
-            source_id: server.source_id,
-        }
+        },
     }
 }
 
@@ -134,16 +117,10 @@ pub struct InventoryPlugin {
 
 impl From<PluginRow> for InventoryPlugin {
     fn from(row: PluginRow) -> Self {
-        Self {
-            id: row.id,
-            name: row.name,
-            detail: row.detail,
-            description: row.description,
-            skills: row.skills,
-            mcp_servers: row.mcp_servers.into_iter().map(Into::into).collect(),
-            skills_notice: row.skills_notice,
-            mcp_notice: row.mcp_notice,
-        }
+        map_struct!(row => Self {
+            same: [id, name, detail, description, skills, skills_notice, mcp_notice],
+            vec_into: [mcp_servers],
+        })
     }
 }
 
@@ -172,64 +149,44 @@ pub fn harness_inventory_family(harness: String) -> Option<String> {
     core::inventory_family(&harness).map(str::to_owned)
 }
 
-#[uniffi::export]
-impl ClientCore {
-    /// `harness`'s MCP servers, skills and plugins on `host_id`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: kind `InvalidInput` for a harness whose page lists none.
-    pub async fn harness_catalog(
-        &self,
-        host_id: String,
-        harness: String,
-    ) -> Result<HarnessInventoryRecord, CoreError> {
-        let read = self
-            .sessions()
-            .host_harness_inventory(&host_id, &harness)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(HarnessInventoryRecord {
-            mcp_servers: read
-                .inventory
-                .mcp_servers
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+impl From<core::HostInventory> for HarnessInventoryRecord {
+    fn from(read: core::HostInventory) -> Self {
+        Self {
+            mcp_servers: map_vec(read.inventory.mcp_servers),
             skills: read.inventory.skills,
-            plugins: read.inventory.plugins.into_iter().map(Into::into).collect(),
+            plugins: map_vec(read.inventory.plugins),
             mcp_read: read.mcp_servers,
             skills_read: read.skills,
             plugins_read: read.plugins,
-        })
+        }
     }
+}
 
+session_methods! {
+    /// `harness`'s MCP servers, skills and plugins on `host_id`.
+    async fn harness_catalog(host_id: String, harness: String) -> HarnessInventoryRecord
+        => into |s| s.host_harness_inventory(&host_id, &harness);
     /// Asks `host_id` to connect to `harness`'s MCP server `server` and list its tools.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: `InvalidIdentifier`, the read errors and `MalformedResponse`.
-    pub async fn mcp_server_tools(
-        &self,
+    async fn mcp_server_tools(
         host_id: String,
         harness: String,
         server: String,
         plugin: Option<String>,
         source_id: Option<String>,
-    ) -> Result<McpToolsRead, CoreError> {
-        self.sessions()
-            .mcp_server_tools(
-                &host_id,
-                &harness,
-                &server,
-                plugin.as_deref(),
-                source_id.as_deref(),
-            )
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
+    ) -> McpToolsRead
+        => into |s| s.mcp_server_tools(&host_id, &harness, &server, plugin.as_deref(), source_id.as_deref());
+    /// A skill's contents on `host_id` for `harness`.
+    async fn harness_skill_content(
+        host_id: String,
+        harness: String,
+        name: String,
+        source_id: Option<String>,
+    ) -> SkillContentRecord
+        => |s| s.host_skill_content(&host_id, &harness, &name, source_id.as_deref());
+}
 
+#[uniffi::export]
+impl ClientCore {
     /// Turns `server` on or off for Omnigent sessions on `host_id`; whether it is on now.
     ///
     /// # Errors
@@ -246,25 +203,6 @@ impl ClientCore {
             .set_host_mcp_server_enabled(&host_id, &server.into(), enabled)
             .await
             .map(|server| server.enabled != Some(false))
-            .map_err(CoreError::from)
-    }
-
-    /// A skill's contents on `host_id` for `harness`.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError::Session`]: the read errors (404 where the harness shows none, 501 from an
-    /// older host).
-    pub async fn harness_skill_content(
-        &self,
-        host_id: String,
-        harness: String,
-        name: String,
-        source_id: Option<String>,
-    ) -> Result<SkillContentRecord, CoreError> {
-        self.sessions()
-            .host_skill_content(&host_id, &harness, &name, source_id.as_deref())
-            .await
             .map_err(CoreError::from)
     }
 }

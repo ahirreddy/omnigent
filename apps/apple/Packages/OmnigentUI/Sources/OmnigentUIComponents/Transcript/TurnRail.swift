@@ -42,11 +42,7 @@ final class TurnRailModel {
     surface?.refreshTicks()
   }
 
-  /// Marks the turn owning the middle of the visible rows (``activeTurn(order:turns:visible:)``).
-  /// While `order` and the turns are the arrays of the last call, that costs the rows on screen.
-  /// - Parameters:
-  ///   - order: Every rendered row id, top to bottom.
-  ///   - visible: The ids on screen.
+  /// Marks the turn owning the middle of the visible rows.
   func setActive(order: [String], visible: Set<String>) {
     if places?.order != order || places?.turns != turns {
       places = TurnPlaces(order: order, turns: turns)
@@ -75,13 +71,7 @@ final class TurnRailModel {
     setActive(order: rows.ids, visible: Set(rows.ids[shown]))
   }
 
-  /// The turn owning the middle of the visible rows: the nearest user turn at or above it, or
-  /// the first turn when every visible row sits above them all (the web's `activeTurnId`).
-  /// - Parameters:
-  ///   - order: Every rendered row id, top to bottom.
-  ///   - turns: The ids in `order` that are user turns.
-  ///   - visible: The ids on screen.
-  /// - Returns: The active turn, or `nil` with nothing on screen.
+  /// The turn owning the middle of the visible rows, or the first turn if all visible rows precede it.
   nonisolated static func activeTurn(
     order: [String], turns: Set<String>, visible: Set<String>
   ) -> String? {
@@ -92,11 +82,7 @@ final class TurnRailModel {
     return order.first(where: turns.contains)
   }
 
-  /// The leading text of the reply after `turnID`: its first non-empty assistant message.
-  /// - Parameters:
-  ///   - turnID: The user turn.
-  ///   - entries: The transcript's segments.
-  /// - Returns: Up to 240 characters, or `""` without a reply yet.
+  /// Leading text (up to 240 characters) of the first non-empty assistant reply after `turnID`.
   nonisolated static func responsePreview(after turnID: String, in entries: [SegmentEntry])
     -> String
   {
@@ -143,10 +129,7 @@ nonisolated struct TurnPlaces {
     self.turnPlaces = turnPlaces
   }
 
-  /// The turn owning the middle of the visible rows, as
-  /// ``TurnRailModel/activeTurn(order:turns:visible:)`` finds it.
-  /// - Parameter visible: The ids on screen.
-  /// - Returns: The active turn, or `nil` with nothing on screen.
+  /// The turn owning the middle of the visible rows.
   func activeTurn(visible: Set<String>) -> String? {
     guard !hasRepeats else {
       return TurnRailModel.activeTurn(
@@ -328,23 +311,17 @@ final class TurnRailPointer {
 
 #if os(macOS)
   typealias TurnRailScroll = TurnRailMacScroll
-  typealias TurnRailLabel = NSTextField
 #else
   typealias TurnRailScroll = TurnRailMobileScroll
-  typealias TurnRailLabel = UILabel
 #endif
 
 /// The scrollable gutter and a non-interactive preview beside it.
-final class TurnRailSurface: LoopingPlatformView {
+final class TurnRailSurface: NativeLayoutView {
   private var scroll: TurnRailScroll?
   private let pointer = TurnRailPointer()
   private var rail: TurnRail?
   private var environment = NativeViewContext()
   private var preview: TurnRailPreview?
-  #if os(macOS)
-    private var tracking: NSTrackingArea?
-    override var isFlipped: Bool { true }
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -353,18 +330,8 @@ final class TurnRailSurface: LoopingPlatformView {
       self?.refreshTicks()
       self?.refreshPreview()
     }
-    #if os(macOS)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityIdentifier("turn-rail")
-    #else
-      accessibilityIdentifier = "turn-rail"
-      accessibilityContainerType = .list
-    #endif
+    configureSurfaceAccessibility()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   func mount(_ next: TurnRail, in parent: LoopingPlatformView, environment: NativeViewContext) {
     guard environment.layoutWidth == .regular else {
@@ -374,12 +341,8 @@ final class TurnRailSurface: LoopingPlatformView {
       }
       return
     }
-    #if os(macOS)
-      if unsafe superview == nil { parent.addSubview(self, positioned: .below, relativeTo: nil) }
-    #else
-      if superview == nil { parent.insertSubview(self, at: 0) }
-    #endif
-    if frame != parent.bounds { frame = parent.bounds }
+    insertAtBack(of: parent)
+    place(in: parent.bounds)
     show(next, environment: environment)
   }
 
@@ -388,12 +351,7 @@ final class TurnRailSurface: LoopingPlatformView {
     rail = next
     next.model.surface = self
     self.environment = environment
-    let title = String(localized: "Turns", locale: environment.locale)
-    #if os(macOS)
-      setAccessibilityLabel(title)
-    #else
-      accessibilityLabel = title
-    #endif
+    configureAccessibility(label: String(localized: "Turns", locale: environment.locale))
     refreshTurns()
   }
 
@@ -406,10 +364,7 @@ final class TurnRailSurface: LoopingPlatformView {
       let scroll = TurnRailScroll()
       self.scroll = scroll
       addSubview(scroll)
-      #if os(iOS)
-        scroll.addGestureRecognizer(
-          UIHoverGestureRecognizer(target: self, action: #selector(hover)))
-      #endif
+      attachHover(to: scroll)
     }
     isHidden = false
     fitGutter()
@@ -428,10 +383,7 @@ final class TurnRailSurface: LoopingPlatformView {
     isHidden = true
     self.scroll = nil
     scroll.removeFromSuperview()
-    #if os(macOS)
-      if let tracking { removeTrackingArea(tracking) }
-      tracking = nil
-    #endif
+    detachHover()
     pointer.move(to: nil)
     pointer.scrolled(to: 0)
     preview?.removeFromSuperview()
@@ -451,13 +403,8 @@ final class TurnRailSurface: LoopingPlatformView {
       turns: model.turns, indices: model.indices, activeID: model.activeID,
       hoveredID: hoveredTurn?.id, jump: rail.jump, offsetChanged: pointer.scrolled,
       loadOlder: rail.loadOlder)
-    #if os(macOS)
-      scroll.show(content, enabled: environment.isEnabled)
-    #else
-      scroll.show(
-        content, enabled: environment.isEnabled, reduceMotion: environment.accessibilityReduceMotion
-      )
-    #endif
+    scroll.show(
+      content, enabled: environment.isEnabled, reduceMotion: environment.accessibilityReduceMotion)
   }
 
   func refreshPreview() {
@@ -475,6 +422,8 @@ final class TurnRailSurface: LoopingPlatformView {
 
   private var rtl: Bool { environment.layoutDirection == .rightToLeft }
 
+  override func arrange(in rect: CGRect) { fitGutter() }
+
   private func fitGutter() {
     guard let scroll, let rail else { return }
     let width = min(bounds.width, TurnRail.width)
@@ -484,9 +433,7 @@ final class TurnRailSurface: LoopingPlatformView {
       width: width, height: height)
     if scroll.frame != frame {
       scroll.frame = frame
-      #if os(macOS)
-        updateBand()
-      #endif
+      updateHoverRegion()
     }
     positionPreview()
   }
@@ -496,17 +443,27 @@ final class TurnRailSurface: LoopingPlatformView {
     let inset: CGFloat = 32
     let width = max(0, min(bounds.width - inset, 320))
     let height = preview.height(at: width)
-    let frame = CGRect(
+    preview.place(
       x: rtl ? bounds.width - inset - width : inset,
-      y: scroll.frame.minY + hit.centerY - height / 2, width: width,
-      height: height)
-    if preview.frame != frame { preview.frame = frame }
+      y: scroll.frame.minY + hit.centerY - height / 2, width: width, height: height)
   }
 
   #if os(macOS)
-    override func layout() {
-      super.layout()
-      fitGutter()
+    private var tracking: NSTrackingArea?
+
+    private func configureSurfaceAccessibility() {
+      configureAccessibility(id: "turn-rail", role: .group, isElement: true)
+    }
+
+    private func insertAtBack(of parent: NativeView) {
+      if unsafe superview == nil { parent.addSubview(self, positioned: .below, relativeTo: nil) }
+    }
+
+    private func attachHover(to scroll: TurnRailScroll) {}
+
+    private func detachHover() {
+      if let tracking { removeTrackingArea(tracking) }
+      tracking = nil
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -516,10 +473,10 @@ final class TurnRailSurface: LoopingPlatformView {
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      updateBand()
+      updateHoverRegion()
     }
 
-    private func updateBand() {
+    private func updateHoverRegion() {
       guard let scroll, scroll.frame != tracking?.rect else { return }
       if let tracking { removeTrackingArea(tracking) }
       let area = NSTrackingArea(
@@ -539,10 +496,21 @@ final class TurnRailSurface: LoopingPlatformView {
 
     override func mouseExited(with event: NSEvent) { pointer.move(to: nil) }
   #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      fitGutter()
+    private func configureSurfaceAccessibility() {
+      configureAccessibility(id: "turn-rail")
+      accessibilityContainerType = .list
     }
+
+    private func insertAtBack(of parent: NativeView) {
+      if superview == nil { parent.insertSubview(self, at: 0) }
+    }
+
+    private func attachHover(to scroll: TurnRailScroll) {
+      scroll.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
+    }
+
+    private func detachHover() {}
+    private func updateHoverRegion() {}
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
       scroll?.frame.contains(point) == true
@@ -556,9 +524,9 @@ final class TurnRailSurface: LoopingPlatformView {
   #endif
 }
 
-private final class TurnRailPreview: LoopingPlatformView {
-  private let question = makeLabel(lines: 2)
-  private let answer = makeLabel(lines: 3)
+private final class TurnRailPreview: NativeLayoutView {
+  private let question = NativeLabel(lines: 2)
+  private let answer = NativeLabel(secondary: true, lines: 3)
   private var content: Content?
   private var size: CGSize?
 
@@ -569,23 +537,38 @@ private final class TurnRailPreview: LoopingPlatformView {
     let medium: PlatformFont
   }
 
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-  #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(question)
     addSubview(answer)
-    #if os(macOS)
+    configureChrome()
+  }
+
+  #if os(macOS)
+    private static let surfaceBackground = NativeColor.windowBackgroundColor
+
+    private func configureChrome() {
+      for label in [question, answer] {
+        label.cell?.truncatesLastVisibleLine = true
+        label.setAccessibilityElement(false)
+      }
       wantsLayer = true
       setAccessibilityElement(false)
       setAccessibilityChildren([])
       guard let layer else { return }
-    #else
+      applyShadow(to: layer)
+    }
+  #else
+    private static let surfaceBackground = NativeColor.systemBackground
+
+    private func configureChrome() {
       accessibilityElementsHidden = true
       isUserInteractionEnabled = false
-    #endif
+      applyShadow(to: layer)
+    }
+  #endif
+
+  private func applyShadow(to layer: CALayer) {
     layer.cornerRadius = Theme.Radius.medium
     layer.borderWidth = 1
     layer.shadowOpacity = 0.12
@@ -593,69 +576,36 @@ private final class TurnRailPreview: LoopingPlatformView {
     layer.shadowRadius = 8
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  private static func makeLabel(lines: Int) -> TurnRailLabel {
-    #if os(macOS)
-      let label = NSTextField(wrappingLabelWithString: "")
-      label.maximumNumberOfLines = lines
-      label.cell?.truncatesLastVisibleLine = true
-      label.setAccessibilityElement(false)
-    #else
-      let label = UILabel()
-      label.numberOfLines = lines
-    #endif
-    return label
-  }
-
   func show(_ text: String, response: String, environment: NativeViewContext) {
-    let context = environment
     let next = Content(
       text: text.isEmpty ? String(localized: "(no text)", locale: environment.locale) : text,
-      response: response, regular: context.font(.callout),
-      medium: context.font(.callout, weight: .medium))
-    #if os(macOS)
-      layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-      layer?.borderColor = NSColor.separatorColor.cgColor
-      question.textColor = .labelColor
-      answer.textColor = .secondaryLabelColor
-    #else
-      backgroundColor = .systemBackground
-      layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-      answer.textColor = .secondaryLabel
-    #endif
+      response: response, regular: environment.font(.callout),
+      medium: environment.font(.callout, weight: .medium))
+    setSurface(
+      background: Self.surfaceBackground, border: .separator, borderWidth: 1,
+      cornerRadius: Theme.Radius.medium, continuous: false)
     guard content != next else { return }
     content = next
     size = nil
     question.font = next.medium
     answer.font = next.regular
     answer.isHidden = response.isEmpty
-    #if os(macOS)
-      question.stringValue = next.text
-      answer.stringValue = response
-    #else
-      question.text = next.text
-      answer.text = response
-    #endif
+    question.value = next.text
+    answer.value = response
   }
+
+  override func arrange(in rect: CGRect) { _ = height(at: rect.width) }
 
   func height(at width: CGFloat) -> CGFloat {
     if let size, size.width == width { return size.height }
     let inset = Theme.Spacing.medium
     let padding = Theme.Spacing.small
-    let available = CGSize(width: max(0, width - 2 * inset), height: .greatestFiniteMagnitude)
+    let available = max(0, width - 2 * inset)
     var bottom = padding
     for label in [question, answer] where !label.isHidden {
-      #if os(macOS)
-        let measured =
-          label.cell?.cellSize(forBounds: CGRect(origin: .zero, size: available)) ?? .zero
-      #else
-        let measured = label.sizeThatFits(available)
-      #endif
       if label === answer { bottom += Theme.Spacing.extraSmall }
-      label.frame = CGRect(
-        x: inset, y: bottom, width: available.width, height: ceil(measured.height))
+      let labelHeight = label.height(for: available)
+      label.place(x: inset, y: bottom, width: available, height: labelHeight)
       bottom = label.frame.maxY
     }
     size = CGSize(width: width, height: bottom + padding)

@@ -40,19 +40,19 @@ struct WorkedFold {
       ) {
         disclosure.choose(!expanded, for: key)
       }
-      button.identify("worked-fold-\(items.first?.id ?? "empty")")
+      button.configureAccessibility(
+        id: "worked-fold-\(items.first?.id ?? "empty")",
+        value: expanded ? "Expanded" : "Collapsed")
       button.explain(duration.map(TurnElapsed.worked))
       let height: CGFloat
       #if os(macOS)
         let font = NSFont.systemFont(ofSize: context.typeRamp.body)
         button.font = font
         height = TranscriptTableFoldButton.controlHeight(font: font)
-        button.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
         button.imagePosition = .imageTrailing
         button.contentTintColor = .secondaryText
       #else
         height = Theme.Control.target
-        button.accessibilityValue = expanded ? "Expanded" : "Collapsed"
         button.configuration?.imagePlacement = .trailing
         button.tintColor = .secondaryText
       #endif
@@ -127,11 +127,6 @@ struct PlanCard {
   let section: EventSection
   static func disclosureKey(_ section: EventSection) -> String { "plan-\(section.id)" }
   private var disclosureKey: String { Self.disclosureKey(section) }
-  #if os(macOS)
-    private typealias NativeCard = MacPlanCard
-  #else
-    private typealias NativeCard = MobilePlanCard
-  #endif
 
   private final class PinnedCard: NativeSlot {
     let observation = NativeObservation()
@@ -151,7 +146,7 @@ struct PlanCard {
     card.observation.bind {
       disclosure.isExpanded(disclosureKey)
     } update: { [weak card] expanded in
-      let model = NativeCard(section: section, expanded: expanded) {
+      let model = NativePlanCard(section: section, expanded: expanded) {
         disclosure.choose($0, for: disclosureKey)
       }
       card?.mount(model, in: context)
@@ -322,11 +317,9 @@ struct StartupDeliveryLabel {
   var identifier: String { "message-undelivered-\(rowID)" }
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    #if os(macOS)
-      if let view = MacMessageAccessory(.startupDelivery(outcome), rowID: rowID, in: context) {
-        return view
-      }
-    #endif
+    if let view = MessageAccessoryHost.view(.startupDelivery(outcome), rowID: rowID, in: context) {
+      return view
+    }
     return NativeStack(
       .horizontal, spacing: Theme.Spacing.small, alignment: .center,
       views: [
@@ -378,74 +371,114 @@ struct AssistantMessageFooter {
   }
 }
 
-// MARK: - MacPlanCard
+// MARK: - NativePlanCard
 
-#if os(macOS)
-  struct MacPlanCard: NativeControlConfiguration {
-    let section: EventSection
-    let expanded: Bool
-    let choose: (Bool) -> Void
+struct NativePlanCard: NativeControlConfiguration {
+  let section: EventSection
+  let expanded: Bool
+  let choose: (Bool) -> Void
 
-    typealias Coordinator = Void
-    typealias Control = MacPlanCardView
-    func makeControl(context: Context) -> MacPlanCardView {
-      MacPlanCardView(frame: .zero)
-    }
+  typealias Coordinator = Void
+  typealias Control = NativePlanCardView
 
-    func refresh(_ view: MacPlanCardView, context: Context) {
-      view.update(section, expanded: expanded, environment: context.environment, choose: choose)
-    }
+  func makeControl(context: Context) -> NativePlanCardView { NativePlanCardView(frame: .zero) }
 
-    func measure(_ proposal: ControlSizeLimit, control nsView: MacPlanCardView, context: Context)
-      -> CGSize?
-    {
-      nsView.size(at: proposal.width)
+  func refresh(_ view: NativePlanCardView, context: Context) {
+    view.update(section, expanded: expanded, environment: context.environment, choose: choose)
+  }
+
+  func measure(_ proposal: ControlSizeLimit, control view: NativePlanCardView, context: Context)
+    -> CGSize?
+  {
+    view.size(at: proposal.width)
+  }
+}
+
+/// Chat pins the card in a safe-area bar; CLI places the same view inside its transcript header.
+final class NativePlanCardView: NativeLayoutView {
+  private struct Style: Equatable {
+    let rows: PlanChecklistStyle
+    let surface: NativeColor
+    let border: NativeColor
+    let borderWidth: CGFloat
+    let accent: NativeColor
+    let locale: Locale
+    let enabled: Bool
+
+    init(_ environment: NativeViewContext) {
+      rows = PlanChecklistStyle(environment)
+      surface = ThemeColor.surface.resolve(in: environment)
+      border = ThemeColor.border.resolve(in: environment)
+      borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5
+      accent = environment.controlAccent
+      locale = environment.locale
+      enabled = environment.isEnabled
     }
   }
 
-  final class MacPlanCardView: NSView {
+  private var scroll: PlanChecklistScroll?
+  private var section: EventSection?
+  private var todos: [SectionReading.Todo] = []
+  private var style: Style?
+  private var choose: ((Bool) -> Void)?
+  private(set) var expanded = false
+  private let horizontal = Theme.Spacing.medium
+  private let vertical = Theme.Spacing.small
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    setupHeader()
+  }
+
+  func update(
+    _ next: EventSection, expanded: Bool, environment: NativeViewContext,
+    choose: @escaping (Bool) -> Void
+  ) {
+    self.choose = choose
+    let appearance = Style(environment)
+    let sectionChanged = section != next
+    let styleChanged = style != appearance
+    guard styleChanged || sectionChanged || self.expanded != expanded else { return }
+    if sectionChanged {
+      if section?.id != next.id { resetScrollOffset() }
+      section = next
+      todos = SectionReading.todos(next)
+    }
+    self.expanded = expanded
+    style = appearance
+    setSurface(
+      background: appearance.surface, border: appearance.border,
+      borderWidth: appearance.borderWidth, cornerRadius: Theme.Radius.large)
+    let done = todos.count { $0.state == .completed }
+    let titleText = String(localized: "Plan (\(done)/\(todos.count))", locale: appearance.locale)
+    applyHeader(titleText: titleText, appearance: appearance, styleChanged: styleChanged)
+    if expanded {
+      let list = scroll ?? PlanChecklistScroll(frame: .zero)
+      list.update(
+        PlanChecklist(todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: vertical),
+        style: appearance.rows)
+      display(list, when: true)
+      scroll = list
+      updateCardAccessibilityChildren(list)
+    } else {
+      resetScrollOffset()
+      scroll?.removeFromSuperview()
+      updateCardAccessibilityChildren(nil)
+    }
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
+
+  #if os(macOS)
     private let button = MacPressButton(frame: .zero)
-    private let title = NSTextField(labelWithString: "")
+    private let title = NativeLabel(lines: 1)
     private let symbol = NSImageView(frame: .zero)
     private let indicator = NSImageView(frame: .zero)
-    private var scroll: PlanChecklistScroll?
-    private var todos: [SectionReading.Todo] = []
-    private var section: EventSection?
-    private struct Style: Equatable {
-      let rows: PlanChecklistStyle
-      let surface: NSColor
-      let border: NSColor
-      let borderWidth: CGFloat
-      let locale: Locale
-      let enabled: Bool
-
-      init(_ environment: NativeViewContext) {
-        rows = PlanChecklistStyle(environment)
-        surface = ThemeColor.surface.resolve(in: environment)
-        border = ThemeColor.border.resolve(in: environment)
-        borderWidth = environment.colorSchemeContrast == .increased ? 1.5 : 0.5
-        locale = environment.locale
-        enabled = environment.isEnabled
-      }
-    }
-
-    private var cardStyle: Style?
-    private(set) var expanded = false
     private var rtl = false
-    private var choose: ((Bool) -> Void)?
-    private let horizontal = Theme.Spacing.medium
-    private let vertical = Theme.Spacing.small
 
-    override var isFlipped: Bool { true }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      wantsLayer = true
-      layer?.cornerRadius = Theme.Radius.large
-      layer?.cornerCurve = .continuous
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      setAccessibilityIdentifier("plan-card")
+    private func setupHeader() {
+      configureAccessibility(id: "plan-card", role: .group, isElement: true)
       button.cell = MacPressButton.AccessibleCell(textCell: "")
       button.isBordered = false
       button.target = self
@@ -455,76 +488,41 @@ struct AssistantMessageFooter {
       button.setAccessibilityIdentifier("plan-card-toggle")
       button.cell?.setAccessibilityRole(.disclosureTriangle)
       button.cell?.setAccessibilityIdentifier("plan-card-toggle")
-      title.lineBreakMode = .byTruncatingTail
-      for view in [title, symbol, indicator] as [NSView] {
+      for view in [title, symbol, indicator] as [NativeView] {
         view.setAccessibilityElement(false)
         addSubview(view)
       }
       addSubview(button)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func update(
-      _ next: EventSection, expanded: Bool, environment: NativeViewContext,
-      choose: @escaping (Bool) -> Void
-    ) {
-      self.choose = choose
-      let appearance = Style(environment)
-      let changed = self.cardStyle != appearance
-      guard changed || section != next || self.expanded != expanded else { return }
-      if next != section || self.cardStyle?.locale != appearance.locale {
-        section = next
-        todos = SectionReading.todos(next)
-        let done = todos.count { $0.state == .completed }
-        let text = String(localized: "Plan (\(done)/\(todos.count))", locale: environment.locale)
-        title.stringValue = text
-        button.setAccessibilityLabel(text)
-        button.cell?.setAccessibilityLabel(text)
+    private func applyHeader(titleText: String, appearance: Style, styleChanged: Bool) {
+      title.value = titleText
+      button.configureAccessibility(label: titleText)
+      let rows = appearance.rows
+      rtl = rows.rtl
+      if styleChanged {
+        title.font = rows.activeFont
+        title.textColor = rows.primary
+        symbol.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
+        symbol.contentTintColor = rows.primary
+        indicator.contentTintColor = rows.secondary
+        button.isEnabled = appearance.enabled
       }
-      self.expanded = expanded
-      self.cardStyle = appearance
-      let style = appearance.rows
-      rtl = style.rtl
-      if changed { apply(appearance) }
-      indicator.image = NSImage(
-        systemSymbolName: expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right"),
-        accessibilityDescription: nil
-      )?.withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+      indicator.image = NativeImage.symbol(
+        expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right"),
+        pointSize: 9, weight: .bold)
       button.setAccessibilityExpanded(expanded)
       button.cell?.setAccessibilityExpanded(expanded)
-      if expanded {
-        let list = scroll ?? PlanChecklistScroll(frame: .zero)
-        list.update(
-          PlanChecklist(todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: vertical),
-          style: style)
-        if unsafe list.superview == nil { addSubview(list) }
-        scroll = list
-        setAccessibilityChildren([button, list])
-      } else {
-        if let scroll, scroll.contentView.bounds.origin != .zero {
-          scroll.contentView.scroll(to: .zero)
-          scroll.reflectScrolledClipView(scroll.contentView)
-        }
-        scroll?.removeFromSuperview()
-        setAccessibilityChildren([button])
-      }
-      needsLayout = true
-      invalidateIntrinsicContentSize()
     }
 
-    private func apply(_ appearance: Style) {
-      let style = appearance.rows
-      title.font = style.activeFont
-      title.textColor = style.primary
-      symbol.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
-      symbol.contentTintColor = style.primary
-      indicator.contentTintColor = style.secondary
-      layer?.backgroundColor = appearance.surface.cgColor
-      layer?.borderColor = appearance.border.cgColor
-      layer?.borderWidth = appearance.borderWidth
-      button.isEnabled = appearance.enabled
+    private func resetScrollOffset() {
+      guard let scroll, scroll.contentView.bounds.origin != .zero else { return }
+      scroll.contentView.scroll(to: .zero)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func updateCardAccessibilityChildren(_ list: PlanChecklistScroll?) {
+      setAccessibilityChildren(list.map { [button, $0] } ?? [button])
     }
 
     @objc private func toggle() { choose?(!expanded) }
@@ -546,91 +544,31 @@ struct AssistantMessageFooter {
         height: 2 * vertical + headerHeight + (expanded ? scroll?.size(at: inner).height ?? 0 : 0))
     }
 
-    override func layout() {
-      super.layout()
-      let remaining = max(0, bounds.width - 2 * horizontal)
+    override func arrange(in rect: CGRect) {
+      let remaining = max(0, rect.width - 2 * horizontal)
       func rowFrame(_ offset: CGFloat, _ width: CGFloat) -> CGRect {
         let taken = min(max(0, remaining - offset), width)
         return CGRect(
-          x: rtl ? bounds.width - horizontal - offset - taken : horizontal + offset,
+          x: rtl ? rect.width - horizontal - offset - taken : horizontal + offset,
           y: vertical + Theme.Spacing.extraSmall, width: taken, height: labelHeight)
       }
-      indicator.frame = rowFrame(0, 12)
-      symbol.frame = rowFrame(indent, Theme.Spacing.large)
-      title.frame = rowFrame(indent + Theme.Spacing.large + Theme.Spacing.extraSmall, remaining)
-      button.frame = CGRect(x: horizontal, y: vertical, width: remaining, height: headerHeight)
+      indicator.place(in: rowFrame(0, 12))
+      symbol.place(in: rowFrame(indent, Theme.Spacing.large))
+      title.place(in: rowFrame(indent + Theme.Spacing.large + Theme.Spacing.extraSmall, remaining))
+      button.place(x: horizontal, y: vertical, width: remaining, height: headerHeight)
       if expanded, let scroll {
-        let width = remaining
-        scroll.frame = CGRect(
+        scroll.place(
           x: horizontal, y: vertical + headerHeight,
-          width: width, height: scroll.size(at: width).height)
+          width: remaining, height: scroll.size(at: remaining).height)
       }
     }
-  }
-#endif
-
-// MARK: - MobilePlanCard
-
-#if os(iOS)
-  /// Chat pins the card in a safe-area bar. CLI places the same view inside its transcript header.
-  struct MobilePlanCard: NativeControlConfiguration {
-    let section: EventSection
-    let expanded: Bool
-    let choose: (Bool) -> Void
-
-    typealias Coordinator = Void
-    typealias Control = MobilePlanCardView
-    func makeControl(context: Context) -> MobilePlanCardView { MobilePlanCardView(frame: .zero) }
-
-    func refresh(_ view: MobilePlanCardView, context: Context) {
-      view.update(section, expanded: expanded, environment: context.environment, choose: choose)
-    }
-
-    func measure(_ proposal: ControlSizeLimit, control uiView: MobilePlanCardView, context: Context)
-      -> CGSize?
-    {
-      uiView.size(at: proposal.width)
-    }
-  }
-
-  final class MobilePlanCardView: UIView {
-    private struct Style: Equatable {
-      let rows: PlanChecklistStyle
-      let surface: UIColor
-      let border: UIColor
-      let borderWidth: CGFloat
-      let accent: UIColor
-      let locale: Locale
-      let enabled: Bool
-
-      init(_ values: NativeViewContext) {
-        rows = PlanChecklistStyle(values)
-        surface = ThemeColor.surface.resolve(in: values)
-        border = ThemeColor.border.resolve(in: values)
-        borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
-        accent = values.controlAccent
-        locale = values.locale
-        enabled = values.isEnabled
-      }
-    }
-
+  #else
     private let button = TouchPrimaryActionButton(type: .system)
-    private let indicator = UIImageView()
-    private var scroll: PlanChecklistScroll?
-    private var section: EventSection?
-    private var todos: [SectionReading.Todo] = []
-    private var style: Style?
+    private let indicator = NativeIcon()
     private var measuredHeader: (width: CGFloat, height: CGFloat)?
-    private var choose: ((Bool) -> Void)?
-    private(set) var expanded = false
-    private let horizontal = Theme.Spacing.medium
-    private let vertical = Theme.Spacing.small
 
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      layer.cornerRadius = Theme.Radius.large
-      layer.cornerCurve = .continuous
-      accessibilityIdentifier = "plan-card"
+    private func setupHeader() {
+      configureAccessibility(id: "plan-card")
       accessibilityContainerType = .semanticGroup
       shouldGroupAccessibilityChildren = true
       button.isPointerInteractionEnabled = true
@@ -638,61 +576,18 @@ struct AssistantMessageFooter {
       button.accessibilityIdentifier = "plan-card-toggle"
       button.addTarget(self, action: #selector(toggle), for: .primaryActionTriggered)
       addSubview(button)
-      indicator.isAccessibilityElement = false
-      indicator.contentMode = .scaleAspectFit
       addSubview(indicator)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func update(
-      _ next: EventSection, expanded: Bool, environment: NativeViewContext,
-      choose: @escaping (Bool) -> Void
-    ) {
-      self.choose = choose
-      let appearance = Style(environment)
-      let changed = section != next
-      guard changed || self.expanded != expanded || style != appearance else { return }
-      if changed {
-        if section?.id != next.id { scroll?.contentOffset = .zero }
-        section = next
-        todos = SectionReading.todos(next)
-      }
-      self.expanded = expanded
-      style = appearance
-      showHeader(appearance)
-      if expanded {
-        let list = scroll ?? PlanChecklistScroll(frame: .zero)
-        list.update(
-          PlanChecklist(todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: vertical),
-          style: appearance.rows)
-        if list.superview == nil { addSubview(list) }
-        scroll = list
-        accessibilityElements = [button, list]
-      } else {
-        scroll?.contentOffset = .zero
-        scroll?.removeFromSuperview()
-        accessibilityElements = [button]
-      }
-      invalidateIntrinsicContentSize()
-      setNeedsLayout()
-    }
-
-    private func showHeader(_ style: Style) {
-      backgroundColor = style.surface
-      layer.borderColor = style.border.cgColor
-      layer.borderWidth = style.borderWidth
-      let rtl = style.rows.rtl
-      let font = style.rows.activeFont
+    private func applyHeader(titleText: String, appearance: Style, styleChanged: Bool) {
+      let rtl = appearance.rows.rtl
+      let font = appearance.rows.activeFont
       let direction = rtl ? "chevron.left" : "chevron.right"
       indicator.image = UIImage(
         systemName: expanded ? "chevron.down" : direction,
         withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
-      indicator.tintColor = style.enabled ? style.accent : style.rows.tertiary
-      let done = todos.count { $0.state == .completed }
-      let title = String(localized: "Plan (\(done)/\(todos.count))", locale: style.locale)
-      var text = AttributedString(title)
+      indicator.tintColor = appearance.enabled ? appearance.accent : appearance.rows.tertiary
+      var text = AttributedString(titleText)
       text.font = font
       var configuration = UIButton.Configuration.plain()
       configuration.attributedTitle = text
@@ -700,7 +595,7 @@ struct AssistantMessageFooter {
       configuration.image = UIImage(systemName: "checklist")
       configuration.imagePadding = Theme.Spacing.small
       configuration.preferredSymbolConfigurationForImage = .init(font: font)
-      configuration.baseForegroundColor = style.rows.primary
+      configuration.baseForegroundColor = appearance.rows.primary
       configuration.contentInsets = NSDirectionalEdgeInsets(
         top: vertical, leading: horizontal, bottom: vertical,
         trailing: horizontal + indicatorSize + Theme.Spacing.small)
@@ -708,9 +603,15 @@ struct AssistantMessageFooter {
       button.configuration = configuration
       button.titleLabel?.numberOfLines = 0
       measuredHeader = nil
-      button.accessibilityLabel = title
+      button.accessibilityLabel = titleText
       button.accessibilityExpandedStatus = expanded ? .expanded : .collapsed
-      button.isEnabled = style.enabled
+      button.isEnabled = appearance.enabled
+    }
+
+    private func resetScrollOffset() { scroll?.contentOffset = .zero }
+
+    private func updateCardAccessibilityChildren(_ list: PlanChecklistScroll?) {
+      accessibilityElements = list.map { [button, $0] } ?? [button]
     }
 
     @objc private func toggle() {
@@ -739,18 +640,22 @@ struct AssistantMessageFooter {
       return CGSize(width: width, height: headerHeight(at: width) + steps)
     }
 
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      let height = headerHeight(at: bounds.width)
-      button.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-      let width = max(0, bounds.width - 2 * horizontal)
+    override func arrange(in rect: CGRect) {
+      let height = headerHeight(at: rect.width)
+      button.place(x: 0, y: 0, width: rect.width, height: height)
+      let width = max(0, rect.width - 2 * horizontal)
       let side = min(indicatorSize, width)
-      let left = style?.rows.rtl == true ? horizontal : bounds.width - horizontal - side
-      indicator.frame = CGRect(x: left, y: floor((height - side) / 2), width: side, height: side)
+      let left = style?.rows.rtl == true ? horizontal : rect.width - horizontal - side
+      indicator.place(x: left, y: floor((height - side) / 2), width: side, height: side)
       if expanded, let scroll {
-        scroll.frame = CGRect(
+        scroll.place(
           x: horizontal, y: height, width: width, height: scroll.size(at: width).height)
       }
     }
-  }
-#endif
+  #endif
+}
+
+typealias MacPlanCard = NativePlanCard
+typealias MacPlanCardView = NativePlanCardView
+typealias MobilePlanCard = NativePlanCard
+typealias MobilePlanCardView = NativePlanCardView
