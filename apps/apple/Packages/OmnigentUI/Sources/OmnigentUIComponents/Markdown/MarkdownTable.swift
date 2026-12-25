@@ -8,38 +8,32 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 extension MarkdownAlignment {
   func textAlignment(rightToLeft: Bool = false) -> NSTextAlignment {
-    switch self {
-    case .center: .center
-    case .trailing: rightToLeft ? .left : .right
-    case .leading: rightToLeft ? .right : .left
-    }
+    self == .center ? .center : (self == .trailing) != rightToLeft ? .right : .left
   }
 }
 extension MarkdownTable {
-  var allRows: [[AttributedString]] { [header] + rows }
-  func alignment(at column: Int) -> MarkdownAlignment {
-    column < alignments.count ? alignments[column] : .leading
-  }
-  static func initialWidths(for rows: [[AttributedString]]) -> [CGFloat] {
-    Array(repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)
+  var allRows: [[AStr]] { [header] + rows }
+  func alignment(at col: Int) -> MDAlign { col < alignments.count ? alignments[col] : .leading }
+  static func initialWidths(for rows: [[AStr]]) -> [CGFloat] {
+    Array(repeating: MTCols.minimum, count: rows.map(\.count).max() ?? 0)
   }
 }
 extension NSAttributedString {
-  func alignedParagraph(to alignment: NSTextAlignment) -> NSMutableAttributedString {
-    let paragraph = NSMutableParagraphStyle()
-    (paragraph.alignment, paragraph.lineBreakMode) = (alignment, .byWordWrapping)
-    let result = NSMutableAttributedString(attributedString: self)
-    result.addAttribute(
-      .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
-    return result
+  func alignedParagraph(to align: NSTextAlignment) -> MutAttrStr {
+    let (para, res) = (MutPara(), MutAttrStr(attributedString: self))
+    (para.alignment, para.lineBreakMode) = (align, .byWordWrapping)
+    res.addAttribute(.paragraphStyle, value: para, range: res.fullRange)
+    return res
   }
 }
 extension MessageTableColumns {
-  static func naturalGridWidth(for widths: [CGFloat]) -> CGFloat {
-    totalWidth(for: widths) + 2 * MessageTextMetrics.large
+  static func naturalGridWidth(for wid: [CGFloat]) -> CGFloat {
+    totalWidth(for: wid) + 2 * MTMetrics.large
+  }
+  static func gridWidths(_ wid: [CGFloat], total: CGFloat) -> [CGFloat] {
+    fittedWidths(wid, filling: total - 2 * MTMetrics.large)
   }
 }
 extension ControlSizeLimit {
@@ -49,16 +43,14 @@ extension ControlSizeLimit {
 }
 #if os(macOS)
   struct MacMarkdownTable: NativeControlConfiguration {
-    let table: MarkdownTable
+    let table: MDTable
     var measurement: Measurement?
     final class Measurement { fileprivate var cells: Cells? }
-    static func supports(_ table: MarkdownTable) -> Bool {
-      table.allRows.allSatisfy { row in
-        row.allSatisfy { text in
-          text.runs.allSatisfy {
-            ($0.link == nil || MarkdownParser.safeURL($0.link?.absoluteString) != nil)
-              && $0[WorkspacePathAttribute.self] == nil && $0[MathSpanAttribute.self] == nil
-          }
+    static func supports(_ table: MDTable) -> Bool {
+      table.allRows.joined().allSatisfy {
+        $0.runs.allSatisfy {
+          ($0.link == nil || MarkdownParser.safeURL($0.link?.absoluteString) != nil)
+            && $0[WorkspacePathAttribute.self] == nil && $0[MathSpanAttribute.self] == nil
         }
       }
     }
@@ -67,13 +59,13 @@ extension ControlSizeLimit {
     func makeControl(context: Context) -> Scroll { Scroll(measurement: measurement) }
     static func releaseControl(_ scroll: Scroll, coordinator: ()) { scroll.releaseMeasuredCells() }
     func refresh(_ scroll: Scroll, context: Context) {
-      scroll.cells.openURL = TranscriptTableTextCell.openURL(in: context.environment)
-      scroll.measurement = measurement
-      scroll.cells.show(
-        table, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
+      let (env, cells) = (context.environment, scroll.cells)
+      (cells.openURL, scroll.measurement) = (TranscriptTableTextCell.openURL(in: env), measurement)
+      cells.show(table, style: MTStyle(environment: env, code: MessageCodeFont()))
     }
-    func measure(_ proposal: ControlSizeLimit, control scroll: Scroll, context: Context) -> CGSize?
-    { scroll.size(fitting: proposal.width) }
+    func measure(_ limit: CtrlLimit, control scroll: Scroll, context: Context) -> CGSize? {
+      scroll.size(fitting: limit.width)
+    }
     final class Scroll: InnerScrollView {
       let cells: Cells
       fileprivate weak var measurement: Measurement?
@@ -83,13 +75,11 @@ extension ControlSizeLimit {
         didSet { if oldValue != scrollerStyle { scrollerStyleChanged?() } }
       }
       init(measurement: Measurement?) {
-        self.measurement = measurement
-        cells = measurement?.cells ?? Cells()
+        (self.measurement, cells) = (measurement, measurement?.cells ?? Cells())
         measurement?.cells = nil
         super.init(frame: .zero)
-        (drawsBackground, hasHorizontalScroller, autohidesScrollers, documentView) = (
-          false, true, true, cells
-        )
+        (drawsBackground, hasHorizontalScroller, autohidesScrollers) = (false, true, true)
+        documentView = cells
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
       override func viewDidMoveToWindow() {
@@ -105,110 +95,87 @@ extension ControlSizeLimit {
         cells.fit(minimumWidth: contentView.bounds.width)
       }
       func size(fitting proposedWidth: CGFloat?) -> CGSize {
-        let width = ControlSizeLimit(width: proposedWidth).resolvedWidth(
-          fallback: cells.naturalWidth)
-        cells.fit(minimumWidth: width)
-        let ideal = cells.frame.size
-        let bar =
-          scrollerStyle == .legacy && ideal.width > width + 0.5
-          ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        return CGSize(width: width, height: ideal.height + bar)
+        let wid = CtrlLimit(width: proposedWidth).resolvedWidth(fallback: cells.naturalWidth)
+        cells.fit(minimumWidth: wid)
+        let bar = legacyHorizontalBarHeight(overflows: cells.frame.width > wid + 0.5)
+        return cgSize(wid, cells.frame.height + bar)
       }
     }
     final class Cells: NSView, MacMarkdownLinkOwner {
       var openURL: ((URL) -> Void)?
-      private var table: MarkdownTable?
-      private var style: MessageTextStyle?
-      private var entries: [Entry] = []
-      private var deferred: [Entry] = []
-      private var rules: [NSRect] = []
-      private var naturalWidths: [CGFloat] = []
-      private var laidOutWidth: CGFloat?
+      private var (table, style, laidOutWidth) = (nil as MDTable?, nil as MTStyle?, nil as CGFloat?)
+      private var (entries, deferred) = ([] as [Entry], [] as [Entry])
+      private var (rules, naturalWidths) = ([] as [NSRect], [] as [CGFloat])
       private(set) var headerHeight: CGFloat = 0
-      private var headerFill = NSColor.clear
-      private var border = NSColor.separatorColor
+      private var (headerFill, border) = (NSColor.clear, NSColor.separatorColor)
       var canRecycle: Bool {
         entries.count <= 200
           && (subviews.isEmpty
             || (!deferred.isEmpty && entries.allSatisfy { $0.field?.currentEditor() == nil }))
       }
-      var naturalWidth: CGFloat { MessageTableColumns.naturalGridWidth(for: naturalWidths) }
+      var naturalWidth: CGFloat { MTCols.naturalGridWidth(for: naturalWidths) }
       override var isFlipped: Bool { true }
       func installPinnedHeader(_ header: NSView) {
         mountFields()
         addSubview(header)
-        for entry in entries.prefix(table?.header.count ?? 0) {
-          if let field = entry.field { header.addSubview(field) }
-        }
+        header.addSubviews(entries.prefix(table?.header.count ?? 0).compactMap(\.field))
       }
-      func show(_ table: MarkdownTable, style: MessageTextStyle, deferFields: Bool = false) {
+      func show(_ table: MDTable, style: MTStyle, deferFields: Bool = false) {
         if self.table == nil, deferFields { canDrawSubviewsIntoLayer = true }
         if !deferFields { mountFields() }
         guard self.table != table || self.style != style else { return }
         let restyle = self.style != style
-        (self.table, self.style, headerFill, border) = (
-          table, style, style.tableColors.header, style.tableColors.border
-        )
-        let (builder, rows) = (
-          MessageTextBuilder(palette: MessageTextPalette(style)), table.allRows
-        )
-        var (widths, index) = (MarkdownTable.initialWidths(for: rows), 0)
+        (self.table, self.style) = (table, style)
+        (headerFill, border) = (style.tableColors.header, style.tableColors.border)
+        let (builder, rows) = (MessageTextBuilder(palette: MTPalette(style)), table.allRows)
+        var (widths, idx) = (MDTable.initialWidths(for: rows), 0)
         deferred.removeAll(keepingCapacity: true)
-        for (rowIndex, row) in rows.enumerated() {
-          for (column, value) in row.enumerated() {
-            if index == entries.count { entries.append(Entry()) }
-            let entry = entries[index]
-            let natural = entry.format(
-              value, header: rowIndex == 0, alignment: table.alignment(at: column),
-              builder: builder, restyle: restyle)
+        for (rowIdx, row) in rows.enumerated() {
+          for (col, val) in row.enumerated() {
+            if idx == entries.count { entries.append(Entry()) }
+            let entry = entries[idx]
+            let nat = entry.format(val, rowIdx == 0, table.alignment(at: col), builder, restyle)
             if entry.field == nil {
-              if deferFields && !value.runs.contains(where: { $0.link != nil }) {
+              if deferFields, !val.runs.contains(where: { $0.link != nil }) {
                 deferred.append(entry)
               } else {
                 entry.mount(in: self)
               }
             }
-            widths[column] = max(widths[column], natural)
-            index += 1
+            (widths[col], idx) = (max(widths[col], nat), idx + 1)
           }
         }
         (naturalWidths, laidOutWidth) = (widths, nil)
         fit(minimumWidth: enclosingScrollView?.contentView.bounds.width ?? 0)
       }
       func fit(minimumWidth: CGFloat) {
-        let width = max(naturalWidth, minimumWidth)
-        guard laidOutWidth != width, let table, let style else { return }
-        laidOutWidth = width
-        let widths = MessageTableColumns.fittedWidths(
-          naturalWidths, filling: width - 2 * MessageTextMetrics.large)
-        let (rows, padding, lineHeight) = (
-          table.allRows, MessageTextMetrics.tableRowPadding, style.ramp.bodyLineHeight.rounded(.up)
-        )
-        var (next, rowTop) = (0, CGFloat(0))
+        let wid = max(naturalWidth, minimumWidth)
+        guard laidOutWidth != wid, let table, let style else { return }
+        laidOutWidth = wid
+        let (widths, rows) = (MTCols.gridWidths(naturalWidths, total: wid), table.allRows)
+        let (pad, lineH) = (MTMetrics.tableRowPadding, style.ramp.bodyLineHeight.rounded(.up))
+        var (idx, rowTop) = (0, CGFloat(0))
         rules.removeAll(keepingCapacity: true)
-        for (rowIndex, row) in rows.enumerated() {
-          var columnLeft = MessageTextMetrics.large
-          let rowHeight = row.indices.reduce(lineHeight) {
-            max($0, entries[next + $1].height(for: widths[$1]))
+        for (rowIdx, row) in rows.enumerated() {
+          var colLeft = MTMetrics.large
+          let rowH = row.indices.reduce(lineH) {
+            max($0, entries[idx + $1].height(for: widths[$1]))
           }
-          for column in row.indices {
-            let entry = entries[next]
-            let height = entry.measuredHeight
-            entry.frame = NSRect(
-              x: columnLeft, y: rowTop + padding + ((rowHeight - height) / 2).rounded(.down),
-              width: widths[column], height: height)
-            columnLeft += widths[column] + MessageTableColumns.spacing
-            next += 1
+          for col in row.indices {
+            let (entry, colW) = (entries[idx], widths[col])
+            let posY = rowTop + pad + ((rowH - entry.measuredHeight) / 2).rounded(.down)
+            entry.frame = cgRect(colLeft, posY, colW, entry.measuredHeight)
+            (colLeft, idx) = (colLeft + colW + MTCols.spacing, idx + 1)
           }
-          rowTop += rowHeight + 2 * padding
-          if rowIndex == 0 { headerHeight = rowTop }
-          if rowIndex < rows.count - 1 {
-            rules.append(NSRect(x: 0, y: rowTop, width: width, height: 1))
+          rowTop += rowH + 2 * pad
+          if rowIdx == 0 { headerHeight = rowTop }
+          if rowIdx + 1 < rows.count {
+            rules.append(cgRect(0, rowTop, wid, 1))
             rowTop += 1
           }
         }
-        while entries.count > next { entries.removeLast().field?.removeFromSuperview() }
-        setFrameSize(NSSize(width: width, height: rowTop))
+        while entries.count > idx { entries.removeLast().field?.removeFromSuperview() }
+        setFrameSize(cgSize(wid, rowTop))
         needsDisplay = true
       }
       func mountFields() {
@@ -219,8 +186,8 @@ extension ControlSizeLimit {
         needsDisplay = true
       }
       override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        guard let entry = deferred.first(where: { $0.frame.contains(point) }) else {
+        let pos = convert(event.locationInWindow, from: nil)
+        guard let entry = deferred.first(where: { $0.frame.contains(pos) }) else {
           super.mouseDown(with: event)
           return
         }
@@ -229,7 +196,7 @@ extension ControlSizeLimit {
       }
       override func draw(_ dirtyRect: NSRect) {
         headerFill.setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: headerHeight).intersection(dirtyRect).fill()
+        cgRect(0, 0, bounds.width, headerHeight).intersection(dirtyRect).fill()
         border.setFill()
         for rule in rules where dirtyRect.intersects(rule) { rule.fill() }
         for entry in deferred where dirtyRect.intersects(entry.frame) { entry.draw(in: self) }
@@ -240,17 +207,14 @@ extension ControlSizeLimit {
       override var wantsUpdateLayer: Bool { false }
     }
     final class Entry {
-      private static let prototype: Field = {
-        let field = Field(wrappingLabelWithString: "")
-        (field.isSelectable, field.allowsEditingTextAttributes) = (true, true)
-        return field
-      }()
+      private static let prototype = Field(wrappingLabelWithString: "").tabWith {
+        ($0.isSelectable, $0.allowsEditingTextAttributes) = (true, true)
+      }
       private let text: NSTextFieldCell
       private(set) var field: Field?
       var frame = NSRect.zero { didSet { if frame != oldValue { field?.frame = frame } } }
-      private var source: AttributedString?
+      private var (source, measuredWidth) = (nil as AStr?, nil as CGFloat?)
       private var naturalWidth: CGFloat = 0
-      private var measuredWidth: CGFloat?
       private(set) var measuredHeight: CGFloat = 0
       init() {
         guard let cell = Self.prototype.cell?.copy() as? NSTextFieldCell else {
@@ -266,112 +230,68 @@ extension ControlSizeLimit {
       }
       func draw(in owner: Cells) { text.draw(withFrame: frame, in: owner) }
       func format(
-        _ value: AttributedString, header: Bool, alignment column: MarkdownAlignment,
-        builder: MessageTextBuilder, restyle: Bool
+        _ val: AStr, _ header: Bool, _ col: MDAlign, _ builder: MessageTextBuilder, _ restyle: Bool
       ) -> CGFloat {
-        let alignment = column.textAlignment()
-        guard
-          restyle || source != value || text.usesSingleLineMode != header
-            || text.alignment != alignment
-        else { return naturalWidth }
-        (source, text.usesSingleLineMode, text.lineBreakMode, text.alignment) = (
-          value, header, header ? .byClipping : .byWordWrapping, alignment
-        )
+        let align = col.textAlignment()
+        if !restyle, source == val, text.usesSingleLineMode == header, text.alignment == align {
+          return naturalWidth
+        }
+        (source, text.usesSingleLineMode, text.alignment) = (val, header, align)
+        text.lineBreakMode = header ? .byClipping : .byWordWrapping
         let styled = builder.inline(
-          value, size: builder.ramp.body, weight: header ? .semibold : .regular,
+          val, size: builder.ramp.body, weight: header ? .semibold : .regular,
           color: builder.palette.text)
-        let displayed: NSAttributedString =
-          alignment == .left ? styled : styled.alignedParagraph(to: alignment)
-        if text.attributedStringValue != displayed {
-          text.attributedStringValue = displayed
+        let shown: AttrStr = align == .left ? styled : styled.alignedParagraph(to: align)
+        if text.attributedStringValue != shown {
+          text.attributedStringValue = shown
           field?.needsDisplay = true
         }
         let measured = text.cellSize.width.rounded(.up)
-        (naturalWidth, measuredWidth) = (
-          header ? measured : min(MessageTableColumns.maximum, measured), nil
-        )
+        (naturalWidth, measuredWidth) = (header ? measured : min(MTCols.maximum, measured), nil)
         return naturalWidth
       }
-      func height(for width: CGFloat) -> CGFloat {
-        if measuredWidth != width {
-          measuredHeight = text.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
-          ).height.rounded(.up)
-          measuredWidth = width
+      func height(for wid: CGFloat) -> CGFloat {
+        if measuredWidth != wid {
+          let hgt = text.cellSize(forBounds: cgRect(0, 0, wid, cgMax)).height.rounded(.up)
+          (measuredHeight, measuredWidth) = (hgt, wid)
         }
         return measuredHeight
       }
     }
   }
-  final class MacExpandedMarkdownTable: NSPanel {
-    init(table: MarkdownTable, values: NativeViewContext, owner: NSWindow) {
-      let size = owner.contentLayoutRect.size
-      super.init(
-        contentRect: CGRect(
-          x: 0, y: 0, width: min(960, max(320, size.width)), height: min(640, max(240, size.height))
-        ), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-      let style = MessageTextStyle(environment: values, code: MessageCodeFont())
-      (
-        title, titleVisibility, isReleasedWhenClosed, isRestorable, contentMinSize,
-        appearance, backgroundColor
-      ) = (
-        "Expanded table", .hidden, false, false, CGSize(width: 320, height: 240),
-        NSAppearance(named: style.isDark ? .darkAqua : .aqua), style.tableColors.grid
-      )
-      let controls = MessageTableControlsView(environment: nil)
-      (controls.table, controls.showsExpand) = (table, false)
-      let done = MacPressButton(title: "", target: self, action: #selector(closeTable))
-      (
-        done.isBordered, done.imagePosition, done.contentTintColor, done.keyEquivalent,
-        done.keyEquivalentModifierMask, done.image
-      ) = (
-        false, .imageOnly, .secondaryLabelColor, "\u{1b}", [],
-        NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
-      )
-      done.setToolTip("Exit fullscreen")
-      done.configureAccessibility(id: "markdown.table.done", label: "Exit fullscreen")
-      (contentView, initialFirstResponder) = (
-        Layout(
-          grid: ExpandedScroll(table: table, style: style, values: values), controls: controls,
-          done: done), done
-      )
-    }
-    @objc private func closeTable() { sheetParent?.endSheet(self) }
-    override func cancelOperation(_ sender: Any?) { closeTable() }
-    private final class Layout: NativeLayoutView {
-      let grid: ExpandedScroll
-      let controls: MessageTableControlsView
-      let done: NSButton
-      init(grid: ExpandedScroll, controls: MessageTableControlsView, done: NSButton) {
-        (self.grid, self.controls, self.done) = (grid, controls, done)
-        super.init(frame: .zero)
-        for child in [grid, controls, done] as [NSView] { addSubview(child) }
+  final class MacExpandedMarkdownTable: MarkdownSheetPanel {
+    init(table: MDTable, values: TabCtx, owner: NSWindow) {
+      super.init(owner: owner, maxW: 960, maxH: 640, minW: 320, minH: 240)
+      let style = MTStyle(environment: values, code: MessageCodeFont())
+      (title, titleVisibility, contentMinSize) = ("Expanded table", .hidden, cgSize(320, 240))
+      (backgroundColor, appearance) = (style.tableColors.grid, .aqua(dark: style.isDark))
+      let (ctrls, done) = (TableCtrls(environment: nil), MacPressButton())
+      (ctrls.table, ctrls.showsExpand) = (table, false)
+      done.configureIcon(
+        "xmark", label: "Exit fullscreen", id: "markdown.table.done", tip: "Exit fullscreen",
+        target: self, action: #selector(closeSheet))
+      (done.keyEquivalent, done.keyEquivalentModifierMask) = ("\u{1b}", [])
+      let (margin, target) = (MTMetrics.large, Theme.Control.target)
+      let bar = NativeStack(.horizontal, spacing: MTMetrics.extraSmall, alignment: .fill).tabWith {
+        $0.appendSpace()
+        $0.append(ctrls, fixed: TableCtrls.barSize(showsExpand: false).width)
+        $0.append(done, fixed: target)
       }
-      override func arrange(in rect: CGRect) {
-        let (margin, target) = (MessageTextMetrics.large, Theme.Control.target)
-        let controlsWidth = MarkdownTableControl.download.frame(in: .zero, rightToLeft: false).maxX
-        done.place(x: rect.maxX - margin - target, y: margin, width: target, height: target)
-        controls.place(
-          x: done.frame.minX - MessageTextMetrics.extraSmall - controlsWidth, y: margin,
-          width: controlsWidth, height: target)
-        let top = done.frame.maxY + margin
-        grid.place(
-          x: margin, y: top, width: max(0, rect.width - 2 * margin),
-          height: max(0, rect.height - top - margin))
+      contentView = NativeStack(spacing: margin, insets: ContentInsets(margin)).tabWith {
+        $0.append(bar, fixed: target)
+        $0.append(ExpandedScroll(table: table, style: style, values: values), share: 1)
       }
+      initialFirstResponder = done
     }
     private final class ExpandedScroll: NSScrollView {
-      let cells = MacMarkdownTable.Cells()
-      let header = Header()
-      init(table: MarkdownTable, style: MessageTextStyle, values: NativeViewContext) {
+      let (cells, header) = (MacMarkdownTable.Cells(), Header())
+      init(table: MDTable, style: MTStyle, values: TabCtx) {
         super.init(frame: .zero)
-        (
-          hasHorizontalScroller, hasVerticalScroller, autohidesScrollers,
-          backgroundColor, borderType
-        ) = (true, true, true, style.tableColors.grid, .lineBorder)
+        (hasHorizontalScroller, hasVerticalScroller, autohidesScrollers) = (true, true, true)
+        (backgroundColor, borderType) = (style.tableColors.grid, .lineBorder)
+        header.colors = style.tableColors
         cells.openURL = TranscriptTableTextCell.openURL(in: values)
         cells.show(table.linking(in: values), style: style)
-        header.colors = style.tableColors
         cells.installPinnedHeader(header)
         documentView = cells
       }
@@ -386,14 +306,12 @@ extension ControlSizeLimit {
         if clip === contentView { pinHeader() }
       }
       private func pinHeader() {
-        let rect = NSRect(
-          x: 0, y: max(0, contentView.bounds.minY), width: cells.frame.width,
-          height: cells.headerHeight + 1)
-        if header.frame != rect { header.frame = rect }
+        let posY = max(0, contentView.bounds.minY)
+        header.place(x: 0, y: posY, width: cells.frame.width, height: cells.headerHeight + 1)
       }
     }
     private final class Header: NSView {
-      var colors: MessageTableColors?
+      var colors: MTColors?
       override var isFlipped: Bool { true }
       override func draw(_ dirtyRect: NSRect) {
         guard let colors else { return }
@@ -402,73 +320,58 @@ extension ControlSizeLimit {
           dirtyRect.fill()
         }
         colors.border.setFill()
-        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).intersection(dirtyRect)
-          .fill()
+        cgRect(0, bounds.maxY - 1, bounds.width, 1).intersection(dirtyRect).fill()
       }
     }
   }
 #else
-  private func configureSelectableTableTextView(_ field: UITextView) {
-    (
-      field.isScrollEnabled, field.isEditable, field.isSelectable, field.backgroundColor,
-      field.textContainerInset, field.textContainer.lineFragmentPadding
-    ) = (false, false, true, .clear, .zero, 0)
-  }
   struct MobileMarkdownTable: NativeControlConfiguration {
-    private static let maximumCells = 200
-    let table: MarkdownTable
+    private static let maxCells = 200
+    let table: MDTable
     let columns: [CGFloat]
     let hasLinks: Bool
-    init?(_ table: MarkdownTable, environment: NativeViewContext) {
-      let (ramp, count) = (environment.typeRamp, table.header.count)
-      guard environment.layoutDirection == .leftToRight, count > 0,
-        table.rows.count < Self.maximumCells / count
-      else { return nil }
-      let scale = max(1, environment.displayScale)
-      var (containsLinks, widths) = (
-        false, Array(repeating: MessageTableColumns.minimum, count: count)
-      )
-      for (index, row) in table.allRows.enumerated() {
-        guard row.count == count else { return nil }
-        let font = UIFont.systemFont(
-          ofSize: ramp.body, weight: ramp.weight(index == 0 ? .semibold : .regular))
-        for (column, value) in row.enumerated() {
-          guard Self.supports(value) else { return nil }
-          containsLinks = containsLinks || value.link != nil
-          let text = String(value.characters)
-          guard !text.contains(where: \.isNewline) else { return nil }
-          let natural = ceil(text.size(withAttributes: [.font: font]).width * scale) / scale
-          guard natural <= MessageTableColumns.maximum else { return nil }
-          widths[column] = max(widths[column], natural)
-        }
-      }
-      guard MessageTableColumns.totalWidth(for: widths) > MessageTableColumns.widest else {
+    init?(_ table: MDTable, environment env: TabCtx) {
+      let (ramp, count, scale) = (env.typeRamp, table.header.count, max(1, env.displayScale))
+      guard !env.isRightToLeft, count > 0, table.rows.count < Self.maxCells / count else {
         return nil
       }
-      (self.table, columns, hasLinks) = (table, widths, containsLinks)
-    }
-    private static func supports(_ value: AttributedString) -> Bool {
-      var supported = AttributeContainer()
-      if let url = value.link {
-        guard MarkdownParser.safeURL(url.absoluteString) != nil else { return false }
-        supported.link = url
-        if let underline = value.underlineStyle {
-          guard underline == .single else { return false }
-          supported.underlineStyle = underline
+      var (hasLinks, widths) = (false, Array(repeating: MTCols.minimum, count: count))
+      for (idx, row) in table.allRows.enumerated() {
+        guard row.count == count else { return nil }
+        let font = UIFont.systemFont(
+          ofSize: ramp.body, weight: ramp.weight(idx == 0 ? .semibold : .regular))
+        for (col, val) in row.enumerated() {
+          let text = String(val.characters)
+          guard Self.supports(val), !text.contains(where: \.isNewline) else { return nil }
+          let nat = ceil(text.size(withAttributes: [.font: font]).width * scale) / scale
+          guard nat <= MTCols.maximum else { return nil }
+          (hasLinks, widths[col]) = (hasLinks || val.link != nil, max(widths[col], nat))
         }
       }
-      return value.runs.allSatisfy { $0.attributes == supported }
+      guard MTCols.totalWidth(for: widths) > MTCols.widest else { return nil }
+      (self.table, columns, self.hasLinks) = (table, widths, hasLinks)
+    }
+    private static func supports(_ val: AStr) -> Bool {
+      var ok = AttributeContainer()
+      if let url = val.link {
+        guard MarkdownParser.safeURL(url.absoluteString) != nil else { return false }
+        ok.link = url
+        if let under = val.underlineStyle {
+          guard under == .single else { return false }
+          ok.underlineStyle = under
+        }
+      }
+      return val.runs.allSatisfy { $0.attributes == ok }
     }
     typealias Coordinator = Void
     typealias Control = Scroll
     func makeControl(context: Context) -> Scroll { Scroll() }
     func refresh(_ view: Scroll, context: Context) {
       view.openURL = context.environment.openURL
-      view.show(
-        self, style: MessageTextStyle(environment: context.environment, code: MessageCodeFont()))
+      view.show(self, style: MTStyle(environment: context.environment, code: MessageCodeFont()))
     }
-    func measure(_ proposal: ControlSizeLimit, control view: Scroll, context: Context) -> CGSize? {
-      CGSize(width: proposal.resolvedWidth(fallback: view.naturalWidth), height: view.gridHeight)
+    func measure(_ limit: CtrlLimit, control view: Scroll, context: Context) -> CGSize? {
+      cgSize(limit.resolvedWidth(fallback: view.naturalWidth), view.gridHeight)
     }
     class SelectionScroll: UIScrollView, UIGestureRecognizerDelegate {
       private weak var activeCell: Cell?
@@ -479,53 +382,50 @@ extension ControlSizeLimit {
         let press = UILongPressGestureRecognizer(target: self, action: #selector(selectWord(_:)))
         press.delegate = self
         addGestureRecognizer(press)
-        (
-          contentInsetAdjustmentBehavior, showsVerticalScrollIndicator,
-          isDirectionalLockEnabled, isAccessibilityElement
-        ) = (.never, false, true, false)
+        (contentInsetAdjustmentBehavior, showsVerticalScrollIndicator) = (.never, false)
+        (isDirectionalLockEnabled, isAccessibilityElement) = (true, false)
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
       final func updateLinkGesture(enabled: Bool) {
         if enabled && linkTap == nil {
           let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-          tap.delegate = self
+          (tap.delegate, linkTap) = (self, tap)
           addGestureRecognizer(tap)
-          linkTap = tap
         } else if !enabled, let linkTap {
           removeGestureRecognizer(linkTap)
           self.linkTap = nil
         }
       }
-      private func linkCell(at point: CGPoint) -> Cell? {
-        guard let cell = hitTest(point, with: nil) as? Cell,
-          cell.containsLink(at: convert(point, to: cell))
-        else { return nil }
-        return cell
+      private func linkCell(at pos: CGPoint) -> Cell? {
+        (hitTest(pos, with: nil) as? Cell).flatMap {
+          $0.containsLink(at: convert(pos, to: $0)) ? $0 : nil
+        }
       }
-      @discardableResult
-      func openLink(at point: CGPoint) -> Bool { linkCell(at: point)?.openLink() ?? false }
-      @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        openLink(at: gesture.location(in: self))
+      @discardableResult func openLink(at pos: CGPoint) -> Bool {
+        linkCell(at: pos)?.openLink() ?? false
       }
-      override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
-        return gesture is UILongPressGestureRecognizer
-          ? hitTest(gesture.location(in: self), with: nil) is Cell
-          : super.gestureRecognizerShouldBegin(gesture)
+      @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        openLink(at: tap.location(in: self))
+      }
+      override func gestureRecognizerShouldBegin(_ rec: UIGestureRecognizer) -> Bool {
+        rec === linkTap
+          ? linkCell(at: rec.location(in: self)) != nil
+          : rec is UILongPressGestureRecognizer
+            ? hitTest(rec.location(in: self), with: nil) is Cell
+            : super.gestureRecognizerShouldBegin(rec)
       }
       func gestureRecognizer(
-        _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        _ rec: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
       ) -> Bool {
-        guard gesture is UILongPressGestureRecognizer, !(other is UIPanGestureRecognizer),
-          let ancestor = other.view, ancestor !== self, isDescendant(of: ancestor)
+        guard rec is UILongPressGestureRecognizer, !(other is UIPanGestureRecognizer),
+          let anc = other.view, anc !== self, isDescendant(of: anc)
         else { return false }
-        return ancestor.interactions.contains { $0 is UIContextMenuInteraction }
+        return anc.interactions.contains { $0 is UIContextMenuInteraction }
       }
-      @objc private func selectWord(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-          let cell = hitTest(gesture.location(in: self), with: nil) as? Cell
+      @objc private func selectWord(_ rec: UILongPressGestureRecognizer) {
+        guard rec.state == .began, let cell = hitTest(rec.location(in: self), with: nil) as? Cell
         else { return }
-        cell.selectWord(at: gesture.location(in: cell))
+        cell.selectWord(at: rec.location(in: cell))
       }
       func selecting(_ cell: Cell) {
         if activeCell !== cell { activeCell?.endSelection() }
@@ -533,15 +433,10 @@ extension ControlSizeLimit {
       }
     }
     final class Scroll: SelectionScroll {
-      private let header = CALayer()
-      private let rules = CAShapeLayer()
-      private var table: MarkdownTable?
-      private var style: MessageTextStyle?
-      private var columns: [CGFloat] = []
-      private var stride: CGFloat = 0
-      private var laidOutWidth: CGFloat?
-      private var cells: [Cell] = []
-      fileprivate var naturalWidth: CGFloat { MessageTableColumns.naturalGridWidth(for: columns) }
+      private let (header, rules) = (CALayer(), CAShapeLayer())
+      private var (table, style, laidOutWidth) = (nil as MDTable?, nil as MTStyle?, nil as CGFloat?)
+      private var (columns, stride, cells) = ([] as [CGFloat], CGFloat(0), [] as [Cell])
+      fileprivate var naturalWidth: CGFloat { MTCols.naturalGridWidth(for: columns) }
       fileprivate var gridHeight: CGFloat {
         max(0, CGFloat((table?.rows.count ?? -1) + 1) * stride - 1)
       }
@@ -551,154 +446,129 @@ extension ControlSizeLimit {
         layer.insertSublayer(rules, above: header)
         (rules.fillColor, rules.lineWidth) = (nil, 1)
       }
-      @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      fileprivate func show(_ value: MobileMarkdownTable, style: MessageTextStyle) {
-        let (previous, styleChanged) = (table, self.style != style)
-        guard previous != value.table || styleChanged else { return }
-        updateLinkGesture(enabled: value.hasLinks)
-        (self.style, table) = (style, value.table)
-        let (rows, oldRows, count) = (
-          value.table.allRows, previous?.allRows ?? [], value.columns.count
-        )
-        if previous?.header.count != count {
+      fileprivate func show(_ val: MobileMarkdownTable, style: MTStyle) {
+        let (prev, styleChanged) = (table, self.style != style)
+        guard prev != val.table || styleChanged else { return }
+        updateLinkGesture(enabled: val.hasLinks)
+        (self.style, table) = (style, val.table)
+        let (rows, oldRows, count) = (val.table.allRows, prev?.allRows ?? [], val.columns.count)
+        if prev?.header.count != count {
           for cell in cells { cell.removeFromSuperview() }
           cells.removeAll()
         }
         let needed = rows.count * count
         while cells.count > needed { cells.removeLast().removeFromSuperview() }
         while cells.count < needed {
-          let cell = Cell()
-          cell.scroll = self
+          let cell = Cell().tabWith { $0.scroll = self }
           addSubview(cell)
           cells.append(cell)
         }
-        let alignmentsChanged = previous?.alignments != value.table.alignments
+        let alignChanged = prev?.alignments != val.table.alignments
         for (row, contents) in rows.enumerated()
-        where styleChanged || alignmentsChanged || row >= oldRows.count || contents != oldRows[row]
-        {
-          for (column, text) in contents.enumerated() {
-            cells[row * count + column].show(
-              text, heading: row == 0, alignment: value.table.alignment(at: column), style: style)
+        where styleChanged || alignChanged || row >= oldRows.count || contents != oldRows[row] {
+          for (col, text) in contents.enumerated() {
+            cells[row * count + col].show(
+              text, heading: row == 0, alignment: val.table.alignment(at: col), style: style)
           }
         }
         let scale = max(1, style.scale)
         let nextStride =
-          ceil(style.ramp.bodyLineHeight * scale) / scale + 2 * MessageTextMetrics.tableRowPadding
-          + 1
-        if columns != value.columns || rows.count != oldRows.count || stride != nextStride {
-          (columns, stride, laidOutWidth) = (value.columns, nextStride, nil)
+          ceil(style.ramp.bodyLineHeight * scale) / scale + 2 * MTMetrics.tableRowPadding + 1
+        if columns != val.columns || rows.count != oldRows.count || stride != nextStride {
+          (columns, stride, laidOutWidth) = (val.columns, nextStride, nil)
           setNeedsLayout()
         }
         if styleChanged {
           backgroundColor = style.tableColors.grid
           withoutLayerAnimations {
-            (header.backgroundColor, rules.strokeColor) = (
-              style.tableColors.header.cgColor, style.tableColors.border.cgColor
-            )
+            header.backgroundColor = style.tableColors.header.cgColor
+            rules.strokeColor = style.tableColors.border.cgColor
           }
         }
       }
       override func layoutSubviews() {
         super.layoutSubviews()
-        let width = max(naturalWidth, bounds.width)
-        guard laidOutWidth != width, !columns.isEmpty, let table else { return }
-        laidOutWidth = width
-        let (height, offset, fitted, lines) = (
-          gridHeight, contentOffset,
-          MessageTableColumns.fittedWidths(columns, filling: width - 2 * MessageTextMetrics.large),
-          CGMutablePath()
-        )
-        contentSize = CGSize(width: width, height: height)
-        var rowOrigin: CGFloat = 0
+        let wid = max(naturalWidth, bounds.width)
+        guard laidOutWidth != wid, !columns.isEmpty, let table else { return }
+        laidOutWidth = wid
+        let (hgt, off, lines, cols) = (gridHeight, contentOffset, CGMutablePath(), columns.count)
+        let fitted = MTCols.gridWidths(columns, total: wid)
+        contentSize = cgSize(wid, hgt)
+        var rowY: CGFloat = 0
         for row in 0...table.rows.count {
-          var columnOrigin: CGFloat = 0
-          for (column, textWidth) in fitted.enumerated() {
-            let total = textWidth + MessageTableColumns.spacing
-            cells[row * columns.count + column].frame = CGRect(
-              x: columnOrigin, y: rowOrigin, width: total, height: stride - 1)
-            columnOrigin += total
+          var colX: CGFloat = 0
+          for (col, textW) in fitted.enumerated() {
+            let total = textW + MTCols.spacing
+            cells[row * cols + col].place(x: colX, y: rowY, width: total, height: stride - 1)
+            colX += total
           }
-          rowOrigin += stride
+          rowY += stride
           if row < table.rows.count {
-            lines.move(to: CGPoint(x: 0, y: rowOrigin - 0.5))
-            lines.addLine(to: CGPoint(x: width, y: rowOrigin - 0.5))
+            lines.move(to: cgPoint(0, rowY - 0.5))
+            lines.addLine(to: cgPoint(wid, rowY - 0.5))
           }
         }
         withoutLayerAnimations {
-          (header.frame, rules.frame, rules.path) = (
-            CGRect(x: 0, y: 0, width: width, height: stride - 1),
-            CGRect(x: 0, y: 0, width: width, height: height), lines
-          )
+          header.frame = cgRect(0, 0, wid, stride - 1)
+          (rules.frame, rules.path) = (cgRect(0, 0, wid, hgt), lines)
         }
-        let clamped = min(max(0, offset.x), max(0, width - bounds.width))
+        let clamped = min(max(0, off.x), max(0, wid - bounds.width))
         if contentOffset.x != clamped { contentOffset.x = clamped }
       }
     }
     final class Cell: UILabel {
-      private var selection: MessageTextSelectionView?
-      private var link: URL?
-      private var richText: NSAttributedString?
+      private var (selection, link) = (nil as MTSelView?, nil as URL?)
+      private var richText: AttrStr?
       weak var scroll: SelectionScroll?
       override var canBecomeFocused: Bool { true }
       override var canBecomeFirstResponder: Bool { true }
       override init(frame: CGRect) {
         super.init(frame: frame)
-        (isUserInteractionEnabled, isAccessibilityElement, accessibilityRespondsToUserInteraction) =
-          (true, true, true)
+        (isUserInteractionEnabled, isAccessibilityElement) = (true, true)
+        accessibilityRespondsToUserInteraction = true
         accessibilityCustomActions = [
-          UIAccessibilityCustomAction(name: "Select Text") { [weak self] _ in
-            self?.selectForAccessibility() ?? false
-          }
+          .init(name: "Select Text") { [weak self] _ in self?.selectForAccessibility() ?? false }
         ]
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      private func applyAccessibility(label: String, heading: Bool) {
-        (accessibilityLabel, accessibilityTraits) = (
-          label,
-          (link == nil ? UIAccessibilityTraits.staticText : .link).union(heading ? .header : [])
-        )
+      private func applyA11y(label: String, heading: Bool) {
+        let base: UIAccessibilityTraits = link == nil ? .staticText : .link
+        (accessibilityLabel, accessibilityTraits) = (label, base.union(heading ? .header : []))
       }
-      func show(
-        _ value: AttributedString, heading: Bool, alignment: MarkdownAlignment,
-        style: MessageTextStyle
-      ) {
-        let (wasLinked, title) = (link != nil, String(value.characters))
-        (link, font, textAlignment) = (
-          value.link,
-          .systemFont(
-            ofSize: style.ramp.body, weight: style.ramp.weight(heading ? .semibold : .regular)),
-          alignment.textAlignment()
-        )
+      func show(_ val: AStr, heading: Bool, alignment: MDAlign, style: MTStyle) {
+        let (wasLinked, title) = (link != nil, String(val.characters))
+        (link, textAlignment) = (val.link, alignment.textAlignment())
+        font = .systemFont(
+          ofSize: style.ramp.body, weight: style.ramp.weight(heading ? .semibold : .regular))
         if link != nil {
           textColor = style.link
-          attributedText = NSAttributedString(
+          let under = val.underlineStyle == nil ? 0 : singleUnderline
+          attributedText = AttrStr(
             string: title,
             attributes: [
-              .font: font as UIFont, .foregroundColor: textColor as UIColor,
-              .underlineStyle: value.underlineStyle == nil ? 0 : NSUnderlineStyle.single.rawValue,
+              .font: font as UIFont, .foregroundColor: textColor as UIColor, .underlineStyle: under,
             ])
         } else {
           if wasLinked { attributedText = nil }
           (text, textColor) = (title, .label)
         }
-        applyAccessibility(label: title, heading: heading)
+        applyA11y(label: title, heading: heading)
         if let selection { configure(selection, replacingLink: wasLinked) }
       }
-      func showRichText(_ text: NSAttributedString, link: URL?, heading: Bool) {
+      func showRichText(_ text: AttrStr, link: URL?, heading: Bool) {
         (self.link, numberOfLines) = (link, 0)
         if richText != text { (richText, attributedText) = (text, text) }
-        applyAccessibility(label: text.string, heading: heading)
+        applyA11y(label: text.string, heading: heading)
         if let selection { configure(selection) }
       }
       private var textFrame: CGRect {
         if richText != nil { return bounds }
-        let height = ceil(font.lineHeight)
-        return CGRect(
-          x: MessageTextMetrics.large, y: (bounds.height - height) / 2,
-          width: max(0, bounds.width - MessageTableColumns.spacing), height: height)
+        let hgt = ceil(font.lineHeight)
+        return cgRect(
+          MTMetrics.large, (bounds.height - hgt) / 2, max(0, bounds.width - MTCols.spacing), hgt)
       }
-      func containsLink(at point: CGPoint) -> Bool {
-        link != nil && textRect(forBounds: textFrame, limitedToNumberOfLines: 1).contains(point)
+      func containsLink(at pos: CGPoint) -> Bool {
+        link != nil && textRect(forBounds: textFrame, limitedToNumberOfLines: 1).contains(pos)
       }
       func openLink() -> Bool {
         guard let link, let action = scroll?.openURL else { return false }
@@ -712,59 +582,51 @@ extension ControlSizeLimit {
         super.layoutSubviews()
         selection?.frame = textFrame
       }
-      func selectWord(at point: CGPoint) {
+      func selectWord(at pos: CGPoint) {
         let field = selectable()
         field.layoutIfNeeded()
-        let location = convert(point, to: field)
-        guard field.becomeFirstResponder(), field.selectWord(at: location) else { return }
+        let loc = convert(pos, to: field)
+        guard field.becomeFirstResponder(), field.selectWord(at: loc) else { return }
         let menu =
           field.interactions.compactMap { $0 as? UIEditMenuInteraction }.first {
             $0.delegate == nil
-          } ?? UIEditMenuInteraction(delegate: nil)
+          }
+          ?? .init(delegate: nil)
         if menu.view == nil { field.addInteraction(menu) }
-        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
+        menu.presentEditMenu(with: .init(identifier: nil, sourcePoint: loc))
       }
       override func accessibilityActivate() -> Bool { openLink() || selectForAccessibility() }
       private func selectForAccessibility() -> Bool {
-        let selected = selectText()
-        if selected {
-          unsafe UIAccessibility.post(notification: .layoutChanged, argument: selection)
-        }
-        return selected
+        let ok = selectText()
+        if ok { unsafe UIAccessibility.post(notification: .layoutChanged, argument: selection) }
+        return ok
       }
       override var keyCommands: [UIKeyCommand] {
         guard selection?.isFirstResponder == true else {
-          return [
-            UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(activateFromKeyboard))
-          ]
+          return [.init(input: "\r", modifierFlags: [], action: #selector(activateFromKeyboard))]
         }
-        let all = UIKeyCommand(
-          input: "a", modifierFlags: .command, action: #selector(selectFromKeyboard))
+        let all = UIKeyCommand(input: "a", modifierFlags: .command, action: #selector(selectText))
         all.wantsPriorityOverSystemBehavior = true
         return [all]
       }
       override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.contains(where: {
+        let hit = presses.contains {
           $0.type == .select || $0.key?.keyCode == .keyboardReturnOrEnter
-        }) {
-          activateFromKeyboard()
-        } else {
-          super.pressesEnded(presses, with: event)
         }
+        if hit { activateFromKeyboard() } else { super.pressesEnded(presses, with: event) }
       }
-      @objc private func activateFromKeyboard() { if !openLink() { _ = selectText() } }
-      @objc private func selectFromKeyboard() { _ = selectText() }
-      private func selectText() -> Bool {
+      @objc private func activateFromKeyboard() { if !openLink() { selectText() } }
+      @objc @discardableResult private func selectText() -> Bool {
         let field = selectable()
         guard field.becomeFirstResponder() else { return false }
         field.selectAll(nil)
         return true
       }
-      private func selectable() -> MessageTextSelectionView {
+      private func selectable() -> MTSelView {
         if let selection { return selection }
         scroll?.selecting(self)
-        let field = MessageTextSelectionView(usingTextLayoutManager: false)
-        configureSelectableTableTextView(field)
+        let field = MTSelView(usingTextLayoutManager: false)
+        field.configureReadOnly()
         (field.isAccessibilityElement, field.frame) = (true, textFrame)
         configure(field)
         addSubview(field)
@@ -775,11 +637,11 @@ extension ControlSizeLimit {
       }
       private func configure(_ field: UITextView, replacingLink: Bool = false) {
         if richText != nil || link != nil || replacingLink {
-          let displayed = richText ?? attributedText ?? NSAttributedString(string: text ?? "")
-          if field.attributedText != displayed {
-            let range = field.selectedRange
-            field.attributedText = displayed
-            if NSMaxRange(range) <= displayed.length { field.selectedRange = range }
+          let shown = richText ?? attributedText ?? AttrStr(string: text ?? "")
+          if field.attributedText != shown {
+            let rng = field.selectedRange
+            field.attributedText = shown
+            if NSMaxRange(rng) <= shown.length { field.selectedRange = rng }
           }
         } else if field.text != text {
           field.text = text
@@ -788,9 +650,8 @@ extension ControlSizeLimit {
           if field.font != font { field.font = font }
           (field.textAlignment, field.textColor) = (textAlignment, textColor)
         }
-        (field.accessibilityLabel, field.accessibilityTraits) = (
-          text, accessibilityTraits.subtracting(.link).union(.staticText)
-        )
+        field.accessibilityLabel = text
+        field.accessibilityTraits = accessibilityTraits.subtracting(.link).union(.staticText)
       }
       func endSelection() {
         guard let field = selection else { return }
@@ -802,183 +663,151 @@ extension ControlSizeLimit {
       }
     }
   }
-  final class MobileRichTable: MobileMarkdownTable.SelectionScroll, NativeMeasuring,
-    UITextViewDelegate
-  {
-    private struct Value {
-      let text: NSAttributedString
-      let naturalSize: CGSize
-      let wholeLink: URL?
-      let needsTextView: Bool
-      init(_ text: NSMutableAttributedString) {
-        (self.text, naturalSize) = (text, text.size())
-        let links = MessageTextDocument.links(in: text)
-        if links.count == 1, links[0].range.length == text.length,
-          naturalSize.width <= MessageTableColumns.maximum,
-          !text.string.contains(where: \.isNewline)
-        {
-          text.removeAttribute(.link, range: links[0].range)
-          (wholeLink, needsTextView) = (links[0].url, false)
-        } else {
-          (wholeLink, needsTextView) = (nil, !links.isEmpty)
-        }
-      }
-    }
-    private var rows: [[Value]] = []
-    private var naturalWidths: [CGFloat] = []
-    private var context: NativeViewContext
-    private var table: MarkdownTable?
-    private var style: MessageTextStyle?
-    private var colors: MessageTableColors
-    private let expanded: Bool
-    private lazy var measuringField = MobileRichTable.makeField()
-    private var measuredWidth: CGFloat?
-    private var layoutRows: [(frame: CGRect, fields: [CGRect])] = []
+  private typealias RichScroll = MobileMarkdownTable.SelectionScroll
+  final class MobileRichTable: RichScroll, NativeMeasuring, UITextViewDelegate {
+    private typealias CellVal = (text: AttrStr, natural: CGSize, wholeLink: URL?, needsText: Bool)
+    private var (rows, naturalWidths) = ([] as [[CellVal]], [] as [CGFloat])
+    private var (context, colors): (TabCtx, MTColors)
+    private var (table, style, measuredWidth) = (nil as MDTable?, nil as MTStyle?, nil as CGFloat?)
     private var measuredSize = CGSize.zero
-    private var visibleRows: [Int: UIView] = [:]
-    private var recycled: [UIView] = []
-    init(table: MarkdownTable, context: NativeViewContext, expanded: Bool) {
-      (self.context, self.expanded, colors) = (
-        context, expanded, MessageTableColors(environment: context)
-      )
+    private let expanded: Bool
+    private lazy var measuringField = Self.makeField()
+    private var layoutRows: [(frame: CGRect, fields: [CGRect])] = []
+    private var (visibleRows, recycled) = ([:] as [Int: UIView], [] as [UIView])
+    init(table: MDTable, context: TabCtx, expanded: Bool) {
+      (self.context, self.expanded, colors) = (context, expanded, MTColors(environment: context))
       super.init(frame: .zero)
       showsVerticalScrollIndicator = expanded
       update(table: table, context: context)
     }
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func update(table: MarkdownTable, context: NativeViewContext) {
-      let (style, enabledChanged) = (
-        MessageTextStyle(environment: context, code: MessageCodeFont()),
-        self.context.isEnabled != context.isEnabled
-      )
-      self.context = context
-      openURL = context.openURL
+    func update(table: MDTable, context: TabCtx) {
+      let style = MTStyle(environment: context, code: MessageCodeFont())
+      let enabledChanged = self.context.isEnabled != context.isEnabled
+      (self.context, openURL) = (context, context.openURL)
       guard self.table != table || self.style != style || enabledChanged else { return }
       (self.table, self.style, colors) = (table, style, style.tableColors)
       let (builder, rtl, source) = (
-        MessageTextBuilder(palette: MessageTextPalette(style)), context.isRightToLeft, table.allRows
+        MessageTextBuilder(palette: MTPalette(style)), context.isRightToLeft, table.allRows
       )
-      var (widths, hasWholeLinks) = (MarkdownTable.initialWidths(for: source), false)
-      rows = source.enumerated().map { index, row in
-        row.enumerated().map { column, value in
+      var (widths, hasWholeLinks) = (MDTable.initialWidths(for: source), false)
+      rows = source.enumerated().map { idx, row in
+        row.enumerated().map { col, val in
+          let align = table.alignment(at: col).textAlignment(rightToLeft: rtl)
           let text = builder.inline(
-            value, size: style.ramp.body, weight: index == 0 ? .semibold : .regular,
-            color: builder.palette.text)
-          let cell = Value(
-            text.alignedParagraph(to: table.alignment(at: column).textAlignment(rightToLeft: rtl)))
-          widths[column] = max(
-            widths[column], min(MessageTableColumns.maximum, ceil(cell.naturalSize.width)))
-          if cell.wholeLink != nil { hasWholeLinks = true }
-          return cell
+            val, size: style.ramp.body, weight: idx == 0 ? .semibold : .regular,
+            color: builder.palette.text
+          ).alignedParagraph(to: align)
+          let (size, links) = (text.size(), MsgDoc.links(in: text))
+          let single =
+            links.count == 1 && links[0].range.length == text.length && size.width <= MTCols.maximum
+            && !text.string.contains(where: \.isNewline)
+          if single { text.removeAttribute(.link, range: links[0].range) }
+          widths[col] = max(widths[col], min(MTCols.maximum, ceil(size.width)))
+          hasWholeLinks = hasWholeLinks || single
+          return single ? (text, size, links[0].url, false) : (text, size, nil, !links.isEmpty)
         }
       }
       updateLinkGesture(enabled: hasWholeLinks)
       (naturalWidths, backgroundColor, measuredWidth) = (widths, colors.grid, nil)
-      for (index, row) in visibleRows {
-        if rows.indices.contains(index) {
-          configure(row, at: index)
-        } else {
-          row.removeFromSuperview()
-          visibleRows[index] = nil
-          recycled.append(row)
-        }
+      for (idx, row) in visibleRows {
+        if rows.indices.contains(idx) { configure(row, at: idx) } else { recycle(idx, row) }
       }
       setNeedsLayout()
     }
-    private static func makeField() -> UITextView {
-      let field = UITextView()
-      configureSelectableTableTextView(field)
-      field.linkTextAttributes = [:]
-      return field
+    private func recycle(_ idx: Int, _ row: UIView) {
+      visibleRows[idx] = nil
+      for case let cell as MobileMarkdownTable.Cell in row.subviews { cell.endSelection() }
+      row.removeFromSuperview()
+      recycled.append(row)
     }
-    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let (margin, padding) = (MessageTextMetrics.large, MessageTextMetrics.tableRowPadding)
-      let width = max(MessageTableColumns.naturalGridWidth(for: naturalWidths), limit.width ?? 0)
-      if measuredWidth != width {
-        measuredWidth = width
-        let widths = MessageTableColumns.fittedWidths(naturalWidths, filling: width - 2 * margin)
+    private static func makeField() -> UITextView {
+      UITextView().tabWith {
+        $0.configureReadOnly()
+        $0.linkTextAttributes = [:]
+      }
+    }
+    func preferredSize(in limit: CtrlLimit) -> CGSize {
+      let (margin, pad) = (MTMetrics.large, MTMetrics.tableRowPadding)
+      let wid = max(MTCols.naturalGridWidth(for: naturalWidths), limit.width ?? 0)
+      if measuredWidth != wid {
+        measuredWidth = wid
+        let (widths, rtl) = (MTCols.gridWidths(naturalWidths, total: wid), context.isRightToLeft)
         var top: CGFloat = 0
         layoutRows = rows.map { row in
-          var (offset, height) = (margin, ceil(context.typeRamp.bodyLineHeight))
-          let fields = row.enumerated().map { column, value -> CGRect in
-            let cellWidth = widths[column]
-            let cellHeight = fieldHeight(value, width: cellWidth)
-            height = max(height, cellHeight)
-            defer { offset += cellWidth + MessageTableColumns.spacing }
-            return CGRect(
-              x: context.isRightToLeft ? width - offset - cellWidth : offset, y: padding,
-              width: cellWidth, height: cellHeight)
+          var (off, hgt) = (margin, ceil(context.typeRamp.bodyLineHeight))
+          let fields = row.enumerated().map { col, val -> CGRect in
+            let cellW = widths[col]
+            let cellH: CGFloat
+            if !val.needsText, val.natural.width <= cellW {
+              cellH = ceil(val.natural.height)
+            } else {
+              measuringField.attributedText = val.text
+              cellH = ceil(measuringField.sizeThatFits(cgSize(cellW, cgMax)).height)
+            }
+            hgt = max(hgt, cellH)
+            defer { off += cellW + MTCols.spacing }
+            return .rtl(leading: off, top: pad, width: cellW, height: cellH, in: wid, rtl: rtl)
           }
-          let frame = CGRect(x: 0, y: top, width: width, height: height + 2 * padding)
+          let frame = cgRect(0, top, wid, hgt + 2 * pad)
           top = frame.maxY + 1
           return (frame, fields)
         }
-        measuredSize = CGSize(width: width, height: max(0, top - 1))
+        measuredSize = cgSize(wid, max(0, top - 1))
       }
-      return CGSize(width: limit.width ?? width, height: measuredSize.height)
-    }
-    private func fieldHeight(_ value: Value, width: CGFloat) -> CGFloat {
-      if !value.needsTextView, value.naturalSize.width <= width {
-        return ceil(value.naturalSize.height)
-      }
-      measuringField.attributedText = value.text
-      return ceil(
-        measuringField.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      return cgSize(limit.width ?? wid, measuredSize.height)
     }
     override func layoutSubviews() {
       super.layoutSubviews()
       _ = preferredSize(in: .init(width: bounds.width))
       if contentSize != measuredSize { contentSize = measuredSize }
       let viewport = bounds.insetBy(dx: 0, dy: -44)
-      for (index, row) in visibleRows
-      where index > 0 && !layoutRows[index].frame.intersects(viewport) {
-        visibleRows[index] = nil
-        for case let cell as MobileMarkdownTable.Cell in row.subviews { cell.endSelection() }
-        row.removeFromSuperview()
-        recycled.append(row)
+      for (idx, row) in visibleRows where idx > 0 && !layoutRows[idx].frame.intersects(viewport) {
+        recycle(idx, row)
       }
-      for (index, layout) in layoutRows.enumerated()
-      where index == 0 || layout.frame.intersects(viewport) {
-        let view = visibleRows[index] ?? mount(index)
+      for (idx, layout) in layoutRows.enumerated()
+      where idx == 0 || layout.frame.intersects(viewport) {
+        let view: UIView
+        if let cur = visibleRows[idx] {
+          view = cur
+        } else {
+          let made = recycled.popLast() ?? UIView()
+          configure(made, at: idx)
+          visibleRows[idx] = made
+          addSubview(made)
+          view = made
+        }
         var rect = layout.frame
-        if index == 0 && expanded { rect.origin.y = max(0, bounds.minY) }
+        if idx == 0 && expanded { rect.origin.y = max(0, bounds.minY) }
         view.place(in: rect)
         for (child, field) in zip(view.subviews, layout.fields) { child.place(in: field) }
       }
       if let header = visibleRows[0] { bringSubviewToFront(header) }
     }
-    private func mount(_ index: Int) -> UIView {
-      let view = recycled.popLast() ?? UIView()
-      configure(view, at: index)
-      visibleRows[index] = view
-      addSubview(view)
-      return view
-    }
-    private func configure(_ view: UIView, at index: Int) {
-      let (values, previous) = (rows[index], view.subviews)
-      for child in previous.dropFirst(values.count) { child.removeFromSuperview() }
-      for (column, value) in values.enumerated() {
-        let old = previous.indices.contains(column) ? previous[column] : nil
+    private func configure(_ view: UIView, at idx: Int) {
+      let (vals, prev) = (rows[idx], view.subviews)
+      for child in prev.dropFirst(vals.count) { child.removeFromSuperview() }
+      for (col, val) in vals.enumerated() {
+        let old = prev.indices.contains(col) ? prev[col] : nil
         let child: UIView
-        if value.needsTextView {
+        if val.needsText {
           let field = old as? UITextView ?? Self.makeField()
           field.delegate = self
-          if field.attributedText != value.text { field.attributedText = value.text }
-          field.accessibilityTraits = index == 0 ? [.header, .staticText] : .staticText
+          if field.attributedText != val.text { field.attributedText = val.text }
+          field.accessibilityTraits = idx == 0 ? [.header, .staticText] : .staticText
           child = field
         } else {
-          let cell = old as? MobileMarkdownTable.Cell ?? MobileMarkdownTable.Cell()
+          let cell = old as? MobileMarkdownTable.Cell ?? .init()
           cell.scroll = self
-          cell.showRichText(value.text, link: value.wholeLink, heading: index == 0)
+          cell.showRichText(val.text, link: val.wholeLink, heading: idx == 0)
           child = cell
         }
         child.isUserInteractionEnabled = context.isEnabled
         if child !== old {
           old?.removeFromSuperview()
-          view.insertSubview(child, at: column)
+          view.insertSubview(child, at: col)
         }
       }
-      view.backgroundColor = index == 0 ? colors.header : colors.grid
+      view.backgroundColor = idx == 0 ? colors.header : colors.grid
     }
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
@@ -988,31 +817,30 @@ extension ControlSizeLimit {
     }
   }
   final class ExpandedTableController: UIViewController {
-    private let table: MarkdownTable
-    private let context: NativeViewContext
+    private let (table, context): (MDTable, TabCtx)
     private var grid: MobileRichTable?
-    init(table: MarkdownTable, context: NativeViewContext) {
+    init(table: MDTable, context: TabCtx) {
       (self.table, self.context) = (table, context)
       super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func loadView() {
-      let root = UIView()
       let grid = MobileRichTable(
         table: table.linking(in: context), context: context, expanded: true)
+      let root = UIView()
       (self.grid, root.backgroundColor) = (grid, grid.backgroundColor)
       root.addSubview(grid)
-      let actions = MarkdownTableControls(table: table, isExpanded: .constant(true))
-      let toolbar = actions.makeView(in: context)
-      toolbar.frame.size = actions.size
+      let bar = TableCtrls.make(for: table, in: context, showsExpand: false)
+      bar.frame.size = TableCtrls.barSize(showsExpand: false)
       let done = UIBarButtonItem(
         systemItem: .done,
-        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) }
+      )
       done.accessibilityIdentifier = "markdown.table.done"
-      (
-        navigationItem.title, navigationItem.leftBarButtonItem, navigationItem.rightBarButtonItem,
-        view
-      ) = ("Expanded table", UIBarButtonItem(customView: toolbar), done, root)
+      (navigationItem.title, navigationItem.leftBarButtonItem) = (
+        "Expanded table", .init(customView: bar)
+      )
+      (navigationItem.rightBarButtonItem, view) = (done, root)
     }
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()

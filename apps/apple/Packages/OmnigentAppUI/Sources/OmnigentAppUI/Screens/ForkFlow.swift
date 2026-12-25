@@ -12,10 +12,7 @@ import WebKit
 #else
   import UIKit
 #endif
-struct ForkResultRoute {
-  let open: @MainActor (String) -> Void
-  let report: @MainActor (String) -> Void
-}
+struct ForkResultRoute { let open, report: IDAction }
 @Observable final class ForkFlow {
   private(set) var requests = ForkRequests()
   private var owner: String?
@@ -37,28 +34,27 @@ struct ForkResultRoute {
       context: context, plan: store.plan(for: context.source), models: models?.models ?? [],
       isForking: directoryCheck != nil || !store.canFork,
       errorMessage: directoryProblem ?? store.errorMessage ?? store.catalog.errorMessage)
-    (state.isLoadingCatalog, state.isCreating, state.isCheckingDirectory, state.rejectedDirectory) =
-      (store.catalog.isLoading, store.phase == .forking, directoryCheck != nil, rejectedDirectory)
+    (state.isLoadingCatalog, state.isCreating) = (store.catalog.isLoading, store.phase == .forking)
+    state.isCheckingDirectory = directoryCheck != nil
+    state.rejectedDirectory = rejectedDirectory
     if let original = store.original {
       state.options.originalApprovalMode = original.configuration?.approvalMode
     }
-    (
-      state.options.modelSelection, state.options.isLoadingModels, state.options.modelNotice,
-      state.options.modelProblem, state.options.selectedModel, state.options.selectedEffort,
-      state.options.defaultEfforts
-    ) = (
-      modelSelection, store.models == .loading,
-      store.models.errorMessage.map { "Models unavailable: \($0)" } ?? models?.notice,
-      models?.blockedReason, models?.selectedModel, models?.selectedEffort,
-      models?.defaultEfforts ?? []
-    )
+    state.options.modelSelection = modelSelection
+    state.options.isLoadingModels = store.models == .loading
+    state.options.modelNotice =
+      store.models.errorMessage.map { "Models unavailable: \($0)" } ?? models?.notice
+    state.options.modelProblem = models?.blockedReason
+    state.options.selectedModel = models?.selectedModel
+    state.options.selectedEffort = models?.selectedEffort
+    state.options.defaultEfforts = models?.defaultEfforts ?? []
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
   }
   func resolveRecoverySource(
     _ sessionID: String, isCurrent: () -> Bool,
-    load: @MainActor (String) async -> Result<OmnigentCoreFFI.SessionSummary, CoreError>,
-    report: (String) -> Void, use: (OmnigentCoreFFI.SessionSummary) async -> Void
+    load: @MainActor (String) async -> Result<CoreSession, CoreError>, report: (String) -> Void,
+    use: (CoreSession) async -> Void
   ) async {
     guard context == nil, sourceLookup == nil, isCurrent() else { return }
     let token = UUID()
@@ -97,8 +93,8 @@ struct ForkResultRoute {
     await store.loadCatalog(for: context.source)
   }
   func fork(
-    agentID: String, directory: String, start: Bool, open: @escaping @MainActor (String) -> Void,
-    report: @escaping @MainActor (String) -> Void
+    agentID: String, directory: String, start: Bool, open: @escaping IDAction,
+    report: @escaping IDAction
   ) async {
     await fork(
       ForkChoices(agentID: agentID, directory: directory, start: start), open: open, report: report)
@@ -113,10 +109,7 @@ struct ForkResultRoute {
       agentID: selection.agentID, hostID: selection.hostID, newSandbox: selection.isSandbox,
       provider: selection.provider)
   }
-  func fork(
-    _ choices: ForkChoices, open: @escaping @MainActor (String) -> Void,
-    report: @escaping @MainActor (String) -> Void
-  ) async {
+  func fork(_ choices: ForkChoices, open: @escaping IDAction, report: @escaping IDAction) async {
     guard let context, let store, store.canFork, directoryCheck == nil, let owner,
       owner == requests.owner()
     else { return }
@@ -185,9 +178,7 @@ struct ForkResultRoute {
     destination.open(sessionID)
     return destination
   }
-  func actions(
-    open: @escaping @MainActor (String) -> Void, report: @escaping @MainActor (String) -> Void
-  ) -> ForkActions {
+  func actions(open: @escaping IDAction, report: @escaping IDAction) -> ForkActions {
     let sheetStore = store
     var actions = ForkActions(
       forkWith: asyncAction {
@@ -295,21 +286,19 @@ struct ForkResultRoute {
 }
 @Observable final class ForkRequests {
   struct Key: Hashable {
-    let owner: String
-    let source: String
+    let owner, source: String
     let cutoff: String?
     let recovery: Bool
     init(_ context: ForkContext, owner: String) {
-      (self.owner, source, cutoff, recovery) = (
-        owner, context.source.id, context.upToResponseID, context.kind == .anotherDirectory
-      )
+      (self.owner, source, cutoff) = (owner, context.source.id, context.upToResponseID)
+      recovery = context.kind == .anotherDirectory
     }
   }
   final class Pending {
     let key: Key
     let store: ForkStore
     weak var form: ForkFlow?
-    var reportStartFailure: (@MainActor (String) -> Void)?
+    var reportStartFailure: IDAction?
     init(key: Key, store: ForkStore, form: ForkFlow) {
       (self.key, self.store, self.form) = (key, store, form)
     }
@@ -386,9 +375,7 @@ struct ForkResultRoute {
     notices.removeAll { $0.request === request }
     guard attachedForm(request) == nil else { return }
     let message =
-      if case .uncertain(let error) = request.store.phase {
-        error.message
-      } else {
+      if case .uncertain(let error) = request.store.phase { error.message } else {
         "Couldn’t create the session: \(request.store.errorMessage ?? "The host did not confirm the request.")"
       }
     releaseForm(request)
@@ -444,16 +431,16 @@ extension ForkSheet: PageContent {}
 final class GadgetsPresentation {
   private let connection: ConnectionStore
   private let revision = NativeValue.local(0)
-  private var context = NativeViewContext()
+  private var context = ViewContext()
   private var websiteData: WKWebsiteDataStore?
   private var sheet: NativeSheet?
-  private weak var current: GadgetLibrary?
   private var enabledAccount: String?
+  private weak var current: GadgetLibrary?
   init(connection: ConnectionStore) { self.connection = connection }
   private var account: String? {
     connection.pages?.offered?.gadgets == true ? connection.accountKey : nil
   }
-  func update(in context: inout NativeViewContext) {
+  func update(in context: inout ViewContext) {
     let viewer = account
     if enabledAccount != viewer { stop() }
     (enabledAccount, self.context) = (viewer, context)
@@ -531,29 +518,24 @@ private final class GadgetLibrary: NativeSlot {
   private let server: URL
   private let sessionID: String?
   private let websiteData: WKWebsiteDataStore
-  private let context: NativeViewContext
-  private let sections = NativeSlot(content: nil)
-  private let directory = NativeSlot(content: nil)
-  private let list = NativeListView<Int, String>(style: .plain)
-  private let footer = NativeSlot(content: nil)
+  private let context: ViewContext
+  private let (sections, directory, footer, list) = (
+    Slot(), Slot(), Slot(), NativeListView<Int, String>(style: .plain)
+  )
   private var entriesByID: [String: GadgetEntry] = [:]
   private var order: [String] = []
-  private var shared = false
-  private var fromOpened = false
-  private var choice: GadgetDirectory
-  private var page: URL?
-  private var loaded = false
-  private var cursor: String?
   private var seen: Set<String> = []
-  private var error: String?
-  private var load: Task<Void, Never>?
+  private var (shared, fromOpened, loaded) = (false, false, false)
+  private var (page, cursor, error, load): (URL?, String?, String?, Task<Void, Never>?) = (
+    nil, nil, nil, nil
+  )
+  private var choice: GadgetDirectory
   init(
     core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore,
-    gadgetID: String?, shared: Bool, fromOpened: Bool, in context: NativeViewContext
+    gadgetID: String?, shared: Bool, fromOpened: Bool, in context: ViewContext
   ) {
-    (self.core, self.server, self.sessionID, self.websiteData, self.context) = (
-      core, server, sessionID, websiteData, context
-    )
+    (self.core, self.server, self.sessionID) = (core, server, sessionID)
+    (self.websiteData, self.context) = (websiteData, context)
     choice = sessionID.map { .session(id: $0) } ?? .owned
     super.init(frame: .zero)
     if AppPlatform.isMac {
@@ -585,33 +567,31 @@ private final class GadgetLibrary: NativeSlot {
       }
     }
     list.tableView.identify("gadget-directory")
-    let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
-    controls.append(sections, share: 1)
-    controls.append(
-      ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
-        [weak self] in self?.reset()
-      })
-    var buttons: [NativeView] = [
-      ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
-        if let self { navigate(to: server.appending(components: "gadget", "new")) }
-      },
-      ContentAction("Gadget Library", in: context) { [weak self] in
-        if let self { navigate(to: server.appending(component: "gadget")) }
-      },
+    let controls = NativeStack.filling(
+      .horizontal, spacing: 8, fill: sections,
+      tail: [
+        ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
+          [weak self] in self?.reset()
+        }
+      ])
+    func navButton(_ title: String, symbol: String? = nil, _ url: URL) -> NativeView {
+      ContentAction(title, symbol: symbol, in: context) { [weak self] in self?.navigate(to: url) }
+    }
+    var buttons = [
+      navButton("New Gadget…", symbol: "plus", server.appending(components: "gadget", "new")),
+      navButton("Gadget Library", server.appending(component: "gadget")),
     ]
     if let sessionID {
       buttons.append(
-        ContentAction("Open Session Workspace", in: context) { [weak self] in
-          if let self { navigate(to: server.appending(components: "c", sessionID)) }
-        })
+        navButton("Open Session Workspace", server.appending(components: "c", sessionID)))
     }
-    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center, views: buttons)
-    let body = NativeStack(spacing: 10, insets: .init(16))
-    body.append(controls)
-    body.append(NativeScrollPane(content: actions, axis: .horizontal))
-    body.append(list, share: 1)
-    body.append(footer)
-    directory.content = body
+    directory.content = NativeStack.filling(
+      spacing: 10, insets: .init(16),
+      head: [
+        controls,
+        NativeScrollPane(
+          content: NativeStack(.horizontal, spacing: 12, views: buttons), axis: .horizontal),
+      ], fill: list, tail: [footer])
     configure(shared: shared, fromOpened: fromOpened)
     if let gadgetID {
       navigate(to: server.appending(components: "gadget", gadgetID))
@@ -654,24 +634,22 @@ private final class GadgetLibrary: NativeSlot {
   private func reset() {
     stop()
     (loaded, error, cursor) = (false, nil, nil)
-    seen.removeAll()
-    order.removeAll()
-    entriesByID.removeAll()
+    (seen, order, entriesByID) = ([], [], [:])
     list.apply(rows: [])
     read()
   }
   private func navigate(to url: URL) {
     stop()
     page = url
-    let body = NativeStack(spacing: 8)
-    body.append(
-      ContentAction("Back to Gadgets", symbol: "chevron.backward", in: context) { [weak self] in
-        guard let self else { return }
-        (page, content) = (nil, directory)
-        reset()
-      })
-    body.append(GadgetWebView(url: url, websiteData: websiteData, in: context), share: 1)
-    content = body
+    content = NativeStack.filling(
+      spacing: 8,
+      head: [
+        ContentAction("Back to Gadgets", symbol: "chevron.backward", in: context) { [weak self] in
+          guard let self else { return }
+          (page, content) = (nil, directory)
+          reset()
+        }
+      ], fill: GadgetWebView(url: url, websiteData: websiteData, in: context))
   }
   private func updateFooter() {
     if load != nil || !loaded && error == nil {
@@ -687,7 +665,7 @@ private final class GadgetLibrary: NativeSlot {
         : fromOpened
           ? "Nothing yet. Gadgets shared with you show up here after you open their link."
           : "Nothing yet. Gadgets people share with you or your groups show up here."
-      footer.content = contentLabel(empty, font: context.font(.body), color: .secondaryText)
+      footer.content = context.secondaryLabel(empty)
     } else {
       footer.content = nil
     }
@@ -726,18 +704,16 @@ private final class GadgetLibrary: NativeSlot {
 private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
   private let web: WKWebView
   private let url: URL
-  private let error = NativeSlot(content: nil)
-  private let context: NativeViewContext
-  init(url: URL, websiteData: WKWebsiteDataStore, in context: NativeViewContext) {
+  private let error = Slot()
+  private let context: ViewContext
+  init(url: URL, websiteData: WKWebsiteDataStore, in context: ViewContext) {
     (self.url, self.context) = (url, context)
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = websiteData
     web = WKWebView(frame: .zero, configuration: configuration)
     super.init(frame: .zero)
     web.navigationDelegate = self
-    let body = NativeStack(views: [error])
-    body.append(web, share: 1)
-    content = body
+    content = NativeStack.filling(head: [error], fill: web)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if attached { start() } else { web.stopLoading() }
@@ -761,8 +737,8 @@ private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
   { show(error) }
 }
 private func gadgetErrorView(
-  _ message: String, color: NativeColor = .primaryText, in context: NativeViewContext,
-  retry: @escaping @MainActor () -> Void
+  _ message: String, color: NativeColor = .primaryText, in context: ViewContext,
+  retry: @escaping VoidAction
 ) -> NativeView {
   NativeStack(
     spacing: 6,
@@ -772,17 +748,18 @@ private func gadgetErrorView(
     ])
 }
 private final class GadgetCell: NativeSlot {
-  private let name = NativeLabel("", font: .preferredFont(forTextStyle: .body), lines: 1)
-  private let detail = NativeLabel(
-    "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
-  private let permission = NativeLabel(
-    "Read only", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
-  private let line = NativeStack(
-    .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4))
+  private let (name, detail, permission) = (
+    NativeLabel("", font: .preferredFont(forTextStyle: .body), lines: 1),
+    NativeLabel("", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1),
+    NativeLabel(
+      "Read only", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  )
+  private let line: NativeStack
   override init(frame: CGRect) {
+    line = NativeStack.filling(
+      .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4),
+      fill: NativeStack(spacing: 2, views: [name, detail]), tail: [permission])
     super.init(frame: frame)
-    line.append(NativeStack(spacing: 2, views: [name, detail]), share: 1)
-    line.append(permission)
     content = line
     configureAccessibility(role: .button)
   }

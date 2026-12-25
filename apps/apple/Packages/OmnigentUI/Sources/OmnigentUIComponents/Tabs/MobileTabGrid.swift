@@ -4,412 +4,349 @@
   public import OmnigentPlatform
   public import UIKit
   struct TabGridOverview: NativeControlConfiguration {
-    let state: TabsState
-    let actions: TabActions
-    let dismiss: @MainActor () -> Void
+    let (state, actions, dismiss): (TabsState, TabActions, @MainActor () -> Void)
     typealias Control = MobileTabOverviewController
     typealias Coordinator = Void
     func makeControl(context: Context) -> Control { Control() }
-    func refresh(_ control: Control, context: Context) {
-      control.show(self, environment: context.environment)
-    }
-    @discardableResult func move(_ source: String, onto target: String) -> Bool {
-      state.reorder(source, onto: target, using: actions)
+    func refresh(_ ctrl: Control, context: Context) { ctrl.show(self, env: context.environment) }
+    @discardableResult func move(_ src: String, onto dst: String) -> Bool {
+      state.tabReorder(src, onto: dst, using: actions)
     }
   }
   final class MobileTabOverviewController: UIViewController, UICollectionViewDelegateFlowLayout,
     UICollectionViewDragDelegate, UICollectionViewDropDelegate
   {
     typealias Source = UICollectionViewDiffableDataSource<Int, String>
-    private let collectionView = UICollectionView(
-      frame: .zero, collectionViewLayout: MobileTabGridLayout())
-    private let header = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-    private let footer = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-    private let addButton = TouchPrimaryActionButton(type: .system)
-    private let doneButton = TouchPrimaryActionButton(type: .system)
-    private let countLabel = UILabel()
-    private var searchField: UISearchTextField?
-    private var emptyView: UIContentUnavailableView?
-    private var searchCoordinator: SearchField.Coordinator?
-    private var presentation: TabGridOverview?
-    private var environment = NativeViewContext()
-    private var searchIndex = TabOverviewSearchIndex()
-    private var query = ""
-    private var matches: [TabItemState] = []
-    private var tabs: [String: TabItemState] = [:]
-    private var ordered: [String] = []
-    private var locale: Locale?
-    private var didOpen = false
-    private var isClosing = false
-    private let scope = UUID()
-    private let transition = MobileTabGridZoom()
-    private lazy var source = Source(collectionView: collectionView) { [weak self] list, path, id in
-      let cell = list.dequeueReusableCell(withReuseIdentifier: "Tab", for: path)
+    private static func glassBar() -> UIVisualEffectView {
+      UIVisualEffectView(effect: UIGlassEffect(style: .regular)).tabWith {
+        $0.cornerConfiguration = .capsule()
+      }
+    }
+    private let list = UICollectionView(frame: .zero, collectionViewLayout: MobileTabGridLayout())
+    private let (hdr, ftr, countLbl, scope) = (glassBar(), glassBar(), UILabel(), UUID())
+    private let addBtn = TouchPrimaryActionButton(type: .system)
+    private let doneBtn = TouchPrimaryActionButton(type: .system)
+    private var (field, empty): (UISearchTextField?, UIContentUnavailableView?) = (nil, nil)
+    private var (searchCoord, pres): (SearchField.Coordinator?, TabGridOverview?) = (nil, nil)
+    private var env: TabCtx = .init()
+    private var (index, tabs): (TabOverviewSearchIndex, [String: TabItemState]) = (.init(), [:])
+    private var (ordered, locale): ([String], Locale?) = ([], nil)
+    private var (didOpen, isClosing): (Bool, Bool) = (false, false)
+    private weak var zoomOrig: MobileTabPicture?
+    private var (zoomSnap, zoomAnim): (MobileTabPicture?, UIViewPropertyAnimator?) = (nil, nil)
+    private lazy var source = Source(collectionView: list) { [weak self] col, path, id in
+      let cell = col.dequeueReusableCell(withReuseIdentifier: "Tab", for: path)
       if let self, let card = cell as? MobileTabGridCell { configure(card, id: id) }
       return cell
     }
     override func viewDidLoad() {
       super.viewDidLoad()
-      (
-        view.backgroundColor, view.accessibilityIdentifier, view.accessibilityContainerType,
-        view.accessibilityViewIsModal, collectionView.backgroundColor,
-        collectionView.keyboardDismissMode, collectionView.allowsFocus,
-        collectionView.selectionFollowsFocus, collectionView.alwaysBounceVertical,
-        collectionView.dragInteractionEnabled, collectionView.delegate, collectionView.dragDelegate,
-        collectionView.dropDelegate
-      ) = (
-        .systemGroupedBackground, "tab-overview-sheet", .semanticGroup, true, .clear, .interactive,
-        true, false, true, true, self, self, self
-      )
-      collectionView.register(MobileTabGridCell.self, forCellWithReuseIdentifier: "Tab")
+      view.backgroundColor = .systemGroupedBackground
+      view.accessibilityIdentifier = "tab-overview-sheet"
+      (view.accessibilityContainerType, view.accessibilityViewIsModal) = (.semanticGroup, true)
+      list.backgroundColor = .clear
+      (list.keyboardDismissMode, list.alwaysBounceVertical) = (.interactive, true)
+      list.allowsFocus = true
+      (list.selectionFollowsFocus, list.dragInteractionEnabled) = (false, true)
+      (list.delegate, list.dragDelegate, list.dropDelegate) = (self, self, self)
+      list.register(MobileTabGridCell.self, forCellWithReuseIdentifier: "Tab")
       _ = source
       registerForTraitChanges(
         [UITraitPreferredContentSizeCategory.self], action: #selector(textSizeChanged))
-      let search = SearchField(
-        "Search tabs",
-        text: NativeValue(
-          get: { [weak self] in self?.query ?? "" }, set: { [weak self] in self?.search($0) }),
-        identifier: "tab-overview-search", submit: { [weak self] in self?.submit() })
-      let coordinator = search.makeCoordinator()
-      let field = search.makeTextField(delegate: coordinator)
-      (searchCoordinator, searchField) = (coordinator, field)
-      installBars(search: field)
-    }
-    @objc private func textSizeChanged() { collectionView.collectionViewLayout.invalidateLayout() }
-    private func installBars(search: UISearchTextField) {
-      for child in [collectionView, header, footer] {
-        child.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(child)
+      let val = NativeValue(
+        get: { [weak self] in self?.index.query ?? "" },
+        set: { [weak self] in
+          if let self, let pres, index.setQuery($0) { refresh(pres, changed: true) }
+        })
+      let search = SearchField("Search tabs", text: val, identifier: "tab-overview-search") {
+        [weak self] in
+        if let self, !index.query.trimmed.isEmpty, let top = index.matches.first { open(top.id) }
       }
-      for bar in [header, footer] { bar.cornerConfiguration = .capsule() }
-      (search.backgroundColor, search.translatesAutoresizingMaskIntoConstraints) = (.clear, false)
-      header.contentView.addSubview(search)
-      for child in [addButton, countLabel, doneButton] {
-        child.translatesAutoresizingMaskIntoConstraints = false
-        footer.contentView.addSubview(child)
+      let coord = search.makeCoordinator()
+      let txt = search.makeTextField(delegate: coord)
+      (searchCoord, field, txt.backgroundColor) = (coord, txt, .clear)
+      view.addSubviews([list, hdr, ftr])
+      hdr.contentView.addSubview(txt)
+      ftr.contentView.addSubviews([addBtn, countLbl, doneBtn])
+      for sub in [list, hdr, ftr, txt, addBtn, countLbl, doneBtn] as [UIView] {
+        sub.translatesAutoresizingMaskIntoConstraints = false
       }
-      addButton.setImage(UIImage(systemName: "plus"), for: .normal)
-      addButton.setPreferredSymbolConfiguration(.init(textStyle: .title3), forImageIn: .normal)
-      addButton.addAction(
-        UIAction { [weak self] _ in self?.finishWith { $0.actions.newTab() } },
-        for: .primaryActionTriggered)
-      (
-        addButton.accessibilityIdentifier, doneButton.accessibilityIdentifier, countLabel.font,
-        countLabel.adjustsFontForContentSizeCategory, countLabel.textAlignment,
-        countLabel.lineBreakMode
-      ) = (
-        "tab-overview-new", "tab-overview-done", .preferredFont(forTextStyle: .headline), true,
-        .center, .byTruncatingTail
-      )
-      doneButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-      doneButton.titleLabel?.adjustsFontForContentSizeCategory = true
-      doneButton.addAction(UIAction { [weak self] _ in self?.done() }, for: .primaryActionTriggered)
+      addBtn.accessibilityIdentifier = "tab-overview-new"
+      doneBtn.accessibilityIdentifier = "tab-overview-done"
+      addBtn.setImage(.sym("plus"), for: .normal)
+      addBtn.setPreferredSymbolConfiguration(.init(textStyle: .title3), forImageIn: .normal)
+      addBtn.onTap { [weak self] in self?.finishWith { $0.actions.newTab() } }
+      doneBtn.onTap { [weak self] in self?.done() }
+      let head = UIFont.preferredFont(forTextStyle: .headline)
+      (countLbl.font, countLbl.adjustsFontForContentSizeCategory) = (head, true)
+      (countLbl.textAlignment, countLbl.lineBreakMode) = (.center, .byTruncatingTail)
+      doneBtn.titleLabel?.font = head
+      doneBtn.titleLabel?.adjustsFontForContentSizeCategory = true
       let safe = view.safeAreaLayoutGuide
-      let horizontal = [
-        (header, CGFloat(8)), (search, TabGridLayout.spacing), (collectionView, 0), (footer, 8),
-      ].flatMap { target, inset in
+      let pinX = [(hdr, CGFloat(8)), (txt, TabGridLayout.spacing), (list, 0), (ftr, 8)].flatMap {
         [
-          target.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: inset),
-          target.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -inset),
+          $0.0.leadingAnchor.tabPin(safe.leadingAnchor, $0.1),
+          $0.0.trailingAnchor.tabPin(safe.trailingAnchor, -$0.1),
         ]
       }
-      let targets = [addButton, doneButton].flatMap { button in
+      let btns = [addBtn, doneBtn].flatMap {
         [
-          button.centerYAnchor.constraint(equalTo: countLabel.centerYAnchor),
-          button.heightAnchor.constraint(lessThanOrEqualTo: footer.heightAnchor),
-          button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
-          button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+          $0.centerYAnchor.tabPin(countLbl.centerYAnchor),
+          $0.heightAnchor.constraint(lessThanOrEqualTo: ftr.heightAnchor),
+          $0.widthAnchor.tabMin(44), $0.heightAnchor.tabMin(44),
         ]
       }
       NSLayoutConstraint.activate(
-        horizontal + targets + [
-          header.topAnchor.constraint(equalTo: search.topAnchor, constant: -4),
-          header.bottomAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
-          search.topAnchor.constraint(equalTo: safe.topAnchor, constant: Theme.Spacing.small),
-          search.heightAnchor.constraint(equalToConstant: 36),
-          collectionView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-          collectionView.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
-          footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -6),
-          footer.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-          countLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-          countLabel.topAnchor.constraint(equalTo: footer.topAnchor, constant: 8),
-          countLabel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-          countLabel.leadingAnchor.constraint(
-            greaterThanOrEqualTo: addButton.trailingAnchor, constant: 4),
-          countLabel.trailingAnchor.constraint(
-            lessThanOrEqualTo: doneButton.leadingAnchor, constant: -4),
-          addButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 6),
-          doneButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
+        pinX + btns + [
+          hdr.topAnchor.tabPin(txt.topAnchor, -4), hdr.bottomAnchor.tabPin(txt.bottomAnchor, 4),
+          txt.topAnchor.tabPin(safe.topAnchor, Space.small), txt.heightAnchor.tabEq(36),
+          list.topAnchor.tabPin(hdr.bottomAnchor, 4), list.bottomAnchor.tabPin(ftr.topAnchor, -4),
+          ftr.bottomAnchor.tabPin(view.keyboardLayoutGuide.topAnchor, -6),
+          ftr.heightAnchor.tabMin(48), countLbl.centerYAnchor.tabPin(ftr.centerYAnchor),
+          countLbl.topAnchor.tabPin(ftr.topAnchor, 8),
+          countLbl.centerXAnchor.tabPin(safe.centerXAnchor),
+          countLbl.leadingAnchor.constraint(
+            greaterThanOrEqualTo: addBtn.trailingAnchor, constant: 4),
+          countLbl.trailingAnchor.constraint(
+            lessThanOrEqualTo: doneBtn.leadingAnchor, constant: -4),
+          addBtn.leadingAnchor.tabPin(ftr.leadingAnchor, 6),
+          doneBtn.trailingAnchor.tabPin(ftr.trailingAnchor, -12),
         ])
     }
+    @objc private func textSizeChanged() { list.collectionViewLayout.invalidateLayout() }
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
-      guard !didOpen, let presentation else { return }
+      guard !didOpen, let pres else { return }
       didOpen = true
-      (collectionView.collectionViewLayout as? MobileTabGridLayout)?.openingTabID = nil
-      collectionView.collectionViewLayout.invalidateLayout()
-      if let selected = presentation.state.selectedID { zoom(id: selected, opening: true) {} }
+      (list.collectionViewLayout as? MobileTabGridLayout)?.openingTabID = nil
+      list.collectionViewLayout.invalidateLayout()
+      if let sel = pres.state.selectedID { zoom(id: sel, opening: true) {} }
     }
     override func viewDidDisappear(_ animated: Bool) {
       super.viewDidDisappear(animated)
-      transition.cancel()
+      cancelZoom()
     }
-    func show(_ next: TabGridOverview, environment: NativeViewContext) {
+    func show(_ next: TabGridOverview, env: TabCtx) {
       loadViewIfNeeded()
-      let changed = presentation?.state.tabs != next.state.tabs
-      (self.environment, presentation) = (environment, next)
-      if changed {
-        searchIndex.replaceTabs(next.state.tabs)
-        matches = searchIndex.matches(query)
-      }
-      refresh(next, matchesChanged: changed)
+      (self.env, pres) = (env, next)
+      refresh(next, changed: index.setTabs(next.state.tabs))
     }
-    private func search(_ query: String) {
-      guard query != self.query, let presentation else { return }
-      self.query = query
-      matches = searchIndex.matches(query)
-      refresh(presentation, matchesChanged: true)
-    }
-    private func refresh(_ next: TabGridOverview, matchesChanged: Bool) {
-      if matchesChanged || tabs.isEmpty != matches.isEmpty {
-        let deduped = uniqueTabsByID(matches)
-        tabs = deduped.byID
-        if deduped.ids != ordered {
-          ordered = deduped.ids
-          source.apply(
-            singleSectionSnapshot(ordered),
-            animatingDifferences: didOpen && !environment.accessibilityReduceMotion)
-        }
+    private func refresh(_ next: TabGridOverview, changed: Bool) {
+      let matches = index.matches
+      if changed || tabs.isEmpty != matches.isEmpty {
+        _ = source.tabSync(
+          matches, map: &tabs, ids: &ordered, animated: didOpen && !env.accessibilityReduceMotion)
       }
-      let selected = next.state.selectedID
-      if !didOpen, let layout = collectionView.collectionViewLayout as? MobileTabGridLayout {
-        layout.openingTabID = selected == ordered.first ? nil : selected
+      if !didOpen, let lay = list.collectionViewLayout as? MobileTabGridLayout {
+        lay.openingTabID = next.state.selectedID == ordered.first ? nil : next.state.selectedID
       }
-      for case let cell as MobileTabGridCell in collectionView.visibleCells {
+      for case let cell as MobileTabGridCell in list.visibleCells {
         if let id = cell.tabID, tabs[id] != nil { configure(cell, id: id) }
       }
-      let nextLocale = environment.locale
-      let languageChanged = locale != nextLocale
-      locale = nextLocale
-      if languageChanged {
-        addButton.accessibilityLabel = String(localized: "New Tab", locale: nextLocale)
-        doneButton.setTitle(String(localized: "Done", locale: nextLocale), for: .normal)
-        searchField?.placeholder = String(localized: "Search tabs", locale: nextLocale)
+      let (loc, query, total) = (env.locale, index.query, next.state.tabs.count)
+      let langChg = locale != loc
+      locale = loc
+      if langChg {
+        addBtn.accessibilityLabel = loc.loc("New Tab")
+        field?.placeholder = loc.loc("Search tabs")
+        doneBtn.setTitle(loc.loc("Done"), for: .normal)
       }
-      let (total, trimmed) = (next.state.tabs.count, query.trimmed)
-      let label =
-        trimmed.isEmpty
-        ? (total == 1
-          ? String(localized: "1 Tab", locale: nextLocale)
-          : String(localized: "\(total) Tabs", locale: nextLocale))
-        : String(localized: "\(matches.count) of \(total) Tabs", locale: nextLocale)
-      if label != countLabel.text { countLabel.text = label }
-      searchField?.isEnabled = environment.isEnabled
-      (addButton.isEnabled, doneButton.isEnabled) = (environment.isEnabled, environment.isEnabled)
+      let lbl =
+        query.trimmed.isEmpty
+        ? (total == 1 ? loc.loc("1 Tab") : loc.loc("\(total) Tabs"))
+        : loc.loc("\(matches.count) of \(total) Tabs")
+      if lbl != countLbl.text { countLbl.text = lbl }
+      (field?.isEnabled, addBtn.isEnabled, doneBtn.isEnabled) = (
+        env.isEnabled, env.isEnabled, env.isEnabled
+      )
       let canReopen = next.actions.reopenClosed != nil && !next.state.recentlyClosed.isEmpty
-      if (addButton.menu != nil) != canReopen || (languageChanged && canReopen) {
-        addButton.menu =
-          canReopen
-          ? UIMenu(children: [
-            UIAction(
-              title: String(localized: "Reopen Closed Tab", locale: nextLocale),
-              image: UIImage(systemName: "arrow.uturn.backward")
-            ) { [weak self] _ in
-              guard let self, let presentation, !presentation.state.recentlyClosed.isEmpty,
-                let reopen = presentation.actions.reopenClosed
-              else { return }
-              finishWith { _ in reopen() }
-            }
-          ]) : nil
+      if (addBtn.menu != nil) != canReopen || (langChg && canReopen) {
+        let act = UIAction(
+          title: loc.loc("Reopen Closed Tab"), image: .sym("arrow.uturn.backward")
+        ) {
+          [weak self] _ in
+          guard let self, let pres, !pres.state.recentlyClosed.isEmpty,
+            let run = pres.actions.reopenClosed
+          else { return }
+          finishWith { _ in run() }
+        }
+        addBtn.menu = canReopen ? UIMenu(children: [act]) : nil
       }
-      updateEmpty(show: !query.isEmpty && matches.isEmpty, locale: nextLocale)
+      if !query.isEmpty && matches.isEmpty {
+        var cfg = UIContentUnavailableConfiguration.search()
+        cfg.text = loc.loc("No Results for “\(query)”")
+        if let empty {
+          empty.configuration = cfg
+        } else {
+          let holder = UIContentUnavailableView(configuration: cfg)
+          holder.translatesAutoresizingMaskIntoConstraints = false
+          view.insertSubview(holder, aboveSubview: list)
+          NSLayoutConstraint.activate([
+            holder.topAnchor.tabPin(list.topAnchor), holder.bottomAnchor.tabPin(list.bottomAnchor),
+            holder.leadingAnchor.tabPin(list.leadingAnchor),
+            holder.trailingAnchor.tabPin(list.trailingAnchor),
+          ])
+          empty = holder
+        }
+      } else {
+        view.tabDrop(&empty)
+      }
     }
     private func configure(_ cell: MobileTabGridCell, id: String) {
       guard let tab = tabs[id] else { return }
-      cell.apply(tab, selected: presentation?.state.selectedID == id, environment: environment)
+      cell.apply(tab, selected: pres?.state.selectedID == id, env: env)
       cell.open = { [weak self] in if self?.tabs[id] != nil { self?.open(id) } }
       cell.close = { [weak self] in
         guard let self, tabs[id]?.isClosable == true else { return }
-        environment.tabPreviewCapture?.forget(id)
-        presentation?.actions.close(id)
+        env.tabPreviewCapture?.forget(id)
+        pres?.actions.close(id)
       }
       cell.accessibleCommands = { [weak self] in
         MobileTabMenu.accessible(self?.entries(for: id) ?? [])
       }
     }
-    private func updateEmpty(show: Bool, locale: Locale) {
-      guard show else {
-        emptyView?.removeFromSuperview()
-        emptyView = nil
-        return
-      }
-      var config = UIContentUnavailableConfiguration.search()
-      config.text = String(localized: "No Results for “\(query)”", locale: locale)
-      if let emptyView {
-        emptyView.configuration = config
-      } else {
-        let placeholder = UIContentUnavailableView(configuration: config)
-        placeholder.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(placeholder, aboveSubview: collectionView)
-        NSLayoutConstraint.activate([
-          placeholder.topAnchor.constraint(equalTo: collectionView.topAnchor),
-          placeholder.bottomAnchor.constraint(equalTo: collectionView.bottomAnchor),
-          placeholder.leadingAnchor.constraint(equalTo: collectionView.leadingAnchor),
-          placeholder.trailingAnchor.constraint(equalTo: collectionView.trailingAnchor),
-        ])
-        emptyView = placeholder
-      }
-    }
-    private func submit() {
-      if !query.trimmed.isEmpty, let first = matches.first { open(first.id) }
-    }
     override func accessibilityPerformEscape() -> Bool {
       done()
       return true
     }
-    private func done() {
-      open(presentation?.state.selectedID ?? presentation?.state.tabs.first?.id)
-    }
+    private func done() { open(pres?.state.selectedID ?? pres?.state.tabs.first?.id) }
     private func open(_ tabID: String?) {
-      guard !isClosing, let presentation else { return }
+      guard !isClosing, let pres else { return }
       isClosing = true
       guard let tabID, tabs[tabID] != nil else {
-        presentation.dismiss()
+        pres.dismiss()
         return
       }
-      if tabID != presentation.state.selectedID { presentation.actions.select(tabID) }
-      zoom(id: tabID, opening: false, completion: presentation.dismiss)
+      if tabID != pres.state.selectedID { pres.actions.select(tabID) }
+      zoom(id: tabID, opening: false, completion: pres.dismiss)
+    }
+    private func cancelZoom() {
+      zoomAnim?.stopAnimation(true)
+      zoomOrig?.isHidden = false
+      zoomSnap?.removeFromSuperview()
+      (zoomAnim, zoomOrig, zoomSnap) = (nil, nil, nil)
     }
     private func zoom(id: String, opening: Bool, completion: @escaping () -> Void) {
-      transition.cancel()
+      cancelZoom()
       guard let tab = tabs[id], let path = source.indexPath(for: id), view.window != nil else {
         completion()
         return
       }
-      collectionView.layoutIfNeeded()
-      if opening || collectionView.cellForItem(at: path) == nil {
-        collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
-        collectionView.layoutIfNeeded()
+      list.layoutIfNeeded()
+      if opening || list.cellForItem(at: path) == nil {
+        list.scrollToItem(at: path, at: .centeredVertically, animated: false)
+        list.layoutIfNeeded()
       }
-      guard !environment.accessibilityReduceMotion,
-        let cell = collectionView.cellForItem(at: path) as? MobileTabGridCell, cell.tabID == id
+      guard !env.accessibilityReduceMotion,
+        let cell = list.cellForItem(at: path) as? MobileTabGridCell, cell.tabID == id,
+        let win = cell.window, case let thumb = cell.picture,
+        case let box = thumb.convert(thumb.bounds, to: win), !box.isEmpty
       else {
         completion()
         return
       }
-      transition.run(
-        tab, cell: cell, environment: environment, opening: opening, completion: completion)
+      let snap = MobileTabPicture(frame: opening ? win.bounds : box)
+      snap.show(tab, capture: MobileTabPicture.capture(tab, in: env), env: env)
+      snap.layer.cornerRadius = opening ? 0 : MobileTabGridCell.corner
+      win.addSubview(snap)
+      snap.layoutIfNeeded()
+      (thumb.isHidden, zoomOrig, zoomSnap) = (true, thumb, snap)
+      let anim = UIViewPropertyAnimator(duration: opening ? 0.35 : 0.3, dampingRatio: 0.92) {
+        snap.frame = opening ? box : win.bounds
+        snap.layer.cornerRadius = opening ? MobileTabGridCell.corner : 0
+        snap.layoutIfNeeded()
+      }
+      zoomAnim = anim
+      anim.addCompletion { [weak self] _ in
+        self?.zoomOrig?.isHidden = false
+        snap.removeFromSuperview()
+        if let self { (zoomSnap, zoomOrig, zoomAnim) = (nil, nil, nil) }
+        completion()
+      }
+      anim.startAnimation()
     }
     private func finishWith(_ action: (TabGridOverview) -> Void) {
-      guard !isClosing, let presentation else { return }
+      guard !isClosing, let pres else { return }
       isClosing = true
-      action(presentation)
-      presentation.dismiss()
+      action(pres)
+      pres.dismiss()
     }
-    func collectionView(_ list: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-      list.deselectItem(at: indexPath, animated: false)
-      if let id = source.itemIdentifier(for: indexPath), tabs[id] != nil { open(id) }
+    private func openAt(_ path: IndexPath) {
+      if let id = source.itemIdentifier(for: path), tabs[id] != nil { open(id) }
+    }
+    func collectionView(_ col: UICollectionView, didSelectItemAt path: IndexPath) {
+      col.deselectItem(at: path, animated: false)
+      openAt(path)
+    }
+    func collectionView(_ col: UICollectionView, performPrimaryActionForItemAt path: IndexPath) {
+      openAt(path)
     }
     func collectionView(
-      _ list: UICollectionView, performPrimaryActionForItemAt indexPath: IndexPath
-    ) { if let id = source.itemIdentifier(for: indexPath), tabs[id] != nil { open(id) } }
-    func collectionView(
-      _ list: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath
+      _ col: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt path: IndexPath
     ) -> CGSize {
-      let (width, window) = (
-        MobileTabGridLayout.width(in: list), list.window?.bounds.size ?? list.bounds.size
-      )
-      let caption = UIFont.preferredFont(
-        forTextStyle: .caption1, compatibleWith: list.traitCollection)
-      return CGSize(
-        width: width,
-        height: ceil(width * max(1, window.height) / max(1, window.width)) + Theme.Spacing.small
-          + max(16, ceil(caption.lineHeight)))
+      let wid = MobileTabGridLayout.width(in: col)
+      let win = col.window?.bounds.size ?? col.bounds.size
+      let cap = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: col.traitCollection)
+      let picH = ceil(wid * max(1, win.height) / max(1, win.width))
+      return CGSize(width: wid, height: picH + Space.small + max(16, ceil(cap.lineHeight)))
     }
     func collectionView(
-      _ list: UICollectionView, layout: UICollectionViewLayout, insetForSectionAt section: Int
+      _ col: UICollectionView, layout: UICollectionViewLayout, insetForSectionAt sec: Int
     ) -> UIEdgeInsets {
-      let available = MobileTabGridLayout.availableWidth(in: list)
-      let (count, spacing) = (
-        CGFloat(TabGridLayout.columns(width: available)), TabGridLayout.spacing
-      )
-      let margin = max(
-        0, (available - MobileTabGridLayout.width(in: list) * count - spacing * (count - 1)) / 2)
-      return UIEdgeInsets(top: spacing, left: margin, bottom: spacing, right: margin)
+      let avail = MobileTabGridLayout.availableWidth(in: col)
+      let (cnt, gap) = (CGFloat(TabGridLayout.columns(width: avail)), TabGridLayout.spacing)
+      let pad = max(0, (avail - MobileTabGridLayout.width(in: col) * cnt - gap * (cnt - 1)) / 2)
+      return UIEdgeInsets(top: gap, left: pad, bottom: gap, right: pad)
     }
     func collectionView(
-      _ collectionView: UICollectionView, itemsForBeginning session: any UIDragSession,
-      at path: IndexPath
+      _ col: UICollectionView, itemsForBeginning ses: any UIDragSession, at path: IndexPath
     ) -> [UIDragItem] {
       source.itemIdentifier(for: path).map { [TabReorderDrag(scope: scope, tab: $0).dragItem()] }
         ?? []
     }
     func collectionView(
-      _ collectionView: UICollectionView,
-      dragSessionIsRestrictedToDraggingApplication session: any UIDragSession
+      _ col: UICollectionView, dragSessionIsRestrictedToDraggingApplication ses: any UIDragSession
     ) -> Bool { true }
     func collectionView(
-      _ collectionView: UICollectionView, dropSessionDidUpdate session: any UIDropSession,
-      withDestinationIndexPath destination: IndexPath?
+      _ col: UICollectionView, dropSessionDidUpdate ses: any UIDropSession,
+      withDestinationIndexPath dst: IndexPath?
     ) -> UICollectionViewDropProposal {
-      guard let move = drop(session.items, onto: destination),
-        presentation?.state.overviewMoveIndex(for: move.from, onto: move.to) != nil
-      else { return UICollectionViewDropProposal(operation: .cancel) }
-      return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+      source.tabDropProposal(ses.items, scope: scope, at: dst) {
+        pres?.state.overviewMoveIndex(for: $0, onto: $1) != nil
+      }
     }
     func collectionView(
-      _ collectionView: UICollectionView,
-      performDropWith coordinator: any UICollectionViewDropCoordinator
-    ) {
-      guard let destination = coordinator.destinationIndexPath,
-        let move = drop(coordinator.items.map(\.dragItem), onto: destination),
-        presentation?.move(move.from, onto: move.to) == true
-      else { return }
-      coordinator.drop(move.item, toItemAt: destination)
-    }
-    private func drop(_ items: [UIDragItem], onto destination: IndexPath?) -> (
-      item: UIDragItem, from: String, to: String
-    )? {
-      guard items.count == 1, let item = items.first,
-        let payload = item.localObject as? TabReorderDrag,
-        let from = TabReorderDrag.source(in: [payload], scope: scope), let destination,
-        let to = source.itemIdentifier(for: destination)
-      else { return nil }
-      return (item, from, to)
-    }
+      _ col: UICollectionView, performDropWith coord: any UICollectionViewDropCoordinator
+    ) { source.tabPerformDrop(coord, scope: scope) { pres?.move($0, onto: $1) == true } }
     func collectionView(
-      _ collectionView: UICollectionView,
-      contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
+      _ col: UICollectionView, contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint
     ) -> UIContextMenuConfiguration? {
-      guard indexPaths.count == 1, let path = indexPaths.first,
-        let id = source.itemIdentifier(for: path)
-      else { return nil }
-      return .menu { [weak self] in MobileTabMenu.menu(self?.entries(for: id) ?? []) }
+      source.tabMenuConfig(at: paths) { [weak self] id in self?.entries(for: id) ?? [] }
     }
     private func entries(for id: String) -> [TabMenuEntry] {
-      guard let tab = tabs[id], let presentation else { return [] }
+      guard let tab = tabs[id], let pres else { return [] }
+      let matches = index.matches
       var moves: [TabMenuEntry] = []
-      if let index = matches.firstIndex(where: { $0.id == id }) {
-        for (slice, title, symbol) in [
-          (Array(matches[..<index].reversed()), "Move Earlier", "arrow.backward"),
-          (Array(matches[(index + 1)...]), "Move Later", "arrow.forward"),
-        ] {
-          if let target = slice.first(where: {
-            presentation.state.overviewMoveIndex(for: id, onto: $0.id) != nil
+      if let idx = matches.firstIndex(where: { $0.id == id }) {
+        let dirs = [
+          (Array(matches[..<idx].reversed()), "Move Earlier", "arrow.backward"),
+          (Array(matches[(idx + 1)...]), "Move Later", "arrow.forward"),
+        ]
+        for (slice, title, sym) in dirs {
+          if let dst = slice.first(where: {
+            pres.state.overviewMoveIndex(for: id, onto: $0.id) != nil
           }) {
             moves.append(
               .action(
-                .init(title: title, symbol: symbol) { [weak self] in
-                  _ = self?.presentation?.move(id, onto: target.id)
+                .init(title: title, symbol: sym) { [weak self] in
+                  _ = self?.pres?.move(id, onto: dst.id)
                 }))
           }
         }
       }
-      let tabMenu = TabContextMenu(
-        tab: tab, actions: presentation.actions,
-        canCloseToRight: presentation.state.unpinned.last?.id != id,
-        isSplit: presentation.state.split != nil, numberedPanes: presentation.state.numberedPanes)
-      return moves + tabMenu.commands(copy: environment.copyWithConfirmation)
+      return moves
+        + pres.state.tabContextMenu(for: tab, actions: pres.actions).commands(
+          copy: env.copyWithConfirmation)
     }
   }
   final class MobileTabGridLayout: UICollectionViewFlowLayout {
@@ -421,27 +358,24 @@
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func prepare() {
       super.prepare()
-      guard let openingTabID, let list = collectionView, list.window != nil, !list.bounds.isEmpty,
-        let source = list.dataSource as? MobileTabOverviewController.Source,
-        let path = source.indexPath(for: openingTabID),
+      guard let openingTabID, let col = collectionView, col.window != nil, !col.bounds.isEmpty,
+        let src = col.dataSource as? MobileTabOverviewController.Source,
+        let path = src.indexPath(for: openingTabID),
         let card = super.layoutAttributesForItem(at: path)
       else { return }
-      let insets = list.adjustedContentInset
-      let viewportHeight = list.bounds.height - insets.top - insets.bottom
-      guard viewportHeight > 0 else { return }
+      let ins = col.adjustedContentInset
+      let viewH = col.bounds.height - ins.top - ins.bottom
+      guard viewH > 0 else { return }
       self.openingTabID = nil
-      let offset = max(
-        -insets.top,
-        min(
-          card.frame.midY - viewportHeight / 2 - insets.top,
-          super.collectionViewContentSize.height - list.bounds.height + insets.bottom))
-      if list.contentOffset.y != offset { list.contentOffset.y = offset }
+      let maxY = super.collectionViewContentSize.height - col.bounds.height + ins.bottom
+      let top = max(-ins.top, min(card.frame.midY - viewH / 2 - ins.top, maxY))
+      if col.contentOffset.y != top { col.contentOffset.y = top }
     }
-    static func availableWidth(in list: UICollectionView) -> CGFloat {
-      max(0, list.bounds.width - list.adjustedContentInset.left - list.adjustedContentInset.right)
+    static func availableWidth(in col: UICollectionView) -> CGFloat {
+      max(0, col.bounds.width - col.adjustedContentInset.left - col.adjustedContentInset.right)
     }
-    static func width(in list: UICollectionView) -> CGFloat {
-      max(1, floor(TabGridLayout.cardWidth(width: availableWidth(in: list))))
+    static func width(in col: UICollectionView) -> CGFloat {
+      max(1, floor(TabGridLayout.cardWidth(width: availableWidth(in: col))))
     }
     override var flipsHorizontallyInOppositeLayoutDirection: Bool { true }
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
@@ -451,81 +385,62 @@
   final class MobileTabGridCell: UICollectionViewCell {
     static let corner: CGFloat = 16
     let (picture, closeButton) = (MobileTabPicture(), UIButton(type: .system))
-    private let (shadow, caption, pane) = (UIView(), UIStackView(), TabPaneBadgeLabel(fontSize: 11))
-    private let icon = TabFaceIcon(frame: .zero)
+    private let (shadow, caption) = (UIView(), UIStackView())
+    private let (pane, icon) = (TabPaneBadgeLabel(fontSize: 11), TabFaceIcon())
     private let title = NativeLabel(font: .preferredFont(forTextStyle: .caption1), lines: 1)
-    private lazy var openButton: UIButton = {
-      let button = TouchPrimaryActionButton(type: .custom)
-      button.addTarget(self, action: #selector(openTapped), for: .primaryActionTriggered)
-      button.accessibilityCustomActionsBlock = { [weak self] in
+    private lazy var openButton: UIButton = TouchPrimaryActionButton(type: .custom).tabWith { btn in
+      btn.onTap { [weak self] in self?.open?() }
+      btn.accessibilityCustomActionsBlock = { [weak self] in
         guard let self, let id = tabID else { return [] }
-        return accessibleCommands?().map { item in
-          UIAccessibilityCustomAction(name: item.title) { [weak self] _ in
-            guard self?.tabID == id else { return false }
-            item.run()
-            return true
-          }
+        return MobileTabMenu.customActions(accessibleCommands?() ?? []) { [weak self] in
+          self?.tabID == id
         }
       }
-      return button
-    }()
-    private struct Display: Equatable {
-      let tab: TabItemState
-      let selected: Bool
-      let appearance: TabThemeAppearance
     }
-    private var display: Display?
-    var tabID: String? { display?.tab.id }
-    var open: (() -> Void)?
-    var close: (() -> Void)?
+    private struct Key: Equatable { let (tab, sel, app): (TabItemState, Bool, TabThemeAppearance) }
+    private var last: Key?
+    var tabID: String? { last?.tab.id }
+    var (open, close): ((() -> Void)?, (() -> Void)?) = (nil, nil)
     var accessibleCommands: (() -> [TabMenuEntry.Item])?
     override init(frame: CGRect) {
       super.init(frame: frame)
-      (
-        isAccessibilityElement, shadow.isUserInteractionEnabled, picture.layer.cornerRadius,
-        title.adjustsFontForContentSizeCategory, title.lineBreakMode, caption.axis,
-        caption.alignment, caption.spacing, caption.isUserInteractionEnabled,
-        caption.accessibilityElementsHidden, shadow.accessibilityElementsHidden
-      ) = (
-        false, false, Self.corner, true, .byTruncatingTail, .horizontal, .center,
-        Theme.Spacing.extraSmall, false, true, true
-      )
+      (isAccessibilityElement, shadow.isUserInteractionEnabled) = (false, false)
+      (picture.layer.cornerRadius, shadow.accessibilityElementsHidden) = (Self.corner, true)
+      (title.adjustsFontForContentSizeCategory, title.lineBreakMode) = (true, .byTruncatingTail)
+      caption.axis = .horizontal
+      (caption.alignment, caption.spacing) = (.center, Space.extraSmall)
+      (caption.isUserInteractionEnabled, caption.accessibilityElementsHidden) = (false, true)
       shadow.setLayerShadow(opacity: 0.15, radius: 6, offset: CGSize(width: 0, height: 2))
       shadow.addSubview(picture)
       pane.useDynamicCaptionFont()
-      for child in [pane, icon, title] { caption.addArrangedSubview(child) }
-      var config = UIButton.Configuration.plain()
-      (
-        config.image, config.baseForegroundColor, config.contentInsets,
-        config.background.visualEffect, config.background.cornerRadius,
-        config.background.backgroundInsets
-      ) = (
-        NativeImage.symbol("xmark", pointSize: 11, weight: .bold), .label, .zero,
-        UIBlurEffect(style: .regular), 12, .init(top: 10, leading: 10, bottom: 10, trailing: 10)
-      )
-      closeButton.configuration = config
-      closeButton.addTarget(self, action: #selector(closeTapped), for: .primaryActionTriggered)
-      for child in [openButton, shadow, caption, closeButton] { contentView.addSubview(child) }
+      for sub in [pane, icon, title] { caption.addArrangedSubview(sub) }
+      var cfg = UIButton.Configuration.plain()
+      cfg.image = .sym("xmark", 11, .bold)
+      (cfg.baseForegroundColor, cfg.contentInsets) = (.label, .zero)
+      cfg.background.visualEffect = UIBlurEffect(style: .regular)
+      cfg.background.cornerRadius = 12
+      cfg.background.backgroundInsets = .init(top: 10, leading: 10, bottom: 10, trailing: 10)
+      closeButton.configuration = cfg
+      closeButton.onTap { [weak self] in self?.close?() }
+      contentView.addSubviews([openButton, shadow, caption, closeButton])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func apply(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
-      let next = Display(tab: tab, selected: selected, appearance: TabThemeAppearance(environment))
-      let capture = MobileTabPicture.capture(tab, in: environment)
-      guard display != next || picture.cached !== capture else { return }
+    func apply(_ tab: TabItemState, selected: Bool, env: TabCtx) {
+      let next = Key(tab: tab, sel: selected, app: TabThemeAppearance(env))
+      let cap = MobileTabPicture.capture(tab, in: env)
+      guard last != next || picture.cached !== cap else { return }
       if tabID != tab.id { picture.isHidden = false }
-      (
-        display, title.value, closeButton.isHidden, picture.layer.borderWidth,
-        picture.layer.borderColor
-      ) = (next, tab.displayTitle, !tab.isClosable, selected ? 3 : 0, tintColor.cgColor)
-      picture.show(tab, capture: capture, environment: environment)
-      icon.show(tab, selected: selected, environment: environment)
+      (last, title.value, closeButton.isHidden) = (next, tab.displayTitle, !tab.isClosable)
+      (picture.layer.borderWidth, picture.layer.borderColor) = (selected ? 3 : 0, tintColor.cgColor)
+      picture.show(tab, capture: cap, env: env)
+      icon.show(tab, sel: selected, env: env)
       pane.show(tab.paneNumber, padded: true)
       closeButton.configureAccessibility(
         id: "tab-overview-close-\(tab.id)", label: "Close \(tab.displayTitle)")
+      let lbl = tabJoin([tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle])
       openButton.configureAccessibility(
-        id: "tab-overview-row-\(tab.id)",
-        label: [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle].compactMap(\.self).joined(
-          separator: ", "), value: selected ? "Selected" : nil, role: .button, selected: selected)
+        id: "tab-overview-row-\(tab.id)", label: lbl, value: selected ? "Selected" : nil,
+        role: .button, selected: selected)
       accessibilityElements = tab.isClosable ? [openButton, closeButton] : [openButton]
       setNeedsLayout()
     }
@@ -536,29 +451,24 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       picture.clear()
-      (display, picture.isHidden, accessibilityElements) = (nil, false, [])
+      (last, picture.isHidden, accessibilityElements) = (nil, false, [])
       (open, close, accessibleCommands) = (nil, nil, nil)
     }
-    @objc private func openTapped() { open?() }
-    @objc private func closeTapped() { close?() }
     override func layoutSubviews() {
       super.layoutSubviews()
-      let (bounds, height) = (contentView.bounds, max(16, ceil(title.font.lineHeight)))
+      let (box, hgt) = (contentView.bounds, max(16, ceil(title.font.lineHeight)))
       shadow.frame = CGRect(
-        x: 0, y: 0, width: bounds.width,
-        height: max(0, bounds.height - height - Theme.Spacing.small))
+        x: 0, y: 0, width: box.width, height: max(0, box.height - hgt - Space.small))
       picture.frame = shadow.bounds
       shadow.layer.shadowPath =
         UIBezierPath(roundedRect: shadow.bounds, cornerRadius: Self.corner).cgPath
-      let width = min(
-        max(0, bounds.width - 2 * Theme.Spacing.extraSmall),
+      let wid = min(
+        max(0, box.width - 2 * Space.extraSmall),
         caption.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width)
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      (caption.frame, closeButton.frame, openButton.frame) = (
-        CGRect(
-          x: (bounds.width - width) / 2, y: bounds.height - height, width: width, height: height),
-        CGRect(x: rtl ? 0 : bounds.maxX - 44, y: 0, width: 44, height: 44), bounds
-      )
+      caption.frame = CGRect(x: (box.width - wid) / 2, y: box.height - hgt, width: wid, height: hgt)
+      closeButton.frame = CGRect(
+        x: isLayoutRightToLeft ? 0 : box.maxX - 44, y: 0, width: 44, height: 44)
+      openButton.frame = box
     }
   }
   final class MobileTabPicture: NativeLayoutView {
@@ -569,175 +479,104 @@
     private var kind: TabKind?
     override init(frame: CGRect) {
       super.init(frame: frame)
-      (clipsToBounds, layer.cornerCurve, isUserInteractionEnabled, accessibilityElementsHidden) = (
-        true, .continuous, false, true
-      )
+      (clipsToBounds, layer.cornerCurve) = (true, .continuous)
+      (isUserInteractionEnabled, accessibilityElementsHidden) = (false, true)
       title.align(.center)
-      for child in [image, icon, title] as [UIView] { addSubview(child) }
+      addSubviews([image, icon, title])
     }
-    static func capture(_ tab: TabItemState, in environment: NativeViewContext) -> CGImage? {
+    static func capture(_ tab: TabItemState, in env: TabCtx) -> CGImage? {
       tab.kind.allowsOverviewPicture && tab.viewMode != .terminal
-        ? environment.tabPreviewCapture?.image(for: tab.id) : nil
+        ? env.tabPreviewCapture?.image(for: tab.id) : nil
     }
-    func show(_ tab: TabItemState, capture: CGImage?, environment: NativeViewContext) {
+    func show(_ tab: TabItemState, capture: CGImage?, env: TabCtx) {
       if cached !== capture { image.image = capture.map { UIImage(cgImage: $0) } }
       if tab.kind != kind {
         kind = tab.kind
-        icon.image = UIImage(
-          systemName: tab.kind.systemImage,
-          withConfiguration: UIImage.SymbolConfiguration(textStyle: .largeTitle))
+        let cfg = UIImage.SymbolConfiguration(textStyle: .largeTitle)
+        icon.image = UIImage(systemName: tab.kind.systemImage, withConfiguration: cfg)
       }
-      (title.value, icon.isHidden, title.isHidden, backgroundColor) = (
-        tab.displayTitle, capture != nil, capture != nil,
-        ThemeColor.surface.resolve(in: environment)
-      )
+      title.value = tab.displayTitle
+      (icon.isHidden, title.isHidden) = (capture != nil, capture != nil)
+      backgroundColor = env.tint(.surface)
       requestLayout()
     }
     func clear() { image.image = nil }
     override func arrange(in rect: CGRect) {
-      if let captured = image.image {
-        let scale = max(rect.width / captured.size.width, rect.height / captured.size.height)
-        let size = CGSize(width: captured.size.width * scale, height: captured.size.height * scale)
-        image.place(x: (rect.width - size.width) / 2, y: 0, width: size.width, height: size.height)
+      if let cap = image.image {
+        let scale = max(rect.width / cap.size.width, rect.height / cap.size.height)
+        let (wid, hgt) = (cap.size.width * scale, cap.size.height * scale)
+        image.place(x: (rect.width - wid) / 2, y: 0, width: wid, height: hgt)
       } else {
-        let symbol = UIFont.preferredFont(
-          forTextStyle: .largeTitle, compatibleWith: traitCollection
-        ).pointSize
-        let width = max(0, rect.width - 16)
-        let titleHeight = title.height(for: width)
-        let top = rect.midY - (symbol + Theme.Spacing.small + titleHeight) / 2
-        icon.place(x: rect.midX - symbol / 2, y: top, width: symbol, height: symbol)
+        let sym = UIFont.preferredFont(forTextStyle: .largeTitle, compatibleWith: traitCollection)
+          .pointSize
+        let wid = max(0, rect.width - 16)
+        let titleH = title.height(for: wid)
+        let top = rect.midY - (sym + Space.small + titleH) / 2
+        icon.place(x: rect.midX - sym / 2, y: top, width: sym, height: sym)
         title.place(
-          x: rect.midX - width / 2, y: icon.frame.maxY + Theme.Spacing.small, width: width,
-          height: titleHeight)
+          x: rect.midX - wid / 2, y: icon.frame.maxY + Space.small, width: wid,
+          height: titleH)
       }
     }
   }
-  final class MobileTabGridZoom {
-    private weak var original: MobileTabPicture?
-    private var (overlay, animator): (MobileTabPicture?, UIViewPropertyAnimator?) = (nil, nil)
-    func cancel() {
-      animator?.stopAnimation(true)
-      original?.isHidden = false
-      overlay?.removeFromSuperview()
-      (animator, original, overlay) = (nil, nil, nil)
-    }
-    func run(
-      _ tab: TabItemState, cell: MobileTabGridCell, environment: NativeViewContext, opening: Bool,
-      completion: @escaping () -> Void
+  extension TabOverviewAnchor: UIAdaptivePresentationControllerDelegate {
+    func presentOverview(
+      _ state: TabsState, _ actions: TabActions, _ dismiss: @escaping @MainActor () -> Void,
+      _ env: TabCtx
     ) {
-      let thumbnail = cell.picture
-      guard let window = cell.window,
-        case let frame = thumbnail.convert(thumbnail.bounds, to: window), !frame.isEmpty
-      else {
-        completion()
+      let next = TabGridOverview(state: state, actions: actions, dismiss: dismiss)
+      let cap = fallback ?? TabPreviewCapture()
+      (fallback, overview, self.env, capture) = (cap, next, env, env.tabPreviewCapture)
+      self.env.tabPreviewCapture = capture ?? cap
+      if let grid { configureGrid(grid, for: next) } else { scheduleGrid() }
+    }
+    func scheduleGrid() {
+      guard !scheduled, grid == nil, overview != nil, window != nil else { return }
+      scheduled = true
+      MainRunLoop.onMain { [weak self] in self?.presentGrid() }
+    }
+    private func presentGrid() {
+      scheduled = false
+      guard grid == nil, let overview, let win = window, win.rootViewController != nil else {
         return
       }
-      let snapshot = MobileTabPicture(frame: opening ? window.bounds : frame)
-      snapshot.show(
-        tab, capture: MobileTabPicture.capture(tab, in: environment), environment: environment)
-      snapshot.layer.cornerRadius = opening ? 0 : MobileTabGridCell.corner
-      window.addSubview(snapshot)
-      snapshot.layoutIfNeeded()
-      (thumbnail.isHidden, original, overlay) = (true, thumbnail, snapshot)
-      let animation = UIViewPropertyAnimator(duration: opening ? 0.35 : 0.3, dampingRatio: 0.92) {
-        (snapshot.frame, snapshot.layer.cornerRadius) = (
-          opening ? frame : window.bounds, opening ? MobileTabGridCell.corner : 0
-        )
-        snapshot.layoutIfNeeded()
-      }
-      animator = animation
-      animation.addCompletion { [weak self] _ in
-        self?.original?.isHidden = false
-        snapshot.removeFromSuperview()
-        if let self { (overlay, original, animator) = (nil, nil, nil) }
-        completion()
-      }
-      animation.startAnimation()
-    }
-  }
-  struct MobileTabOverviewPresentation: NativeControlConfiguration {
-    let overview: TabGridOverview
-    let fallback: TabPreviewCapture
-    typealias Control = Anchor
-    typealias Coordinator = Void
-    func makeControl(context: Context) -> Anchor {
-      let anchor = Anchor()
-      (anchor.isUserInteractionEnabled, anchor.accessibilityElementsHidden) = (false, true)
-      return anchor
-    }
-    func refresh(_ anchor: Anchor, context: Context) {
-      anchor.update(overview, environment: context.environment, fallback: fallback)
-    }
-    static func releaseControl(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
-    final class Anchor: UIView, UIAdaptivePresentationControllerDelegate {
-      private var overview: TabGridOverview?
-      private var environment = NativeViewContext()
-      private var (capture, grid): (TabPreviewCapture?, MobileTabOverviewController?) = (nil, nil)
-      private var scheduled = false
-      func update(
-        _ next: TabGridOverview, environment: NativeViewContext, fallback: TabPreviewCapture
-      ) {
-        (overview, self.environment, capture) = (next, environment, environment.tabPreviewCapture)
-        self.environment.tabPreviewCapture = capture ?? fallback
-        if let grid { configure(grid, for: next) } else { schedulePresentation() }
-      }
-      override func didMoveToWindow() {
-        super.didMoveToWindow()
-        schedulePresentation()
-      }
-      private func schedulePresentation() {
-        guard !scheduled, grid == nil, overview != nil, window != nil else { return }
-        scheduled = true
-        MainRunLoop.onMain { [weak self] in self?.presentGrid() }
-      }
-      private func presentGrid() {
-        scheduled = false
-        guard grid == nil, let overview, let window, window.rootViewController != nil else {
-          return
+      if let sel = overview.state.selected {
+        if let capture {
+          capture.capture(sel.id)
+        } else {
+          env.tabPreviewCapture?.captureOverview(sel, in: win)
         }
-        if let selected = overview.state.selected {
-          if let capture {
-            capture.capture(selected.id)
-          } else {
-            environment.tabPreviewCapture?.captureOverview(selected, in: window)
-          }
-        }
-        let controller = MobileTabOverviewController()
-        controller.modalPresentationStyle = .overFullScreen
-        configure(controller, for: overview)
-        grid = controller
-        presentFromFront(controller, animated: false)
-        controller.presentationController?.delegate = self
       }
-      private func configure(
-        _ controller: MobileTabOverviewController, for overview: TabGridOverview
-      ) {
-        controller.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
-        controller.show(overview, environment: environment)
-        controller.view.tintColor = ThemeColor.controlTint.resolve(in: environment)
+      let ctrl = MobileTabOverviewController()
+      ctrl.modalPresentationStyle = .overFullScreen
+      configureGrid(ctrl, for: overview)
+      grid = ctrl
+      presentFromFront(ctrl, animated: false)
+      ctrl.presentationController?.delegate = self
+    }
+    private func configureGrid(_ ctrl: MobileTabOverviewController, for overview: TabGridOverview) {
+      ctrl.overrideUserInterfaceStyle = env.colorScheme == .dark ? .dark : .light
+      ctrl.show(overview, env: env)
+      ctrl.view.tintColor = env.tint(.controlTint)
+    }
+    func presentationControllerDidDismiss(_ ctrl: UIPresentationController) {
+      if ctrl.presentedViewController === grid { overview?.dismiss() }
+    }
+    func stopOverview() {
+      overview = nil
+      if let cur = grid, cur.presentingViewController != nil, !cur.isBeingDismissed {
+        cur.dismiss(animated: false)
       }
-      func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if presentationController.presentedViewController === grid { overview?.dismiss() }
-      }
-      func stop() {
-        overview = nil
-        if let grid, grid.presentingViewController != nil, !grid.isBeingDismissed {
-          grid.dismiss(animated: false)
-        }
-        grid = nil
-      }
+      grid = nil
     }
   }
   /// Window-scoped in-memory snapshot cache for tab overview previews.
   @MainActor public final class TabPreviewCapture {
-    private let namespace = UUID().uuidString + "/"
-    private let images: TabThumbnails
-    private var enabled: Bool
+    private let (namespace, images) = (UUID().uuidString + "/", TabThumbnails.shared)
+    private var (enabled, sourceID): (Bool, String?)
     private weak var source: UIView?
-    private var sourceID: String?
     /// Creates a window scope sharing the app's bounded thumbnail cache.
-    public init(enabled: Bool = true) { (images, self.enabled) = (.shared, enabled) }
+    public init(enabled: Bool = true) { (self.enabled, sourceID) = (enabled, nil) }
     isolated deinit { images.remove(namespace: namespace) }
     /// Returns the retained snapshot image for `id`, if available.
     public func image(for id: String) -> CGImage? { images.image(for: namespace + id) }
@@ -760,32 +599,32 @@
     }
     /// Captures the visible pane snapshot for `id` when safe to render.
     public func capture(_ id: String) {
-      guard enabled, sourceID == id, let source, Self.isVisible(source), let window = source.window,
-        window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
-        window.traitCollection.sceneCaptureState != .active,
-        window.rootViewController?.presentedViewController == nil
+      guard enabled, sourceID == id, let source, Self.isVisible(source), let win = source.window,
+        win.isKeyWindow, win.windowScene?.activationState == .foregroundActive,
+        win.traitCollection.sceneCaptureState != .active,
+        win.rootViewController?.presentedViewController == nil
       else { return }
-      let bounds = source.convert(source.bounds, to: window).intersection(window.bounds)
-      guard !bounds.isEmpty, !bounds.isNull else { return }
-      guard !Self.containsSecureField(in: window, intersecting: bounds, window: window) else {
+      let box = source.convert(source.bounds, to: win).intersection(win.bounds)
+      guard !box.isEmpty, !box.isNull else { return }
+      guard !Self.hasSecureField(in: win, box: box, win: win) else {
         forget(id)
         return
       }
-      let format = UIGraphicsImageRendererFormat()
-      let scale = images.scale(for: bounds.size, screenScale: window.traitCollection.displayScale)
-      (format.scale, format.opaque) = (1, true)
+      let fmt = UIGraphicsImageRendererFormat()
+      let scale = images.scale(for: box.size, screenScale: win.traitCollection.displayScale)
+      (fmt.scale, fmt.opaque) = (1, true)
       let pixels = CGSize(
-        width: max(1, floor(bounds.width * scale)), height: max(1, floor(bounds.height * scale)))
+        width: max(1, floor(box.width * scale)), height: max(1, floor(box.height * scale)))
       var drawn = false
-      let image = UIGraphicsImageRenderer(size: pixels, format: format).image { context in
-        context.cgContext.scaleBy(x: scale, y: scale)
-        context.cgContext.translateBy(x: -bounds.minX, y: -bounds.minY)
-        drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+      let img = UIGraphicsImageRenderer(size: pixels, format: fmt).image { ctx in
+        ctx.cgContext.scaleBy(x: scale, y: scale)
+        ctx.cgContext.translateBy(x: -box.minX, y: -box.minY)
+        drawn = win.drawHierarchy(in: win.bounds, afterScreenUpdates: false)
       }
-      if drawn, let picture = image.cgImage { store(picture, for: id) }
+      if drawn, let pic = img.cgImage { store(pic, for: id) }
     }
-    func store(_ picture: CGImage, for id: String) {
-      if enabled { images.store(picture, for: namespace + id) }
+    func store(_ pic: CGImage, for id: String) {
+      if enabled { images.store(pic, for: namespace + id) }
     }
     func register(_ view: UIView, id: String, visible: Bool) {
       if visible && enabled {
@@ -794,49 +633,41 @@
         (source, sourceID) = (nil, nil)
       }
     }
-    func captureOverview(_ tab: TabItemState, in window: UIWindow?) {
-      guard tab.kind.allowsOverviewPicture, tab.viewMode != .terminal, let window else { return }
-      register(window, id: tab.id, visible: true)
+    func captureOverview(_ tab: TabItemState, in win: UIWindow?) {
+      guard tab.kind.allowsOverviewPicture, tab.viewMode != .terminal, let win else { return }
+      register(win, id: tab.id, visible: true)
       capture(tab.id)
-      register(window, id: tab.id, visible: false)
+      register(win, id: tab.id, visible: false)
     }
     private static func isVisible(_ view: UIView) -> Bool {
       !view.isHidden && view.alpha > 0.01 && (view.superview.map(isVisible) ?? (view is UIWindow))
     }
-    private static func containsSecureField(
-      in view: UIView, intersecting bounds: CGRect, window: UIWindow
-    ) -> Bool {
+    private static func hasSecureField(in view: UIView, box: CGRect, win: UIWindow) -> Bool {
       guard !view.isHidden, view.alpha > 0.01 else { return false }
-      if let field = view as? UITextField, field.isSecureTextEntry,
-        field.convert(field.bounds, to: window).intersects(bounds)
+      if let fld = view as? UITextField, fld.isSecureTextEntry,
+        fld.convert(fld.bounds, to: win).intersects(box)
       {
         return true
       }
-      return view.subviews.contains {
-        containsSecureField(in: $0, intersecting: bounds, window: window)
-      }
+      return view.subviews.contains { hasSecureField(in: $0, box: box, win: win) }
     }
   }
   extension TabKind {
     /// Whether this tab kind permits capturing an overview preview snapshot.
     public var allowsOverviewPicture: Bool {
-      switch self {
-      case .browser, .agentBrowser, .remoteBrowser, .terminal, .agentTerminal, .extensionPage,
-        .grid:
-        false
-      default: true
-      }
+      let excluded: [Self] = [
+        .browser, .agentBrowser, .remoteBrowser, .terminal, .agentTerminal, .extensionPage, .grid,
+      ]
+      return !excluded.contains(self)
     }
   }
   extension NativeViewContext {
     /// Active window's account-scoped tab preview capture cache.
     public var tabPreviewCapture: TabPreviewCapture? {
-      get { self[TabPreviewCaptureOption.self] }
-      set { self[TabPreviewCaptureOption.self] = newValue }
+      get { self[PreviewKey.self] }
+      set { self[PreviewKey.self] = newValue }
     }
-    private enum TabPreviewCaptureOption: NativeContextKey {
-      static let defaultValue: TabPreviewCapture? = nil
-    }
+    private enum PreviewKey: NativeContextKey { static let defaultValue: TabPreviewCapture? = nil }
     /// Registers a visible pane view for tab overview snapshot capture.
     public func registerTabPreview(of view: UIView, id: String, allowed: Bool) {
       guard let capture = tabPreviewCapture else { return }

@@ -19,14 +19,14 @@ struct ComposerActionFace: Equatable {
     case submit(ComposerSendIntent)
   }
   let kind: Kind
-  let title: String
-  let help: String
+  let title, help: String
   var hint: String?
   var value: String?
   var busy = false
   var enabled = true
   var alternative: Alternative?
   var isStop: Bool { kind == .stop }
+  var identifier: String { isStop ? "composer-stop" : "composer-send" }
   var symbol: String {
     switch kind {
     case .stop: "stop.fill"
@@ -34,49 +34,36 @@ struct ComposerActionFace: Equatable {
     case .submit: "arrow.up"
     }
   }
-  var identifier: String { isStop ? "composer-stop" : "composer-send" }
-}
-struct ComposerActionAppearance: Equatable {
-  let diameter: CGFloat
-  let radius: CGFloat
-  let pointSize: CGFloat
-  let reducedMotion: Bool
-  let fill: NativeColor
-  let ink: NativeColor
-  init(face: ComposerActionFace, environment: NativeViewContext) {
-    let layout = environment.composerLayoutStyle
-    (diameter, radius, reducedMotion, pointSize) = (
-      layout.sendCircle, layout.sendCornerRadius, environment.accessibilityReduceMotion,
-      environment.font(face.isStop ? .caption1 : .body).pointSize
-    )
-    if face.isStop {
-      let dark = environment.colorScheme == .dark
-      (fill, ink) = (
-        NativeColor(white: dark ? 0.92 : 0.1, alpha: 1).resolved(in: environment),
-        (dark ? NativeColor.black : .white).resolved(in: environment)
-      )
-    } else {
-      (fill, ink) = (
-        (face.value == nil ? ThemeColor.accent : .hover).resolve(in: environment),
-        (face.value == nil || face.busy ? ThemeColor.onAccent : .secondary).resolve(in: environment)
-      )
-    }
-  }
-  func rect(in bounds: CGRect) -> CGRect {
-    CGRect(
-      x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2, width: diameter,
-      height: diameter)
-  }
 }
 final class ComposerActionButton: ContentButton {
+  private struct Style: Equatable {
+    let diameter, radius, pointSize: CGFloat
+    let reducedMotion: Bool
+    let fill, ink: NativeColor
+    init(face: ComposerActionFace, env: NativeViewContext) {
+      let layout = env.composerLayoutStyle
+      (diameter, radius) = (layout.sendCircle, layout.sendCornerRadius)
+      reducedMotion = env.accessibilityReduceMotion
+      pointSize = env.font(face.isStop ? .caption1 : .body).pointSize
+      if face.isStop {
+        let dark = env.colorScheme == .dark
+        fill = NativeColor(white: dark ? 0.92 : 0.1, alpha: 1).resolved(in: env)
+        ink = (dark ? NativeColor.black : .white).resolved(in: env)
+      } else {
+        let accent = face.value == nil
+        fill = env.tint(accent ? .accent : .hover)
+        ink = env.tint(accent || face.busy ? .onAccent : .secondary)
+      }
+    }
+  }
   private let circle = CALayer()
-  private var (face, faceStyle): (ComposerActionFace?, ComposerActionAppearance?) = (nil, nil)
+  private var (face, faceStyle): (ComposerActionFace?, Style?) = (nil, nil)
   private var press: (() -> Void)?
   private var choose: ((ComposerSendIntent) -> Void)?
   private var progress: NativeSpinner?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    composerLayer?.insertSublayer(circle, at: 0)
+    backingLayer?.insertSublayer(circle, at: 0)
     #if os(macOS)
       configureAccessibility(role: .button, isElement: true)
       (title, isBordered, imagePosition) = ("", false, .imageOnly)
@@ -85,30 +72,38 @@ final class ComposerActionButton: ContentButton {
     #endif
     bindSelfAction(#selector(activate), press: true)
   }
-  @available(*, unavailable) required init?(coder: NSCoder) {
-    fatalError("init(coder:) is not supported")
-  }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func update(
-    _ next: ComposerActionFace, environment: NativeViewContext, press: @escaping () -> Void,
+    _ next: ComposerActionFace, env: NativeViewContext, press: @escaping () -> Void,
     choose: @escaping (ComposerSendIntent) -> Void
   ) {
-    self.press = press
-    self.choose = choose
-    let style = ComposerActionAppearance(face: next, environment: environment)
-    let enabled = next.enabled && environment.isEnabled
-    if face?.kind != next.kind { cancelActivePress() }
+    (self.press, self.choose) = (press, choose)
+    let (style, enabled) = (Style(face: next, env: env), next.enabled && env.isEnabled)
+    if face?.kind != next.kind { cancelButtonTracking() }
     if isEnabled != enabled { isEnabled = enabled }
     guard face != next || faceStyle != style else { return }
     let menuChanged = face?.alternative != next.alternative
     (face, faceStyle) = (next, style)
-    let symbol =
+    let sym =
       (!next.busy || style.reducedMotion)
       ? NativeImage.symbol(
         next.busy ? "hourglass" : next.symbol, pointSize: style.pointSize,
         weight: next.isStop ? .bold : .semibold) : nil
-    setButtonImage(symbol)
+    setButtonImage(sym)
     setButtonTint(style.ink)
-    updateProgress(next.busy && !style.reducedMotion, tint: style.ink)
+    if next.busy && !style.reducedMotion {
+      let indicator = progress ?? NativeSpinner(size: .small)
+      if progress == nil {
+        indicator.configureAccessibility(isElement: false)
+        indicator.setInteractionEnabled(false)
+        progress = indicator
+        addSubview(indicator)
+      }
+      indicator.setIndicatorTint(style.ink)
+    } else {
+      progress?.removeFromSuperview()
+      progress = nil
+    }
     if menuChanged { updateAlternative(next.alternative) }
     configureAccessibility(
       id: next.identifier, label: next.title, value: next.value, help: next.hint ?? next.help)
@@ -122,30 +117,17 @@ final class ComposerActionButton: ContentButton {
     choose?(item.intent)
     return true
   }
-  private func updateProgress(_ busy: Bool, tint: NativeColor) {
-    guard busy else {
-      progress?.removeFromSuperview()
-      progress = nil
-      return
-    }
-    let indicator = progress ?? NativeSpinner(size: .small)
-    if progress == nil {
-      indicator.configureAccessibility(isElement: false)
-      indicator.setInteractionEnabled(false)
-      progress = indicator
-      addSubview(indicator)
-    }
-    indicator.setIndicatorTint(tint)
-  }
   private func syncCircle() {
     withoutLayerAnimations {
-      if let faceStyle {
-        (circle.isHidden, circle.backgroundColor, circle.cornerRadius, circle.frame) = (
-          false, faceStyle.fill.cgColor, faceStyle.radius, faceStyle.rect(in: bounds)
-        )
-      } else {
+      guard let style = faceStyle else {
         circle.isHidden = true
+        return
       }
+      let side = style.diameter
+      circle.isHidden = false
+      (circle.backgroundColor, circle.cornerRadius) = (style.fill.cgColor, style.radius)
+      circle.frame = CGRect(
+        x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
     }
   }
   private func layoutDecorations() {
@@ -156,176 +138,157 @@ final class ComposerActionButton: ContentButton {
       x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width,
       height: size.height)
   }
+  private func updateAlternative(_ alt: ComposerActionFace.Alternative?) {
+    guard let alt else {
+      menu = nil
+      setCustomAccessibilityActions([])
+      return
+    }
+    #if os(macOS)
+      menu = NativeMenu.makeNSMenu([
+        NativeMenuItem(title: alt.title, isEnabled: alt.enabled) { [weak self] in
+          _ = self?.select(alt)
+        }, NativeMenuItem(title: "Option-Command-Return", isEnabled: false),
+      ])
+    #else
+      menu = NativeMenu.makeUIMenu([
+        NativeMenuItem(title: alt.title, isEnabled: alt.enabled, help: "Option-Command-Return") {
+          [weak self] in _ = self?.select(alt)
+        }
+      ])
+      showsMenuAsPrimaryAction = false
+    #endif
+    let action: @MainActor @Sendable () -> Bool = { [weak self] in
+      guard let self, let cur = face?.alternative else { return false }
+      return select(cur)
+    }
+    setCustomAccessibilityActions(alt.enabled ? [(alt.title, action)] : [])
+  }
   #if os(macOS)
     override func layout() {
       super.layout()
       layoutDecorations()
     }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    private func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
-      guard let alternative else {
-        menu = nil
-        setAccessibilityCustomActions(nil)
-        return
-      }
-      menu = NativeMenu.makeNSMenu([
-        NativeMenuItem(title: alternative.title, isEnabled: alternative.enabled) { [weak self] in
-          _ = self?.select(alternative)
-        }, NativeMenuItem(title: "Option-Command-Return", isEnabled: false),
-      ])
-      let action = NSAccessibilityCustomAction(name: alternative.title) { [weak self] in
-        self?.select(alternative) == true
-      }
-      setAccessibilityCustomActions(alternative.enabled ? [action] : nil)
-    }
   #else
     override func layoutSubviews() {
       super.layoutSubviews()
       layoutDecorations()
     }
-    private func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
-      guard let alternative else {
-        (menu, accessibilityCustomActions) = (nil, nil)
-        return
-      }
-      menu = NativeMenu.makeUIMenu([
-        NativeMenuItem(
-          title: alternative.title, isEnabled: alternative.enabled, help: "Option-Command-Return"
-        ) { [weak self] in _ = self?.select(alternative) }
-      ])
-      showsMenuAsPrimaryAction = false
-      let accessible = UIAccessibilityCustomAction(name: alternative.title) { [weak self] _ in
-        self?.select(alternative) == true
-      }
-      accessibilityCustomActions = alternative.enabled ? [accessible] : nil
-    }
   #endif
 }
-struct ComposerActionGroup: NativeControlConfiguration {
-  let stop: ComposerActionFace?
-  let send: ComposerActionFace?
+struct ComposerActionGroup {
+  let stop, send: ComposerActionFace?
   let caption: String?
   let perform: (ComposerSendIntent) -> Void
   let interrupt: (() -> Void)?
-  var editor: ComposerEditorActions?
-  typealias Control = ComposerActionGroupView
-  typealias Coordinator = Void
-  func makeControl(context: Context) -> ComposerActionGroupView { .init(frame: .zero) }
-  func refresh(_ view: ComposerActionGroupView, context: Context) {
-    view.update(self, environment: context.environment)
-  }
-  func measure(
-    _ proposal: ControlSizeLimit, control view: ComposerActionGroupView, context: Context
-  ) -> CGSize? { view.size(fitting: proposal.width) }
+  let editor: ComposerEditorActions
 }
 final class ComposerActionGroupView: NativeLayoutView {
-  private let stop = ComposerActionButton(frame: .zero)
-  private let send = ComposerActionButton(frame: .zero)
-  private var editorViews: ComposerEditorActionViews?
+  private let (stop, send) = (ComposerActionButton(), ComposerActionButton())
+  private let (dictate, expand) = (ComposerEditorButtonView(), ComposerEditorButtonView())
+  private let chord = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .callout), secondary: true, lines: 1)
   private let caption = NativeLabel("", secondary: true, lines: 1)
-  private var targetSize: CGFloat = 0
-  private var captionSize = CGSize.zero
-  private var (captionText, captionTypeSize): (String?, InterfaceTextSize?) = (nil, nil)
-  private var rtl = false
+  private var (targetSize, editorSpacing): (CGFloat, CGFloat) = (0, Gap.extraSmall)
+  private var (beforeSend, rtl): (Bool, Bool) = (false, false)
+  private var captionText: String?
   override init(frame: CGRect) {
     super.init(frame: frame)
     hitTestBehavior = .passThroughBackground
-    for view in [stop, caption, send] as [NativeView] { addSubview(view) }
+    addSubviews([chord, dictate, expand, stop, caption, send])
     caption.configureAccessibility(id: "composer-send-intent", isElement: false)
+    chord.configureAccessibility(id: "composer-send-chord", isElement: false)
     caption.hideControlCellAccessibility()
+    chord.hideControlCellAccessibility()
   }
-  func update(_ group: ComposerActionGroup, environment: NativeViewContext) {
-    let (previousSize, wasRTL, stopWasHidden, previousEditor) = (
-      size(fitting: nil), rtl, stop.isHidden, editorViews?.metrics
-    )
-    (rtl, targetSize) = (
-      environment.layoutDirection == .rightToLeft, environment.composerLayoutStyle.sendTarget
-    )
-    if stop.isHidden != (group.stop == nil) { stop.isHidden = group.stop == nil }
-    if send.isHidden != (group.send == nil) { send.isHidden = group.send == nil }
+  func update(_ group: ComposerActionGroup, environment env: NativeViewContext) {
+    (rtl, targetSize) = (env.isRightToLeft, env.composerLayoutStyle.sendTarget)
+    (stop.isHidden, send.isHidden) = (group.stop == nil, group.send == nil)
     #if os(macOS)
       if stop.keyEquivalent.isEmpty {
         (stop.keyEquivalent, stop.keyEquivalentModifierMask) = (".", .command)
       }
-      let key = environment.commandReturnOwner == .approve ? "" : "\r"
+      let key = env.commandReturnOwner == .approve ? "" : "\r"
       if send.keyEquivalent != key {
         (send.keyEquivalent, send.keyEquivalentModifierMask) = (key, .command)
       }
     #endif
     if let face = group.stop {
-      stop.update(
-        face, environment: environment, press: { group.interrupt?() }, choose: group.perform)
-    } else if stop.isEnabled {
+      stop.update(face, env: env, press: { group.interrupt?() }, choose: group.perform)
+    } else {
       stop.isEnabled = false
     }
     if let face = group.send, case .submit(let intent) = face.kind {
-      send.update(
-        face, environment: environment, press: { group.perform(intent) }, choose: group.perform)
-    } else if send.isEnabled {
+      send.update(face, env: env, press: { group.perform(intent) }, choose: group.perform)
+    } else {
       send.isEnabled = false
     }
-    if let controls = group.editor {
-      let views = editorViews ?? ComposerEditorActionViews(in: self)
-      editorViews = views
-      views.update(controls, environment: environment)
-    } else if let views = editorViews {
-      views.remove()
-      editorViews = nil
+    let ctrls = group.editor
+    if let cmd = ctrls.dictate {
+      let dictEnv = env.setting(\.isEnabled, env.isEnabled && ctrls.dictateEnabled)
+      dictate.update(cmd.command, shortcutOnly: cmd.shortcutOnly, action: cmd.action, env: dictEnv)
     }
-    updateCaption(group.caption, environment: environment)
-    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden
-      || previousEditor != editorViews?.metrics
-    {
-      requestLayout()
+    dictate.isHidden = ctrls.dictate == nil
+    if let cmd = ctrls.expand {
+      expand.update(cmd.command, shortcutOnly: cmd.shortcutOnly, action: cmd.action, env: env)
     }
-  }
-  private func updateCaption(_ text: String?, environment: NativeViewContext) {
-    guard text != captionText || captionTypeSize != environment.dynamicTypeSize else { return }
-    (captionText, captionTypeSize) = (text, environment.dynamicTypeSize)
-    guard let text else {
-      captionSize = .zero
-      return
+    expand.isHidden = platformValue(
+      mac: ctrls.expand == nil, ios: ctrls.expand?.shortcutOnly != false)
+    chord.isHidden = ctrls.sendChord == nil
+    if let sendChord = ctrls.sendChord, chord.value != sendChord.title {
+      chord.value = sendChord.title
+      chord.setToolTip(sendChord.help)
     }
-    let font = environment.font(.caption1)
-    if caption.font != font { caption.font = font }
-    caption.value = text
-    captionSize = caption.intrinsicContentSize
-  }
-  private var buttonsWidth: CGFloat {
-    let count = (stop.isHidden ? 0 : 1) + (send.isHidden ? 0 : 1)
-    return CGFloat(count) * targetSize + (count == 2 ? Theme.Spacing.small : 0)
-  }
-  private func fitsCaption(in width: CGFloat) -> Bool {
-    captionSize.width > 0 && width >= buttonsWidth + Theme.Spacing.small + captionSize.width
-  }
-  func size(fitting width: CGFloat?) -> CGSize {
-    let extra = editorViews?.metrics.reservedWidth ?? 0
-    let shown = fitsCaption(in: (width ?? .infinity) - extra)
-    return CGSize(
-      width: extra + buttonsWidth + (shown ? Theme.Spacing.small + captionSize.width : 0),
-      height: max(targetSize, shown ? captionSize.height : 0, editorViews?.metrics.height ?? 0))
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(fitting: limit.width) }
-  override func arrange(in rect: CGRect) {
-    let (gap, buttonSize) = (Theme.Spacing.small, CGSize(width: targetSize, height: targetSize))
-    let editor = editorViews
-    let extra = editor?.metrics.reservedWidth ?? 0
-    var offset: CGFloat = 0
-    func frame(_ size: CGSize, gap: CGFloat) -> CGRect {
-      let placed = rect.horizontalSlot(offset, width: size.width, height: size.height, rtl: rtl)
-      offset += size.width + gap
-      return placed
+    (beforeSend, editorSpacing, captionText) = (ctrls.beforeSend, ctrls.spacing, group.caption)
+    if let text = group.caption {
+      caption.font = env.font(.caption1)
+      caption.value = text
     }
-    editor?.placeChord(frame)
-    if editor?.metrics.beforeSend == true { editor?.placeButtons(frame) }
-    stop.frame = stop.isHidden ? .zero : frame(buttonSize, gap: gap)
-    caption.isHidden = !fitsCaption(in: rect.width - extra)
-    caption.frame = caption.isHidden ? .zero : frame(captionSize, gap: gap)
-    send.frame = send.isHidden ? .zero : frame(buttonSize, gap: gap)
-    if let editor, !editor.metrics.beforeSend {
-      offset += editor.metrics.spacing - gap
-      editor.placeButtons(frame)
+    invalidateMeasurement()
+    requestLayout()
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    layout(width: limit.width, rect: nil)
+  }
+  override func arrange(in rect: CGRect) { _ = layout(width: rect.width, rect: rect) }
+  private func layout(width proposal: CGFloat?, rect: CGRect?) -> CGSize {
+    let (gap, btnSize) = (Gap.small, CGSize(width: targetSize, height: targetSize))
+    let chordS = chord.isHidden ? .zero : chord.intrinsicContentSize
+    let dictS = dictate.isHidden ? .zero : dictate.intrinsicContentSize
+    let expS = expand.isHidden ? .zero : expand.intrinsicContentSize
+    let capS = captionText == nil ? .zero : caption.intrinsicContentSize
+    let extra = [chordS, dictS, expS].reduce(0) {
+      $0 + ($1.width > 0 ? editorSpacing + $1.width : 0)
     }
+    let btnCount = (stop.isHidden ? 0 : 1) + (send.isHidden ? 0 : 1)
+    let btnsW = CGFloat(btnCount) * targetSize + (btnCount == 2 ? gap : 0)
+    let showCap = capS.width > 0 && (proposal ?? .infinity) - extra >= btnsW + gap + capS.width
+    if let rect {
+      var offset: CGFloat = 0
+      func slot(_ size: CGSize, _ space: CGFloat) -> CGRect {
+        let placed = rect.horizontalSlot(offset, width: size.width, height: size.height, rtl: rtl)
+        offset += size.width + space
+        return placed
+      }
+      func placeButtons() {
+        dictate.frame = dictS.width == 0 ? .zero : slot(dictS, editorSpacing)
+        expand.frame = expS.width == 0 ? .zero : slot(expS, editorSpacing)
+      }
+      if chordS.width > 0 { chord.frame = slot(chordS, editorSpacing) }
+      if beforeSend { placeButtons() }
+      stop.frame = stop.isHidden ? .zero : slot(btnSize, gap)
+      caption.isHidden = !showCap
+      caption.frame = showCap ? slot(capS, gap) : .zero
+      send.frame = send.isHidden ? .zero : slot(btnSize, gap)
+      if !beforeSend {
+        offset += editorSpacing - gap
+        placeButtons()
+      }
+    }
+    let height = max(
+      targetSize, showCap ? capS.height : 0, max(chordS.height, dictS.height, expS.height))
+    return CGSize(width: extra + btnsW + (showCap ? gap + capS.width : 0), height: height)
   }
   #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? {

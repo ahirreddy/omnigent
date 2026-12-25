@@ -13,14 +13,13 @@ import OmnigentWorkspaceUI
   import OmnigentDesktopUpdate
 #endif
 
-@main
-enum OmnigentMacApp {
+@main enum OmnigentMacApp {
   static let helpURL = URL(string: "https://github.com/omnigent-ai/omnigent")
   static func main() {
-    let (app, delegate) = (NSApplication.shared, OmnigentMacAppDelegate())
-    app.delegate = delegate
+    let (app, del) = (NSApplication.shared, OmnigentMacAppDelegate())
+    app.delegate = del
     app.setActivationPolicy(OmnigentMacAppDelegate.isTestHost ? .prohibited : .regular)
-    withExtendedLifetime(delegate) { app.run() }
+    withExtendedLifetime(del) { app.run() }
   }
   static func newWindowServerURL(demo: URL?, linked: URL?, preferred: URL?) -> URL? {
     demo ?? linked ?? preferred
@@ -39,13 +38,13 @@ enum OmnigentMacApp {
   static func initialWorkspace(demo: URL?, services: AppServices, coldLaunch: Bool)
     -> ServerWindowID
   {
-    let server = newWindowServerURL(demo: demo, desktop: services.desktop)
-    if server == nil, coldLaunch,
+    let srv = newWindowServerURL(demo: demo, desktop: services.desktop)
+    if srv == nil, coldLaunch,
       let saved = services.recentServers.savedWorkspace(in: services.tabPersistence)
     {
       return saved
     }
-    return .newWindow(serverURL: server)
+    return .newWindow(serverURL: srv)
   }
 }
 
@@ -60,10 +59,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     case launch
     case reopen
   }
-  private var (tabKeyMonitor, pendingInitialWorkspace, statusItem):
-    (
-      Any?, WorkspaceRequest?, OmnigentStatusItem?
-    ) = (nil, nil, nil)
+  private var (tabKeyMonitor, pendingInitialWorkspace): (Any?, WorkspaceRequest?) = (nil, nil)
+  private var statusItem: OmnigentStatusItem?
   private var primaryWindows: [UUID: PrimaryWorkspaceWindowController] = [:]
   private(set) lazy var services =
     testHostIsolation?.makeServices(desktop: desktop) ?? AppServices(desktop: desktop)
@@ -74,26 +71,23 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     }
   #endif
   init() {
-    let isolation: TestHost.Isolation?
+    let iso: TestHost.Isolation?
     if Self.isTestHost {
       do {
         let host = try TestHost.Isolation.forHostProcess()
         try host.replaceStandardDefaults()
         try TestHostNotifications.install()
-        isolation = host
+        iso = host
         // coverage:off ends the process hosting the tests; TestHostTests pin each thrown failure
-      } catch { fatalError(error.description) }
-      // coverage:on
+      } catch { fatalError(error.description) }  // coverage:on
     } else {
-      isolation = nil
+      iso = nil
     }
-    testHostIsolation = isolation
+    testHostIsolation = iso
     super.init(
-      desktop: isolation?.makeDesktop()
+      desktop: iso?.makeDesktop()
         ?? DesktopController(localServerCapability: AppEdition.current.localServerCapability))
-    if isolation == nil {
-      desktop.registry.frameAutosaveName = ServerWindowMetrics.frameAutosaveName
-    }
+    if iso == nil { desktop.registry.frameAutosaveName = ServerWindowMetrics.frameAutosaveName }
   }
   func openPrimaryWindow(_ id: ServerWindowID) {
     let owner = primaryWorkspace(id)
@@ -164,12 +158,12 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
         localServer: desktop.localServer, showServerLogs: desktop.showServerLogs)
     ).install(services: services)
     if !Self.isTestHost, tabKeyMonitor == nil {
-      tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-        guard let win = NSApp.keyWindow, event.window === win, win.sheetParent == nil,
+      tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] evt in
+        guard let win = NSApp.keyWindow, evt.window === win, win.sheetParent == nil,
           win.attachedSheet == nil,
           self?.services.performTabShortcut(
-            event.charactersIgnoringModifiers?.lowercased(), modifiers: event.modifierFlags) == true
-        else { return event }
+            evt.charactersIgnoringModifiers?.lowercased(), modifiers: evt.modifierFlags) == true
+        else { return evt }
         return nil
       }
     }
@@ -190,8 +184,7 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       // coverage:off Sparkle's real scheduled checks; a real launch in the VM starts them
       #if OMNIGENT_CHROMIUM
         try self.updater.start()
-      #endif
-      // coverage:on
+      #endif  // coverage:on
     }
     if !Self.isTestHost, statusItem == nil {
       statusItem = OmnigentStatusItem(
@@ -210,22 +203,23 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       openInitialWorkspaceIfNeeded(pending)
     }
   }
-  override func applicationShouldHandleReopen(
-    _ sender: NSApplication, hasVisibleWindows flag: Bool
-  ) -> Bool {
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+    -> Bool
+  {
     !Self.isTestHost && openInitialWorkspaceIfNeeded()
       ? false : super.applicationShouldHandleReopen(sender, hasVisibleWindows: flag)
   }
-  @discardableResult
-  private func openInitialWorkspaceIfNeeded(_ request: WorkspaceRequest = .reopen) -> Bool {
+  @discardableResult private func openInitialWorkspaceIfNeeded(_ req: WorkspaceRequest = .reopen)
+    -> Bool
+  {
     guard desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) == nil else { return false }
     if desktop.router.isRestoringWindows {
-      if pendingInitialWorkspace == nil || request == .launch { pendingInitialWorkspace = request }
+      if pendingInitialWorkspace == nil || req == .launch { pendingInitialWorkspace = req }
       return true
     }
     openPrimaryWindow(
       OmnigentMacApp.initialWorkspace(
-        demo: Self.demoServerURL, services: services, coldLaunch: request == .launch))
+        demo: Self.demoServerURL, services: services, coldLaunch: req == .launch))
     return true
   }
   func finishLaunching(
@@ -236,11 +230,11 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       startChaos: {
         MainThreadWatch.shared.start()
         #if DEBUG
-          let serverURL = { [desktop = self.services.desktop] in
+          let srv = { [desktop = self.services.desktop] in
             Self.demoServerURL ?? desktop.preferences.defaultServerURL
           }
-          if !ChaosScript.startIfRequested(router: self.services.desktop.router, serverURL: serverURL) {
-            ChaosDriver.startIfRequested(router: self.services.desktop.router, serverURL: serverURL)
+          if !ChaosScript.startIfRequested(router: self.services.desktop.router, serverURL: srv) {
+            ChaosDriver.startIfRequested(router: self.services.desktop.router, serverURL: srv)
           }
         #endif
       },
@@ -253,14 +247,14 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
   }
   #if OMNIGENT_CHROMIUM
     func reportUpdater(_ issue: SparkleUpdaterIssue) {
-      let message: String
+      let msg: String
       switch issue {
-      case .startFailed(let error):
-        message = "Automatic updates could not start: \(error.localizedDescription)"
-        services.updaterIssue = message
-      case .updateAborted(let error): message = "The update stopped: \(error.localizedDescription)"
+      case .startFailed(let err):
+        msg = "Automatic updates could not start: \(err.localizedDescription)"
+        services.updaterIssue = msg
+      case .updateAborted(let err): msg = "The update stopped: \(err.localizedDescription)"
       }
-      services.logger.error("\(message, privacy: .public)")
+      services.logger.error("\(msg, privacy: .public)")
     }
   #endif
 }
@@ -270,13 +264,11 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
   MacWorkspaceCommandProvider, NSWindowRestoration
 {
   static weak var restorationDelegate: OmnigentMacAppDelegate?
-  private static let serverKey = "serverURL"
-  private static let sidebarKey = "sidebarHidden"
-  private static let styleKey = "transcriptStyle"
-  private let (binding, workspace, edits):
-    (
-      WindowBinding, ServerWindowWorkspace, UnsavedEditsWindowGuard
-    )
+  private static let (serverKey, sidebarKey, styleKey) = (
+    "serverURL", "sidebarHidden", "transcriptStyle"
+  )
+  private let (binding, workspace): (WindowBinding, ServerWindowWorkspace)
+  private let edits: UnsavedEditsWindowGuard
   private var lifetime: Task<Void, Never>?
   var didClose: (() -> Void)?
   var workspaceCommandValues: NativeViewContext? {
@@ -328,10 +320,10 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder,
     completionHandler: @escaping (NSWindow?, (any Error)?) -> Void
   ) {
-    let win = restoredID(identifier, state: state).flatMap {
-      restorationDelegate?.primaryWorkspace($0, restoredState: state).window
-    }
-    completionHandler(win, nil)
+    completionHandler(
+      restoredID(identifier, state: state).flatMap {
+        restorationDelegate?.primaryWorkspace($0, restoredState: state).window
+      }, nil)
   }
   static func restorePreferences(_ workspace: ServerWindowWorkspace, from state: NSCoder) {
     if state.containsValue(forKey: sidebarKey) {
@@ -346,14 +338,14 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
   static func restoredID(_ identifier: NSUserInterfaceItemIdentifier, state: NSCoder)
     -> ServerWindowID?
   {
-    guard let instance = UUID(uuidString: identifier.rawValue) else { return nil }
+    guard let inst = UUID(uuidString: identifier.rawValue) else { return nil }
     guard state.containsValue(forKey: serverKey) else {
-      return ServerWindowID(instance: instance, serverURL: nil)
+      return ServerWindowID(instance: inst, serverURL: nil)
     }
     guard let raw = state.decodePropertyList(forKey: serverKey) as? String,
       let url = URL(string: raw)
     else { return nil }
-    return ServerWindowID(instance: instance, serverURL: url)
+    return ServerWindowID(instance: inst, serverURL: url)
   }
   @Observable fileprivate final class WindowBinding {
     var id: ServerWindowID { didSet { if oldValue != id { window?.invalidateRestorableState() } } }

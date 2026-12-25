@@ -8,7 +8,6 @@ import Synchronization
 #else
   import UIKit
 #endif
-
 nonisolated enum CLITextDecoration: Equatable, Sendable {
   case fill(CGRect, SRGB, opacity: Double)
   case markers(String, CGRect, SRGB)
@@ -17,14 +16,13 @@ nonisolated enum CLITextDecoration: Equatable, Sendable {
 }
 nonisolated struct CLITextOverflow: @unchecked Sendable {
   var frame: CGRect
-  var text: NSAttributedString
+  var text: AttrStr
   var contentWidth: CGFloat
   var rules: [CLITextDecoration]
 }
 nonisolated final class CLITextDocument: @unchecked Sendable {
   let text: MessageTextDocument
-  let width: CGFloat
-  let height: CGFloat
+  let width, height: CGFloat
   let unwrappedWidth: CGFloat?
   let decorations: [CLITextDecoration]
   let overflows: [CLITextOverflow]
@@ -34,22 +32,20 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
     decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
     regionLabels: [String: String] = [:]
   ) {
-    (self.text, self.width, self.height, self.unwrappedWidth) = (
-      text, width, height, unwrappedWidth
-    )
-    (self.decorations, self.overflows, self.regionLabels) = (decorations, overflows, regionLabels)
+    (self.text, self.width, self.height) = (text, width, height)
+    (self.unwrappedWidth, self.decorations) = (unwrappedWidth, decorations)
+    (self.overflows, self.regionLabels) = (overflows, regionLabels)
   }
   static func make(
     _ spec: CLITextSpec, style: CLITextStyle, width: CGFloat, palette: MessageTextPalette
   ) -> CLITextDocument {
     let build = CLITextBuilder.build(spec, style: style)
-    let laidOut = CLITextLayout.layOut(build, width: width, metrics: style.metrics)
-    let document = MessageTextDocument(
-      text: laidOut.text, palette: palette, chrome: [:], hasWideBlocks: false,
-      topInset: laidOut.topInset)
+    let laid = CLITextLayout.layOut(build, width: width, metrics: style.metrics)
+    let doc = MessageTextDocument(
+      text: laid.text, palette: palette, chrome: [:], hasWideBlocks: false, topInset: laid.topInset)
     return CLITextDocument(
-      text: document, width: width, height: laidOut.height, unwrappedWidth: laidOut.unwrappedWidth,
-      decorations: laidOut.decorations, overflows: laidOut.overflows, regionLabels: build.labels)
+      text: doc, width: width, height: laid.height, unwrappedWidth: laid.unwrappedWidth,
+      decorations: laid.decorations, overflows: laid.overflows, regionLabels: build.labels)
   }
 }
 nonisolated struct CLITextKey: Hashable, Sendable {
@@ -58,36 +54,32 @@ nonisolated struct CLITextKey: Hashable, Sendable {
   var width: CGFloat
 }
 nonisolated final class CLITextDocuments: Sendable {
-  static let shared = CLITextDocuments(limit: 1024)
-  private struct State {
-    var entries: BoundedCache<CLITextKey, CLITextDocument>
-    var style: CLITextStyle?
-  }
-  private let state: Mutex<State>
-  init(limit: Int) { state = Mutex(State(entries: BoundedCache(limit: limit))) }
+  static let shared = CLITextDocuments(limit: 1_024)
+  private let state:
+    Mutex<(entries: BoundedCache<CLITextKey, CLITextDocument>, style: CLITextStyle?)>
+  init(limit: Int) { state = Mutex((BoundedCache(limit: limit), nil)) }
   func cached(_ key: CLITextKey) -> CLITextDocument? { state.withLock { $0.entries.cached(key) } }
   func document(for key: CLITextKey, palette: MessageTextPalette) -> CLITextDocument {
-    if let cached = cached(key) { return cached }
+    if let hit = cached(key) { return hit }
     let built = CLITextDocument.make(key.spec, style: key.style, width: key.width, palette: palette)
     store(built, for: key)
     return cached(key) ?? built
   }
-  func store(_ document: CLITextDocument, for key: CLITextKey) {
-    state.withLock { state in
-      if let style = state.style, style != key.style {
-        state.entries.removeAll { kept, _ in kept.style != key.style }
+  func store(_ doc: CLITextDocument, for key: CLITextKey) {
+    state.withLock { box in
+      if box.style != nil, box.style != key.style {
+        box.entries.removeAll { entryKey, _ in entryKey.style != key.style }
       }
-      state.style = key.style
-      state.entries.store(document, for: key)
+      box.style = key.style
+      box.entries.store(doc, for: key)
     }
   }
   var count: Int { state.withLock { $0.entries.count } }
 }
 nonisolated enum CLITextLayout {
   struct LaidOut {
-    var text: NSAttributedString
-    var topInset: CGFloat
-    var height: CGFloat
+    var text: AttrStr
+    var topInset, height: CGFloat
     var decorations: [CLITextDecoration]
     var overflows: [CLITextOverflow] = []
     var tops: [CGFloat]
@@ -95,77 +87,65 @@ nonisolated enum CLITextLayout {
     var unwrappedWidth: CGFloat?
   }
   static func layOut(_ build: CLITextBuild, width: CGFloat, metrics: CLITextMetrics) -> LaidOut {
-    let (lines, naturalWidth) = measureLines(build, width: width)
-    var geometry = Geometry(units: build.units, lines: lines, metrics: metrics, width: width)
-    let height = geometry.place(build.root, at: 0)
-    let text = NSMutableAttributedString(attributedString: build.text)
-    for index in build.units.indices.dropFirst() {
-      let unit = build.units[index]
-      let previous = geometry.tops[index - 1] + CGFloat(lines[index - 1]) * metrics.pitch
-      let spacing = max(0, geometry.tops[index] - previous)
-      let paragraph = text.paragraph(startingAt: unit.range.location)
+    let units = build.units
+    var lines = [Int](repeating: 0, count: units.count)
+    var naturalW: CGFloat?
+    if !units.isEmpty {
+      naturalW = platformValue(mac: build.root.followsTextWidth ? 0 : nil, ios: nil)
+      let (storage, manager, _) = MessageTextKit2.makeStack(text: build.text, width: width)
+      let start = manager.documentRange.location
+      var unit = 0
+      _ = manager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { frag in
+        let offset = storage.offset(from: start, to: frag.rangeInElement.location)
+        while unit + 1 < units.count, units[unit + 1].range.location <= offset { unit += 1 }
+        let frags = frag.textLineFragments
+        lines[unit] += max(1, frags.count)
+        if let prev = naturalW {
+          naturalW =
+            frags.count == 1
+            ? frags.first.map {
+              max(prev, frag.layoutFragmentFrame.minX + $0.typographicBounds.maxX)
+            }
+            : nil
+        }
+        return true
+      }
+      let raw = build.text.string
+      let ok =
+        raw.utf8.allSatisfy { $0 == 10 || (32..<127).contains($0) }
+        && !raw.rawLines.contains { $0.last == " " }
+      naturalW = naturalW.flatMap { $0 < width && ok ? ceil($0) + 1 : nil }
+    }
+    var geom = Geometry(units: units, lines: lines, met: metrics, width: width)
+    let (height, text) = (geom.place(build.root, at: 0), MutAttrStr(attributedString: build.text))
+    for idx in units.indices.dropFirst() {
+      let loc = units[idx].range.location
+      let prev = geom.tops[idx - 1] + CGFloat(lines[idx - 1]) * metrics.pitch
       guard
-        let style = unsafe text.attribute(
-          .paragraphStyle, at: unit.range.location, effectiveRange: nil) as? NSParagraphStyle,
+        let style = unsafe text.attribute(.paragraphStyle, at: loc, effectiveRange: nil)
+          as? NSParagraphStyle,
         let spaced = style.mutableCopy() as? NSMutableParagraphStyle
       else { continue }
-      spaced.paragraphSpacingBefore = spacing
-      text.addAttribute(.paragraphStyle, value: spaced, range: paragraph)
+      spaced.paragraphSpacingBefore = max(0, geom.tops[idx] - prev)
+      text.addAttribute(.paragraphStyle, value: spaced, range: text.paragraph(startingAt: loc))
     }
-    let overflows = geometry.wideTables.map { hide($0, units: build.units, in: text) }
+    let overflows = geom.wideTables.map { tbl -> CLITextOverflow in
+      let start = units[tbl.rows.lowerBound].range.location
+      let range = nsRange(
+        start, max(0, min(NSMaxRange(units[tbl.rows.upperBound - 1].range), text.length) - start))
+      let copy = text.overflowText(in: range, indent: tbl.frame.minX)
+      text.addAttribute(.foregroundColor, value: PlatformColor.clear, range: range)
+      for key: NSAttributedString.Key in [
+        .link, .backgroundColor, .underlineStyle, .strikethroughStyle,
+      ] {
+        text.removeAttribute(key, range: range)
+      }
+      return CLITextOverflow(
+        frame: tbl.frame, text: copy, contentWidth: tbl.contentWidth, rules: tbl.rules)
+    }
     return LaidOut(
-      text: text, topInset: geometry.tops.first ?? 0, height: height,
-      decorations: geometry.decorations, overflows: overflows, tops: geometry.tops, lines: lines,
-      unwrappedWidth: naturalWidth)
-  }
-  private static func hide(
-    _ table: WideTable, units: [CLITextUnit], in text: NSMutableAttributedString
-  ) -> CLITextOverflow {
-    let start = units[table.rows.lowerBound].range.location
-    let end = min(NSMaxRange(units[table.rows.upperBound - 1].range), text.length)
-    let range = NSRange(location: start, length: max(0, end - start))
-    let copy = text.overflowText(in: range, indent: table.frame.minX)
-    text.addAttribute(.foregroundColor, value: PlatformColor.clear, range: range)
-    for key: NSAttributedString.Key in [
-      .link, .backgroundColor, .underlineStyle, .strikethroughStyle,
-    ] { text.removeAttribute(key, range: range) }
-    return CLITextOverflow(
-      frame: table.frame, text: copy, contentWidth: table.contentWidth, rules: table.rules)
-  }
-  private static func measureLines(_ build: CLITextBuild, width: CGFloat) -> ([Int], CGFloat?) {
-    var lines = [Int](repeating: 0, count: build.units.count)
-    guard !build.units.isEmpty else { return (lines, nil) }
-    var naturalWidth: CGFloat?
-    #if os(macOS)
-      naturalWidth = build.root.followsTextWidth ? 0 : nil
-    #endif
-    let (storage, manager, _) = MessageTextKit2.makeStack(text: build.text, width: width)
-    let start = manager.documentRange.location
-    var unit = 0
-    _ = manager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
-      let offset = storage.offset(from: start, to: fragment.rangeInElement.location)
-      while unit + 1 < build.units.count, build.units[unit + 1].range.location <= offset {
-        unit += 1
-      }
-      let fragments = fragment.textLineFragments
-      lines[unit] += max(1, fragments.count)
-      if let previous = naturalWidth {
-        if fragments.count == 1, let line = fragments.first {
-          naturalWidth = max(
-            previous, fragment.layoutFragmentFrame.minX + line.typographicBounds.maxX)
-        } else {
-          naturalWidth = nil
-        }
-      }
-      return true
-    }
-    guard let naturalWidth, naturalWidth < width,
-      build.text.string.utf8.allSatisfy({ $0 == 10 || (32..<127).contains($0) }),
-      !build.text.string.split(separator: "\n", omittingEmptySubsequences: false).contains(where: {
-        $0.last == " "
-      })
-    else { return (lines, nil) }
-    return (lines, ceil(naturalWidth) + 1)
+      text: text, topInset: geom.tops.first ?? 0, height: height, decorations: geom.decorations,
+      overflows: overflows, tops: geom.tops, lines: lines, unwrappedWidth: naturalW)
   }
   private struct WideTable {
     var rows: Range<Int>
@@ -176,125 +156,100 @@ nonisolated enum CLITextLayout {
   private struct Geometry {
     let units: [CLITextUnit]
     let lines: [Int]
-    let metrics: CLITextMetrics
+    let met: CLITextMetrics
     let width: CGFloat
     var tops: [CGFloat]
     var decorations: [CLITextDecoration] = []
     var wideTables: [WideTable] = []
-    init(units: [CLITextUnit], lines: [Int], metrics: CLITextMetrics, width: CGFloat) {
-      (self.units, self.lines, self.metrics, self.width) = (units, lines, metrics, width)
+    init(units: [CLITextUnit], lines: [Int], met: CLITextMetrics, width: CGFloat) {
+      (self.units, self.lines, self.met, self.width) = (units, lines, met, width)
       tops = [CGFloat](repeating: 0, count: units.count)
     }
+    private func listGap(_ list: [CLITextNode], _ tight: CGFloat, _ loose: CGFloat, _ lim: CGFloat)
+      -> CGFloat
+    { list.contains { height(of: $0) > lim } ? loose : tight }
     func height(of node: CLITextNode) -> CGFloat {
       switch node {
-      case .text(let index):
-        let unit = units[index]
-        return unit.padTop + metrics.textHeight(lines: lines[index]) + unit.padBottom
-      case .stack(let items, let roundsChildren):
-        return items.reduce(0) { total, item in
-          let child = height(of: item.node)
-          return total + item.gap + (roundsChildren ? ceil(child) : child)
-        }
-      case .list(let items, let compact, let loose, let threshold):
-        let heights = items.map(height(of:))
-        let gap = heights.contains { $0 > threshold } ? loose : compact
-        return heights.reduce(0, +) + gap * CGFloat(max(0, heights.count - 1))
-      case .quote(let content, _, _), .bar(let content, _, _), .marked(let content, _, _),
-        .region(let content, _), .background(let content, _, _, _):
-        return height(of: content)
-      case .table(let rows, _, _, _): return rows.reduce(0) { $0 + height(of: .text($1)) }
+      case .text(let idx):
+        units[idx].padTop + met.textHeight(lines: lines[idx]) + units[idx].padBottom
+      case .stack(let items, let rounds):
+        items.reduce(0) { $0 + $1.gap + (rounds ? ceil(height(of: $1.node)) : height(of: $1.node)) }
+      case .list(let items, let compact, let loose, let lim):
+        items.reduce(0) { $0 + height(of: $1) }
+          + listGap(items, compact, loose, lim) * CGFloat(max(0, items.count - 1))
+      case .quote(let body, _, _), .bar(let body, _, _), .marked(let body, _, _),
+        .region(let body, _), .background(let body, _, _, _):
+        height(of: body)
+      case .table(let rows, _, _, _): rows.reduce(0) { $0 + height(of: .text($1)) }
       }
     }
     mutating func place(_ node: CLITextNode, at top: CGFloat) -> CGFloat {
       switch node {
-      case .text(let index):
-        tops[index] = top + units[index].padTop
+      case .text(let idx):
+        tops[idx] = top + units[idx].padTop
         return height(of: node)
-      case .stack(let items, let roundsChildren):
+      case .stack(let items, let rounds):
         var offset: CGFloat = 0
         for item in items {
-          offset += item.gap
-          let child = place(item.node, at: top + offset)
-          offset += roundsChildren ? ceil(child) : child
+          let child = place(item.node, at: top + offset + item.gap)
+          offset += item.gap + (rounds ? ceil(child) : child)
         }
         return offset
-      case .list(let items, let compact, let loose, let threshold):
-        let heights = items.map(height(of:))
-        let gap = heights.contains { $0 > threshold } ? loose : compact
+      case .list(let items, let compact, let loose, let lim):
+        let gap = listGap(items, compact, loose, lim)
         var bottom = top
-        for (index, item) in items.enumerated() {
-          if index > 0 { bottom += gap }
-          bottom += place(item, at: bottom)
+        for (idx, item) in items.enumerated() {
+          bottom += (idx > 0 ? gap : 0) + place(item, at: bottom + (idx > 0 ? gap : 0))
         }
         return bottom - top
-      case .quote(let content, let markerX, let color):
-        let height = place(content, at: top)
-        decorations.append(
-          .markers(
-            ">", CGRect(x: markerX, y: top, width: metrics.character * 2, height: height), color))
-        return height
-      case .bar(let content, let leading, let color):
-        let height = place(content, at: top)
-        decorations.append(
-          .fill(CGRect(x: leading, y: top, width: 2, height: height), color, opacity: 0.6))
-        return height
-      case .table(let rows, let rules, let columns, let color):
-        placeTable(rows: rows, rules: rules, columns: columns, color: color, at: top)
-        return height(of: node)
-      case .marked(let content, let glyph, let color):
-        let markers = metrics.character * 2
-        decorations.append(
-          .markers(
-            glyph, CGRect(x: -markers, y: top, width: markers, height: metrics.lineHeight), color))
-        return place(content, at: top)
-      case .region(let content, let id):
-        let height = place(content, at: top)
-        decorations.append(.region(CGRect(x: 0, y: top, width: width, height: height), id))
-        return height
-      case .background(let content, let leading, let color, let opacity):
-        let height = height(of: content)
-        decorations.append(
-          .fill(
-            CGRect(x: leading, y: top, width: max(0, width - leading), height: height), color,
-            opacity: opacity))
-        return place(content, at: top)
-      }
-    }
-    private mutating func placeTable(
-      rows: [Int], rules: [CGFloat], columns: [CLITextColumn], color: SRGB, at top: CGFloat
-    ) {
-      let leading = columns.first?.leading ?? 0
-      let trailing = columns.last.map { $0.leading + $0.width } ?? 0
-      var bottom = trailing > width + 0.5 ? metrics.rounded(top) : top
-      var fills: [CLITextDecoration] = []
-      for (index, row) in rows.enumerated() {
-        bottom += place(.text(row), at: bottom)
-        let rule = index < rules.count ? rules[index] : 0
-        guard rule > 0 else { continue }
-        for column in columns {
-          fills.append(
-            .fill(
-              CGRect(x: column.leading, y: bottom - rule, width: column.width, height: rule), color,
-              opacity: 1))
+      case .quote(let body, let markerX, let color):
+        let span = place(body, at: top)
+        decorations.append(.markers(">", cgRect(markerX, top, met.character * 2, span), color))
+        return span
+      case .bar(let body, let lead, let color):
+        let span = place(body, at: top)
+        decorations.append(.fill(cgRect(lead, top, 2, span), color, opacity: 0.6))
+        return span
+      case .table(let rows, let rules, let cols, let color):
+        let (lead, trail) = (cols.first?.leading ?? 0, cols.last.map { $0.leading + $0.width } ?? 0)
+        let wide = trail > width + 0.5
+        var (bottom, fills) = (wide ? met.rounded(top) : top, [] as [CLITextDecoration])
+        for (idx, row) in rows.enumerated() {
+          bottom += place(.text(row), at: bottom)
+          let rule = idx < rules.count ? rules[idx] : 0
+          if rule > 0 {
+            fills += cols.map {
+              .fill(cgRect($0.leading, bottom - rule, $0.width, rule), color, opacity: 1)
+            }
+          }
         }
+        if wide, let first = rows.first, let last = rows.last, last - first + 1 == rows.count {
+          let textTop = tops[first]
+          let shifted = fills.map { fill -> CLITextDecoration in
+            guard case .fill(let rect, let col, let opa) = fill else { return fill }
+            return .fill(rect.offsetBy(dx: -lead, dy: -textTop), col, opacity: opa)
+          }
+          let frame = cgRect(lead, textTop, max(0, width - lead), bottom - textTop)
+          wideTables.append(
+            WideTable(
+              rows: first..<(last + 1), frame: frame, contentWidth: trail - lead, rules: shifted))
+        } else {
+          decorations += fills
+        }
+        return height(of: node)
+      case .marked(let body, let glyph, let color):
+        let markW = met.character * 2
+        decorations.append(.markers(glyph, cgRect(-markW, top, markW, met.lineHeight), color))
+        return place(body, at: top)
+      case .region(let body, let id):
+        let span = place(body, at: top)
+        decorations.append(.region(cgRect(0, top, width, span), id))
+        return span
+      case .background(let body, let lead, let color, let opacity):
+        decorations.append(
+          .fill(cgRect(lead, top, max(0, width - lead), height(of: body)), color, opacity: opacity))
+        return place(body, at: top)
       }
-      guard trailing > width + 0.5, let first = rows.first, let last = rows.last,
-        last - first + 1 == rows.count
-      else {
-        decorations += fills
-        return
-      }
-      let textTop = tops[first]
-      wideTables.append(
-        WideTable(
-          rows: first..<(last + 1),
-          frame: CGRect(
-            x: leading, y: textTop, width: max(0, width - leading), height: bottom - textTop),
-          contentWidth: trailing - leading,
-          rules: fills.map { fill in
-            guard case .fill(let rect, let color, let opacity) = fill else { return fill }
-            return .fill(rect.offsetBy(dx: -leading, dy: -textTop), color, opacity: opacity)
-          }))
     }
   }
 }
@@ -317,17 +272,24 @@ nonisolated final class CLITextPrewarm: Sendable {
   ) {
     let table = SpecTable()
     specs = table
-    queue = MessageTextPrewarmQueue(limit: limit, workers: workers) { key, draws, context in
-      let spec = CLITextSpec(key: key) ?? table.entries.withLock { $0.removeValue(forKey: key) }
-      guard let spec else { return }
-      Self.prepare(spec, draws: draws, context: context, documents: documents, rasters: rasters)
+    queue = MessageTextPrewarmQueue(limit: limit, workers: workers) { key, draws, ctx in
+      guard
+        let spec = CLITextSpec(key: key) ?? table.entries.withLock({ $0.removeValue(forKey: key) })
+      else { return }
+      let doc = documents.document(
+        for: CLITextKey(spec: spec, style: ctx.style, width: ctx.width), palette: ctx.palette)
+      guard draws, let rStyle = ctx.raster, ctx.scale > 0 else { return }
+      let rKey = MessageTextRasterKey(document: doc.text.serial, width: ctx.width, scale: ctx.scale)
+      guard !rasters.contains(rKey) else { return }
+      let run = MessageTextRaster.make(
+        doc.text.run, width: ctx.width, scale: ctx.scale, style: rStyle)
+      rasters.store(run, for: rKey)
     }
   }
-  func note(_ context: Context) {
-    queue.setContext(context) { current in
-      current.style == context.style && current.width == context.width
-        && current.scale == context.scale && (current.raster != nil) == (context.raster != nil)
-        && current.palette.style == context.palette.style
+  func note(_ ctx: Context) {
+    queue.setContext(ctx) {
+      $0.style == ctx.style && $0.width == ctx.width && $0.scale == ctx.scale
+        && ($0.raster != nil) == (ctx.raster != nil) && $0.palette.style == ctx.palette.style
     }
   }
   func prioritize(_ specs: [CLITextSpec], at positions: [Double]) {
@@ -342,62 +304,36 @@ nonisolated final class CLITextPrewarm: Sendable {
     }
     return keys
   }
-  func focus(at position: Double, direction: Int) {
-    queue.focus(at: position, direction: direction)
-  }
+  func focus(at pos: Double, direction: Int) { queue.focus(at: pos, direction: direction) }
   var context: Context? { queue.context }
-  private static func prepare(
-    _ spec: CLITextSpec, draws: Bool, context: Context, documents: CLITextDocuments,
-    rasters: MessageTextRasters
-  ) {
-    let document = documents.document(
-      for: CLITextKey(spec: spec, style: context.style, width: context.width),
-      palette: context.palette)
-    guard draws, let style = context.raster, context.scale > 0 else { return }
-    let rasterKey = MessageTextRasterKey(
-      document: document.text.serial, width: context.width, scale: context.scale)
-    guard !rasters.contains(rasterKey) else { return }
-    rasters.store(
-      MessageTextRaster.make(
-        document.text.run, width: context.width, scale: context.scale, style: style), for: rasterKey
-    )
-  }
 }
 final class NativeCLIText: NativeLayoutView {
   let markdown = MarkdownRenderMemo()
-  private var stream = MarkdownStream(convert: SourceTinting.spans)
   private let run = NativeMessageRun(frame: .zero)
-  private var context = NativeViewContext()
-  private var spec = CLITextSpec.plain("")
-  private var style: CLITextStyle?
-  private var palette: MessageTextPalette?
-  private var visible: CLITextDocument?
+  private var stream = MarkdownStream(convert: SourceTinting.spans)
+  private var (context, spec) = (TabCtx(), CLITextSpec.plain(""))
+  private var (style, palette) = (nil as CLITextStyle?, nil as MessageTextPalette?)
+  private var (visible, overlays) = (nil as CLITextDocument?, [] as [NativeView])
   var onMore: (@MainActor (String) -> Void)?
-  private var overlays: [NativeView] = []
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(run)
   }
-  convenience init(_ spec: CLITextSpec, in context: NativeViewContext) {
+  convenience init(_ spec: CLITextSpec, in ctx: TabCtx) {
     self.init(frame: .zero)
-    show(spec, in: context)
+    show(spec, in: ctx)
   }
-  func show(_ source: CLISourceText, in context: NativeViewContext) {
-    let spans: [SourceTinting.Span] =
-      if !source.tintsMarkdown { [] } else if source.isStreaming {
-        stream.elements(for: source.text)
-      } else { SourceTintCache.shared.spans(for: source.text) }
-    let raw = source.isStreaming ? source.text + CLICursor.glyph : source.text
-    show(
-      .source(
-        raw, spans + source.referenceSpans, context.cliPalette[keyPath: source.color],
-        source.command), in: context)
+  func showSource(
+    _ text: String, streaming: Bool = false, refs: [SourceTinting.Span] = [], tintsMD: Bool = true,
+    color: KeyPath<CLIPalette, SRGB> = \.body, cmd: Range<Int>? = nil, in ctx: TabCtx
+  ) {
+    let raw = !tintsMD ? [] : (streaming ? stream.elements(for: text) : SourceTinting.cached(text))
+    let body = streaming ? text + CLICursor.glyph : text
+    show(.source(body, raw + refs, ctx.cliPalette[keyPath: color], cmd), in: ctx)
   }
-  func show(_ spec: CLITextSpec, in context: NativeViewContext) {
-    (self.spec, self.context, style, palette) = (
-      spec, context, context.cliTextStyle,
-      MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
-    )
+  func show(_ spec: CLITextSpec, in ctx: TabCtx) {
+    let pal = MessageTextPalette(MessageTextStyle(environment: ctx, code: MessageCodeFont()))
+    (self.spec, context, style, palette) = (spec, ctx, ctx.cliTextStyle, pal)
     invalidateMeasurement()
   }
   private func document(width: CGFloat) -> CLITextDocument? {
@@ -407,58 +343,50 @@ final class NativeCLIText: NativeLayoutView {
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? Theme.transcriptWidth
-    return CGSize(width: width, height: document(width: width)?.height ?? 0)
-  }
-  private func addMore(_ identifier: String, frame: CGRect, document: CLITextDocument) {
-    guard identifier.hasPrefix(CLITextDecoration.morePrefix),
-      let title = document.regionLabels[identifier], onMore != nil
-    else { return }
-    let key = String(identifier.dropFirst(CLITextDecoration.morePrefix.count))
-    let hitArea = NativeView(frame: .zero)
-    let target = PressableContent(hitArea, label: title, in: context) { [weak self] in
-      self?.onMore?(key)
-    }
-    target.button.identify("cli-more-\(key)")
-    target.place(in: frame)
-    addSubview(target)
-    overlays.append(target)
+    return cgSize(width, document(width: width)?.height ?? 0)
   }
   override func arrange(in rect: CGRect) {
-    guard let document = document(width: rect.width), let style else { return }
+    guard let doc = document(width: rect.width), let style else { return }
     run.place(in: rect)
     run.show(
-      document.text, fillsWidth: true, copyFileCitation: context.copyFileCitation,
+      doc.text, fillsWidth: true, copyFileCitation: context.copyFileCitation,
       openURL: context.openURL)
-    guard visible !== document else { return }
-    visible = document
+    guard visible !== doc else { return }
+    visible = doc
     for view in overlays { view.removeFromSuperview() }
     overlays.removeAll(keepingCapacity: true)
-    for decoration in document.decorations {
+    func attach(_ view: NativeView, belowRun: Bool = false) {
+      if belowRun { insert(view, below: run) } else { addSubview(view) }
+      overlays.append(view)
+    }
+    for decoration in doc.decorations {
       switch decoration {
       case .fill(let frame, let color, let opacity):
         let view = NativeView(frame: frame)
         view.setInteractionEnabled(false)
         view.setSurface(background: color.platformColor.withAlphaComponent(opacity))
-        insert(view, below: run)
-        overlays.append(view)
+        attach(view, belowRun: true)
       case .markers(let glyph, let frame, let color):
-        let metrics = style.metrics
-        let lines = max(1, Int(ceil(frame.height / metrics.pitch)))
-        let marker = NativeLabel("", font: metrics.font())
+        let met = style.metrics
+        let marker = NativeLabel("", font: met.font())
         marker.attributedText = CLITextBuilder.glyphs(
-          glyph, lines: lines, color: color, style: style)
+          glyph, lines: max(1, Int(ceil(frame.height / met.pitch))), color: color, style: style)
         marker.configureAccessibility(isElement: false)
         marker.place(in: frame)
-        addSubview(marker)
-        overlays.append(marker)
-      case .region(let frame, let identifier): addMore(identifier, frame: frame, document: document)
+        attach(marker)
+      case .region(let frame, let id):
+        guard id.hasPrefix(CLITextDecoration.morePrefix), let title = doc.regionLabels[id],
+          onMore != nil
+        else { continue }
+        let key = String(id.dropFirst(CLITextDecoration.morePrefix.count))
+        let btn = context.pressable(NativeView(frame: .zero), label: title, id: "cli-more-\(key)") {
+          [weak self] in self?.onMore?(key)
+        }
+        btn.place(in: frame)
+        attach(btn)
       }
     }
-    for overflow in document.overflows {
-      let view = makeOverflowView(overflow, palette: document.text.palette)
-      addSubview(view)
-      overlays.append(view)
-    }
+    for ovf in doc.overflows { attach(makeOverflowView(ovf, palette: doc.text.palette)) }
   }
   fileprivate func addOverflowRules(_ rules: [CLITextDecoration], to layer: CALayer?) {
     for case .fill(let frame, let color, let opacity) in rules {
@@ -471,17 +399,16 @@ final class NativeCLIText: NativeLayoutView {
 }
 #if os(macOS)
   extension NativeCLIText: NSTextViewDelegate {
-    fileprivate func makeOverflowView(_ overflow: CLITextOverflow, palette: MessageTextPalette)
+    fileprivate func makeOverflowView(_ ovf: CLITextOverflow, palette: MessageTextPalette)
       -> NativeView
     {
       let view = MessageTextOverflowView(
-        text: overflow.text, palette: palette, trailingPadding: 0,
-        minimumWidth: overflow.contentWidth)
-      (view.copyFileCitation, view.textView.delegate) = (context.copyFileCitation, self)
-      view.place(in: overflow.frame)
+        text: ovf.text, palette: palette, trailingPadding: 0, minimumWidth: ovf.contentWidth)
+      view.copyFileCitation = context.copyFileCitation
+      (view.textView.delegate, view.textView.wantsLayer) = (self, true)
+      view.place(in: ovf.frame)
       view.fit()
-      view.textView.wantsLayer = true
-      addOverflowRules(overflow.rules, to: view.textView.layer)
+      addOverflowRules(ovf.rules, to: view.textView.layer)
       return view
     }
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -494,35 +421,30 @@ final class NativeCLIText: NativeLayoutView {
   }
 #else
   extension NativeCLIText {
-    fileprivate func makeOverflowView(_ overflow: CLITextOverflow, palette: MessageTextPalette)
+    fileprivate func makeOverflowView(_ ovf: CLITextOverflow, palette: MessageTextPalette)
       -> NativeView
     {
-      let view = UIScrollView(frame: overflow.frame)
-      let size = CGSize(width: overflow.contentWidth, height: overflow.frame.height)
+      let view = UIScrollView(frame: ovf.frame)
+      let size = cgSize(ovf.contentWidth, ovf.frame.height)
       let surface = MessageTextSelectionView(usingTextLayoutManager: true)
       surface.configureForTranscript(delegate: run)
-      (surface.frame, surface.textContainerInset, surface.attributedText) = (
-        CGRect(origin: .zero, size: size), .zero, overflow.text
-      )
-      view.contentSize = size
+      (surface.frame, surface.textContainerInset) = (CGRect(origin: .zero, size: size), .zero)
+      (surface.attributedText, view.contentSize) = (ovf.text, size)
       view.addSubview(surface)
-      addOverflowRules(overflow.rules, to: surface.layer)
+      addOverflowRules(ovf.rules, to: surface.layer)
       return view
     }
   }
 #endif
 nonisolated struct CLIWorkSpec: Hashable, Sendable { var cells: [CLIWorkCell] }
 nonisolated struct CLIWorkCell: Hashable, Sendable {
+  enum Gap: Hashable, Sendable { case lineSpacing, small }
   var id: String
   var line: CLILineText
   var marker: SRGB?
   var glyph = CLIBullet.glyph
   var details: [CLIWorkDetail] = []
   var gap = Gap.lineSpacing
-  enum Gap: Hashable, Sendable {
-    case lineSpacing
-    case small
-  }
 }
 nonisolated enum CLIWorkDetail: Hashable, Sendable {
   case tree(CLIWorkTree)
@@ -540,15 +462,16 @@ nonisolated struct CLIWorkTree: Hashable, Sendable {
   var indent = 0
 }
 @MainActor final class CLIWorkExpansions {
-  private(set) var opened: Set<String> = []
-  private(set) var collapsed: Set<String> = []
+  private(set) var (opened, collapsed) = (Set<String>(), Set<String>())
   private(set) var serial = 0
   func isOpen(_ id: String) -> Bool { opened.contains(id) }
   func isCollapsed(_ id: String) -> Bool { collapsed.contains(id) }
-  func toggle(_ id: String) { toggle(id, in: &opened) }
-  func toggleCollapsed(_ id: String) { toggle(id, in: &collapsed) }
-  private func toggle(_ id: String, in set: inout Set<String>) {
-    if set.remove(id) == nil { set.insert(id) }
+  func toggle(_ id: String) {
+    opened.toggle(id)
+    serial += 1
+  }
+  func toggleCollapsed(_ id: String) {
+    collapsed.toggle(id)
     serial += 1
   }
 }

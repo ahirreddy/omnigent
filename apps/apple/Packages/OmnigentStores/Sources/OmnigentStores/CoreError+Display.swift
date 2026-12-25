@@ -10,36 +10,31 @@ extension CoreError {
       return "Can’t reach the session’s host. Check that the host is online and try again."
     }
     switch self {
-    case .InvalidUrl(let message), .Decode(let message), .Watch(let message), .Sync(let message),
-      .ConfigurationRead(let message), .RowOps(let message), .Settings(let message),
-      .DeepLink(let message), .Notification(let message), .Entropy(let message),
-      .Attachment(let message), .InvalidState(let message), .MessageCache(let message):
-      return message
-    case .Transport(_, let message): return "Could not reach the server: \(message)"
+    case .InvalidUrl(let msg), .Decode(let msg), .Watch(let msg), .Sync(let msg),
+      .ConfigurationRead(let msg), .RowOps(let msg), .Settings(let msg), .DeepLink(let msg),
+      .Notification(let msg), .Entropy(let msg), .Attachment(let msg), .InvalidState(let msg),
+      .MessageCache(let msg), .Session(_, let msg, _, _, _), .Auth(_, _, let msg, _),
+      .Oidc(_, _, let msg), .Link(_, let msg, _), .ManagedConfig(let msg, _, _),
+      .SecureStore(let msg, _), .Workspace(_, let msg, _), .Terminal(_, let msg, _),
+      .RemoteBrowser(_, let msg, _):
+      return msg
+    case .Transport(_, let msg): return "Could not reach the server: \(msg)"
     case .HttpStatus(let status, let body):
       let snippet = body.trimmed.prefix(200)
-      return snippet.isEmpty
-        ? "Server responded with HTTP \(status)"
-        : "Server responded with HTTP \(status): \(snippet)"
-    case .Session(_, let message, _, _, _), .Auth(_, _, let message, _), .Oidc(_, _, let message),
-      .Link(_, let message, _), .ManagedConfig(let message, _, _), .SecureStore(let message, _),
-      .Workspace(_, let message, _), .Terminal(_, let message, _),
-      .RemoteBrowser(_, let message, _):
-      return message
-    case .Databricks(let kind, let message, _):
-      return message.isEmpty && kind == .cancelled ? "Sign-in was cancelled." : message
+      return "Server responded with HTTP \(status)" + (snippet.isEmpty ? "" : ": \(snippet)")
+    case .Databricks(let kind, let msg, _):
+      return msg.isEmpty && kind == .cancelled ? "Sign-in was cancelled." : msg
     }
   }
   /// Whether the user must sign in again.
   public var requiresSignIn: Bool {
     switch self {
-    case .Session(_, _, _, let requiresSignIn, _), .Link(_, _, let requiresSignIn),
-      .Workspace(_, _, let requiresSignIn), .Terminal(_, _, let requiresSignIn),
-      .RemoteBrowser(_, _, let requiresSignIn), .Databricks(_, _, let requiresSignIn):
-      return requiresSignIn
-    case .Auth(_, let failure, _, _), .Oidc(_, let failure, _):
-      return failure == .signInRequired || failure == .expired
-    default: return false
+    case .Session(_, _, _, let flag, _), .Link(_, _, let flag), .Workspace(_, _, let flag),
+      .Terminal(_, _, let flag), .RemoteBrowser(_, _, let flag), .Databricks(_, _, let flag):
+      flag
+    case .Auth(_, let fail, _, _), .Oidc(_, let fail, _):
+      fail == .signInRequired || fail == .expired
+    default: false
     }
   }
   /// Whether this is a cancellation the user caused, which shows no message.
@@ -53,7 +48,7 @@ extension CoreError {
   public var isHostOffline: Bool {
     if case .Session(.hostOffline, _, _, _, _) = self { true } else { false }
   }
-  /// Whether the session's stream or snapshot answered 404.
+  /// Whether this failure only says the server could not be reached.
   public var isSessionNotFound: Bool {
     switch self {
     case .Session(.sessionNotFound, _, _, _, _), .Link(.notFound, _, _): true
@@ -75,22 +70,25 @@ extension CoreError {
 nonisolated func coreError(_ error: any Error) -> CoreError {
   (error as? CoreError) ?? .InvalidState(message: String(describing: error))
 }
-func mapCoreError<Value>(_ operation: () async throws -> Value) async throws(CoreError) -> Value {
-  do { return try await operation() } catch { throw coreError(error) }
+func mapCoreError<Value>(_ body: () async throws -> Value) async throws(CoreError) -> Value {
+  do { return try await body() } catch { throw coreError(error) }
 }
-func coreResult<Value>(_ operation: () async throws -> Value) async -> Result<Value, CoreError> {
-  do { return .success(try await operation()) } catch { return .failure(coreError(error)) }
+func coreResult<Value>(_ body: () async throws -> Value) async -> Result<Value, CoreError> {
+  do { return .success(try await body()) } catch { return .failure(coreError(error)) }
 }
+typealias Core = ClientCore
+typealias RWKey<Root, Value> = ReferenceWritableKeyPath<Root, Value>
+typealias Load<Value: Sendable & Equatable> = CreationLoad<Value>
 func setIfChanged<Root: AnyObject, Value: Equatable>(
-  on object: Root, _ keyPath: ReferenceWritableKeyPath<Root, Value>, to value: Value
+  _ object: Root, _ keyPath: RWKey<Root, Value>, _ value: Value
 ) { if object[keyPath: keyPath] != value { object[keyPath: keyPath] = value } }
 struct LoadOptions: OptionSet {
   let rawValue: Int
-  static let keepExisting = Self(rawValue: 1 << 0)
-  static let skipIfLoaded = Self(rawValue: 1 << 1)
-  static let skipIfLoading = Self(rawValue: 1 << 2)
-  static let keepOnError = Self(rawValue: 1 << 3)
-  static let once: Self = [.skipIfLoaded, .skipIfLoading]
+  static let keep = Self(rawValue: 1 << 0)
+  static let skip = Self(rawValue: 1 << 1)
+  static let skipLoading = Self(rawValue: 1 << 2)
+  static let keepErr = Self(rawValue: 1 << 3)
+  static let once: Self = [.skip, .skipLoading]
 }
 extension CreationLoad {
   /// Whether a read is in flight.
@@ -98,97 +96,104 @@ extension CreationLoad {
   /// The failure, when the load failed.
   public var error: CoreError? { if case .failed(let error) = self { error } else { nil } }
   var isLoaded: Bool { if case .loaded = self { true } else { false } }
-  static func fetch(_ operation: () async throws -> Value) async -> Self {
-    do { return .loaded(try await operation()) } catch { return .failed(coreError(error)) }
+  static func fetch(_ body: () async throws -> Value) async -> Self {
+    do { return .loaded(try await body()) } catch { return .failed(coreError(error)) }
   }
-  static func fetchOptional(_ operation: () async throws -> Value?) async -> Self? {
-    do { return try await operation().map(Self.loaded) } catch { return .failed(coreError(error)) }
-  }
-}
-private func shouldSkipLoad<Value>(_ current: CreationLoad<Value>?, _ options: LoadOptions) -> Bool
-{
-  (options.contains(.skipIfLoaded) && current?.isLoaded == true)
-    || (options.contains(.skipIfLoading) && current?.isLoading == true)
-}
-func shouldWriteLoad<Value>(
-  _ result: CreationLoad<Value>, over current: CreationLoad<Value>?, _ options: LoadOptions
-) -> Bool {
-  if options.contains(.keepOnError), !result.isLoaded, current?.isLoaded == true { return false }
-  return current != result
-}
-func loadSlot<Root: AnyObject, Value>(
-  on store: Root, _ keyPath: ReferenceWritableKeyPath<Root, CreationLoad<Value>>,
-  options: LoadOptions = [], generation: ReferenceWritableKeyPath<Root, Int>? = nil,
-  _ operation: () async throws -> Value
-) async {
-  let current = store[keyPath: keyPath]
-  guard !shouldSkipLoad(current, options) else { return }
-  let ticket: Int? = generation.map {
-    store[keyPath: $0] += 1
-    return store[keyPath: $0]
-  }
-  if !options.contains(.keepExisting) || !current.isLoaded { store[keyPath: keyPath] = .loading }
-  let result = await CreationLoad.fetch(operation)
-  if let generation, store[keyPath: generation] != ticket { return }
-  if shouldWriteLoad(result, over: store[keyPath: keyPath], options) {
-    store[keyPath: keyPath] = result
+  static func fetchOptional(_ body: () async throws -> Value?) async -> Self? {
+    do { return try await body().map(Self.loaded) } catch { return .failed(coreError(error)) }
   }
 }
+private func shouldSkipLoad<Value>(_ cur: Load<Value>?, _ opts: LoadOptions) -> Bool {
+  (opts.contains(.skip) && cur?.isLoaded == true)
+    || (opts.contains(.skipLoading) && cur?.isLoading == true)
+}
+func shouldWriteLoad<Value>(_ res: Load<Value>, over cur: Load<Value>?, _ opts: LoadOptions) -> Bool
+{ !(opts.contains(.keepErr) && !res.isLoaded && cur?.isLoaded == true) && cur != res }
 @MainActor protocol CoreBackedStore: AnyObject { var core: ClientCore { get } }
+@MainActor protocol SessionCoreStore: CoreBackedStore { var sessionID: String { get } }
+extension SessionCoreStore {
+  func sessionCall<Value>(_ body: (Core, String) async throws -> Value) async throws(CoreError)
+    -> Value
+  { try await call { try await body($0, sessionID) } }
+  func sCall<Value>(_ method: (Core) -> (String) async throws -> Value) async throws(CoreError)
+    -> Value
+  { try await call { try await method($0)(sessionID) } }
+}
 extension CoreBackedStore {
-  func loadSlot<Value>(
-    _ keyPath: ReferenceWritableKeyPath<Self, CreationLoad<Value>>, options: LoadOptions = [],
-    generation: ReferenceWritableKeyPath<Self, Int>? = nil,
-    _ operation: (ClientCore) async throws -> Value
+  func fetch<Value>(
+    _ keyPath: RWKey<Self, Load<Value>>, _ method: (Core) -> () async throws -> Value
+  ) async { await load(keyPath) { try await method($0)() } }
+  func fetch<Value>(
+    _ keyPath: RWKey<Self, Load<Value>>, _ options: LoadOptions, gen: RWKey<Self, Int>? = nil,
+    _ method: (Core) -> () async throws -> Value
+  ) async { await load(keyPath, options, gen: gen) { try await method($0)() } }
+  func fetch<Key: Hashable, Value>(
+    _ keyPath: RWKey<Self, [Key: Load<Value>]>, _ key: Key, _ options: LoadOptions = [],
+    _ method: (Core) -> (Key) async throws -> Value
+  ) async { await load(keyPath, key, options) { try await method($0)(key) } }
+  func invoke<Value>(_ method: (Core) -> () async throws -> Value) async throws(CoreError) -> Value
+  { try await call { try await method($0)() } }
+  func set<Value: Equatable>(_ keyPath: RWKey<Self, Value>, _ value: Value) {
+    setIfChanged(self, keyPath, value)
+  }
+  func bump(_ counter: RWKey<Self, Int>) -> Int {
+    self[keyPath: counter] += 1
+    return self[keyPath: counter]
+  }
+  func load<Value>(
+    _ keyPath: RWKey<Self, Load<Value>>, _ options: LoadOptions = [], gen: RWKey<Self, Int>? = nil,
+    _ body: (Core) async throws -> Value
   ) async {
-    await OmnigentStores.loadSlot(on: self, keyPath, options: options, generation: generation) {
-      try await operation(core)
+    let cur = self[keyPath: keyPath]
+    guard !shouldSkipLoad(cur, options) else { return }
+    let ticket = gen.map(bump)
+    if !options.contains(.keep) || !cur.isLoaded { self[keyPath: keyPath] = .loading }
+    let result = await Load.fetch { try await body(core) }
+    if let gen, self[keyPath: gen] != ticket { return }
+    if shouldWriteLoad(result, over: self[keyPath: keyPath], options) {
+      self[keyPath: keyPath] = result
     }
   }
-  func loadEntry<Key: Hashable, Value>(
-    _ keyPath: ReferenceWritableKeyPath<Self, [Key: CreationLoad<Value>]>, for key: Key,
-    options: LoadOptions = [], _ operation: (ClientCore) async throws -> Value
+  func load<Key: Hashable, Value>(
+    _ keyPath: RWKey<Self, [Key: Load<Value>]>, _ key: Key, _ options: LoadOptions = [],
+    _ body: (Core) async throws -> Value
   ) async {
-    let current = self[keyPath: keyPath][key]
-    guard !shouldSkipLoad(current, options) else { return }
-    if !options.contains(.keepExisting) || current?.isLoaded != true {
-      self[keyPath: keyPath][key] = .loading
-    }
-    let result = await CreationLoad.fetch { try await operation(core) }
+    let cur = self[keyPath: keyPath][key]
+    guard !shouldSkipLoad(cur, options) else { return }
+    if !options.contains(.keep) || cur?.isLoaded != true { self[keyPath: keyPath][key] = .loading }
+    let result = await Load.fetch { try await body(core) }
     if shouldWriteLoad(result, over: self[keyPath: keyPath][key], options) {
       self[keyPath: keyPath][key] = result
     }
   }
-  @discardableResult func performSaving<Value>(
-    busy: ReferenceWritableKeyPath<Self, Bool>, error: ReferenceWritableKeyPath<Self, CoreError?>,
-    rejectIfBusy: Bool = false, _ operation: (ClientCore) async throws -> Value
+  @discardableResult func save<Value>(
+    busy: RWKey<Self, Bool>, error: RWKey<Self, CoreError?>, reject: Bool = false,
+    _ body: (Core) async throws -> Value
   ) async -> Value? {
-    if rejectIfBusy, self[keyPath: busy] { return nil }
+    if reject, self[keyPath: busy] { return nil }
     (self[keyPath: busy], self[keyPath: error]) = (true, nil)
     defer { self[keyPath: busy] = false }
-    do { return try await operation(core) } catch let caught {
+    do { return try await body(core) } catch let caught {
       self[keyPath: error] = coreError(caught)
       return nil
     }
   }
   @discardableResult func withBusy<Key: Hashable, Value>(
-    _ busy: ReferenceWritableKeyPath<Self, Set<Key>>, key: Key,
-    error: ReferenceWritableKeyPath<Self, CoreError?>? = nil,
-    _ operation: (ClientCore) async throws -> Value
+    _ busy: RWKey<Self, Set<Key>>, _ key: Key, error: RWKey<Self, CoreError?>? = nil,
+    _ body: (Core) async throws -> Value
   ) async -> Value? {
     guard self[keyPath: busy].insert(key).inserted else { return nil }
     defer { self[keyPath: busy].remove(key) }
-    do { return try await operation(core) } catch let caught {
+    do { return try await body(core) } catch let caught {
       if let error { self[keyPath: error] = coreError(caught) }
       return nil
     }
   }
-  @discardableResult func runCatching<Value>(
-    error: ReferenceWritableKeyPath<Self, CoreError?>,
-    _ operation: (ClientCore) async throws -> Value
+  @discardableResult func run<Value>(
+    error: RWKey<Self, CoreError?>, _ body: (Core) async throws -> Value
   ) async -> Value? {
     do {
-      let value = try await operation(core)
+      let value = try await body(core)
       if self[keyPath: error] != nil { self[keyPath: error] = nil }
       return value
     } catch let caught {
@@ -196,21 +201,20 @@ extension CoreBackedStore {
       return nil
     }
   }
-  func loadFirstPage<Page, Item: Sendable & Equatable>(
+  func loadPage<Page, Item: Sendable & Equatable>(
     _ slot: PagedSlot<Self, Item>, items: KeyPath<Page, [Item]>, cursor: KeyPath<Page, String?>,
-    _ fetch: (ClientCore) async throws -> Page
+    _ fetch: (Core) async throws -> Page
   ) async {
     if self[keyPath: slot.items].value == nil { self[keyPath: slot.items] = .loading }
     do {
       let page = try await fetch(core)
-      (self[keyPath: slot.items], self[keyPath: slot.cursor]) = (
-        .loaded(page[keyPath: items]), page[keyPath: cursor]
-      )
+      self[keyPath: slot.items] = .loaded(page[keyPath: items])
+      self[keyPath: slot.cursor] = page[keyPath: cursor]
     } catch { self[keyPath: slot.items] = .failed(coreError(error)) }
   }
-  func loadNextPage<Page, Item: Sendable & Equatable, ID: Hashable>(
+  func loadMore<Page, Item: Sendable & Equatable, ID: Hashable>(
     _ slot: PagedSlot<Self, Item>, id: (Item) -> ID, items: KeyPath<Page, [Item]>,
-    cursor: KeyPath<Page, String?>, _ fetch: (ClientCore, String) async throws -> Page
+    cursor: KeyPath<Page, String?>, _ fetch: (Core, String) async throws -> Page
   ) async {
     guard let token = self[keyPath: slot.cursor], !self[keyPath: slot.loading] else { return }
     self[keyPath: slot.loading] = true
@@ -223,18 +227,18 @@ extension CoreBackedStore {
       self[keyPath: slot.cursor] = next == token ? nil : next
     } catch { self[keyPath: slot.error] = coreError(error) }
   }
-  func coreCall<Value>(_ operation: (ClientCore) async throws -> Value) async throws(CoreError)
-    -> Value
-  { try await mapCoreError { try await operation(core) } }
-  func coreTry<Value>(_ operation: (ClientCore) async throws -> Value) async -> Result<
-    Value, CoreError
-  > { await coreResult { try await operation(core) } }
+  func call<Value>(_ body: (Core) async throws -> Value) async throws(CoreError) -> Value {
+    try await mapCoreError { try await body(core) }
+  }
+  func tryCore<Value>(_ body: (Core) async throws -> Value) async -> Result<Value, CoreError> {
+    await coreResult { try await body(core) }
+  }
 }
 struct PagedSlot<Root: AnyObject, Item: Sendable & Equatable> {
-  let items: ReferenceWritableKeyPath<Root, CreationLoad<[Item]>>
-  let cursor: ReferenceWritableKeyPath<Root, String?>
-  let loading: ReferenceWritableKeyPath<Root, Bool>
-  let error: ReferenceWritableKeyPath<Root, CoreError?>
+  let items: RWKey<Root, Load<[Item]>>
+  let cursor: RWKey<Root, String?>
+  let loading: RWKey<Root, Bool>
+  let error: RWKey<Root, CoreError?>
 }
 nonisolated func sleepUnlessCancelled(for duration: Duration) async {
   do { try await Task.sleep(for: duration) } catch {
@@ -317,7 +321,7 @@ public struct CoreIssue: Identifiable, Equatable, Sendable {
 extension HostConfig {
   /// This build's policy.
   public static var app: HostConfig { app(databricks: nil) }
-  /// This build's policy, with the Databricks OAuth client read from the bundle.
+  /// The session-updates / discovery policy for this build, with Databricks OAuth settings.
   public static func app(databricks: DatabricksOAuthSettings?) -> HostConfig {
     #if DEBUG
       let policy = UrlPolicy.development
@@ -350,9 +354,8 @@ extension AuthMode {
 }
 /// Whether the server can be reached: the one state every connection warning shows.
 public enum ConnectionReachability: Equatable, Sendable {
-  case online
+  case online, offline
   case reconnecting(reason: CoreError, failures: UInt32)
-  case offline
   case unreachable(CoreError)
   /// Whether a warning is on screen.
   public var isDisrupted: Bool { self != .online }
@@ -413,7 +416,7 @@ struct ConnectionRecovery: Equatable {
   }
   func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let (before, recovered) = (recovery, recovery.observe(server: server, signal: signal))
-    setIfChanged(on: self, \.reachability, to: recovery.reachability)
+    setIfChanged(self, \.reachability, recovery.reachability)
     let wasVisible = visibleDisruption != nil
     if before.server != recovery.server || !reachability.isDisrupted {
       warningTask?.cancel()
@@ -423,7 +426,7 @@ struct ConnectionRecovery: Equatable {
       if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
         visibleDisruption = reachability
       } else if warningTask == nil {
-        warningTask = scheduleAfter(warningDelay) { store in
+        warningTask = after(warningDelay) { store in
           if store.reachability.isDisrupted { store.visibleDisruption = store.reachability }
           store.warningTask = nil
         }
@@ -437,22 +440,17 @@ struct ConnectionRecovery: Equatable {
     if wasVisible {
       showsReconnected = true
       noticeTask?.cancel()
-      noticeTask = scheduleAfter(noticeDuration) { $0.showsReconnected = false }
+      noticeTask = after(noticeDuration) { $0.showsReconnected = false }
     }
     return true
   }
-  private func scheduleAfter(
-    _ delay: Duration, _ action: @escaping @MainActor (ConnectionHealth) -> Void
-  ) -> Task<Void, Never> {
-    Task { [weak self] in
-      guard await sleepIfNotCancelled(for: delay), let self else { return }
-      action(self)
-    }
-  }
+  private func after(_ delay: Duration, _ action: @escaping @MainActor (ConnectionHealth) -> Void)
+    -> Task<Void, Never>
+  { Task { [weak self] in if await sleepIfNotCancelled(for: delay), let self { action(self) } } }
   private func hideReconnected() {
     noticeTask?.cancel()
     noticeTask = nil
-    setIfChanged(on: self, \.showsReconnected, to: false)
+    setIfChanged(self, \.showsReconnected, false)
   }
 }
 /// What a supervision notification is about. Each kind has its own toggle in Settings.
@@ -512,18 +510,19 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
     serverURL: String, sessionID: String, openSessionID: String? = nil, decisionID: String?,
     kind: SupervisionKind
   ) {
-    (self.serverURL, self.sessionID, self.openSessionID, self.decisionID, self.kind) = (
-      serverURL, sessionID, openSessionID ?? sessionID, decisionID, kind
+    (self.serverURL, self.sessionID, self.openSessionID) = (
+      serverURL, sessionID, openSessionID ?? sessionID
     )
+    (self.decisionID, self.kind) = (decisionID, kind)
   }
   /// The payload as strings, for the Mac's notification center.
   public var context: [String: String] {
-    var context = [
+    var dict = [
       "server_url": serverURL, "session_id": sessionID, "open_session_id": openSessionID,
       "kind": kind.rawValue,
     ]
-    context["decision_id"] = decisionID
-    return context
+    dict["decision_id"] = decisionID
+    return dict
   }
   /// The `userInfo` dictionary.
   public var userInfo: [String: any Sendable] {
@@ -539,34 +538,37 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   }
   /// Reads a payload written by ``userInfo`` or sent by a server.
   public init(userInfo: [AnyHashable: Any]) throws(SupervisionError) {
-    guard let payload = userInfo[Self.userInfoKey] as? [String: Any]
-    else { throw .malformedPayload("no omnigent payload") }
-    guard payload["version"] as? Int == Self.version
-    else { throw .malformedPayload("unsupported version") }
-    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil
-    else { throw .malformedPayload("no server_url") }
+    guard let payload = userInfo[Self.userInfoKey] as? [String: Any] else {
+      throw .malformedPayload("no omnigent payload")
+    }
+    guard payload["version"] as? Int == Self.version else {
+      throw .malformedPayload("unsupported version")
+    }
+    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil else {
+      throw .malformedPayload("no server_url")
+    }
     guard let rawKind = payload["kind"] as? String, let kind = SupervisionKind(rawValue: rawKind)
     else { throw .malformedPayload("unknown kind") }
-    let openSessionID: String? =
+    let openID: String? =
       if let raw = payload["open_session_id"] {
         try Self.identifier(raw, field: "open_session_id")
       } else { nil }
     let decisionID: String? =
-      if let raw = payload["decision_id"] {
-        try Self.identifier(raw, field: "decision_id")
-      } else { nil }
+      if let raw = payload["decision_id"] { try Self.identifier(raw, field: "decision_id") } else {
+        nil
+      }
     self.init(
       serverURL: serverURL,
       sessionID: try Self.identifier(payload["session_id"], field: "session_id"),
-      openSessionID: openSessionID, decisionID: decisionID, kind: kind)
+      openSessionID: openID, decisionID: decisionID, kind: kind)
   }
   private static func identifier(_ value: Any?, field: String) throws(SupervisionError) -> String {
-    guard let value = value as? String, !value.isEmpty, value.count <= maximumIdentifierLength,
-      value.unicodeScalars.allSatisfy({
+    guard let str = value as? String, !str.isEmpty, str.count <= maximumIdentifierLength,
+      str.unicodeScalars.allSatisfy({
         $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_")
       })
     else { throw .malformedPayload("invalid \(field)") }
-    return value
+    return str
   }
 }
 /// What a supervision notification shows.
@@ -592,14 +594,12 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
     let category = SupervisionCategory.of(card)
     let kind: SupervisionKind = if case .approval = card.kind { .approval } else { .question }
     let body =
-      switch category {
-      case .approval, .approvalWithReply: "Waiting for your approval"
-      case .question: "Has a question for you"
-      case .update: "Needs your input in Omnigent"
-      }
+      category == .question
+      ? "Has a question for you"
+      : category == .update ? "Needs your input in Omnigent" : "Waiting for your approval"
     return make(
       id: "\(serverURL)/d/\(card.id)", title: sessionTitle, body: body, category: category,
-      payload: SupervisionPayload(
+      payload: .init(
         serverURL: serverURL, sessionID: sessionID, openSessionID: openSessionID,
         decisionID: card.id, kind: kind))
   }
@@ -611,8 +611,7 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
       id: "\(serverURL)/c/\(sessionID)/turn", title: sessionTitle,
       body: kind == .failed ? "Stopped with an error" : "Finished and ready for you",
       category: .update,
-      payload: SupervisionPayload(
-        serverURL: serverURL, sessionID: sessionID, decisionID: nil, kind: kind))
+      payload: .init(serverURL: serverURL, sessionID: sessionID, decisionID: nil, kind: kind))
   }
   /// Tells the user an action from a notification did not happen.
   public static func failure(
@@ -621,7 +620,7 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
     make(
       id: "\(payload.serverURL)/c/\(payload.sessionID)/failure", title: sessionTitle,
       body: error.message, category: .update,
-      payload: SupervisionPayload(
+      payload: .init(
         serverURL: payload.serverURL, sessionID: payload.sessionID,
         openSessionID: payload.openSessionID, decisionID: nil, kind: payload.kind))
   }
@@ -630,8 +629,7 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
     payload: SupervisionPayload
   ) -> Self {
     Self(
-      identifier: id,
-      threadIdentifier: "\(payload.serverURL)/c/\(payload.openSessionID)",
+      identifier: id, threadIdentifier: "\(payload.serverURL)/c/\(payload.openSessionID)",
       title: title(sessionTitle), body: body, category: category, payload: payload)
   }
   static func title(_ sessionTitle: String?) -> String {
@@ -679,8 +677,8 @@ nonisolated public enum SupervisionReply {
       }) {
         return .answer(value: option)
       }
-      if let number = Int(reply), options.indices.contains(number - 1) {
-        return .answer(value: options[number - 1])
+      if let num = Int(reply), options.indices.contains(num - 1) {
+        return .answer(value: options[num - 1])
       }
       throw .replyDoesNotMatch
     case .form(let fields):
@@ -713,8 +711,9 @@ public enum SupervisionActionRouter {
         == payload.serverURL.lowercased().withoutTrailingSlashes
     else { throw .notConnected }
     let cards = try await source.pendingDecisions(sessionID: payload.sessionID)
-    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered })
-    else { throw .requestGone }
+    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered }) else {
+      throw .requestGone
+    }
     guard SupervisionCategory.of(card).actions.contains(action) else { throw .actionNotOffered }
     let response: DecisionResponse =
       switch action {
@@ -775,8 +774,7 @@ public enum SupervisionNotifier {
     source: any SupervisionDecisionSource, isEnabled: (SupervisionKind) -> Bool
   ) async throws(SupervisionError) -> [SupervisionContent] {
     guard let server = source.supervisedServerURL else { throw .notConnected }
-    let cards = try await source.pendingDecisions(sessionID: sessionID)
-    return cards.filter { !$0.answered }.map {
+    return try await source.pendingDecisions(sessionID: sessionID).filter { !$0.answered }.map {
       SupervisionContent.decision(
         $0, serverURL: server, sessionID: sessionID, openSessionID: openSessionID,
         sessionTitle: sessionTitle)
@@ -805,9 +803,10 @@ extension ConnectionStore: SupervisionDecisionSource {
     do { return try await body(core) } catch { throw Self.supervisionError(error) }
   }
   static func supervisionError(_ error: any Error) -> SupervisionError {
-    let error = coreError(error)
-    if error.requiresSignIn { return .notConnected }
-    if case .Session(.notConnected, _, _, _, _) = error { return .notConnected }
-    return .failed(error.message)
+    let err = coreError(error)
+    if err.requiresSignIn { return .notConnected }
+    return if case .Session(.notConnected, _, _, _, _) = err { .notConnected } else {
+      .failed(err.message)
+    }
   }
 }

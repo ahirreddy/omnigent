@@ -11,6 +11,9 @@ import Testing
 
 private typealias Conn = CoreTerminalConnection
 private typealias TState = TerminalConnectionState
+private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
+  for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
+}
 @MainActor private func connectedStore(sockets: FakeWebSocketTransport) async throws
   -> ConnectionStore
 {
@@ -20,8 +23,7 @@ private typealias TState = TerminalConnectionState
       "/v1/info": .json(#"{"single_user":true,"accounts_enabled":false}"#),
       "/v1/me": .json(#"{"user_id":"local"}"#),
       "/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
-    ]),
-    streams: FakeEventStreamTransport(), sockets: sockets, clock: SystemClock(),
+    ]), streams: FakeEventStreamTransport(), sockets: sockets, clock: SystemClock(),
     scheduler: TaskScheduler(), secureStore: InMemorySecureStore(), entropy: FixedEntropySource(),
     config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
   let store = ConnectionStore(core: core)
@@ -43,9 +45,8 @@ private func waitFor(_ cond: () -> Bool) async throws {
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct TerminalConnectionStateTests {
   @Test func stateMappingAndErrors() throws {
     let reason = CoreError.InvalidState(message: "dropped")
-    let (map, cls, src, rec) = (
-      Conn.state, TState.closed, TerminalAttachState.closed, TState.reconnecting
-    )
+    let (map, cls) = (Conn.state, TState.closed)
+    let (src, rec) = (TerminalAttachState.closed, TState.reconnecting)
     let mapped: [(TerminalAttachState, TState)] = [
       (.idle, .idle), (.connecting, .connecting),
       (.attached(readOnly: true), .attached(readOnly: true)), (.stopped, cls(.stopped)),
@@ -67,19 +68,19 @@ private func waitFor(_ cond: () -> Bool) async throws {
         message: "socket disconnected", requiresSignIn: false))
     let guidance =
       "Can’t reconnect to this terminal. Check the connection to the session’s host and try again."
-    #expect(mapped.allSatisfy { map($0.0) == $0.1 } && bud.message == guidance)
+    chk(mapped.allSatisfy { map($0.0) == $0.1 }, bud.message == guidance)
     for (failure, signIn, offersRO) in [
       (TerminalAttachFailure.accessDenied(detail: "owner only", readOnly: false), false, true),
       (.accessDenied(detail: "x", readOnly: false), true, true),
       (.accessDenied(detail: "x", readOnly: true), true, false),
-      (.authenticationRequired(detail: "x"), true, false),
-      (.serverError(reason: "x"), true, false), (.wrongReplica, true, false),
+      (.authenticationRequired(detail: "x"), true, false), (.serverError(reason: "x"), true, false),
+      (.wrongReplica, true, false),
     ] {
       let got = try fail(
         .failed(failure: failure, message: "denied: owner only", requiresSignIn: signIn))
-      #expect(
-        got.readOnlyMayWork == offersRO && got.requiresSignIn == signIn
-          && got.message.contains("owner only"))
+      chk(
+        got.readOnlyMayWork == offersRO, got.requiresSignIn == signIn,
+        got.message.contains("owner only"))
     }
   }
   @Test func readOnlyWritableResizeReconnectAndCloses() async throws {
@@ -104,10 +105,9 @@ private func waitFor(_ cond: () -> Bool) async throws {
     let (roSockets, sockets) = (FakeWebSocketTransport(), FakeWebSocketTransport())
     let roConn = try await makeConn(roSockets, perm: 2)
     var (states, output) = (roConn.states.makeAsyncIterator(), roConn.output.makeAsyncIterator())
-    #expect(await states.next() == .idle)
+    let idleRO = await states.next() == .idle
     roConn.start()
-    #expect(await states.next() == .connecting)
-    let opened = await attachSocket(roSockets)
+    let (connRO, opened) = await (states.next() == .connecting, attachSocket(roSockets))
     opened.sink.opened()
     let attached = await states.next()
     roConn.send([1, 2, 3])
@@ -116,10 +116,6 @@ private func waitFor(_ cond: () -> Bool) async throws {
     let seed = await output.next()
     opened.sink.ended(end: .closed(code: 4405, reason: "detached"))
     let detached = await states.next()
-    #expect(
-      opened.request.url.contains("read_only=true") && attached == .attached(readOnly: true)
-        && !roConn.state.acceptsInput && opened.handle.sentBinaries.isEmpty
-        && seed == .bytes(Array("seed".utf8)) && detached == .closed(.detached(reason: "detached")))
     let (conn, socket) = try await openTerm(sockets)
     conn.send([104, 105])
     try await waitFor { socket.handle.sentBinaries.contains(Data([104, 105])) }
@@ -129,9 +125,7 @@ private func waitFor(_ cond: () -> Bool) async throws {
     for _ in 0..<60 { conn.resize(huge) }
     let capped = conn.notices.count == 50 && conn.notices.last?.contains("Could not resize") == true
     conn.dismissNotices()
-    #expect(
-      clean && capped && conn.notices.isEmpty && conn.sessionID == "conv_a"
-        && conn.terminalID == "terminal_zsh_u-1")
+    let dismissed = conn.notices.isEmpty
     socket.sink.ended(end: .failed(failure: .offline(message: "connection lost")))
     try await waitFor { if case .reconnecting = conn.state { true } else { false } }
     conn.foreground()
@@ -144,16 +138,20 @@ private func waitFor(_ cond: () -> Bool) async throws {
       got = true
       break
     }
-    #expect(got)
     next.sink.ended(end: .closed(code: 4404, reason: "gone"))
     try await waitFor { if case .closed(.terminalEnded) = conn.state { true } else { false } }
     let (stopConn, _) = try await openTerm(FakeWebSocketTransport())
     stopConn.stop()
     try await waitFor { stopConn.state == .closed(.stopped) }
+    chk(
+      idleRO, connRO, opened.request.url.contains("read_only=true"),
+      attached == .attached(readOnly: true), !roConn.state.acceptsInput,
+      opened.handle.sentBinaries.isEmpty, seed == .bytes(Array("seed".utf8)),
+      detached == .closed(.detached(reason: "detached")), clean, capped, dismissed,
+      conn.sessionID == "conv_a", conn.terminalID == "terminal_zsh_u-1", got)
   }
   @Test func surfaceLifetimeFailureAndHarness() async throws {
-    SystemSideEffects.install()
-    SystemSideEffects.reset()
+    _ = (SystemSideEffects.install(), SystemSideEffects.reset())
     let conn = try await connectedStore(sockets: FakeWebSocketTransport())
     var failure: GhosttyError? = .appCreationFailed
     let store = TerminalStore(terminals: try #require(conn.terminals("conv_a"))) {
@@ -171,8 +169,7 @@ private func waitFor(_ cond: () -> Bool) async throws {
     let cached =
       store.lastError == nil && ctrl("t1") === first && second !== first
       && store.controllers.count == 2
-    store.foreground()
-    store.close("t1")
+    _ = (store.foreground(), store.close("t1"))
     let closed = store.controllers["t1"] == nil && store.controllers.count == 1
     store.close("never opened")
     let reopened = ctrl("t1") !== first && hCtl() == nil
@@ -184,8 +181,8 @@ private func waitFor(_ cond: () -> Bool) async throws {
       displayLabel: "Agent")
     store.terminals.apply(terminals: [], harness: .ready(terminal: harness))
     let surface = try #require(hCtl())
-    #expect(
-      initFail && cached && closed && reopened && startingNil
-        && store.controllers["terminal_agent"] === surface && hCtl() === surface)
+    chk(
+      initFail, cached, closed, reopened, startingNil,
+      store.controllers["terminal_agent"] === surface, hCtl() === surface)
   }
 }

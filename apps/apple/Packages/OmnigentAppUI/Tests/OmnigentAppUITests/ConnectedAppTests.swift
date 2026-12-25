@@ -12,15 +12,15 @@ import UniformTypeIdentifiers
 @testable import OmnigentStores
 @testable import OmnigentUIComponents
 
-@Suite("Connected window", .serialized, .timeLimit(.minutes(1)))
-struct ConnectedAppTests {
+@Suite("Connected window", .serialized, .timeLimit(.minutes(1))) struct ConnectedAppTests {
   private func openWindow(
     _ sess: ServerSession, _ sel: WindowSelection, ctx: TabWindowContext = .init()
   ) -> Screen {
-    let root = ServerRootView(
-      session: sess, selection: sel.binding, openInNewWindow: nil, tabContext: ctx,
-      serverSwitching: nil)
-    return openWin(root.makeView(), 1200, 800)
+    openWin(
+      ServerRootView(
+        session: sess, selection: sel.binding, openInNewWindow: nil, tabContext: ctx,
+        serverSwitching: nil
+      ).makeView(), 1200, 800)
   }
   private func waitForComposer(_ screen: Screen, pending: Bool) async {
     await screen.wait("editor") {
@@ -28,7 +28,6 @@ struct ConnectedAppTests {
         && (screen.window.firstResponder as? NSTextView)?.isEditable == true
     }
   }
-
   @Test func navigationPagesBannersPendingRequestSplitAndApproval() async throws {
     let (sess, sel) = (try await connectedDemo(), WindowSelection())
     let (screen, tabs) = (openWindow(sess, sel), sess.tabs)
@@ -36,7 +35,7 @@ struct ConnectedAppTests {
     try await screen.expectShows(
       "Native mobile design", "Choose the first release", "Project notes", "Offline demo")
     let rows = screen.allViews.filter { String(describing: type(of: $0)) == "ListTableRowView" }
-    try screen.click(try #require(rows.last))
+    try screen.click(try req(rows.last))
     await screen.wait {
       sel.page == .session("demo-notes") && sess.connection.conversations["demo-notes"] != nil
     }
@@ -48,24 +47,23 @@ struct ConnectedAppTests {
     tabs.open(.newTab)
     await screen.wait { tabs.current?.tabs.count == 2 }
     let chosen = tabs.current?.selectedID
-    func go(_ page: SidebarDestination) async {
+    func visit(_ page: Dest) async {
       sel.page = page
       await screen.wait { tabs.page == page }
     }
-    await go(.session("demo-question"))
+    await visit(.session("demo-question"))
     #expect(tabs.current?.tabs.map(\.content) == [chat("demo-question")])
-    await go(.session("demo-notes"))
+    await visit(.session("demo-notes"))
     chk(tabs.current?.tabs.count == 2, tabs.current?.selectedID == chosen)
     sel.page = .newSession
     try await screen.expectShows("What should we build?")
     chk(tabs.page == .newSession, tabs.current == nil)
-    let err = CoreError.InvalidState(message: "The disk is on fire")
-    sess.connection.issues.append(CoreIssue(id: 1, scope: .connection, error: err))
-    try await screen.expectShows("The disk is on fire")
-    sess.connection.dismissIssues()
+    sess.connection.issues.append(
+      CoreIssue(id: 1, scope: .connection, error: .InvalidState(message: "The disk is on fire")))
+    _ = try await (screen.expectShows("The disk is on fire"), sess.connection.dismissIssues())
     try await screen.waitHidden("The disk is on fire").check("What should we build?")
     for (page, heading) in [
-      (SidebarDestination.inbox, "2 need you"), (.canvas, "Canvas is not enabled on this server"),
+      (Dest.inbox, "2 need you"), (.canvas, "Canvas is not enabled on this server"),
       (.automations, "Couldn’t load automations."), (.usage, "Failed to load usage data"),
     ] {
       sel.page = page
@@ -77,18 +75,17 @@ struct ConnectedAppTests {
       "Apply the sample design?", "Help me make the mobile session screen easier to scan.",
       "1 request needs you")
     await waitForComposer(screen, pending: true)
-    let conv = try #require(sess.connection.conversations["demo-design"])
+    let conv = try req(sess.connection.conversations["demo-design"])
     #expect(conv.decisions.cards.count == 1)
-    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret()
-      .expectShows("Respond to the pending request before sending a message.")
-    let store = try #require(tabs.current)
+    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret().expectShows(
+      "Respond to the pending request before sending a message.")
+    let store = try req(tabs.current)
     let inbox = store.open(.inbox).id
-    store.show(inbox, in: .trailing)
-    try await screen.expectShows("Inbox")
+    _ = try await (store.show(inbox, in: .trailing), screen.expectShows("Inbox"))
     chk(conv.composer.text == "ship it", store.splitState != nil)
     store.close(inbox)
     await screen.wait { store.splitState == nil }
-    let keyDown = try #require(
+    let keyDown = try req(
       NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: .command,
         timestamp: ProcessInfo.processInfo.systemUptime,
@@ -99,13 +96,13 @@ struct ConnectedAppTests {
     await screen.wait { conv.decisions.cards.isEmpty }
     await waitForComposer(screen, pending: false)
     conv.composer.text = ""
-    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret()
-      .wait { conv.composer.text.isEmpty }.expectShows("ship it")
+    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret().wait {
+      conv.composer.text.isEmpty
+    }.expectShows("ship it")
     tabs.removeSessions(["demo-design"])
     try await screen.wait { sel.page != .session("demo-design") }.check("No Session Selected")
     #expect(tabs.groups["demo-design"] == nil)
   }
-
   @Test func windowRestorationAndRenderTally() async throws {
     try await withTempDir("connected-restore") { folder in
       let (winID, demo) = (UUID(), "demo-design")
@@ -119,12 +116,12 @@ struct ConnectedAppTests {
         defer { screen.close() }
         await screen.wait { sess.tabs.current != nil }
         sess.tabs.open(.newTab)
-        let cid = try #require(sess.tabs.current?.tabs.first?.id)
+        let cid = try req(sess.tabs.current?.tabs.first?.id)
         sess.tabs.current?.select(cid)
         sel.page = .inbox
         await screen.wait { sess.tabs.page == .inbox }
         sel.page = .session(demo)
-        let srvURL = try #require(sess.connection.connectedServer?.baseUrl)
+        let srvURL = try req(sess.connection.connectedServer?.baseUrl)
         await screen.wait {
           let saved = TabPersistence(directory: folder)
           let got = saved.savedTabs(session: demo, server: srvURL, for: UUID())
@@ -146,30 +143,25 @@ struct ConnectedAppTests {
       defer { screen.close() }
       await screen.pause(.milliseconds(200))
       let grp = sess.tabs.group("conv_a")
-      let cid = try #require(grp.tabs.first).id
+      let cid = try req(grp.tabs.first).id
       grp.open(.sideChatSession(parentID: "conv_a", childID: "conv_b"))
       await screen.wait { sess.connection.conversations["conv_b"] != nil }.pause(.milliseconds(300))
-      let renders = RenderTally.recording {
-        grp.select(cid)
-        screen.settle(0)
-      }
+      let renders = RenderTally.recording { _ = (grp.select(cid), screen.settle(0)) }
       chk(grp.selectedID == cid, renders["screen", default: 0] <= 1)
     #endif
   }
-
   @Test func sessionGridFocusPersistenceAndArrangement() throws {
-    func mkGroups(_ defs: UserDefaults, account: String? = nil) -> SessionTabGroups {
-      let grp = SessionTabGroups()
-      grp.gridLibrary = SessionGridLibrary(defaults: defs)
-      if let account { grp.useGrids(account: account) }
-      return grp
+    func mkGroups(_ defs: UserDefaults, account: String? = nil) -> Groups {
+      run(Groups()) {
+        $0.gridLibrary = SessionGridLibrary(defaults: defs)
+        if let account { $0.useGrids(account: account) }
+      }
     }
     let defs = try scratchDefaults()
     let tabs = mkGroups(defs)
     #expect(tabs.visit(.session("a")).grid("b", "a", .right).savedGrids.isEmpty)
-    tabs.useGrids(account: "viewer-one")
-    tabs.setViewMode(.terminal, for: "a")
-    let id = try #require(tabs.grid("b", "a", .right).currentGrid?.id)
+    _ = (tabs.useGrids(account: "viewer-one"), tabs.setViewMode(.terminal, for: "a"))
+    let id = try req(tabs.grid("b", "a", .right).currentGrid?.id)
     chk(
       tabs.currentGrid?.sessions == ["a", "b"], tabs.currentSessionID == "b",
       tabs.liveSessionIDs.isSuperset(of: ["a", "b"]))
@@ -182,11 +174,9 @@ struct ConnectedAppTests {
     chk(
       rest.savedGrids.isEmpty,
       run(rest) { $0.useGrids(account: "viewer-one") }.visit(.grid(id)).currentGrid?.name
-        == "Investigation",
-      rest.currentSessionID == "a", rest.viewMode("a") == .terminal,
+        == "Investigation", rest.currentSessionID == "a", rest.viewMode("a") == .terminal,
       run(rest) { $0.stepGridCell(1) }.currentSessionID == "b")
-    tabs.useGrids(account: "viewer-three")
-    tabs.show(.session("a"))
+    _ = (tabs.useGrids(account: "viewer-three"), tabs.show(.session("a")))
     for (sess, ref, edge) in [
       ("b", "a", TabPaneEdge.left), ("c", "a", .above), ("d", "c", .below), ("e", "a", .right),
     ] { tabs.gridSplit(sess, beside: ref, edge: edge) }
@@ -207,36 +197,42 @@ struct ConnectedAppTests {
   }
 }
 
-@Suite("New session screen", .serialized, .timeLimit(.minutes(1)))
-struct NewSessionScreenTests {
+@Suite("New session screen", .serialized, .timeLimit(.minutes(1))) struct NewSessionScreenTests {
+  private struct WFCase {
+    let sandbox: Bool
+    let launch: WorkflowLaunch
+    let text: String
+    let title: String?
+    let msg: String
+    let draft: String?
+    let workflowID: String?
+  }
   private static let newRow =
     #"{"id":"conv_new","status":"idle","created_at":1,"agent_id":"ag_claude","host_id":"mac","permission_level":4}"#
   private func isolatedForm() throws -> NewSessionForm {
-    let form = NewSessionForm()
-    form.preferences = try scratchDefaults()
-    return form
+    try run(NewSessionForm()) { $0.preferences = try scratchDefaults() }
   }
   private func startableServer() -> AppServer {
-    let srv = newSessionServer()
-    srv.list(
-      "/v1/sessions", [sessionRow("conv_a", host: "mac", workspace: "/work/recent", updatedAt: 5)])
-    srv.json("/v1/sessions/conv_new", Self.newRow)
-    srv.post("/v1/sessions/conv_new/events", #"{"queued":false}"#, 202)
-    return srv
+    run(newSessionServer()) {
+      $0.list(
+        "/v1/sessions", [sessionRow("conv_a", host: "mac", workspace: "/work/recent", updatedAt: 5)]
+      )
+      $0.json("/v1/sessions/conv_new", Self.newRow)
+      $0.post("/v1/sessions/conv_new/events", #"{"queued":false}"#, 202)
+    }
   }
   private func editable(_ screen: Screen) throws -> NSTextView {
-    try #require(screen.view(visible: false) { ($0 as NSTextView).isEditable })
+    try req(screen.view(visible: false) { ($0 as NSTextView).isEditable })
   }
-  private func typeAndStart(_ screen: Screen, _ srv: AppServer, _ cnt: Int) async throws
-    -> [String: Any]
+  private func typeAndStart(_ screen: Screen, _ srv: AppServer, _ cnt: Int) async throws -> [String:
+    Any]
   {
-    let ed = try editable(screen)
-    try screen.click(ed)
-    if ed.string.isEmpty { try screen.send("hello") }
+    let editor = try editable(screen)
+    try screen.click(editor)
+    if editor.string.isEmpty { try screen.send("hello") }
     try await screen.ret().wait { srv.count("POST", "/v1/sessions") == cnt }
     return try srv.lastPost("/v1/sessions")
   }
-
   @Test func defaultsMenusConnectHostErrorsAndOfflineHosts() async throws {
     let srv = startableServer()
     SystemSideEffects.reset()
@@ -260,37 +256,39 @@ struct NewSessionScreenTests {
     try await screen.pick("Full access", from: "composer-approval-mode").expectShows("Full access")
     let args = try await typeAndStart(screen, srv, 2)["terminal_launch_args"] as? [String]
     chk(args?.first == "--permission-mode", args?.count == 2)
-    try await screen.wait { opened.sessions.count == 2 }
-      .pick("Codex", from: "composer-configuration")
-      .wait { (try? screen.center(of: "composer-model-menu")) != nil }
-      .pick("codex-native-fast", from: "composer-model-menu").pause()
+    try await screen.wait { opened.sessions.count == 2 }.pick(
+      "Codex", from: "composer-configuration"
+    ).wait { (try? screen.center(of: "composer-model-menu")) != nil }.pick(
+      "codex-native-fast", from: "composer-model-menu"
+    ).pause()
     let third = try await typeAndStart(screen, srv, 3)
     await screen.wait { opened.sessions.count == 3 }
     chk(
       third["agent_id"] as? String == "ag_codex",
       third["model_override"] as? String == "codex-native-fast")
     let hostsBefore = srv.count("GET", "/v1/hosts")
-    try await screen.pick("Connect new host\u{2026}", from: "composer-host")
-      .expectShows("Run this on the machine the agents should work on:")
-      .check("Use This Mac", false).clickText("Done")
-      .wait { srv.count("GET", "/v1/hosts") > hostsBefore }
+    try await screen.pick("Connect new host\u{2026}", from: "composer-host").expectShows(
+      "Run this on the machine the agents should work on:"
+    ).check("Use This Mac", false).clickText("Done").wait {
+      srv.count("GET", "/v1/hosts") > hostsBefore
+    }
     opened.sessions = []
     srv.err("/v1/sessions", method: "POST", "folder is not allowed", 422)
     _ = try await typeAndStart(screen, srv, 4)
     try await screen.expectShows("folder is not allowed")
-    let ed = try editable(screen)
-    chk(ed.string == "hello", opened.sessions.isEmpty)
+    let editor = try editable(screen)
+    chk(editor.string == "hello", opened.sessions.isEmpty)
     srv.post("/v1/sessions", Self.newRow, 201)
     srv.err("/v1/sessions/conv_new/events", method: "POST", "nope", 422)
     _ = try await typeAndStart(screen, srv, 5)
     try await screen.expectShows("Message not sent")
-    chk(opened.sessions.isEmpty, ed.string == "hello")
-    try await screen.clickText("composer-delivery-error-dismiss")
-      .wait { opened.sessions == ["conv_new"] }
+    chk(opened.sessions.isEmpty, editor.string == "hello")
+    try await screen.clickText("composer-delivery-error-dismiss").wait {
+      opened.sessions == ["conv_new"]
+    }
     srv.err("/v1/sessions", method: "POST", "gateway", 502)
     _ = try await typeAndStart(screen, srv, 6)
-    try await Task.sleep(for: .milliseconds(150))
-    try screen.ret()
+    _ = try await (Task.sleep(for: .milliseconds(150)), screen.ret())
     try await Task.sleep(for: .milliseconds(60))
     chk(srv.count("POST", "/v1/sessions") == 6, opened.sessions == ["conv_new"])
     let offline = newSessionServer(offline: ["mac", "box"])
@@ -302,15 +300,13 @@ struct NewSessionScreenTests {
     defer { offScreen.close() }
     try await offScreen.wait {
       (offScreen.window.firstResponder as? NSTextView)?.isEditable == true
-    }
-    .send("hello").ret()
+    }.send("hello").ret()
     try await Task.sleep(for: .milliseconds(60))
     let offShown = try offScreen.shownText()
     chk(
       !offline.has("POST", "/v1/sessions"),
       offShown.contains { $0.contains("host") || $0.contains("Connect") })
   }
-
   @Test func formWiringWorkflowStartWorktreeSeedAndRepositoryProject() async throws {
     let srv = newSessionServer()
     srv.routeGet([
@@ -319,16 +315,15 @@ struct NewSessionScreenTests {
       "/v1/projects/p1": #"{"id":"p1","name":"Alpha","config":{"workspace":"/alpha"}}"#,
     ])
     let (conn, form) = (try await signedInStore(srv), try isolatedForm())
-    let creation = try #require(conn.creation())
+    let creation = try req(conn.creation())
     await form.load(creation)
     form.sandboxes = conn.sandboxes()
     conn.sessionList.projects = [ProjectSummary(id: "p1", name: "Alpha", icon: nil)]
     let cont = NewSessionContainer(connection: conn, form: form) { _ in }
     let opts = cont.optionActions(creation)
-    opts.selectFolder?("/work")
-    opts.selectWorktree?(.new(branch: "feature", base: ""))
+    _ = (opts.selectFolder?("/work"), opts.selectWorktree?(.new(branch: "feature", base: "")))
     #expect(form.selection.git?.branchName == "feature")
-    let selectProject = try #require(opts.selectProject)
+    let selectProject = try req(opts.selectProject)
     selectProject("Alpha")
     await wait { form.folder == "/alpha" }
     #expect(form.project?.name == "Alpha")
@@ -338,8 +333,7 @@ struct NewSessionScreenTests {
     }
     let repo = SandboxRepoChoice(url: "https://github.com/acme/app")
     let profile = SandboxProfileOption(id: "p1", name: "Profile", revision: "1")
-    opts.repositories?.setRepos([repo])
-    opts.profiles?.select(profile)
+    _ = (opts.repositories?.setRepos([repo]), opts.profiles?.select(profile))
     let extras = cont.extraActions(creation)
     form.isSandbox = true
     let (sandExtras, acts) = (cont.extraActions(creation), cont.actions(creation))
@@ -353,24 +347,29 @@ struct NewSessionScreenTests {
     let target = WorkflowLaunchTarget(
       id: "0123456789abcdef0123456789abcdef", name: "Triage", description: "")
     let prompt = "Draft the plan."
-    let wfCases: [(Bool, WorkflowLaunch, String, String?, String, String?, String?)] = [
-      (false, .plan(target, prompt: prompt), prompt, "Plan workflow: Triage", "", prompt, nil),
-      (true, .plan(target, prompt: prompt), prompt, nil, prompt, nil, nil),
-      (false, .run(target), "", nil, "run the saved workflow", nil, target.id),
-    ]
-    for (sandbox, launch, text, expTitle, expMsg, expDraft, expWF) in wfCases {
+    for item in [
+      WFCase(
+        sandbox: false, launch: .plan(target, prompt: prompt), text: prompt,
+        title: "Plan workflow: Triage", msg: "", draft: prompt, workflowID: nil),
+      WFCase(
+        sandbox: true, launch: .plan(target, prompt: prompt), text: prompt, title: nil, msg: prompt,
+        draft: nil, workflowID: nil),
+      WFCase(
+        sandbox: false, launch: .run(target), text: "", title: nil, msg: "run the saved workflow",
+        draft: nil, workflowID: target.id),
+    ] {
       let wfForm = NewSessionForm()
-      (wfForm.isSandbox, wfForm.workflow) = (sandbox, NewSessionWorkflow(launch: launch))
+      (wfForm.isSandbox, wfForm.workflow) = (item.sandbox, NewSessionWorkflow(launch: item.launch))
       var sel = wfForm.selection
-      let start = wfForm.workflowStart(text: text, selection: &sel)
+      let start = wfForm.workflowStart(text: item.text, selection: &sel)
       chk(
-        expTitle == nil || start.title == expTitle, wfForm.workflow?.plannerDraft == expDraft,
-        expMsg.isEmpty ? start.message.isEmpty : start.message.contains(expMsg),
-        sel.workflowId == expWF)
+        item.title == nil || start.title == item.title, wfForm.workflow?.plannerDraft == item.draft,
+        item.msg.isEmpty ? start.message.isEmpty : start.message.contains(item.msg),
+        sel.workflowId == item.workflowID)
     }
     let wts = CreationLoad<[HostWorktree]>.loaded([
-      HostWorktree(path: "/r", branch: "main", isMain: true),
-      HostWorktree(path: "/r-wt", branch: "wt", isMain: false),
+      .init(path: "/r", branch: "main", isMain: true),
+      .init(path: "/r-wt", branch: "wt", isMain: false),
     ])
     let defs = WorktreeDefaults(
       alwaysUse: true, base: " main ", makeBranch: { "worktree-abcd1234" })
@@ -391,11 +390,10 @@ struct NewSessionScreenTests {
       seed(existing).choice == existing, kept.choice == .none, kept.seed == earlier,
       seed(folder: "/s", prev: earlier).seed?.folder == "/s")
   }
-
   @Test func newProjectRepositoryChoicesAndClone() async throws {
-    func opened(_ features: String, sandboxes: Bool = false) async throws
-      -> (ConnectedServerView, AppServer)
-    {
+    func opened(_ features: String, sandboxes: Bool = false) async throws -> (
+      ConnectedServerView, AppServer
+    ) {
       let srv = threeSessionServer()
       let extra =
         sandboxes ? #","managed_sandboxes_enabled":true,"sandbox_providers":["modal"]"# : ""
@@ -417,16 +415,14 @@ struct NewSessionScreenTests {
     }
     let (view, srv) = try await opened(#""project_repository_creation":true"#, sandboxes: true)
     let acts = view.repositoryProjectActions()
-    let picker = try #require(acts.repositoryPicker)
-    let state = picker([
-      SandboxRepoChoice(url: "https://github.com/org/app", branch: "main")
-    ])
+    let picker = try req(acts.repositoryPicker)
+    let state = picker([SandboxRepoChoice(url: "https://github.com/org/app", branch: "main")])
     var draft = ProjectRepositoryDraft()
     (draft.targetID, draft.fromRepository) = ("mac", true)
     (draft.url, draft.destination) = ("https://github.com/org/app", "~/app")
     #expect(await acts.create?("Garden", nil, draft) == nil)
     let clone = try srv.lastPost("/v1/hosts/mac/repositories/clone")
-    let cfg = try #require(try srv.lastPost("/v1/projects")["config"] as? [String: Any])
+    let cfg = try req(try srv.lastPost("/v1/projects")["config"] as? [String: Any])
     let (plain, _) = try await opened("")
     chk(
       view.newProjectRunChoices.map(\.id) == ["mac", "__sandbox__:modal"],
@@ -440,36 +436,34 @@ struct NewSessionScreenTests {
   }
 }
 
-@Suite("Sidebar actions", .serialized, .timeLimit(.minutes(1)))
-struct SidebarActionsTests {
+@Suite("Sidebar actions", .serialized, .timeLimit(.minutes(1))) struct SidebarActionsTests {
   private let pathA = "/v1/sessions/conv_a"
   private let project = SessionProject(
     id: "p1", name: "Alpha", sessionIds: [], projectID: "p1", icon: nil)
-  private func opened(_ srv: AppServer = threeSessionServer()) async throws
-    -> (ConnectedServerView, ServerSession)
-  {
+  private func opened(_ srv: AppServer = threeSessionServer()) async throws -> (
+    ConnectedServerView, ServerSession
+  ) {
     let sess = try await signedInSession(srv)
     return (connectedView(sess, WindowSelection()), sess)
   }
-  private func summary(_ sess: ServerSession, _ id: String = "conv_a") throws
-    -> OmnigentUIComponents.SessionSummary
-  { OmnigentUIComponents.SessionSummary(try #require(sess.connection.sessionList.session(id))) }
+  private func summary(_ sess: ServerSession, _ id: String = "conv_a") throws -> UISummary {
+    UISummary(try req(sess.connection.sessionList.session(id)))
+  }
   private func pinLabel(_ edit: [String: Any]) -> String? {
     (edit["labels"] as? [String: Any])?["omnigent.pinned"] as? String
   }
   private func archivedRow(_ id: String) -> String {
     sessionRow(id, host: "mac", workspace: "/work/\(id)", updatedAt: 30, archived: true)
   }
-
   @Test func navigationFiltersLinksDropsMenuArchiveAndDelete() async throws {
     defer { UserDefaults.standard.removeObject(forKey: SidebarDisplayDefaults.key) }
     let srv = threeSessionServer()
-    srv.del(pathA, #"{"deleted":true}"#)
-    srv.del("/v1/sessions/conv_c", #"{"deleted":true}"#)
+    _ = (srv.del(pathA, #"{"deleted":true}"#), srv.del("/v1/sessions/conv_c", #"{"deleted":true}"#))
     srv.err("/v1/sessions/conv_b", method: "DELETE", "no", 422)
     let (sess, sel) = (try await signedInSession(srv), WindowSelection(.session("conv_a")))
-    let (view, list) = (connectedView(sess, sel), sess.connection.sessionList)
+    let (view, list, browser) = (connectedView(sess, sel), sess.connection.sessionList, Opened())
     let nav = view.navigation(from: "conv_a")
+    let opener = view.serverLinkOpener(browser.opener, openSettings: nil)
     chk(
       run(sel) { _ in nav.nextSession?() }.page == .session("conv_b"),
       run(sel) { _ in nav.previousSession?() }.page == .session("conv_c"))
@@ -480,10 +474,8 @@ struct SidebarActionsTests {
     view.setDisplay(view.sidebarModel.display.with(show: .archived))
     view.setDisplay(view.sidebarModel.display.with(show: .all))
     #expect(list.filter == .all)
-    let browser = Opened()
-    let opener = view.serverLinkOpener(browser.opener, openSettings: nil)
     for (raw, expected) in [
-      ("\(localBase)/c/conv_b", SidebarDestination.session("conv_b")),
+      ("\(localBase)/c/conv_b", Dest.session("conv_b")),
       ("\(localBase)/c/conv_c?message=m1", .session("conv_c")), ("\(localBase)/usage", .usage),
       ("\(localBase)/", nil),
     ] {
@@ -508,14 +500,11 @@ struct SidebarActionsTests {
       await wait { srv.count("PATCH", pathA) == cnt }
       #expect(pinLabel(try srv.lastPatch(pathA))?.isEmpty == expEmpty)
     }
-    view.drop(rowA, .none)
-    view.drop(rowA, .pin(slotOf: "conv_b"))
+    _ = (view.drop(rowA, .none), view.drop(rowA, .pin(slotOf: "conv_b")))
     try await Task.sleep(for: .milliseconds(80))
     let (before, acts) = (srv.count("PATCH", pathA), view.sessionListActions)
-    acts.rename?(rowA, "Renamed")
-    acts.setUnread?(rowA, true)
-    acts.moveToProject?(rowA, project)
-    acts.stop?(rowA)
+    _ = (acts.rename?(rowA, "Renamed"), acts.setUnread?(rowA, true))
+    _ = (acts.moveToProject?(rowA, project), acts.stop?(rowA))
     await wait {
       srv.count("PATCH", pathA) == before + 2 && list.unreadIDs.contains("conv_a")
         && srv.has("POST", "\(pathA)/events")
@@ -531,20 +520,17 @@ struct SidebarActionsTests {
     #expect(view.sidebarModel.undo?.banner?.kind == .archived(count: 1))
     await wait { sess.tabs.groups["conv_a"] == nil }
     #expect(try srv.lastPatch(pathA)["archived"] as? Bool == true)
-    view.sidebarActions.undo?(try #require(view.sidebarModel.undo?.banner))
+    view.sidebarActions.undo?(try req(view.sidebarModel.undo?.banner))
     await wait { srv.count("PATCH", pathA) == beforeArch + 2 }
-    let restored = try srv.lastPatch(pathA)
-    chk(restored["archived"] as? Bool == false, view.sidebarModel.undo == nil)
+    chk(try srv.lastPatch(pathA)["archived"] as? Bool == false, view.sidebarModel.undo == nil)
     sess.tabs.showChat("conv_a")
     acts.delete?(try summary(sess, "conv_b"))
     await wait { list.editError != nil }
     #expect(sess.tabs.groups["conv_b"] != nil)
-    acts.delete?(rowA)
-    acts.deleteWithBranch?(try summary(sess, "conv_c"), true)
+    _ = (acts.delete?(rowA), acts.deleteWithBranch?(try summary(sess, "conv_c"), true))
     await wait { sess.tabs.groups["conv_a"] == nil && sess.tabs.groups["conv_c"] == nil }
     chk(sess.tabs.groups["conv_b"] != nil, srv.has("DELETE", "/v1/sessions/conv_c"))
   }
-
   @Test func refusedDropsAndArchivesRetry() async throws {
     let srv = threeSessionServer()
     srv.err(pathA, method: "PATCH")
@@ -603,7 +589,6 @@ struct SidebarActionsTests {
       multi.count("PATCH", pathA) == 1, multi.count("PATCH", "/v1/sessions/conv_b") == 2,
       mView.sidebarModel.undo?.banner?.kind == .archived(count: 1))
   }
-
   @Test func worktreeForkProjectMenuAndAdapterDefaults() async throws {
     let (srv, pathW) = (threeSessionServer(), "/v1/sessions/conv_w")
     let wtRow =
@@ -611,9 +596,9 @@ struct SidebarActionsTests {
     let noAgent = sessionRow("conv_no", host: "mac", workspace: "/w", updatedAt: 10)
     srv.list("/v1/sessions", [wtRow, noAgent])
     srv.routeAll([
-      (pathW, nil, wtRow), ("/v1/sessions/conv_no", nil, noAgent),
-      ("/v1/projects/p1", "PATCH", #"{"id":"p1","name":"Renamed"}"#),
-      ("/v1/projects/p1", "DELETE", #"{"deleted":true}"#), ("/v1/projects/order", "PUT", "{}"),
+      pathW: wtRow, "/v1/sessions/conv_no": noAgent,
+      "PATCH /v1/projects/p1": #"{"id":"p1","name":"Renamed"}"#,
+      "DELETE /v1/projects/p1": #"{"deleted":true}"#, "PUT /v1/projects/order": "{}",
     ])
     srv.post(
       "\(pathW)/fork", #"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, 201)
@@ -628,12 +613,9 @@ struct SidebarActionsTests {
     #expect(sess.connection.sessionList.editError?.message == "This session has no agent to fork.")
     let acts = view.sidebarActions
     acts.createProject?("Beta", nil, try summary(sess, "conv_w"))
-    acts.createProject?("Gamma", nil, nil)
-    acts.renameProject?(project, "Renamed", nil)
-    acts.reorderProjects?([project])
-    acts.setProjectSort?(.manual)
-    acts.setProjectSort?(.alphabetical)
-    acts.deleteProject?(project)
+    _ = (acts.createProject?("Gamma", nil, nil), acts.renameProject?(project, "Renamed", nil))
+    _ = (acts.reorderProjects?([project]), acts.setProjectSort?(.manual))
+    _ = (acts.setProjectSort?(.alphabetical), acts.deleteProject?(project))
     await wait {
       srv.count("POST", "/v1/projects") == 2
         && (try? srv.lastPatch(pathW)["project_id"] as? String) == "p2"
@@ -646,44 +628,37 @@ struct SidebarActionsTests {
     UserDefaults.standard.removeObject(forKey: key)
     defer { UserDefaults.standard.removeObject(forKey: key) }
     view.requestArchive(["conv_w"], archived: true)
-    let (req, beforeArch) = (
-      try #require(view.sidebarModel.archiveRequest), srv.count("PATCH", pathW)
-    )
-    view.archiveAnswered(req, delete: true, remember: true)
+    let archReq = try req(view.sidebarModel.archiveRequest)
+    let beforeArch = srv.count("PATCH", pathW)
+    view.archiveAnswered(archReq, delete: true, remember: true)
     await wait { srv.count("PATCH", pathW) == beforeArch + 1 }
-    let arch = try srv.lastPatch(pathW)
-    let defs = try scratchDefaults()
-    let opts = SessionDisplayOptions(show: .mine, groupBy: .harness, details: [.branch])
+    let (arch, defs) = (try srv.lastPatch(pathW), try scratchDefaults())
+    let opts = Disp(show: .mine, groupBy: .harness, details: [.branch])
     let switching = ServerSwitching(
       servers: try ["\(localBase)/", localBase, "https://omni.example.com"].map(testURL),
       organizationServers: [try testURL("https://OMNI.example.com/")], switchTo: { _ in },
       addServer: {})
     chk(
-      req.worktreeSessionIDs == ["conv_w"], UserDefaults.standard.string(forKey: key) == "true",
+      archReq.worktreeSessionIDs == ["conv_w"], UserDefaults.standard.string(forKey: key) == "true",
       arch["archived"] as? Bool == true, arch["delete_worktree"] as? Bool == true,
-      SidebarDisplayDefaults.load(defs) == SessionDisplayOptions(),
-      run(defs) { SidebarDisplayDefaults.save(opts, $0) }.object(
-        forKey: SidebarDisplayDefaults.key) != nil,
-      SidebarDisplayDefaults.load(defs) == opts,
+      SidebarDisplayDefaults.load(defs) == Disp(),
+      run(defs) { SidebarDisplayDefaults.save(opts, $0) }.object(forKey: SidebarDisplayDefaults.key)
+        != nil, SidebarDisplayDefaults.load(defs) == opts,
       run(defs) { $0.set(Data("nope".utf8), forKey: SidebarDisplayDefaults.key) }.data(
-        forKey: SidebarDisplayDefaults.key) != nil,
-      SidebarDisplayDefaults.load(defs) == SessionDisplayOptions(),
+        forKey: SidebarDisplayDefaults.key) != nil, SidebarDisplayDefaults.load(defs) == Disp(),
       switching.choices.map(\.id) == [localBase, "https://omni.example.com"],
       switching.choices.map(\.isOrganization) == [false, true])
   }
 }
 
-@Suite("Sidebar state memo and benchmarks")
-struct SidebarBenchmarks {
+@Suite("Sidebar state memo and benchmarks") struct SidebarBenchmarks {
   nonisolated static let isEnabled = ProcessInfo.processInfo.environment["OMNIGENT_BENCH"] != nil
   private typealias Change = (step: String, apply: (SessionListStore) -> Void)
-  private static let plain = SessionDisplayOptions()
-  private static let byStatus = SessionDisplayOptions(groupBy: .status)
-  private static let sample = sessions(8)
+  private static let (plain, byStatus, sample) = (Disp(), Disp(groupBy: .status), sessions(8))
   static let projects = (0..<6).map {
     ProjectSummary(id: "p\($0)", name: "Project \($0)", icon: nil)
   }
-  static func sessions(_ count: Int) -> [OmnigentCoreFFI.SessionSummary] {
+  static func sessions(_ count: Int) -> [CoreSummary] {
     (0..<count).map { idx in
       Fix.summary(
         "s\(idx)", title: "Fix the cache #\(idx)", updatedAt: Int64(10_000 - idx),
@@ -693,23 +668,19 @@ struct SidebarBenchmarks {
     }
   }
   static func list(_ count: Int) -> SessionListStore {
-    let list = SessionListStore()
-    (list.viewerID, list.projects) = ("me", projects)
-    list.apply(.reset(sessions: sessions(count)))
-    return list
+    run(SessionListStore()) {
+      ($0.viewerID, $0.projects) = ("me", projects)
+      $0.apply(.reset(sessions: sessions(count)))
+    }
   }
-  private func state(
-    _ memo: SidebarStateMemo, _ list: SessionListStore, _ disp: SessionDisplayOptions = Self.plain
-  ) -> SidebarViewState { memo.state(list: list, display: disp, server: nil) }
-  private func fresh(_ list: SessionListStore, _ disp: SessionDisplayOptions = Self.plain)
+  private func state(_ memo: SidebarStateMemo, _ list: SessionListStore, _ disp: Disp = Self.plain)
     -> SidebarViewState
-  { SidebarAdapter.state(list: list, display: disp, server: nil) }
-  private static func row(
-    _ idx: Int, _ edit: (inout OmnigentCoreFFI.SessionSummary) -> Void
-  ) -> SessionListChange {
-    var item = sample[idx]
-    edit(&item)
-    return .upsert(sessions: [item])
+  { memo.state(list: list, display: disp, server: nil) }
+  private func fresh(_ list: SessionListStore, _ disp: Disp = Self.plain) -> SidebarViewState {
+    SidebarAdapter.state(list: list, display: disp, server: nil)
+  }
+  private static func row(_ idx: Int, _ edit: (inout CoreSummary) -> Void) -> SessionListChange {
+    .upsert(sessions: [mod(sample[idx], edit)])
   }
   private static func needsRow(_ idx: Int, _ pending: UInt32) -> SessionListChange {
     row(idx) { ($0.status, $0.pendingRequests) = (.needsResponse, pending) }
@@ -722,22 +693,19 @@ struct SidebarBenchmarks {
         $0.apply(
           row(3) { $0.goalObservation = .init(source: "codex-native", reportedAt: 1, goal: nil) })
       }
-    ),
-    ("title", { $0.apply(row(3) { $0.title = "Renamed" }) }), ("unread", { $0.unreadIDs = ["s2"] }),
-    ("draft", { $0.setDraft("s1", true) }),
+    ), ("title", { $0.apply(row(3) { $0.title = "Renamed" }) }),
+    ("unread", { $0.unreadIDs = ["s2"] }), ("draft", { $0.setDraft("s1", true) }),
     ("status", { $0.apply(row(3) { $0.status = .running }) }),
     ("request", { $0.apply(needsRow(3, 2)) }),
   ]
   private static let moves: [Change] = [
     ("reorder", { $0.apply(row(5) { $0.updatedAt = 20_000 }) }),
-    ("pin", { $0.apply(row(6) { $0.isPinned = true }) }),
-    ("search", { $0.searchText = "#1" }), ("clear", { $0.searchText = "" }),
-    ("filter", { $0.filter = .running }), ("all", { $0.filter = .all }),
-    ("remove", { $0.apply(.remove(ids: ["s7"])) }),
+    ("pin", { $0.apply(row(6) { $0.isPinned = true }) }), ("search", { $0.searchText = "#1" }),
+    ("clear", { $0.searchText = "" }), ("filter", { $0.filter = .running }),
+    ("all", { $0.filter = .all }), ("remove", { $0.apply(.remove(ids: ["s7"])) }),
     ("projects", { $0.projects = Array(projects.prefix(2)) }),
     ("page", { $0.paging.pagingChanged(hasMore: true, isLoading: false) }),
   ]
-
   @Test func memoParityCachingSwitchAndLiveRows() {
     for disp in [
       Self.plain, Self.byStatus, .init(groupBy: .updated), .init(groupBy: .created),
@@ -781,40 +749,36 @@ struct SidebarBenchmarks {
       state(memo, list2, Self.byStatus).list.sessions.count == 4, memo.builds == beforeSw + 2)
     list2.apply(.reset(sessions: Self.sessions(4)))
     let live = SidebarAdapter.live(list2)
-    let (run, needs, inbox) = (
-      { _ = live.filterCount(.running) }, { _ = live.filterCount(.needsResponse) },
-      { _ = live.inboxBadge() }
-    )
+    let (runR, inbox) = ({ _ = live.filterCount(.running) }, { _ = live.inboxBadge() })
+    let needs = { _ = live.filterCount(.needsResponse) }
     func obs(_ reads: [() -> Void], _ edit: () -> Void) -> Bool {
       notifies({ for rdr in reads { rdr() } }, edit)
     }
     chk(
       !obs([inbox, needs]) { list2.apply(Self.row(1) { $0.status = .running }) },
       live.filterCount(.running) == 1,
-      obs([run]) { list2.apply(Self.row(1) { $0.status = .idle }) },
-      !obs([run, needs]) { list2.unreadIDs = ["s2"] }, live.inboxBadge() == "1",
+      obs([runR]) { list2.apply(Self.row(1) { $0.status = .idle }) },
+      !obs([runR, needs]) { list2.unreadIDs = ["s2"] }, live.inboxBadge() == "1",
       obs([inbox]) { list2.unreadIDs = [] }, obs([needs]) { list2.apply(Self.needsRow(2, 1)) },
       live.filterCount(.needsResponse) == 1, live.inboxBadge() == "1")
     list2.apply(.reset(sessions: Self.sessions(4)))
     list2.unreadIDs = []
-    let (shown, noDraft, readCnt) = (
-      { _ = live.row("s1", true) }, { _ = live.row("s1", false) }, { _ = live.counts() }
-    )
+    let (shown, noDraft) = ({ _ = live.row("s1", true) }, { _ = live.row("s1", false) })
+    let readCnt = { _ = live.counts() }
     chk(
       live.row("gone", true) == nil,
       !obs([shown]) { list2.apply(Self.row(2) { $0.preview = "Other" }) },
       obs([shown]) { list2.apply(Self.row(1) { $0.preview = "Mine" }) },
       live.row("s1", true)?.session.preview == "Mine",
-      !obs([noDraft]) { list2.setDraft("s1", true) },
-      live.row("s1", false)?.info.hasDraft == false, live.row("s1", true)?.info.hasDraft == true,
-      obs([shown]) { list2.setDraft("s1", false) }, !obs([shown]) { list2.unreadIDs = ["s2"] },
-      obs([shown]) { list2.unreadIDs = ["s1", "s2"] }, live.row("s1", true)?.isUnread == true,
+      !obs([noDraft]) { list2.setDraft("s1", true) }, live.row("s1", false)?.info.hasDraft == false,
+      live.row("s1", true)?.info.hasDraft == true, obs([shown]) { list2.setDraft("s1", false) },
+      !obs([shown]) { list2.unreadIDs = ["s2"] }, obs([shown]) { list2.unreadIDs = ["s1", "s2"] },
+      live.row("s1", true)?.isUnread == true,
       !obs([readCnt]) { list2.apply(Self.row(2) { $0.preview = "Again" }) },
       obs([readCnt]) { list2.apply(Self.needsRow(1, 2)) }, live.row("s1", true)?.requests == 2,
       live.row("s2", true)?.requests == nil,
       live.counts() == SidebarCounts(inbox: 3, filters: [.running: 0, .needsResponse: 1]))
   }
-
   @Test func directoryDraftGroupingAndLiveInvalidation() {
     let (list, dirMemo, draftMemo) = (Self.list(8), SidebarStateMemo(), SidebarStateMemo())
     func dir(_ avail: Bool) -> [SessionProject] {
@@ -839,8 +803,7 @@ struct SidebarBenchmarks {
     }
     list.apply(Self.row(1) { $0.status = .running })
     chk(!notifies(readVoid) { list.setDraft("s1", true) }, filters.matching(readFilt()).isEmpty)
-    list.apply(.reset(sessions: Self.sample))
-    list.setDraft("s1", false)
+    _ = (list.apply(.reset(sessions: Self.sample)), list.setDraft("s1", false))
     let statusMemo = SidebarStateMemo()
     let readStatus = { _ = state(statusMemo, list, Self.byStatus) }
     readStatus()
@@ -851,18 +814,15 @@ struct SidebarBenchmarks {
       !told("preview"), !told("title"), told("unread"), told("draft"), told("status"),
       !notifies(readStatus) { list.setDraft("s3", true) }, told("request"),
       !notifies(readStatus) { list.apply(Self.needsRow(3, 1)) })
-    func dated(_ ago: Int64 = 60) -> [OmnigentCoreFFI.SessionSummary] {
+    func dated(_ ago: Int64 = 60) -> [CoreSummary] {
       let now = Int64(Date().timeIntervalSince1970)
-      var rows = Self.sessions(3)
-      (rows[0].updatedAt, rows[1].updatedAt, rows[2].updatedAt) = (
-        now, now - ago, now - 40 * 86_400
-      )
-      return rows
+      return mod(Self.sessions(3)) {
+        ($0[0].updatedAt, $0[1].updatedAt, $0[2].updatedAt) = (now, now - ago, now - 40 * 86_400)
+      }
     }
     let (datedList, older) = (Self.list(3), dated(10 * 86_400)[1])
-    var talks = dated()[1]
-    talks.preview = "A new message"
-    for disp in [SessionDisplayOptions(groupBy: .updated), Self.plain, .init(groupBy: .harness)] {
+    let talks = mod(dated()[1]) { $0.preview = "A new message" }
+    for disp in [Disp(groupBy: .updated), Self.plain, .init(groupBy: .harness)] {
       datedList.apply(.reset(sessions: dated()))
       let memo = SidebarStateMemo()
       let readDisp = { _ = state(memo, datedList, disp) }
@@ -871,18 +831,15 @@ struct SidebarBenchmarks {
       if disp.groupBy == .updated {
         #expect(!notifies(readDisp) { datedList.apply(.upsert(sessions: [talks])) })
       }
-      let hit = notifies(readDisp) { datedList.apply(.upsert(sessions: [older])) }
       chk(
-        hit == (disp.groupBy == .updated), datedList.placementRevision == place,
+        notifies(readDisp) { datedList.apply(.upsert(sessions: [older])) }
+          == (disp.groupBy == .updated), datedList.placementRevision == place,
         state(memo, datedList, disp) == fresh(datedList, disp))
     }
   }
-
-  @Test("benchmark: sidebar state for 650 sessions", .enabled(if: isEnabled))
-  func sidebarState() {
-    let (rows, list, memo, clock) = (
-      Self.sessions(650), Self.list(650), SidebarStateMemo(), ContinuousClock()
-    )
+  @Test("benchmark: sidebar state for 650 sessions", .enabled(if: isEnabled)) func sidebarState() {
+    let (rows, list) = (Self.sessions(650), Self.list(650))
+    let (memo, clock) = (SidebarStateMemo(), ContinuousClock())
     _ = state(memo, list)
     func per(_ body: (Int) -> Void) -> Duration {
       clock.measure { for idx in 0..<20 { body(idx) } } / 20
@@ -891,9 +848,7 @@ struct SidebarBenchmarks {
       per { _ in _ = fresh(list) }, per { _ in _ = state(memo, list) },
       per { _ in list.apply(.upsert(sessions: [rows[10]])) },
       per { idx in
-        var item = rows[10]
-        item.updatedAt = Int64(20_000 + idx)
-        list.apply(.upsert(sessions: [item]))
+        list.apply(.upsert(sessions: [mod(rows[10]) { $0.updatedAt = Int64(20_000 + idx) }]))
       }, per { _ in _ = list.needsResponse },
     ]
     print("bench 650: \(times)")

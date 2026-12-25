@@ -8,40 +8,36 @@ nonisolated enum SidebarFamilies {
     case head, first
     case earliest(order: [String])
   }
-  static func groups(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64) -> [String:
-    [SessionSummary]]
-  {
+  static func groups(
+    _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
+  ) -> [String: [SessionSummary]] {
     var families: [String: [SessionSummary]] = [:]
-    for session in sessions {
-      if let family = session.family { families[family.id, default: []].append(session) }
-    }
+    for row in sessions { if let fam = row.family { families[fam.id, default: []].append(row) } }
     return families.mapValues { $0.sorted { leads($0, $1, createdAt: createdAt) } }
   }
   private static func leads(
     _ member: SessionSummary, _ other: SessionSummary, createdAt: (SessionSummary) -> Int64
   ) -> Bool {
-    let (mRep, oRep) = (
-      member.family?.representativeID == member.id, other.family?.representativeID == other.id
-    )
+    let mRep = member.family?.representativeID == member.id
+    let oRep = other.family?.representativeID == other.id
     if mRep != oRep { return mRep }
-    let (mCreated, oCreated) = (createdAt(member), createdAt(other))
-    if mCreated != oCreated { return mCreated < oCreated }
+    let (mTime, oTime) = (createdAt(member), createdAt(other))
+    if mTime != oTime { return mTime < oTime }
     let (mSrc, oSrc) = (member.family?.id == member.id, other.family?.id == other.id)
     return mSrc != oSrc ? mSrc : member.id < other.id
   }
-  static func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64)
-    -> [SessionSummary]
-  {
+  static func ordered(
+    _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
+  ) -> [SessionSummary] {
     let families = groups(sessions, createdAt: createdAt)
-    var listed = Set<String>(minimumCapacity: sessions.count)
-    var result: [SessionSummary] = []
+    var (listed, result) = (Set<String>(minimumCapacity: sessions.count), [SessionSummary]())
     result.reserveCapacity(sessions.count)
-    for session in sessions {
-      if let family = session.family, let members = families[family.id] {
-        guard !listed.contains(session.id) else { continue }
-        for member in members where listed.insert(member.id).inserted { result.append(member) }
-      } else if listed.insert(session.id).inserted {
-        result.append(session)
+    for row in sessions {
+      if let fam = row.family, let members = families[fam.id] {
+        guard !listed.contains(row.id) else { continue }
+        for item in members where listed.insert(item.id).inserted { result.append(item) }
+      } else if listed.insert(row.id).inserted {
+        result.append(row)
       }
     }
     return result
@@ -49,27 +45,27 @@ nonisolated enum SidebarFamilies {
   static func nestDestinations(
     for session: SessionSummary, among sessions: [SessionSummary], isShared: (String) -> Bool
   ) -> [SessionSummary] {
-    var (destinations, indexes) = ([SessionSummary](), [String: Int]())
+    var (dests, indexes) = ([SessionSummary](), [String: Int]())
     for row in sessions {
-      guard let family = row.family, family.id != session.family?.id, row.id != session.id,
+      guard let fam = row.family, fam.id != session.family?.id, row.id != session.id,
         !row.isArchived, !isShared(row.id)
       else { continue }
-      if let index = indexes[family.id] {
-        if family.representativeID == row.id { destinations[index] = row }
+      if let idx = indexes[fam.id] {
+        if fam.representativeID == row.id { dests[idx] = row }
       } else {
-        indexes[family.id] = destinations.count
-        destinations.append(row)
+        indexes[fam.id] = dests.count
+        dests.append(row)
       }
     }
-    return destinations
+    return dests
   }
-  static func visible(_ rows: some Sequence<SessionSummary>, isCollapsed: (String) -> Bool)
-    -> [SessionSummary]
-  {
+  static func visible(
+    _ rows: some Sequence<SessionSummary>, isCollapsed: (String) -> Bool
+  ) -> [SessionSummary] {
     var heads = Set<String>()
     return rows.filter { row in
-      guard let family = row.family else { return true }
-      return heads.insert(family.id).inserted || !isCollapsed(family.id)
+      guard let fam = row.family else { return true }
+      return heads.insert(fam.id).inserted || !isCollapsed(fam.id)
     }
   }
   struct LoadedSessions {
@@ -77,9 +73,8 @@ nonisolated enum SidebarFamilies {
     private let positions: [String: Int]
     init(_ sessions: [SessionSummary]) {
       self.sessions = sessions
-      positions = Dictionary(
-        sessions.indices.lazy.map { (sessions[$0].id, $0) }, uniquingKeysWith: { first, _ in first }
-      )
+      let pairs = sessions.indices.lazy.map { (sessions[$0].id, $0) }
+      positions = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
     }
     subscript(id: String) -> SessionSummary? { positions[id].map { sessions[$0] } }
   }
@@ -104,23 +99,19 @@ nonisolated enum SidebarFamilies {
   ) -> [String: String] {
     let families = groups(sessions, createdAt: createdAt)
     var chosen: [String: String] = [:]
-    for session in sessions {
-      guard let familyID = session.family?.id else { continue }
-      let candidate = title(session)
+    for row in sessions {
+      guard let fid = row.family?.id else { continue }
+      let cand = title(row)
       switch rule {
-      case .head:
-        if chosen[familyID] == nil { chosen[familyID] = families[familyID]?.first.map(title) }
-      case .first: if chosen[familyID] == nil { chosen[familyID] = candidate }
+      case .head: if chosen[fid] == nil { chosen[fid] = families[fid]?.first.map(title) }
+      case .first: if chosen[fid] == nil { chosen[fid] = cand }
       case .earliest(let order):
-        let rank = { (group: String) in order.firstIndex(of: group) ?? order.count }
-        if chosen[familyID].map({ rank($0) > rank(candidate) }) ?? true {
-          chosen[familyID] = candidate
-        }
+        let rank = { (grp: String) in order.firstIndex(of: grp) ?? order.count }
+        if chosen[fid].map({ rank($0) > rank(cand) }) ?? true { chosen[fid] = cand }
       }
     }
-    return Dictionary(
-      sessions.map { ($0.id, $0.family.flatMap { chosen[$0.id] } ?? title($0)) },
-      uniquingKeysWith: { first, _ in first })
+    let pairs = sessions.map { ($0.id, $0.family.flatMap { chosen[$0.id] } ?? title($0)) }
+    return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
   }
   static func canMoveTogether(_ selected: [SessionSummary]) -> Bool {
     let ids = Set(selected.map(\.id))
@@ -137,9 +128,9 @@ nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   /// Normalizes a persisted disclosure key.
   public static func restoredKey(_ key: String) -> String {
     let prefix = "section:"
-    guard key.hasPrefix(prefix), let separator = key.firstIndex(of: "\n") else { return key }
-    return section(String(key[..<separator].dropFirst(prefix.count))).key(
-      family: String(key[key.index(after: separator)...]))
+    guard key.hasPrefix(prefix), let sep = key.firstIndex(of: "\n") else { return key }
+    let title = String(key[..<sep].dropFirst(prefix.count))
+    return section(title).key(family: String(key[key.index(after: sep)...]))
   }
   /// Scope for a project folder.
   public static func project(_ id: String) -> Self { Self(name: "project:\(id)") }
@@ -153,9 +144,9 @@ nonisolated extension SidebarViewState {
   func createdAt(_ session: SessionSummary) -> Int64 {
     rowInfo[session.id]?.createdAt ?? session.updatedAt
   }
-  func visibleRows(_ rows: some Sequence<SessionSummary>, in scope: SidebarFamilyScope)
-    -> [SessionSummary]
-  { SidebarFamilies.visible(rows) { isFamilyCollapsed($0, in: scope) } }
+  func visibleRows(
+    _ rows: some Sequence<SessionSummary>, in scope: SidebarFamilyScope
+  ) -> [SessionSummary] { SidebarFamilies.visible(rows) { isFamilyCollapsed($0, in: scope) } }
 }
 nonisolated extension SidebarSections {
   static func units(of group: SessionGroup, in state: SidebarViewState) -> [SessionSummary] {
@@ -176,87 +167,71 @@ enum SessionRowFamily {
 }
 struct SidebarFamilyLayout {
   let visible: [SessionSummary]
-  private let scope: SidebarFamilyScope
-  private let heads: Set<String>
-  private let continuing: Set<String>
-  private let familySizes: [String: Int]
-  private let memberCounts: [String: Int]
-  private let headTitles: [String: String]
-  private let collapsedFamilies: Set<String>
+  private let (scope, heads, continuing, collapsedFamilies):
+    (SidebarFamilyScope, Set<String>, Set<String>, Set<String>)
+  private let (familySizes, memberCounts, headTitles):
+    ([String: Int], [String: Int], [String: String])
   private let setCollapsed: (@MainActor (String, Bool) -> Void)?
   init(
     rows: [SessionSummary], listedCount: Int = .max, scope: SidebarFamilyScope,
     state: SidebarViewState, setCollapsed: (@MainActor (String, Bool) -> Void)?
   ) {
-    var (heads, folded, continuing) = (Set<String>(), Set<String>(), Set<String>())
-    var (familySizes, memberCounts, headTitles) = (
-      [String: Int](), [String: Int](), [String: String]()
-    )
-    for (index, row) in rows.enumerated() {
-      guard let family = row.family else { continue }
-      familySizes[family.id, default: 0] += 1
-      if state.nestedDrafts[row.id] == nil { memberCounts[family.id, default: 0] += 1 }
-      if headTitles[family.id] == nil {
+    var (heads, folded, cont) = (Set<String>(), Set<String>(), Set<String>())
+    var (sizes, counts, titles) = ([String: Int](), [String: Int](), [String: String]())
+    for (idx, row) in rows.enumerated() {
+      guard let fam = row.family else { continue }
+      sizes[fam.id, default: 0] += 1
+      if state.nestedDrafts[row.id] == nil { counts[fam.id, default: 0] += 1 }
+      if titles[fam.id] == nil {
         heads.insert(row.id)
-        headTitles[family.id] = row.title
-        if index < listedCount, !state.collapsedFamilies.isEmpty,
-          state.isFamilyCollapsed(family.id, in: scope)
+        titles[fam.id] = row.title
+        if idx < listedCount, !state.collapsedFamilies.isEmpty,
+          state.isFamilyCollapsed(fam.id, in: scope)
         {
-          folded.insert(family.id)
+          folded.insert(fam.id)
         }
       }
     }
-    let visible =
+    let vis =
       folded.isEmpty
       ? (listedCount >= rows.count ? rows : Array(rows.prefix(listedCount)))
       : SidebarFamilies.visible(rows.prefix(listedCount), isCollapsed: folded.contains)
     if !heads.isEmpty {
-      for (row, next) in zip(visible, visible.dropFirst()) {
-        if let family = row.family?.id, next.family?.id == family, !heads.contains(next.id) {
-          continuing.insert(row.id)
+      for (row, next) in zip(vis, vis.dropFirst()) {
+        if let fam = row.family?.id, next.family?.id == fam, !heads.contains(next.id) {
+          cont.insert(row.id)
         }
       }
     }
-    (
-      self.visible, self.scope, self.heads, self.continuing, self.familySizes, self.memberCounts,
-      self.headTitles, collapsedFamilies
-    ) = (
-      visible, scope, heads, continuing, familySizes, memberCounts, headTitles,
-      state.collapsedFamilies
-    )
-    self.setCollapsed = setCollapsed
+    (visible, self.scope, self.heads, continuing) = (vis, scope, heads, cont)
+    (familySizes, memberCounts, headTitles) = (sizes, counts, titles)
+    (collapsedFamilies, self.setCollapsed) = (state.collapsedFamilies, setCollapsed)
   }
   func family(of session: SessionSummary) -> SessionRowFamily {
-    guard let family = session.family, familySizes[family.id, default: 0] > 1 else {
-      return .standalone
-    }
+    guard let fam = session.family, familySizes[fam.id, default: 0] > 1 else { return .standalone }
     guard heads.contains(session.id) else {
       return .nested(continues: continuing.contains(session.id))
     }
     guard let setCollapsed else { return .standalone }
-    let key = scope.key(family: family.id)
-    let isExpanded = !collapsedFamilies.contains(key)
-    return .head(isExpanded: isExpanded, toggle: { setCollapsed(key, isExpanded) })
+    let key = scope.key(family: fam.id)
+    let expanded = !collapsedFamilies.contains(key)
+    return .head(isExpanded: expanded, toggle: { setCollapsed(key, expanded) })
   }
   func detail(of session: SessionSummary) -> String? {
-    guard let family = session.family, familySizes[family.id, default: 0] > 1 else { return nil }
+    guard let fam = session.family, familySizes[fam.id, default: 0] > 1 else { return nil }
     if heads.contains(session.id) {
-      let nested = memberCounts[family.id, default: 1] - 1
+      let nested = memberCounts[fam.id, default: 1] - 1
       return nested > 0 ? "Nested sessions: \(nested)" : nil
     }
-    return headTitles[family.id].map { "Nested in: \($0)" }
+    return headTitles[fam.id].map { "Nested in: \($0)" }
   }
 }
 enum SessionFamilyMetrics {
   static let (gutter, chevronWidth): (CGFloat, CGFloat) = (12, 6)
-  static let gutterSpacing = Theme.Spacing.extraSmall
-  static let lead = gutter + gutterSpacing
-  static let step = Theme.Spacing.small
-  static let markWidth: CGFloat = 16
-  static let folderNoteIndent = lead
-  static let connectorX = chevronWidth / 2
-  static let connectorEnd = step + lead - Theme.Spacing.extraSmall
-  static let connectorRadius: CGFloat = 5
+  static let (markWidth, connectorRadius): (CGFloat, CGFloat) = (16, 5)
+  static let (gutterSpacing, step) = (Space.extraSmall, Space.small)
+  static let (lead, folderNoteIndent) = (gutter + gutterSpacing, gutter + gutterSpacing)
+  static let (connectorX, connectorEnd) = (chevronWidth / 2, step + lead - Space.extraSmall)
 }
 nonisolated struct SessionFamilyConnector {
   let turn: CGFloat
@@ -264,15 +239,15 @@ nonisolated struct SessionFamilyConnector {
   let cornerRadius: CGFloat
   func path(in rect: CGRect, transform: CGAffineTransform = .identity) -> CGPath {
     let turnY = min(max(rect.minY + turn, rect.minY), rect.maxY)
-    let (radius, path) = (min(cornerRadius, rect.width, turnY - rect.minY), CGMutablePath())
+    let (rad, path) = (min(cornerRadius, rect.width, turnY - rect.minY), CGMutablePath())
     path.move(to: CGPoint(x: rect.minX, y: rect.minY), transform: transform)
-    path.addLine(to: CGPoint(x: rect.minX, y: turnY - radius), transform: transform)
+    path.addLine(to: CGPoint(x: rect.minX, y: turnY - rad), transform: transform)
+    let ctrl = CGPoint(x: rect.minX, y: turnY)
     path.addQuadCurve(
-      to: CGPoint(x: rect.minX + radius, y: turnY), control: CGPoint(x: rect.minX, y: turnY),
-      transform: transform)
+      to: CGPoint(x: rect.minX + rad, y: turnY), control: ctrl, transform: transform)
     path.addLine(to: CGPoint(x: rect.maxX, y: turnY), transform: transform)
     if continues {
-      path.move(to: CGPoint(x: rect.minX, y: turnY - radius), transform: transform)
+      path.move(to: CGPoint(x: rect.minX, y: turnY - rad), transform: transform)
       path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY), transform: transform)
     }
     return path
@@ -284,28 +259,23 @@ nonisolated struct SessionFamilyConnector {
     let projectIndex: SidebarFamilies.Index
     fileprivate init(_ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar) {
       projectIndex = SidebarFamilies.Index(state.list.sessions)
-      sections = SidebarSections.sections(
-        behavior.holding(state), calendar: calendar,
-        index: behavior.heldOrder.isEmpty ? projectIndex : nil)
+      let idx = behavior.heldOrder.isEmpty ? projectIndex : nil
+      sections = SidebarSections.sections(behavior.holding(state), calendar: calendar, index: idx)
     }
   }
   private struct Inputs: Equatable {
-    var sessions: [SessionSummary]
-    var rowInfo: [String: SessionRowInfo]
-    var projects: [SessionProject]
-    var grouping: SessionGrouping
-    var unread: Set<String>
-    var calendar: Calendar?
-    var day: Date?
-    var order: SessionSort
-    var pinnedOrder: SessionGroupSort
-    var heldOrder: [String: Int]
-    var locale: Locale?
+    var (sessions, rowInfo, projects):
+      ([SessionSummary], [String: SessionRowInfo], [SessionProject])
+    var (grouping, unread, calendar, day): (SessionGrouping, Set<String>, Calendar?, Date?)
+    var (order, pinnedOrder, heldOrder, locale):
+      (
+        SessionSort, SessionGroupSort, [String: Int], Locale?
+      )
   }
   private var previous: (inputs: Inputs, snapshot: Snapshot)?
-  func snapshot(_ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar = .current)
-    -> Snapshot
-  {
+  func snapshot(
+    _ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar = .current
+  ) -> Snapshot {
     let (grouping, pinnedOrder) = (state.display.groupBy, state.sort(of: .pinned))
     let dateGroups = grouping == .created || grouping == .updated
     let inputs = Inputs(
@@ -336,8 +306,7 @@ nonisolated struct SessionFamilyConnector {
   func layout(_ section: SidebarSections.Section, state: SidebarViewState) -> SidebarFamilyLayout {
     if let saved = layouts[section.title], saved.rows == section.sessions { return saved.layout }
     let action: (@MainActor (String, Bool) -> Void)? =
-      if setCollapsed != nil { { [weak self] key, value in self?.setCollapsed?(key, value) } } else
-      { nil }
+      setCollapsed == nil ? nil : { @MainActor [weak self] in self?.setCollapsed?($0, $1) }
     let layout = SidebarFamilyLayout(
       rows: section.sessions, scope: .section(section.title), state: state, setCollapsed: action)
     layouts[section.title] = (section.sessions, layout)
@@ -345,10 +314,10 @@ nonisolated struct SessionFamilyConnector {
   }
 }
 @MainActor struct SidebarPagingControls {
-  let state: SidebarViewState
-  let searchText: String
-  let autoLoads: SidebarAutoLoads
-  let hasOpenSection: Bool
+  let (state, searchText, autoLoads, hasOpenSection):
+    (
+      SidebarViewState, String, SidebarAutoLoads, Bool
+    )
   let load: (@MainActor () -> Void)?
   func showsSearch(hasPalette: Bool) -> Bool { hasPalette && !searchText.trimmed.isEmpty }
   var showsLoadMore: Bool {
@@ -356,19 +325,20 @@ nonisolated struct SessionFamilyConnector {
       && (!searchText.isEmpty || state.quickFilter != nil || hasOpenSection)
   }
   func commands(palette: OpenCommandPaletteAction?) -> SidebarPagingCommands {
-    let search: (@MainActor () -> Void)? =
-      if let palette, showsSearch(hasPalette: true) { { palette.searchSessions(searchText) } } else
-      { nil }
-    return SidebarPagingCommands(
-      search: search,
-      nextPage: showsLoadMore
-        ? load.map {
-          SidebarNextPage(
-            isLoading: state.paging.isLoading, loaded: state.paging.loadedCount,
-            autoLoads: autoLoads,
-            scope: "\(state.display.show)-\(state.quickFilter.map { "\($0)" } ?? "")-\(searchText)",
-            quickFilter: state.quickFilter, hasMatches: !state.list.sessions.isEmpty, load: $0)
-        } : nil)
+    var search: (@MainActor () -> Void)?
+    if let palette, showsSearch(hasPalette: true) {
+      search = { palette.searchSessions(searchText) }
+    }
+    let scope = "\(state.display.show)-\(state.quickFilter.map { "\($0)" } ?? "")-\(searchText)"
+    let next =
+      showsLoadMore
+      ? load.map {
+        SidebarNextPage(
+          isLoading: state.paging.isLoading, loaded: state.paging.loadedCount, autoLoads: autoLoads,
+          scope: scope, quickFilter: state.quickFilter, hasMatches: !state.list.sessions.isEmpty,
+          load: $0)
+      } : nil
+    return SidebarPagingCommands(search: search, nextPage: next)
   }
 }
 @MainActor final class SidebarAutoLoads {
@@ -386,13 +356,8 @@ struct SidebarPagingCommands {
   var nextPage: SidebarNextPage?
 }
 struct SidebarNextPage {
-  let isLoading: Bool
-  let loaded: Int
-  let autoLoads: SidebarAutoLoads
-  let scope: String
-  let quickFilter: SessionFilter?
-  let hasMatches: Bool
-  let load: @MainActor () -> Void
+  let (isLoading, loaded, autoLoads, scope): (Bool, Int, SidebarAutoLoads, String)
+  let (quickFilter, hasMatches, load): (SessionFilter?, Bool, @MainActor () -> Void)
   var title: String {
     switch quickFilter {
     case .running: "Find older running sessions"
@@ -401,7 +366,7 @@ struct SidebarNextPage {
     }
   }
   var accessibilityLabel: String { isLoading ? "Loading more sessions" : title }
-  var accessibilityValue: String { String(localized: "\(loaded) sessions loaded") }
+  var accessibilityValue: String { sloc("\(loaded) sessions loaded") }
   func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool {
     wasLoading && !isLoading && quickFilter != nil && !hasMatches && lastRead != loaded
   }
@@ -409,20 +374,18 @@ struct SidebarNextPage {
 }
 @MainActor final class SidebarPagingTracker {
   private var (appeared, shouldContinue) = (false, false)
-  private var lastRead: Int?
-  private var task: Task<Void, Never>?
+  private var (lastRead, task): (Int?, Task<Void, Never>?) = (nil, nil)
   deinit { task?.cancel() }
   func reset() {
     task?.cancel()
     (task, appeared, shouldContinue, lastRead) = (nil, false, false, nil)
   }
-  @discardableResult func transition(from previous: SidebarNextPage?, to next: SidebarNextPage?)
-    -> Bool
-  {
-    if next == nil
-      || (previous != nil
-        && (previous?.scope != next?.scope || previous?.autoLoads !== next?.autoLoads))
-    {
+  @discardableResult func transition(
+    from previous: SidebarNextPage?, to next: SidebarNextPage?
+  ) -> Bool {
+    let changed =
+      previous != nil && (previous?.scope != next?.scope || previous?.autoLoads !== next?.autoLoads)
+    if next == nil || changed {
       reset()
       return next != nil
     }
@@ -441,9 +404,9 @@ struct SidebarNextPage {
     task = Task { @MainActor [weak self] in
       guard let self, !Task.isCancelled else { return }
       task = nil
-      guard isReady(), let current = latest(), current.takeAutomaticRead() else { return }
-      lastRead = current.loaded
-      current.load()
+      guard isReady(), let cur = latest(), cur.takeAutomaticRead() else { return }
+      lastRead = cur.loaded
+      cur.load()
     }
   }
   func loadManually(_ page: SidebarNextPage?) {
@@ -475,8 +438,8 @@ struct SidebarSessionSource {
     let showsDraft: Bool
   }
   private var (latest, subscription): (SidebarRowContent?, Subscription?) = (nil, nil)
-  private let observation = SidebarCellObservation()
   private var display: ((SidebarRowContent?) -> Void)?
+  private let observation = SidebarCellObservation()
   func follow(_ source: SidebarSessionSource, apply: @escaping (SessionRow) -> Void) {
     let next = source.live.map {
       Subscription(
@@ -489,25 +452,24 @@ struct SidebarSessionSource {
     display?(latest)
     guard changed, let next, let live = source.live else { return }
     subscription = next
-    observation.observe {
-      live.row(next.identity.sessionID, next.showsDraft)
-    } apply: { [weak self] content in
-      guard let self, latest != content else { return }
-      latest = content
-      display?(content)
-    }
+    observation.observe(
+      { live.row(next.identity.sessionID, next.showsDraft) },
+      apply: { [weak self] content in
+        guard let self, latest != content else { return }
+        latest = content
+        display?(content)
+      })
   }
   func startIfNeeded() { observation.startIfNeeded() }
   func cancel() {
     observation.cancel()
-    display = nil
-    (subscription, latest) = (nil, nil)
+    (display, subscription, latest) = (nil, nil, nil)
   }
 }
 extension SidebarView {
-  func tableSession(_ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil)
-    -> SidebarSessionSource
-  {
+  func tableSession(
+    _ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
+  ) -> SidebarSessionSource {
     let selected =
       selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
     return SidebarSessionSource(
@@ -521,9 +483,8 @@ extension SidebarView {
   }
 }
 @MainActor final class SidebarCellObservation {
-  private var pending: (() -> Void)?
+  private var (pending, worker): ((() -> Void)?, Task<Void, Never>?) = (nil, nil)
   private var (queued, revision) = (false, 0)
-  private var worker: Task<Void, Never>?
   deinit { worker?.cancel() }
   func cancel() {
     revision &+= 1
@@ -534,15 +495,15 @@ extension SidebarView {
     _ read: @escaping @MainActor @Sendable () -> Value, apply: @escaping @MainActor (Value) -> Void
   ) {
     cancel()
-    let revision = revision
+    let rev = revision
     pending = { [weak self] in
       let task = Task.immediate { @MainActor [weak self] in
         for await value in Observations(read) {
-          guard !Task.isCancelled, self?.revision == revision else { return }
+          guard !Task.isCancelled, self?.revision == rev else { return }
           apply(value)
         }
       }
-      if self?.revision == revision { self?.worker = task } else { task.cancel() }
+      if self?.revision == rev { self?.worker = task } else { task.cancel() }
     }
     guard !queued else { return }
     queued = true
@@ -556,19 +517,4 @@ extension SidebarView {
     pending = nil
     start?()
   }
-}
-@MainActor final class SidebarCreatorTooltip {
-  let request: SessionCreatorLookup.Request
-  private let task: Task<Void, Never>
-  init(
-    _ request: SessionCreatorLookup.Request, lookup: SessionCreatorLookup,
-    receive: @escaping @MainActor (String?) -> Void
-  ) {
-    self.request = request
-    task = Task {
-      let title = await lookup.title(afterHover: request)
-      if !Task.isCancelled { receive(title) }
-    }
-  }
-  deinit { task.cancel() }
 }

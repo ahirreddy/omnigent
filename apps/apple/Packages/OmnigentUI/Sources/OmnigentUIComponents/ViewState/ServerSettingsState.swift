@@ -5,82 +5,56 @@ public import OmnigentCoreFFI
 nonisolated public enum ServerSettingsPane: String, Hashable, Sendable, CaseIterable, Identifiable {
   case account, harnesses, customAgents, mcp, integrations, sessions, advisor, git
   case importSessions, adminGeneral, members, policies, sharing, archived
-  private static let info: [Self: (title: String, symbol: String)] = [
-    .account: ("Account", "person.crop.circle"), .harnesses: ("Harnesses", "cpu"),
-    .customAgents: ("Custom Agents", "person.crop.rectangle.stack"), .mcp: ("MCP", "powerplug"),
-    .integrations: ("Sandbox Integrations", "square.grid.2x2"),
-    .sessions: ("Sessions", "text.bubble"), .advisor: ("Omni Advisor", "lightbulb"),
-    .git: ("Git", "arrow.triangle.branch"),
-    .importSessions: ("Import Sessions", "square.and.arrow.down"),
-    .adminGeneral: ("General", "gearshape.2"), .members: ("Members", "person.2"),
-    .policies: ("Policies", "hand.raised"), .sharing: ("Sharing", "person.badge.plus"),
-    .archived: ("Archived Sessions", "archivebox"),
-  ]
   /// The pane itself.
   public var id: Self { self }
   /// Display title.
-  public var title: String { Self.info[self]?.title ?? "" }
-  /// SF Symbol name.
-  public var systemImage: String { Self.info[self]?.symbol ?? "gearshape" }
-  /// Whether this pane belongs under Admin.
-  public var isAdmin: Bool { [.adminGeneral, .members, .policies, .sharing].contains(self) }
+  public var title: String {
+    pick(
+      "Account", "Harnesses", "Custom Agents", "MCP", "Sandbox Integrations", "Sessions",
+      "Omni Advisor", "Git", "Import Sessions", "General", "Members", "Policies", "Sharing",
+      "Archived Sessions")
+  }
+  var systemImage: String {
+    pick(
+      "person.crop.circle", "cpu", "person.crop.rectangle.stack", "powerplug", "square.grid.2x2",
+      "text.bubble", "lightbulb", "arrow.triangle.branch", "square.and.arrow.down", "gearshape.2",
+      "person.2", "hand.raised", "person.badge.plus", "archivebox")
+  }
+  var isAdmin: Bool { [.adminGeneral, .members, .policies, .sharing].contains(self) }
 }
 /// A harness row known to the server.
 nonisolated public struct ServerHarness: Hashable, Sendable, Identifiable {
   /// Stable identifier.
   public var id: String
-  /// Display name.
-  public var name: String
-  /// Harness id.
-  public var harness: String
-  /// Whether enabled on the server.
-  public var isEnabled: Bool
-  /// Optional readiness note.
-  public var note: String?
-  /// Creates a harness row.
-  public init(id: String, name: String, harness: String, isEnabled: Bool, note: String? = nil) {
-    (self.id, self.name, self.harness, self.isEnabled) = (id, name, harness, isEnabled)
-    self.note = note
-  }
+  var name: String
+  var harness: String
+  var isEnabled: Bool
+  var note: String?
 }
-/// Default policy row backed by ``DefaultPolicyRecord``.
-public typealias ServerSettingRow = DefaultPolicyRecord
-/// MCP registry service row backed by ``McpServiceRecord``.
-public typealias MCPServiceRow = McpServiceRecord
-/// Sandbox provider connection backed by ``ProviderConnectionRecord``.
-public typealias ProviderConnectionRow = ProviderConnectionRecord
-/// Server member backed by ``ServerMemberRecord``.
-public typealias ServerMember = ServerMemberRecord
+typealias ServerSettingRow = DefaultPolicyRecord
+typealias MCPServiceRow = McpServiceRecord
+typealias ProviderConnectionRow = ProviderConnectionRecord
+typealias ServerMember = ServerMemberRecord
 /// Built-in policy handler backed by ``PolicyRegistryEntry``.
 public typealias PolicyTemplate = PolicyRegistryEntry
-/// Minted invite link backed by ``MemberInvite``.
-public typealias MemberInviteLink = MemberInvite
-/// Server-wide sharing settings backed by ``SharingSettingsRecord``.
-public typealias SharingViewState = SharingSettingsRecord
+typealias MemberInviteLink = MemberInvite
+typealias SharingViewState = SharingSettingsRecord
 nonisolated extension DefaultPolicyRecord {
   var stableID: String { id ?? "config:\(name)" }
-  /// Whether the policy is managed outside the UI.
-  public var isReadOnly: Bool { fromConfig || id == nil }
-  /// Display detail line (handler path or URL).
-  public var detail: String { handler }
-  /// Whether the policy applies to new sessions.
-  public var isEnabled: Bool { enabled }
+  var isReadOnly: Bool { fromConfig || id == nil }
+  var detail: String { handler }
+  var isEnabled: Bool { enabled }
 }
 nonisolated extension McpServiceRecord {
-  /// Display name, falling back to `id` when `title` is empty.
-  public var name: String { title.isEmpty ? id : title }
-  /// Description text, or empty when omitted.
-  public var detail: String { description ?? "" }
-  /// Whether the caller's account is connected.
-  public var isConnected: Bool { connected }
+  var name: String { title.isEmpty ? id : title }
+  var detail: String { description ?? "" }
+  var isConnected: Bool { connected }
 }
 nonisolated extension ProviderConnectionRecord {
   /// Provider identifier.
   public var id: String { provider }
-  /// Whether the provider account is connected.
-  public var isConnected: Bool { connected }
-  /// Human-readable provider name.
-  public var name: String {
+  var isConnected: Bool { connected }
+  var name: String {
     provider == "github" ? "GitHub" : provider == "databricks" ? "Databricks" : provider
   }
 }
@@ -93,18 +67,15 @@ nonisolated extension ServerMemberRecord {
     } ?? "Never signed in"
   }
   func canResetPassword(accountsEnabled: Bool) -> Bool { accountsEnabled && hasPassword }
-  /// Whether the member can be removed.
-  public func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool {
+  func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool {
     accountsEnabled && id != currentUserID
   }
 }
 nonisolated extension PolicyRegistryEntry {
-  /// One parameter of a policy handler.
-  public typealias Param = PolicyParam
+  typealias Param = PolicyParam
   /// Handler path identifying the template.
   public var id: String { handler }
-  /// Handler description.
-  public var detail: String { description }
+  var detail: String { description }
   /// Convenience initializer for unit tests.
   public init(
     id: String, name: String, detail: String, suggestedName: String, params: [PolicyParam]
@@ -113,41 +84,33 @@ nonisolated extension PolicyRegistryEntry {
       handler: id, name: name, description: detail, isFactory: !params.isEmpty, params: params,
       suggestedName: suggestedName)
   }
-  /// Whether this template matches a filter string.
-  public func matches(_ filter: String) -> Bool {
+  func matches(_ filter: String) -> Bool {
     let query = filter.trimmingCharacters(in: .whitespaces)
     return query.isEmpty || name.localizedCaseInsensitiveContains(query)
       || description.localizedCaseInsensitiveContains(query)
   }
 }
 nonisolated extension PolicyParam {
-  /// Parameter name.
-  public var id: String { key }
-  /// Parameter description.
-  public var detail: String? { description }
+  var id: String { key }
+  var detail: String? { description }
 }
 nonisolated extension MemberInvite { var expiresDate: Date? { expiresAt?.unixDate } }
 /// A choice in a settings menu.
 nonisolated public struct SettingChoice: Hashable, Sendable, Identifiable {
   /// Wire value.
   public var id: String
-  /// Display label.
   public var title: String
   /// Creates a choice.
   public init(id: String, title: String) { (self.id, self.title) = (id, title) }
 }
 nonisolated extension SharingSettingsRecord {
-  /// Identity initializer for callers converting from the core record.
-  public init(_ record: Self) { self = record }
   var modeChoices: [SettingChoice] { Self.choices(modeOptions, current: mode) }
-  /// Maximum public link grant level.
-  public var publicLevel: String? { publicMaxLevel }
+  var publicLevel: String? { publicMaxLevel }
   var publicLevelChoices: [SettingChoice] {
     Self.choices(publicMaxLevelOptions, current: publicMaxLevel)
   }
   var publicLevelEditable: Bool { publicMaxLevelEditable }
-  /// Which new sessions start public.
-  public var defaultPublic: String? { defaultPublicSessions }
+  var defaultPublic: String? { defaultPublicSessions }
   var defaultPublicChoices: [SettingChoice] {
     Self.choices(defaultPublicSessionsOptions, current: defaultPublicSessions)
   }
@@ -155,21 +118,19 @@ nonisolated extension SharingSettingsRecord {
   var nestedAgentDestinationChoices: [SettingChoice] {
     Self.choices(nestedAgentDestinationsOptions, current: nestedAgentDestinations)
   }
-  /// Menu choices for `options`, keeping `current` listed when omitted by the server.
-  public static func choices(_ options: [String], current: String?) -> [SettingChoice] {
-    var values = options
-    if let current, !options.contains(current) { values.insert(current, at: 0) }
-    return values.map { SettingChoice(id: $0, title: title($0)) }
+  static func choices(_ options: [String], current: String?) -> [SettingChoice] {
+    ((current.map { options.contains($0) ? [] : [$0] } ?? []) + options).map {
+      SettingChoice(id: $0, title: title($0))
+    }
   }
   private static let titles = [
     "on": "Anyone can share", "read_only": "Read-only sharing",
     "restricted_read_only": "Read-only, with people on this server", "off": "Off", "read": "Read",
     "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
-    "current_host": "Current host only",
-    "current_host_or_new_sandbox": "Current host or new sandbox", "any_host": "Any available host",
+    "current_host": "Current host only", "any_host": "Any available host",
+    "current_host_or_new_sandbox": "Current host or new sandbox",
   ]
-  /// Human-readable label for a sharing or nested-agent option value.
-  public static func title(_ value: String) -> String {
+  static func title(_ value: String) -> String {
     titles[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized
   }
 }
@@ -183,12 +144,9 @@ nonisolated public enum SharingChange: Hashable, Sendable {
 }
 /// Server administration view state loaded per pane.
 nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
-  /// Servers to pick from.
-  public var servers: [ServerChoice]
-  /// Panes offered by this server and caller.
-  public var panes: [ServerSettingsPane]
-  /// Server harnesses.
-  public var harnesses: [ServerHarness]
+  var servers: [ServerChoice]
+  var panes: [ServerSettingsPane]
+  var harnesses: [ServerHarness]
   /// MCP registry services.
   public var mcpServices: [McpServiceRecord]
   /// Provider connections.
@@ -200,23 +158,17 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   /// Available policy templates.
   public var policyTemplates: [PolicyRegistryEntry] = []
   /// Sharing settings; `nil` until loaded.
-  public var sharing: SharingViewState?
+  public var sharing: SharingSettingsRecord?
   /// Loaded archived sessions.
   public var archived: [SessionSummary]
-  /// Whether more archived sessions exist on the server.
-  public var hasMoreArchived: Bool
+  var hasMoreArchived: Bool
   /// Hosts supporting local session import.
   public var importHosts: [SettingChoice]
-  /// Harnesses supporting import.
-  public var importSources: [SettingChoice]
-  /// Whether the server can remove a session's worktree on archive.
-  public var archiveWorktreeCleanup: Bool
-  /// Whether the caller is an admin.
-  public var isAdmin: Bool
-  /// Whether the current pane is loading.
-  public var isLoading: Bool
-  /// Whether a change is in flight.
-  public var isSaving: Bool
+  var importSources: [SettingChoice]
+  var archiveWorktreeCleanup: Bool
+  var isAdmin: Bool
+  var isLoading: Bool
+  var isSaving: Bool
   /// Load or save error message.
   public var errorMessage: String?
   /// Signed-in account summary for the Account pane.
@@ -240,7 +192,7 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
     servers: [ServerChoice], panes: [ServerSettingsPane] = ServerSettingsPane.allCases,
     harnesses: [ServerHarness] = [], mcpServices: [McpServiceRecord] = [],
     connections: [ProviderConnectionRecord] = [], members: [ServerMemberRecord] = [],
-    policies: [DefaultPolicyRecord] = [], sharing: SharingViewState? = nil,
+    policies: [DefaultPolicyRecord] = [], sharing: SharingSettingsRecord? = nil,
     archived: [SessionSummary] = [], hasMoreArchived: Bool = false,
     importHosts: [SettingChoice] = [], importSources: [SettingChoice] = [],
     archiveWorktreeCleanup: Bool = false, isAdmin: Bool = false, isLoading: Bool = false,
@@ -260,8 +212,7 @@ public struct ServerSettingsActions {
   public var load: (@MainActor (ServerSettingsPane) -> Void)?
   /// Load available panes for the server.
   public var loadServer: (@MainActor () -> Void)?
-  /// Enable or disable a harness.
-  public var setHarnessEnabled: (@MainActor (ServerHarness, Bool) -> Void)?
+  var setHarnessEnabled: (@MainActor (ServerHarness, Bool) -> Void)?
   /// Connect an MCP service with a personal token.
   public var connectMCP: (@MainActor (McpServiceRecord, String) async -> Bool)?
   /// Disconnect an MCP account.
@@ -315,16 +266,11 @@ public struct ServerSettingsActions {
 }
 /// Signed-in account summary for the Account pane.
 nonisolated public struct ServerAccountState: Hashable, Sendable {
-  /// User identifier.
-  public var userID: String
-  /// Whether the caller is an administrator.
-  public var isAdmin: Bool
-  /// Whether password change is available.
-  public var canChangePassword: Bool
-  /// Whether Settings offers the Admin view toggle.
-  public var offersAdminView: Bool
-  /// Whether Admin view is enabled.
-  public var adminViewOn: Bool
+  var userID: String
+  var isAdmin: Bool
+  var canChangePassword: Bool
+  var offersAdminView: Bool
+  var adminViewOn: Bool
   /// Creates account state.
   public init(
     userID: String, isAdmin: Bool = false, canChangePassword: Bool = false,
@@ -336,12 +282,9 @@ nonisolated public struct ServerAccountState: Hashable, Sendable {
 }
 /// Extra metadata for an archived session row.
 nonisolated public struct ArchivedSessionInfo: Hashable, Sendable {
-  /// Project id filter key.
-  public var projectID: String?
-  /// Archive timestamp in Unix seconds.
-  public var archivedAt: Int64
-  /// Whether the caller owns and may delete the session.
-  public var canDelete: Bool
+  var projectID: String?
+  var archivedAt: Int64
+  var canDelete: Bool
   /// Creates archived session info.
   public init(projectID: String? = nil, archivedAt: Int64, canDelete: Bool) {
     (self.projectID, self.archivedAt, self.canDelete) = (projectID, archivedAt, canDelete)
@@ -369,12 +312,12 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   /// Kind of Inbox item.
   public enum Kind: Hashable, Sendable {
     case approval, question, comment, unread, suggestion, automationFailure
-    private static let titles: [Self: String] = [
-      .approval: "Approval needed", .question: "Question", .comment: "Comment", .unread: "Unread",
-      .suggestion: "Suggestion", .automationFailure: "Automation failed",
-    ]
-    /// Display label.
-    public var title: String { Self.titles[self] ?? "Unread" }
+    var title: String {
+      [
+        .approval: "Approval needed", .question: "Question", .comment: "Comment",
+        .suggestion: "Suggestion", .automationFailure: "Automation failed",
+      ][self] ?? "Unread"
+    }
   }
   /// Stable item identifier.
   public var id: String
@@ -382,8 +325,7 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   public var kind: Kind
   /// Associated session id.
   public var sessionId: String
-  /// Session title.
-  public var sessionTitle: String
+  var sessionTitle: String
   /// Single-line preview text.
   public var preview: String
   /// Item timestamp.
@@ -398,8 +340,7 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   public var executionContext: String = ""
   /// Whether the item is pinned.
   public var isPinned = false
-  /// Request creation timestamp, when known.
-  public var waitingSince: Date?
+  var waitingSince: Date?
   /// Decision resolution progress phase.
   public var phase: DecisionPhase = .pending
   /// Whether this account is read-only for the item.
@@ -417,22 +358,23 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   /// Agent-posted suggestion payload for ``Kind/suggestion``.
   public var suggestion: InboxSuggestion?
   /// Failed automation payload for ``Kind/automationFailure``.
-  public var automationFailure: InboxAutomationFailure?
+  public var automationFailure: AutomationFailureRecord?
   /// Whether Mark All as Read may clear this item.
   public var canMarkInBulk: Bool {
     isUnread && kind != .approval && kind != .question && reply != .sending
   }
-  /// Whether this request still awaits resolution.
+  /// Whether this approval or question still awaits a response.
   public var isUnresolved: Bool {
     phase == .pending
       ? (decision.map { !$0.answered } ?? (kind == .approval || kind == .question))
       : !phase.isAnswered
   }
   var canApprove: Bool {
-    guard !isReadOnly, isUnresolved, let decision, case .approval = decision.kind,
-      phase != .resolving, !phase.isAnswered
-    else { return false }
-    return true
+    if !isReadOnly, isUnresolved, let decision, case .approval = decision.kind {
+      phase != .resolving && !phase.isAnswered
+    } else {
+      false
+    }
   }
   var approvesDirectly: Bool { canApprove && decision?.permissions.plan == nil }
   /// Creates an Inbox item.
@@ -446,14 +388,10 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
 }
 /// File comment details for an Inbox item.
 nonisolated public struct InboxComment: Hashable, Sendable {
-  /// Comment author name.
-  public var author: String
-  /// Workspace-relative file path.
-  public var path: String
-  /// Quoted anchor snippet.
-  public var anchor: String?
-  /// Comment body text.
-  public var body: String
+  var author: String
+  var path: String
+  var anchor: String?
+  var body: String
   /// Creates an Inbox comment.
   public init(author: String, path: String, anchor: String? = nil, body: String) {
     (self.author, self.path, self.anchor, self.body) = (author, path, anchor, body)
@@ -469,18 +407,12 @@ nonisolated public enum InboxFilter: String, Hashable, Sendable, CaseIterable, I
   case all, unread, awaiting, advisor
   /// The filter itself.
   public var id: Self { self }
-  /// Display title.
-  public var title: String {
-    self == .all
-      ? "All" : self == .unread ? "Unread" : self == .awaiting ? "Needs you" : "Omni Advisor"
+  var title: String { pick("All", "Unread", "Needs you", "Omni Advisor") }
+  static func offered(advisorTab: InboxAdvisorTab, chosen: Self) -> [Self] {
+    advisorTab == .shown || (advisorTab == .loading && chosen == .advisor)
+      ? allCases : allCases.filter { $0 != .advisor }
   }
-  /// Offered filter tabs given the Omni Advisor tab state and active selection.
-  public static func offered(advisorTab: InboxAdvisorTab, chosen: Self) -> [Self] {
-    let showsAdvisor = advisorTab == .shown || (advisorTab == .loading && chosen == .advisor)
-    return showsAdvisor ? allCases : allCases.filter { $0 != .advisor }
-  }
-  /// Active tab after clamping to offered tabs.
-  public static func effective(_ chosen: Self, advisorTab: InboxAdvisorTab) -> Self {
+  static func effective(_ chosen: Self, advisorTab: InboxAdvisorTab) -> Self {
     offered(advisorTab: advisorTab, chosen: chosen).contains(chosen) ? chosen : .all
   }
 }
@@ -490,8 +422,7 @@ nonisolated public enum InboxAdvisorTab: Hashable, Sendable { case hidden, loadi
 nonisolated public struct InboxViewState: Hashable, Sendable {
   /// Items ordered newest first.
   public var items: [InboxItem]
-  /// Reference "now" for date grouping; `nil` uses current time.
-  public var now: Date?
+  var now: Date?
   /// Shared attention count of sessions needing attention.
   public var needsYouCount: Int?
   /// Count of sessions whose Inbox details failed to load.
@@ -533,18 +464,14 @@ nonisolated public struct InboxViewState: Hashable, Sendable {
 }
 /// Actions for the Inbox page.
 public struct InboxActions {
-  /// Open the item's session.
-  public var open: (@MainActor (InboxItem) -> Void)?
+  var open: (@MainActor (InboxItem) -> Void)?
   /// Open a tagged session by id.
   public var openTaggedSession: (@MainActor (String) -> Void)?
-  /// Mark one item as read.
-  public var markRead: (@MainActor (InboxItem) -> Void)?
+  var markRead: (@MainActor (InboxItem) -> Void)?
   /// Mark matching items as read; final flag targets the entire unsearched filter.
   public var markAllRead: (@MainActor ([InboxItem], InboxFilter, Bool) async -> Void)?
-  /// Send an inline reply to an unread session.
-  public var reply: (@MainActor (InboxItem, String) -> Void)?
-  /// Answer a decision card in place.
-  public var respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)?
+  var reply: (@MainActor (InboxItem, String) -> Void)?
+  var respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)?
   /// Validate form answers with the core.
   public var validateForm:
     (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)?
@@ -557,9 +484,9 @@ public struct InboxActions {
   /// Execute a suggestion action by index.
   public var takeSuggestionAction: (@MainActor (InboxItem, Int) -> Void)?
   /// Dismiss a suggestion with a chosen reason.
-  public var dismissSuggestion: (@MainActor (InboxItem, InboxDismissChoice) -> Void)?
+  public var dismissSuggestion: (@MainActor (InboxItem, InboxDismissOption) -> Void)?
   /// Open a suggestion link.
-  public var openLink: (@MainActor (InboxLink) -> Void)?
+  public var openLink: (@MainActor (InboxLinkRecord) -> Void)?
   /// Open a suggestion's source session.
   public var openSource: (@MainActor (InboxItem) -> Void)?
   /// Open a failed automation.
@@ -585,25 +512,20 @@ public struct InboxActions {
 /// Agent-posted Inbox item backed by ``AgentInboxItemRecord``.
 @dynamicMemberLookup
 nonisolated public struct InboxSuggestion: Hashable, Sendable, CoreRecordWrapping {
-  /// Core inbox item record.
-  public var record: AgentInboxItemRecord
-  /// Display title of the source session.
-  public var sourceTitle: String
-  /// Available dismiss reasons.
-  public var dismissChoices: [InboxDismissChoice]
+  var record: AgentInboxItemRecord
+  var sourceTitle: String
+  var dismissChoices: [InboxDismissOption]
   /// Whether posted by Omni Advisor.
   public var isAdvisor: Bool
   /// Core key path for dynamic member lookup.
   public static var coreKeyPath: WritableKeyPath<Self, AgentInboxItemRecord> { \.record }
-  /// Markdown body text.
-  public var body: String { record.bodyMd }
+  var body: String { record.bodyMd }
   var charts: [InboxChart] { record.charts.map(InboxChart.init) }
-  /// Action button labels.
-  public var actions: [String] { record.actions.map(\.label) }
+  var actions: [String] { record.actions.map(\.label) }
   /// Creates a suggestion from a core record.
   public init(
     _ record: AgentInboxItemRecord, sourceTitle: String = "its session",
-    dismissChoices: [InboxDismissChoice] = inboxDismissOptions(), isAdvisor: Bool = false
+    dismissChoices: [InboxDismissOption] = inboxDismissOptions(), isAdvisor: Bool = false
   ) {
     var stored = record
     if isAdvisor { stored.kindLabel = "\(advisorName()) \u{00B7} \(record.kindLabel)" }
@@ -611,67 +533,45 @@ nonisolated public struct InboxSuggestion: Hashable, Sendable, CoreRecordWrappin
     (self.dismissChoices, self.isAdvisor) = (dismissChoices, isAdvisor)
   }
 }
-/// Link on an agent-posted Inbox item.
-public typealias InboxLink = InboxLinkRecord
-/// Automation failure item backed by ``AutomationFailureRecord``.
-public typealias InboxAutomationFailure = AutomationFailureRecord
-/// Dismiss menu choice backed by ``InboxDismissOption``.
-public typealias InboxDismissChoice = InboxDismissOption
+typealias InboxLink = InboxLinkRecord
+typealias InboxAutomationFailure = AutomationFailureRecord
+typealias InboxDismissChoice = InboxDismissOption
 nonisolated extension InboxLinkRecord {
-  /// Stable link identifier.
-  public var id: String { sessionId.map { "session:\($0)" } ?? webUrl ?? title }
+  var id: String { sessionId.map { "session:\($0)" } ?? webUrl ?? title }
   /// Target session id, if this link opens a session.
-  public var sessionID: String? {
-    get { sessionId }
-    set { sessionId = newValue }
-  }
+  public var sessionID: String? { sessionId }
   /// Target web URL, if this link opens a web page.
   public var url: URL? { webUrl.flatMap(URL.init) }
 }
-/// Line or bar chart attached to an agent-posted Inbox item, backed by ``InboxChartRecord``.
 @dynamicMemberLookup
-nonisolated public struct InboxChart: Hashable, Sendable, Identifiable, CoreRecordWrapping {
-  /// Core chart record.
-  public var record: InboxChartRecord
-  /// Core key path for dynamic member lookup.
-  public static var coreKeyPath: WritableKeyPath<Self, InboxChartRecord> { \.record }
-  /// Stable chart identifier.
-  public var id: String { record.title }
-  /// Shaded band index range between highlight labels.
-  public var highlight: ClosedRange<Int>? {
+nonisolated struct InboxChart: Hashable, Sendable, Identifiable, CoreRecordWrapping {
+  var record: InboxChartRecord
+  static var coreKeyPath: WritableKeyPath<Self, InboxChartRecord> { \.record }
+  var id: String { record.title }
+  var highlight: ClosedRange<Int>? {
     guard let from = record.highlightFrom.flatMap({ record.labels.firstIndex(of: $0) }),
       let to = record.highlightTo.flatMap({ record.labels.firstIndex(of: $0) })
     else { return nil }
     return min(from, to)...max(from, to)
   }
-  /// Labeled vertical markers keyed by label index.
-  public var markers: [Int: String] {
+  var markers: [Int: String] {
     Dictionary(
       record.markers.compactMap { marker in
         record.labels.firstIndex(of: marker.at).map { ($0, marker.label) }
       }, uniquingKeysWith: { _, latest in latest })
   }
-  /// Source label.
-  public var source: String? { record.sourceLabel }
-  /// Source web URL.
-  public var sourceURL: URL? { record.sourceUrl.flatMap(URL.init) }
-  /// Creates a chart from a core record.
-  public init(_ record: InboxChartRecord) { self.record = record }
+  var source: String? { record.sourceLabel }
+  var sourceURL: URL? { record.sourceUrl.flatMap(URL.init) }
+  init(_ record: InboxChartRecord) { self.record = record }
 }
 nonisolated extension AutomationFailureRecord {
   /// Automation id.
   public var automationID: String { taskId }
-  /// Automation name.
-  public var name: String { taskName }
+  var name: String { taskName }
 }
 nonisolated extension InboxDismissOption {
-  /// Dismiss reason identifier.
-  public var id: InboxDismissReason { reason }
-  /// Menu display label.
-  public var title: String {
-    get { label }
-    set { label = newValue }
-  }
+  var id: InboxDismissReason { reason }
+  var title: String { label }
 }
 /// One board of the Canvas (Main or a project).
 nonisolated public struct CanvasBoard: Hashable, Sendable, Identifiable {
@@ -679,8 +579,7 @@ nonisolated public struct CanvasBoard: Hashable, Sendable, Identifiable {
   public var id: String
   /// Display name.
   public var name: String
-  /// Optional emoji icon.
-  public var icon: String?
+  var icon: String?
   /// Creates a Canvas board.
   public init(id: String, name: String, icon: String? = nil) {
     (self.id, self.name, self.icon) = (id, name, icon)
@@ -688,14 +587,10 @@ nonisolated public struct CanvasBoard: Hashable, Sendable, Identifiable {
 }
 /// Pull request link displayed on a Canvas card.
 nonisolated public struct CanvasPullRequest: Hashable, Sendable {
-  /// Formatted PR chip text.
-  public var text: String
-  /// PR page URL.
-  public var url: URL
-  /// Hover tooltip describing title, status, and freshness.
-  public var tooltip: String
-  /// Accessibility label for the link.
-  public var accessibilityLabel: String
+  var text: String
+  var url: URL
+  var tooltip: String
+  var accessibilityLabel: String
   /// Creates a Canvas PR link.
   public init(text: String, url: URL, tooltip: String, accessibilityLabel: String) {
     (self.text, self.url, self.tooltip) = (text, url, tooltip)
@@ -719,38 +614,30 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
   /// Card status badge state.
   public enum State: Hashable, Sendable {
     case needsYou, running, unread, failed, idle
-    private static let labels: [Self: String] = [
-      .needsYou: "Needs response", .running: "Running", .unread: "New messages", .failed: "Failed",
-      .idle: "Idle",
-    ]
-    private static let fromAttention: [SessionAttentionState: Self] = [
-      .needsYou: .needsYou, .failed: .failed, .working: .running, .unread: .unread, .idle: .idle,
-    ]
-    /// Display label shown under the title.
-    public var label: String { Self.labels[self] ?? "Idle" }
-    /// Maps a sidebar attention state to a card badge state.
-    public init(_ attention: SessionAttentionState) {
-      self = Self.fromAttention[attention] ?? .idle
+    var label: String {
+      [
+        .needsYou: "Needs response", .running: "Running", .unread: "New messages",
+        .failed: "Failed",
+      ][self] ?? "Idle"
+    }
+    init(_ attention: SessionAttentionState) {
+      self =
+        [.needsYou: .needsYou, .failed: .failed, .working: .running, .unread: .unread][attention]
+        ?? .idle
     }
   }
   /// Session id.
   public var id: String
-  /// Session title.
-  public var title: String
-  /// Badge state.
-  public var state: State
-  /// Workspace directory label.
-  public var workspace: String
-  /// Optional git branch name.
-  public var branch: String?
+  var title: String
+  var state: State
+  var workspace: String
+  var branch: String?
   /// Pending request count.
   public var requests = 1
   /// Stored PR link, if any.
   public var pullRequest: CanvasPullRequest?
-  /// Card left edge in points.
-  public var left: Int
-  /// Card top edge in points.
-  public var top: Int
+  var left: Int
+  var top: Int
   /// Creates a Canvas card.
   public init(
     id: String, title: String, state: State, workspace: String, branch: String? = nil, left: Int,
@@ -762,12 +649,9 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
 }
 /// Canvas page view state.
 nonisolated public struct CanvasViewState: Hashable, Sendable {
-  /// Available boards, Main first.
-  public var boards: [CanvasBoard]
-  /// Active board id.
-  public var activeBoard: String
-  /// Cards on the active board.
-  public var cards: [CanvasCard]
+  var boards: [CanvasBoard]
+  var activeBoard: String
+  var cards: [CanvasCard]
   /// Whether the first load is in flight.
   public var isLoading = false
   /// Whether a background refresh is in flight.
@@ -787,8 +671,7 @@ nonisolated public struct CanvasViewState: Hashable, Sendable {
 }
 /// Actions for the Canvas page.
 public struct CanvasActions {
-  /// Open a session by id.
-  public var open: (@MainActor (String) -> Void)?
+  var open: (@MainActor (String) -> Void)?
   /// Select a board by id.
   public var selectBoard: (@MainActor (String) -> Void)?
   /// Move a card to `(left, top)` coordinates.
@@ -831,26 +714,19 @@ nonisolated public enum SidebarViewCommand: Hashable, Sendable {
 nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   /// Stable result identity.
   public var id: String
-  /// Display title.
-  public var title: String
-  /// Secondary detail line.
-  public var detail: String
-  /// SF Symbol name.
-  public var symbol: String
-  /// Formatted keyboard shortcut.
-  public var shortcut: String
-  /// Whether the command is currently enabled.
-  public var isEnabled: Bool
+  var title: String
+  var detail: String
+  var symbol: String
+  var shortcut: String
+  var isEnabled: Bool
   /// Hidden search keywords.
   public var keywords: [String]
-  /// Destination executed when chosen.
   public var target: PaletteTarget
   /// Linked PR metadata for session rows.
   public var pullRequest: PalettePullRequest?
   /// Whether the target session is archived.
   public var archivedSession = false
-  /// Ancestor breadcrumb for nested sessions.
-  public var breadcrumb: PaletteBreadcrumb?
+  var breadcrumb: PaletteBreadcrumb?
   /// Creates a palette entry.
   public init(
     id: String, title: String, detail: String = "", symbol: String, shortcut: String = "",
@@ -864,12 +740,9 @@ nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
 }
 /// Server-backed session search results for the command palette.
 nonisolated public struct PaletteSearchResults: Hashable, Sendable {
-  /// Sessions matching by title.
-  public var titles: [PaletteEntry]
-  /// Sessions matching by message content.
-  public var messages: [PaletteEntry]
-  /// Search failure message.
-  public var failure: String?
+  var titles: [PaletteEntry]
+  var messages: [PaletteEntry]
+  var failure: String?
   /// Whether more results exist on the server.
   public var hasMore = false
   /// Creates palette search results.
@@ -891,16 +764,12 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var pullRequestCommands: [PaletteEntry] = []
   /// Whether Discard review is offered.
   public var canDiscardReview = false
-  /// Active server display name.
-  public var scope: String
-  /// Loaded sessions, newest first.
-  public var sessions: [PaletteEntry]
+  var scope: String
+  var sessions: [PaletteEntry]
   /// Saved view commands for this account.
   public var sidebarViewCommands: [PaletteEntry] = []
-  /// Configured servers in preference order.
-  public var servers: [PaletteEntry]
-  /// Whether a waiting request exists for Next Request.
-  public var hasNextRequest: Bool
+  var servers: [PaletteEntry]
+  var hasNextRequest: Bool
   /// Whether Automations is offered.
   public var showsAutomations = false
   /// Whether Workflows is offered.
@@ -922,16 +791,13 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
 }
 /// Navigation and search callbacks for the command palette.
 public struct PaletteActions {
-  /// Execute a chosen target after dismissing the palette.
-  public var perform: @MainActor (PaletteTarget) -> Void
-  /// Search the server for matching sessions.
-  public var search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)?
-  /// Load archive-inclusive recent sessions.
-  public var recent: (@MainActor (_ limit: Int) async -> PaletteSearchResults?)?
+  var perform: @MainActor (PaletteTarget) -> Void
+  var search: (@MainActor (String, Int) async -> PaletteSearchResults)?
+  var recent: (@MainActor (Int) async -> PaletteSearchResults?)?
   /// Creates palette actions.
   public init(
     perform: @escaping @MainActor (PaletteTarget) -> Void,
-    search: (@MainActor (_ query: String, _ limit: Int) async -> PaletteSearchResults)? = nil,
+    search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil
   ) { (self.perform, self.search, self.recent) = (perform, search, recent) }
 }
@@ -939,60 +805,47 @@ public struct PaletteActions {
 nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiable {
   /// Entry id.
   public var id: String
-  /// Display label.
-  public var label: String
-  /// SF Symbol name.
-  public var systemImage: String
-  /// Target destination.
-  public var destination: SidebarDestination
+  var label: String
+  var systemImage: String
+  var destination: SidebarDestination
   /// Creates a sidebar extension entry.
   public init(id: String, label: String, icon: String?, extensionID: String, route: String) {
     (self.id, self.label) = (id, label)
     systemImage = Self.systemImage(forIcon: icon)
     destination = .extensionPage(extensionID: extensionID, route: route)
   }
-  private static let iconSymbols = [
-    "dashboard": "rectangle.3.group", "panels-top-left": "sidebar.left",
-    "search": "magnifyingglass",
-  ]
-  /// Maps web extension icon names to SF Symbols.
-  public static func systemImage(forIcon icon: String?) -> String {
-    icon.flatMap { iconSymbols[$0] } ?? "puzzlepiece.extension"
+  static func systemImage(forIcon icon: String?) -> String {
+    [
+      "dashboard": "rectangle.3.group", "panels-top-left": "sidebar.left",
+      "search": "magnifyingglass",
+    ][icon ?? ""] ?? "puzzlepiece.extension"
   }
 }
 /// Lifecycle state of a mounted extension page.
 nonisolated public struct ExtensionPageState: Hashable, Sendable {
   /// Startup phase of the extension page.
   public enum Phase: Hashable, Sendable {
-    case loading, activating, ready
+    case loading, activating, ready, notFound
     case failed(String)
-    case notFound
   }
-  /// Page display title.
-  public var title: String
+  var title: String
   /// Current startup phase.
   public var phase: Phase
-  /// Native host HTML framing the bundle once loaded.
-  public var hostPage: String?
-  /// Mount token changing on each retry.
-  public var mountID: String
+  var hostPage: String?
+  var mountID: String
   /// Creates extension page state.
   public init(title: String, phase: Phase, hostPage: String? = nil, mountID: String = "") {
     (self.title, self.phase, self.hostPage, self.mountID) = (title, phase, hostPage, mountID)
   }
-  /// Failure card heading.
-  public var failureTitle: String { "\(title) could not start" }
+  var failureTitle: String { "\(title) could not start" }
 }
 /// Host callbacks for an extension page.
 public struct ExtensionPageActions {
-  /// Retry loading after failure.
-  public var retry: @MainActor () -> Void
-  /// Notify the page when dark mode changes.
-  public var themeChanged: @MainActor (Bool) -> Void
+  var retry: @MainActor () -> Void
+  var themeChanged: @MainActor (Bool) -> Void
   /// Creates extension page actions.
   public init(
     retry: @escaping @MainActor () -> Void, themeChanged: @escaping @MainActor (Bool) -> Void
   ) { (self.retry, self.themeChanged) = (retry, themeChanged) }
-  /// No-op actions for previews and tests.
   public static let inert = Self(retry: {}, themeChanged: { _ in })
 }

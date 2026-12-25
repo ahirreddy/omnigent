@@ -2,15 +2,13 @@
 
 use serde_json::{Value, json};
 
+use super::SessionError;
 use super::json::Obj;
 use super::requests::{session_path, uncertain, validate_identifier};
-use super::{ClientCore, SessionError};
-use crate::http::HttpTransport;
 
 client_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BrowserActionClaim => "Outcome of claiming a browser action." {
-        Claimed { claim_token: String },
-        NotClaimed,
+        Claimed { claim_token: String }, NotClaimed,
     }
     #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum BrowserActionError => "Browser action claim/delivery error." {
         #[error("The browser action has no claim token. Claim it before posting a result.")] MissingClaimToken,
@@ -21,58 +19,36 @@ client_enums! {
     }
 }
 
-fn claim_from(value: &Value) -> Result<BrowserActionClaim, String> {
-    let obj = Obj::of(value, "browser action claim")?;
-    if !obj.opt_bool("claimed")?.ok_or("`claimed` is missing")? {
-        return Ok(BrowserActionClaim::NotClaimed);
-    }
-    let claim_token = obj
-        .non_empty("claim_token")?
-        .ok_or("a granted claim has no `claim_token`")?;
-    Ok(BrowserActionClaim::Claimed { claim_token })
+fns! {
+    fn claim_from(value: &Value) -> Result<BrowserActionClaim, String> => {
+        let obj = Obj::of(value, "browser action claim")?;
+        if !obj.opt_bool("claimed")?.ok_or("`claimed` is missing")? { return Ok(BrowserActionClaim::NotClaimed); }
+        let claim_token = obj.non_empty("claim_token")?.ok_or("a granted claim has no `claim_token`")?;
+        Ok(BrowserActionClaim::Claimed { claim_token })
+    };
 }
 
-impl<T: HttpTransport> ClientCore<T> {
-    /// Claims `action_id` of `session_id` (the session whose stream delivered the request).
-    pub async fn claim_browser_action(
-        &self,
-        session_id: &str,
-        action_id: &str,
-    ) -> Result<BrowserActionClaim, SessionError> {
+client_methods! {
+    pub async fn claim_browser_action(&self, session_id: &str, action_id: &str) -> BrowserActionClaim => {
         let path = session_path(session_id, &format!("/browser/action_claim/{action_id}"))?;
         validate_identifier(action_id)?;
         let ack = dispatch!(self, self.write_json("POST", &path, &json!({})).await)?;
-        claim_from(&ack)
-            .map_err(|detail| uncertain(format!("unreadable claim acknowledgement: {detail}")))
-    }
-
-    /// Posts the `result` object (`{ok, error?, data?, data_url?}`) of a claimed action.
-    pub async fn post_browser_action_result(
-        &self,
-        session_id: &str,
-        action_id: &str,
-        claim_token: &str,
-        result: Value,
-    ) -> Result<BrowserActionDelivery, SessionError> {
+        claim_from(&ack).map_err(|d| uncertain(format!("unreadable claim acknowledgement: {d}")))
+    };
+    pub async fn post_browser_action_result(&self, session_id: &str, action_id: &str, claim_token: &str, result: Value) -> BrowserActionDelivery => {
         let path = session_path(session_id, &format!("/browser/action_result/{action_id}"))?;
         validate_identifier(action_id)?;
-        if claim_token.is_empty() {
-            return Err(BrowserActionError::MissingClaimToken.into());
-        }
+        if claim_token.is_empty() { return Err(BrowserActionError::MissingClaimToken.into()); }
         let body = json!({"result": result, "claim_token": claim_token});
         let ack = match dispatch!(self, self.write_json("POST", &path, &body).await) {
             Err(SessionError::Forbidden) => return Err(BrowserActionError::ClaimRejected.into()),
             other => other?,
         };
         let resolved = Obj::of(&ack, "browser action result")
-            .and_then(|obj| obj.opt_bool("resolved"))
-            .map_err(|detail| uncertain(format!("unreadable result acknowledgement: {detail}")))?;
-        Ok(if resolved == Some(false) {
-            BrowserActionDelivery::Expired
-        } else {
-            BrowserActionDelivery::Resolved
-        })
-    }
+            .and_then(|o| o.opt_bool("resolved"))
+            .map_err(|d| uncertain(format!("unreadable result acknowledgement: {d}")))?;
+        Ok(if resolved == Some(false) { BrowserActionDelivery::Expired } else { BrowserActionDelivery::Resolved })
+    };
 }
 
 #[cfg(test)]
@@ -129,10 +105,8 @@ mod tests {
         let sent = c.transport().writes().len();
         let (p5, c6) = (post("", json!({})), claim("../x"));
         chk! {
-            c3 => Err(E::DeliveryUncertain { .. });
-            c4 => Err(E::DeliveryUncertain { .. });
-            c5 => Err(E::Rejected { status: 404, .. });
-            p3 => Err(E::DeliveryUncertain { .. });
+            c3 => Err(E::DeliveryUncertain { .. }); c4 => Err(E::DeliveryUncertain { .. });
+            c5 => Err(E::Rejected { status: 404, .. }); p3 => Err(E::DeliveryUncertain { .. });
             c6 => Err(E::InvalidIdentifier { .. });
         }
         eqs! {

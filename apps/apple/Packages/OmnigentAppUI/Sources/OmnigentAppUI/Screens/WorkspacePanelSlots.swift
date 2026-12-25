@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentDeepLinks
@@ -10,7 +11,7 @@ import OmnigentWorkspaceUI
 struct WorkspacePanelSlots {
   let workspace: WorkspaceBrowserModel?
   var sessionURL: URL?
-  let panel: SessionPanelStore?
+  let panel: PanelStore?
   let terminals: TerminalStore?
   let tabRoutes: ConversationTabRoutes?
   let terminalNames: DeclaredTerminals
@@ -19,12 +20,12 @@ struct WorkspacePanelSlots {
   var canEdit = true
   var pullRequestSandbox = PullRequestSandbox.awake
   var fileSandbox = WorkspaceListSandbox.available
-  var newSideChat: (@MainActor () -> Void)?
+  var newSideChat: VoidAction?
   var agents: NativeView?
   var tasks: TasksSlot?
   let composer: ComposerStore?
-  var report: @MainActor (String) -> Void = { _ in }
-  var context = NativeViewContext()
+  var report: IDAction = { _ in }
+  var context = ViewContext()
   var views = WorkspacePanelViews()
   var slots: WorkspaceSlots {
     var slots = WorkspaceSlots()
@@ -35,14 +36,10 @@ struct WorkspacePanelSlots {
     if let panel {
       slots.pullRequests = PullRequestAdapter.state(panel)
       slots.refreshPullRequests = asyncAction(panel.reloadPullRequests)
-      let commit: (@MainActor (String) -> Void)? =
+      let commit: IDAction? =
         if panel.usesHostPullRequests, let url = panel.openPullRequest,
           let open = tabRoutes?.openPullRequestCommit
-        {
-          { @MainActor in open(url, $0) }
-        } else {
-          nil
-        }
+        { { @MainActor in open(url, $0) } } else { nil }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
         panel, canEdit: canEdit, sandbox: pullRequestSandbox, openCommitInTab: commit, in: context)
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
@@ -97,8 +94,8 @@ struct WorkspacePanelSlots {
   }
   static func documents(
     _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
-    report: @escaping @MainActor (String) -> Void = { _ in },
-    in context: NativeViewContext = .init(), views: WorkspacePanelViews = WorkspacePanelViews()
+    report: @escaping IDAction = { _ in }, in context: ViewContext = .init(),
+    views: WorkspacePanelViews = WorkspacePanelViews()
   ) -> InspectorDocuments {
     let viewer = WorkspaceDownloadDestination.panel(
       workspace, actions: actions, report: report,
@@ -175,24 +172,19 @@ struct WorkspacePanelSlots {
   }
 }
 final class WorkspacePanelViews {
-  weak var files: WorkspaceDownloadDestination?
-  weak var changes: WorkspaceDownloadDestination?
-  weak var search: WorkspaceDownloadDestination?
-  weak var documents: WorkspaceDownloadDestination?
+  weak var files, changes, search, documents: WorkspaceDownloadDestination?
   weak var agents: NativeView?
 }
 final class WorkspaceDownloadDestination: NativeSlot {
-  private var show: (() -> Void)?
+  private var (show, download): ((() -> Void)?, Task<Void, Never>?) = (nil, nil)
   private weak var source: WorkspaceBrowserModel?
-  private var download: Task<Void, Never>?
   deinit { download?.cancel() }
   static func panel<Screen: WorkspaceScreen>(
-    _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
-    report: @escaping @MainActor (String) -> Void, in context: NativeViewContext,
-    reusing existing: WorkspaceDownloadDestination?, content: (WorkspaceActions) -> Screen
+    _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions, report: @escaping IDAction,
+    in context: ViewContext, reusing existing: WorkspaceDownloadDestination?,
+    content: (WorkspaceActions) -> Screen
   ) -> WorkspaceDownloadDestination {
-    let host =
-      existing?.source === workspace ? (existing ?? Self(content: nil)) : Self(content: nil)
+    let host = existing?.source === workspace ? (existing ?? Self(frame: .zero)) : Self(frame: .zero)
     if host.attachmentDidChange == nil {
       host.attachmentDidChange = { [weak host] attached in if attached { host?.show?() } }
     }
@@ -230,8 +222,7 @@ final class WorkspaceDownloadDestination: NativeSlot {
   }
 }
 final class WorkspacePanelDefaults {
-  private let choices = NativeObservation()
-  private let documents = NativeObservation()
+  private let (choices, documents) = (Watch(), Watch())
   private weak var owner: WorkspaceBrowserModel?
   func update(
     workspace: WorkspaceBrowserModel?, choice: NativeValue<WorkspacePanelDefault?>,
@@ -261,8 +252,7 @@ final class WorkspacePanelDefaults {
   }
   func stop() {
     owner = nil
-    choices.cancel()
-    documents.cancel()
+    cancelAll(choices, documents)
   }
 }
 extension ConversationContainer {
@@ -273,8 +263,7 @@ extension ConversationContainer {
   fileprivate var workspaceStore: WorkspaceStore? { workspace?.source as? WorkspaceStore }
 }
 final class WorkspacePanelReader {
-  private let changes = NativeObservation()
-  private let loading = ConversationRead<Read>()
+  private let (changes, loading) = (Watch(), ConversationRead<Read>())
   private struct Read: Equatable {
     let session: ObjectIdentifier
     let reconnections: Int

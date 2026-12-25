@@ -4,7 +4,7 @@ public import OmnigentCoreFFI
 import OmnigentWorkspaceUI
 
 /// The composer of one conversation.
-@Observable public final class ComposerStore {
+@Observable public final class ComposerStore: SessionCoreStore {
   @ObservationIgnored let mentionHistory = DraftMentionHistory()
   /// The draft text after the last quote.
   public var text = "" {
@@ -37,9 +37,8 @@ import OmnigentWorkspaceUI
       if configuration?.harness != oldValue?.harness || configuration?.wrapper != oldValue?.wrapper
       {
         submissionHarnessRevision &+= 1
-        (nativeSubmissionModes, nativeQueue, unconfirmedQueueStart, nativeQueueIsStale) = (
-          nil, nil, nil, false
-        )
+        (nativeSubmissionModes, nativeQueue, unconfirmedQueueStart) = (nil, nil, nil)
+        nativeQueueIsStale = false
         queueReadRevision &+= 1
       }
       if configuration != oldValue { refreshRules() }
@@ -176,10 +175,10 @@ import OmnigentWorkspaceUI
   public func loadSkills() async {
     do {
       let catalog = try await core.sessionSkills(sessionId: sessionID)
-      setIfChanged(on: self, \.skills, to: catalog.skills)
-      setIfChanged(on: self, \.skillsProblem, to: String.skillsWarning(catalog.warnings))
+      set(\.skills, catalog.skills)
+      set(\.skillsProblem, String.skillsWarning(catalog.warnings))
     } catch { skillsProblem = String.skillsUnavailable(error) }
-    do { setIfChanged(on: self, \.slashOptions, to: try await core.slashOptions()) } catch {
+    do { set(\.slashOptions, try await core.slashOptions()) } catch {
       if skillsProblem == nil {
         skillsProblem = "Some commands are unavailable: \(coreError(error).message)"
       }
@@ -208,8 +207,9 @@ import OmnigentWorkspaceUI
     } catch is CancellationError { return } catch { lastError = coreError(error) }
   }
   func transfer(_ id: UInt64, firstMessage: Bool) async throws {
-    guard activeUploads[id] == nil
-    else { throw CoreError.InvalidState(message: "File is uploading.") }
+    guard activeUploads[id] == nil else {
+      throw CoreError.InvalidState(message: "File is uploading.")
+    }
     defer { refreshAttachments() }
     guard let uploadHTTP else {
       if firstMessage {
@@ -219,24 +219,23 @@ import OmnigentWorkspaceUI
       }
       return
     }
-    let request = AttachmentUploadRequest(http: uploadHTTP) { [weak self] in
-      self?.refreshAttachments()
+    let req = AttachmentUploadRequest(http: uploadHTTP) { [weak self] in self?.refreshAttachments()
     }
-    activeUploads[id] = request
+    activeUploads[id] = req
     defer { activeUploads[id] = nil }
     do {
       try await core.transferAttachment(
-        sessionId: sessionID, itemId: id, firstMessage: firstMessage, transport: request)
-    } catch { if !request.cancelled { throw error } }
-    if request.cancelled {
+        sessionId: sessionID, itemId: id, firstMessage: firstMessage, transport: req)
+    } catch { if !req.cancelled { throw error } }
+    if req.cancelled {
       try core.removeAttachment(sessionId: sessionID, itemId: id)
       throw CancellationError()
     }
   }
   /// Removes a staged file.
   public func removeAttachment(_ id: UInt64) {
-    if let request = activeUploads[id] {
-      request.cancel()
+    if let req = activeUploads[id] {
+      req.cancel()
       return
     }
     recordingError { try core.removeAttachment(sessionId: sessionID, itemId: id) }
@@ -283,11 +282,9 @@ public enum ComposerSendOutcome: Sendable, Equatable {
   case openSession(String)
 }
 struct ConversationFacts: Equatable {
-  var tokensUsed: UInt64?
-  var contextWindow: UInt64?
+  var tokensUsed, contextWindow: UInt64?
   var items: Int
-  var isRunning: Bool
-  var hostOnline: Bool
+  var isRunning, hostOnline: Bool
   var permissionLevel: Int64?
 }
 extension ComposerStore {
@@ -340,16 +337,14 @@ extension ComposerStore {
         contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
     case .mcp: commandNotice = nil
     case .permissions:
-      (text, commandNotice) = ("", nil)
-      approvalPickerRequests += 1
+      (text, commandNotice, approvalPickerRequests) = ("", nil, approvalPickerRequests + 1)
     case .show(let output): commandNotice = output
     case .goal:
       (text, commandNotice) = ("", nil)
       return .goal
     case .rewind:
-      (text, commandNotice, rewindPicker) = (
-        "", nil, RewindPicker(sessionID: sessionID, core: core)
-      )
+      (text, commandNotice) = ("", nil)
+      rewindPicker = RewindPicker(sessionID: sessionID, core: core)
       return .rewind
     }
     return .handled
@@ -614,11 +609,11 @@ extension DraftMentionEditing {
 @MainActor final class DraftMentionHistory {
   private let managers = NSHashTable<UndoManager>.weakObjects()
   func remove(_ path: String, from draft: any DraftMentionEditing, using manager: UndoManager?) {
-    guard let index = draft.mentions.firstIndex(of: path) else { return }
+    guard let idx = draft.mentions.firstIndex(of: path) else { return }
     change(present: false, using: manager) { [weak draft] present in
       guard let draft, draft.mentions.contains(path) != present else { return false }
       if present {
-        draft.mentions.insert(path, at: min(index, draft.mentions.count))
+        draft.mentions.insert(path, at: min(idx, draft.mentions.count))
       } else {
         draft.mentions.removeAll { $0 == path }
       }

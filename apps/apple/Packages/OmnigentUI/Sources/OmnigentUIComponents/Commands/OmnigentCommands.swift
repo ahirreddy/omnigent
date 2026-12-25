@@ -223,12 +223,10 @@ public enum AppShortcuts {
   private static let shiftedKeys: [Character: String] = ["{": "[", "}": "]", "|": "\\"]
   /// Formats a shortcut in system modifier order followed by its key glyph.
   public static func text(_ shortcut: AppShortcut) -> String {
-    let (unshifted, modifiers) = (shiftedKeys[shortcut.key.character], shortcut.modifiers)
-    let prefix =
-      (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "")
-      + (modifiers.contains(.shift) || unshifted != nil ? "⇧" : "")
-      + (modifiers.contains(.command) ? "⌘" : "")
-    return prefix + (unshifted ?? keyName(shortcut.key))
+    let (unshifted, mod) = (shiftedKeys[shortcut.key.character], shortcut.modifiers)
+    return (mod.contains(.control) ? "⌃" : "") + (mod.contains(.option) ? "⌥" : "")
+      + (mod.contains(.shift) || unshifted != nil ? "⇧" : "") + (mod.contains(.command) ? "⌘" : "")
+      + (unshifted ?? keyName(shortcut.key))
   }
   /// Returns the key's display name or glyph.
   public static func keyName(_ key: ShortcutKey) -> String {
@@ -251,10 +249,9 @@ public enum AppShortcuts {
   let shortcut: AppShortcut?
   let run: (@MainActor () -> Void)?
   let symbol: String?
-  init(
-    _ title: String, _ shortcut: AppShortcut?, _ run: (@MainActor () -> Void)?,
-    symbol: String? = nil
-  ) { (self.title, self.shortcut, self.run, self.symbol) = (title, shortcut, run, symbol) }
+  init(_ title: String, _ shortcut: AppShortcut?, _ run: (@MainActor () -> Void)?, symbol: String? = nil) {
+    (self.title, self.shortcut, self.run, self.symbol) = (title, shortcut, run, symbol)
+  }
   static var divider: Self { Self("", nil, nil) }
   var isDivider: Bool { title.isEmpty }
 }
@@ -269,26 +266,17 @@ public enum AppShortcuts {
   let closeWindow: (@MainActor () -> Void)?
   /// Creates a command source for the active Mac window or an individual mobile scene.
   public init(
-    context: @escaping @MainActor () -> NativeViewContext?,
-    closeWindow: (@MainActor () -> Void)? = nil
+    context: @escaping @MainActor () -> NativeViewContext?, closeWindow: (@MainActor () -> Void)? = nil
   ) { (self.context, self.closeWindow) = (context, closeWindow) }
-  private typealias K = AppShortcuts
+  private typealias Keys = AppShortcuts
   func items(_ group: Group, in ctx: NativeViewContext?) -> [WindowMenuCommand] {
     let (srv, tab) = (ctx?.serverCommands, ctx?.tabCommands)
     return switch group {
-    case .newSession:
-      [
-        .init("New Session", K.newSession, srv?.newSession),
-        .init("New Window", K.newWindow, srv?.newWindow),
-      ]
-    case .settings: [.init("Settings…", K.settings, ctx?.openSettingsScreen?.callAsFunction)]
-    case .reconnect: [.init("Reconnect", K.reconnect, srv?.reconnect)]
-    case .server:
-      [
-        .init("Change Server…", nil, srv?.changeServer),
-        .init("Sign Out of Server", nil, srv?.signOut),
-      ]
-    case .newTab: [.init("New Tab", K.newTab, tab?.newTab)]
+    case .newSession: [.init("New Session", Keys.newSession, srv?.newSession), .init("New Window", Keys.newWindow, srv?.newWindow)]
+    case .settings: [.init("Settings…", Keys.settings, ctx?.openSettingsScreen?.callAsFunction)]
+    case .reconnect: [.init("Reconnect", Keys.reconnect, srv?.reconnect)]
+    case .server: [.init("Change Server…", nil, srv?.changeServer), .init("Sign Out of Server", nil, srv?.signOut)]
+    case .newTab: [.init("New Tab", Keys.newTab, tab?.newTab)]
     case .close: close(tab)
     case .tabs: Self.tabs(tab)
     case .split: Self.split(tab)
@@ -299,17 +287,44 @@ public enum AppShortcuts {
     }
   }
   private static func aliases(_ ctx: NativeViewContext?) -> [WindowMenuCommand] {
-    var items = [WindowMenuCommand]()
-    if let toggle = ctx?.paletteToggleSidebar {
-      items.append(.init("Toggle Sidebar", K.toggleSidebarAlias, toggle))
-    }
+    var items = ctx?.paletteToggleSidebar.map { [WindowMenuCommand("Toggle Sidebar", Keys.toggleSidebarAlias, $0)] } ?? []
     if ctx?.sessionCommands?.offersTerminalSplit != true, let focus = ctx?.tabCommands?.focusPane {
-      items += [
-        .init("Focus Previous Pane", K.previousPane) { focus(.leading) },
-        .init("Focus Next Pane", K.nextPane) { focus(.trailing) },
-      ]
+      items += [.init("Focus Previous Pane", Keys.previousPane) { focus(.leading) }, .init("Focus Next Pane", Keys.nextPane) { focus(.trailing) }]
     }
     return items
+  }
+  static func navigation(_ ctx: NativeViewContext?) -> [WindowMenuCommand] {
+    let (tabs, pal) = (ctx?.tabCommands, ctx?.paletteCommands)
+    let recent: [WindowMenuCommand] = ctx?.recentSessions.map { rec in
+      [.init("Next Recent Session", Keys.recentSessions) { rec.step(1) }, .init("Previous Recent Session", Keys.recentSessionsBack) { rec.step(-1) }]
+    } ?? []
+    return [.init("Back", Keys.goBack, ctx?.pageBack?.perform ?? tabs?.goBack), .init("Forward", Keys.goForward, tabs?.goForward)] + recent + [
+      .divider, .init("Command Palette…", Keys.commandPalette, pal?.openPalette),
+      .init("Find Session by Name…", Keys.findSession, pal?.findSession), .init("Keyboard Shortcuts…", Keys.keyboardShortcuts, pal?.openShortcuts),
+    ]
+  }
+  static func conversation(_ act: SessionCommandActions?) -> [WindowMenuCommand] {
+    let send = act?.approveOwnsCommandReturn == true ? nil : Keys.send
+    let split: [WindowMenuCommand] = act?.offersTerminalSplit == true ? [
+      .init("Split Terminal Right", Keys.splitTerminalRight, act?.splitTerminalRight),
+      .init("Split Terminal Down", Keys.splitTerminalDown, act?.splitTerminalDown),
+      .init("Close Terminal Pane…", nil, act?.closeTerminalPane),
+      .init("Next Terminal Pane", Keys.nextPane, act?.nextTerminalPane),
+      .init("Previous Terminal Pane", Keys.previousPane, act?.previousTerminalPane),
+    ] : []
+    return [
+      .init("Send Message", send, act?.send), .init("Stop Agent", Keys.stopAgent, act?.interrupt), .divider,
+      .init("Rename Session…", Keys.renameSession, act?.rename), .init("Mark Unread or Read", Keys.toggleUnread, act?.toggleUnread),
+      .init("Pin or Unpin Session", Keys.togglePin, act?.togglePin), .init("Fork Session", Keys.forkSession, act?.fork),
+      .init("Archive Session", Keys.archiveSession, act?.archive), .init("Add Nested Agent", Keys.addNestedAgent, act?.addNestedAgent),
+      .init("Focus Composer", Keys.focusComposer, act?.focusComposer), .init("Jump to Latest", Keys.jumpToLatest, act?.jumpToLatest), .divider,
+      .init("Choose Model…", Keys.chooseModel, act?.chooseModel), .init("Next Model", Keys.cycleModel, act?.cycleModel),
+      .init("Next Reasoning Effort", Keys.cycleEffort, act?.cycleEffort), .divider,
+      .init("Toggle Chat and Terminal", Keys.toggleViewMode, act?.toggleViewMode),
+    ] + split + [
+      .init("Toggle Right Panel", Keys.toggleInspector, act?.toggleInspector), .divider,
+      .init("Previous Session", Keys.previousSession, act?.previousSession), .init("Next Session", Keys.nextSession, act?.nextSession),
+    ]
   }
 }
 /// Menu actions that a ``FocusedActionsRelay`` can publish as a focused value.
@@ -334,9 +349,7 @@ public enum AppShortcuts {
     }
     let current = actions.menuSignature
     if published == nil || signature != current {
-      (published, signature, publications) = (
-        actions.forwarding { [weak self] in self?.latest }, current, publications + 1
-      )
+      (published, signature, publications) = (actions.forwarding { [weak self] in self?.latest }, current, publications + 1)
     }
     return published
   }
@@ -345,38 +358,29 @@ extension FocusedActions {
   static func forward(
     _ action: (@MainActor () -> Void)?, _ path: KeyPath<Self, (@MainActor () -> Void)?>,
     to latest: @escaping @MainActor () -> Self?
-  ) -> (@MainActor () -> Void)? {
-    guard action != nil else { return nil }
-    return { latest()?[keyPath: path]?() }
-  }
+  ) -> (@MainActor () -> Void)? { action == nil ? nil : { @MainActor in latest()?[keyPath: path]?() } }
   func enabledFlags(_ paths: [WritableKeyPath<Self, (@MainActor () -> Void)?>]) -> [Bool] {
     paths.map { self[keyPath: $0] != nil }
   }
   func forward(
     _ paths: [WritableKeyPath<Self, (@MainActor () -> Void)?>], into copy: inout Self,
     to latest: @escaping @MainActor () -> Self?
-  ) {
-    for path in paths { copy[keyPath: path] = Self.forward(self[keyPath: path], path, to: latest) }
-  }
+  ) { for path in paths { copy[keyPath: path] = Self.forward(self[keyPath: path], path, to: latest) } }
 }
 extension SessionCommandActions: FocusedActions {
   private static let actionPaths: [WritableKeyPath<Self, (@MainActor () -> Void)?>] = [
     \.send, \.interrupt, \.jumpToLatest, \.focusComposer, \.toggleInspector, \.previousSession,
     \.nextSession, \.toggleViewMode, \.openChanges, \.rename, \.chooseModel, \.cycleModel,
     \.cycleEffort, \.addNestedAgent, \.toggleUnread, \.togglePin, \.archive, \.fork,
-    \.splitTerminalRight, \.splitTerminalDown, \.closeTerminalPane, \.nextTerminalPane,
-    \.previousTerminalPane,
+    \.splitTerminalRight, \.splitTerminalDown, \.closeTerminalPane, \.nextTerminalPane, \.previousTerminalPane,
   ]
   /// Which commands are enabled, and whether Approve owns Command-Return.
-  public var menuSignature: [Bool] {
-    enabledFlags(Self.actionPaths) + [approveOwnsCommandReturn, offersTerminalSplit]
-  }
+  public var menuSignature: [Bool] { enabledFlags(Self.actionPaths) + [approveOwnsCommandReturn, offersTerminalSplit] }
   /// A copy whose commands call `latest`'s.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     var copy = Self()
     forward(Self.actionPaths, into: &copy, to: latest)
-    copy.offersTerminalSplit = offersTerminalSplit
-    copy.approveOwnsCommandReturn = approveOwnsCommandReturn
+    (copy.offersTerminalSplit, copy.approveOwnsCommandReturn) = (offersTerminalSplit, approveOwnsCommandReturn)
     return copy
   }
 }
@@ -385,9 +389,7 @@ extension PaletteCommandActions: FocusedActions {
   public var menuSignature: Bool { true }
   /// A copy whose actions call `latest`'s.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
-    Self(
-      openPalette: { latest()?.openPalette() }, openShortcuts: { latest()?.openShortcuts() },
-      findSession: { latest()?.findSession() })
+    Self(openPalette: { latest()?.openPalette() }, openShortcuts: { latest()?.openShortcuts() }, findSession: { latest()?.findSession() })
   }
 }
 extension TabCommandActions: FocusedActions {
@@ -412,12 +414,9 @@ extension TabCommandActions: FocusedActions {
   }
   /// A copy whose commands call `latest`'s.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
-    var copy = Self(
-      newTab: { latest()?.newTab() }, selectTab: { latest()?.selectTab($0) }, count: count)
+    var copy = Self(newTab: { latest()?.newTab() }, selectTab: { latest()?.selectTab($0) }, count: count)
     forward(Self.actionPaths, into: &copy, to: latest)
-    (copy.supportsSplit, copy.isSplit, copy.hasNumberedLayout) = (
-      supportsSplit, isSplit, hasNumberedLayout
-    )
+    (copy.supportsSplit, copy.isSplit, copy.hasNumberedLayout) = (supportsSplit, isSplit, hasNumberedLayout)
     if splitPane != nil { copy.splitPane = { latest()?.splitPane?($0) } }
     if focusPane != nil { copy.focusPane = { latest()?.focusPane?($0) } }
     return copy
@@ -454,37 +453,17 @@ extension ServerCommandActions: FocusedActions {
     return copy
   }
 }
-extension NativeViewContext {
-  /// The focused scene's server commands.
-  public var serverCommands: ServerCommandActions? {
-    get { self[ServerCommandsOption.self] }
-    set { self[ServerCommandsOption.self] = newValue }
-  }
-  var paletteToggleSidebar: (@MainActor () -> Void)? {
-    get { self[SidebarAlias.self] }
-    set { self[SidebarAlias.self] = newValue }
-  }
-  private enum ServerCommandsOption: NativeContextKey {
-    static let defaultValue: ServerCommandActions? = nil
-  }
-  private enum SidebarAlias: NativeContextKey {
-    static let defaultValue: (@MainActor () -> Void)? = nil
-  }
-}
 #if os(macOS)
   extension OmnigentCommands {
     /// Makes a menu that follows the active window as the user changes focus.
-    public func menu(_ title: String, groups: [Group]) -> NSMenu {
-      WorkspaceMenu(title: title, source: self, groups: groups)
-    }
+    public func menu(_ title: String, groups: [Group]) -> NSMenu { WorkspaceMenu(title: title, source: self, groups: groups) }
     /// Appends a group to a File or View menu that the desktop also populates.
     public func append(_ group: Group, to menu: NSMenu) {
       let values = context()
       if group == .sessionList {
         let item = menu.addItem(withTitle: "Session List", action: nil, keyEquivalent: "")
         if let commands = values?.sessionListCommands {
-          let current = commands.forwarding { context()?.sessionListCommands }
-          item.submenu = current.menu(locale: values?.locale ?? .current)
+          item.submenu = commands.forwarding { context()?.sessionListCommands }.menu(locale: values?.locale ?? .current)
         } else {
           item.isEnabled = false
         }
@@ -513,9 +492,7 @@ extension NativeViewContext {
       (delegate, autoenablesItems) = (self, false)
       menuNeedsUpdate(self)
     }
-    @available(*, unavailable) required init(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
       menu.removeAllItems()
       for group in groups { source.append(group, to: menu) }
@@ -529,13 +506,9 @@ extension NativeViewContext {
       super.init(title: command.title, action: #selector(invoke), keyEquivalent: "")
       (target, isEnabled, keyEquivalentModifierMask) = (self, available, [])
       command.shortcut?.apply(to: self)
-      if let symbol = command.symbol {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      }
+      if let symbol = command.symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
     }
-    @available(*, unavailable) required init(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     @MainActor func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { available }
     @MainActor @objc private func invoke() { if isEnabled { run() } }
   }
@@ -551,8 +524,7 @@ extension NativeViewContext {
       guard let context = commandContext() else { return super.keyCommands ?? [] }
       let keys = OmnigentCommands.Group.allCases.flatMap { group in
         commands.items(group, in: context).compactMap { item -> UIKeyCommand? in
-          guard item.run != nil, let shortcut = item.shortcut else { return nil }
-          return shortcut.command(item.title, action: #selector(performWorkspaceCommand(_:)))
+          item.run != nil ? item.shortcut?.command(item.title, action: #selector(performWorkspaceCommand(_:))) : nil
         }
       }
       return (super.keyCommands ?? []) + keys
@@ -561,36 +533,28 @@ extension NativeViewContext {
       super.buildMenu(with: builder)
       guard builder.system === UIMenuSystem.main else { return }
       let context = commandContext()
-      let sections: [(OmnigentCommands.Group, UIMenu.Identifier)] = [
+      for (group, parent) in [
         (.newSession, .file), (.newTab, .file), (.close, .file), (.settings, .application),
         (.reconnect, .view), (.split, .view),
-      ]
-      for (group, parent) in sections {
+      ] as [(OmnigentCommands.Group, UIMenu.Identifier)] {
         let children = elements(group, context)
-        guard !children.isEmpty else { continue }
-        builder.insertChild(
-          UIMenu(options: .displayInline, children: children), atEndOfMenu: parent)
+        if !children.isEmpty { builder.insertChild(UIMenu(options: .displayInline, children: children), atEndOfMenu: parent) }
       }
-      let menus: [(OmnigentCommands.Group, String)] = [
-        (.server, "Server"), (.tabs, "Tab"), (.navigate, "Navigate"),
-        (.conversation, "Conversation"),
-      ]
-      for (group, title) in menus.reversed() {
-        builder.insertSibling(
-          UIMenu(title: title, children: elements(group, context)), afterMenu: .view)
+      for (group, title) in [(.conversation, "Conversation"), (.navigate, "Navigate"), (.tabs, "Tab"), (.server, "Server")]
+        as [(OmnigentCommands.Group, String)]
+      {
+        builder.insertSibling(UIMenu(title: title, children: elements(group, context)), afterMenu: .view)
       }
       if let display = context?.sessionListCommands {
-        let current = display.forwarding { [weak self] in
-          self?.commandContext()?.sessionListCommands
-        }
-        let choices = current.menu(locale: context?.locale ?? .current)
-        builder.insertChild(
-          UIMenu(title: "Session List", children: choices.elements { true }), atEndOfMenu: .view)
+        let choices = display.forwarding { [weak self] in self?.commandContext()?.sessionListCommands }
+          .menu(locale: context?.locale ?? .current)
+        builder.insertChild(UIMenu(title: "Session List", children: choices.elements { true }), atEndOfMenu: .view)
       }
     }
     open override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-      guard action == #selector(performWorkspaceCommand(_:)), let command = sender as? UICommand
-      else { return super.canPerformAction(action, withSender: sender) }
+      guard action == #selector(performWorkspaceCommand(_:)), let command = sender as? UICommand else {
+        return super.canPerformAction(action, withSender: sender)
+      }
       return currentAction(command) != nil
     }
     @objc private func performWorkspaceCommand(_ command: UICommand) { currentAction(command)?() }
@@ -598,31 +562,23 @@ extension NativeViewContext {
       guard let context = commandContext() else { return nil }
       for group in OmnigentCommands.Group.allCases {
         for item in commands.items(group, in: context) where item.title == command.title {
-          if let key = command as? UIKeyCommand {
-            guard let shortcut = item.shortcut, key.input == shortcut.key.input,
-              key.modifierFlags == shortcut.modifiers
-            else { continue }
-          }
+          if let key = command as? UIKeyCommand,
+            !(item.shortcut.map { key.input == $0.key.input && key.modifierFlags == $0.modifiers } ?? false)
+          { continue }
           return item.run
         }
       }
       return nil
     }
-    private func elements(_ group: OmnigentCommands.Group, _ context: NativeViewContext?)
-      -> [UIMenuElement]
-    {
-      commands.items(group, in: context).split(whereSeparator: \.isDivider).map { section in
-        let children = section.map { item -> UICommand in
-          let action = #selector(performWorkspaceCommand(_:))
-          let command =
-            item.shortcut?.command(item.title, action: action)
-            ?? UICommand(
-              title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
-              action: action, propertyList: nil)
+    private func elements(_ group: OmnigentCommands.Group, _ context: NativeViewContext?) -> [UIMenuElement] {
+      let action = #selector(performWorkspaceCommand(_:))
+      return commands.items(group, in: context).split(whereSeparator: \.isDivider).map { section in
+        UIMenu(options: .displayInline, children: section.map { item -> UICommand in
+          let command = item.shortcut?.command(item.title, action: action)
+            ?? UICommand(title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) }, action: action, propertyList: nil)
           if item.run == nil { command.attributes.insert(.disabled) }
           return command
-        }
-        return UIMenu(options: .displayInline, children: children)
+        })
       }
     }
   }
@@ -639,11 +595,7 @@ public struct PaletteCommandActions {
   public init(
     openPalette: @escaping @MainActor () -> Void, openShortcuts: @escaping @MainActor () -> Void,
     findSession: @escaping @MainActor () -> Void
-  ) {
-    (self.openPalette, self.openShortcuts, self.findSession) = (
-      openPalette, openShortcuts, findSession
-    )
-  }
+  ) { (self.openPalette, self.openShortcuts, self.findSession) = (openPalette, openShortcuts, findSession) }
 }
 /// Opens the window's command palette while keeping value equality across updates.
 public struct OpenCommandPaletteAction: Equatable {
@@ -659,11 +611,9 @@ public struct OpenCommandPaletteAction: Equatable {
 /// Owns the palette and guide for one window. Commands are captured before presenting the sheet.
 @MainActor public final class PalettePresentation {
   private let (pageCommands, presenter) = (PagePaletteSources(), PalettePresenter())
-  private var capturedCommands = SessionCommandActions()
+  private var (capturedCommands, context) = (SessionCommandActions(), NativeViewContext())
   private var (pendingTarget, sheet): (PaletteTarget?, NativeSheet?) = (nil, nil)
-  private var context = NativeViewContext()
-  private var state: (@MainActor () -> PaletteViewState)?
-  private var actions: PaletteActions?
+  private var (state, actions): ((@MainActor () -> PaletteViewState)?, PaletteActions?) = (nil, nil)
   private var initiallyPresented = false
   private var recentSwitch: RecentSessionsAction? { context.paletteRecentSessions }
   #if DEBUG
@@ -674,9 +624,7 @@ public struct OpenCommandPaletteAction: Equatable {
   /// Creates a palette presenter ready to receive the window's commands.
   public init() {}
   /// Captures actions from the focused pane when opening the palette.
-  public func updateWorkspace(_ workspace: NativeViewContext?) {
-    context.sessionCommands = workspace?.sessionCommands
-  }
+  public func updateWorkspace(_ workspace: NativeViewContext?) { context.sessionCommands = workspace?.sessionCommands }
   /// Supplies native commands to the window. The session list is collected only when needed.
   public func update(
     context: inout NativeViewContext, state: @escaping @MainActor () -> PaletteViewState,
@@ -687,8 +635,7 @@ public struct OpenCommandPaletteAction: Equatable {
     context.openCommandPalette = OpenCommandPaletteAction(presenter: presenter)
     context.pagePaletteSources = pageCommands
     context.paletteCommands = PaletteCommandActions(
-      openPalette: { [weak self] in self?.open(.all) },
-      openShortcuts: { [weak self] in self?.help() },
+      openPalette: { [weak self] in self?.open(.all) }, openShortcuts: { [weak self] in self?.help() },
       findSession: { [weak self] in self?.open(.sessions) })
     context.paletteToggleSidebar = { [weak self] in self?.actions?.perform(.toggleSidebar) }
     self.context = context
@@ -711,22 +658,19 @@ public struct OpenCommandPaletteAction: Equatable {
     ).present(in: context)
   }
   private func recentEntry(_ state: PaletteViewState) -> [PaletteEntry] {
-    guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch?.canChoose() == true else {
-      return []
-    }
+    guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch?.canChoose() == true else { return [] }
     return [
       PaletteEntry(
         id: "switch-to-recent", title: "Switch to recent session", symbol: "clock.arrow.circlepath",
-        shortcut: "⌃]", keywords: ["previous", "visited", "switcher"],
-        target: .recentSessions(holdingDirection: nil))
+        shortcut: "⌃]", keywords: ["previous", "visited", "switcher"], target: .recentSessions(holdingDirection: nil))
     ]
   }
   private func open(_ scope: PaletteScope, query: String = "") {
     guard sheet == nil, let state = state?(), let actions else { return }
     capturedCommands = context.sessionCommands ?? SessionCommandActions()
     if recentSwitch?.canStepSidebar() == true, let step = recentSwitch?.stepSidebar {
-      if capturedCommands.previousSession == nil { capturedCommands.previousSession = { step(-1) } }
-      if capturedCommands.nextSession == nil { capturedCommands.nextSession = { step(1) } }
+      if capturedCommands.previousSession == nil { capturedCommands.previousSession = { @MainActor in step(-1) } }
+      if capturedCommands.nextSession == nil { capturedCommands.nextSession = { @MainActor in step(1) } }
     }
     sheet = context.presentSheet(
       "Command Palette", size: CGSize(width: 620, height: 480),
@@ -735,17 +679,12 @@ public struct OpenCommandPaletteAction: Equatable {
         self?.executePending()
       },
       content: { environment in
-        let hasSessionActions =
-          state.quickPickAvailable && state.usesFuzzySearch
-          && pageCommands.visible.contains { $0.sessionActions != nil }
-        var choices: (@MainActor (String) -> [PaletteEntry])?
-        if hasSessionActions {
-          choices = { [pageCommands] in pageCommands.sessionEntries($0, state: state) }
-        }
+        let hasSessionActions = state.quickPickAvailable && state.usesFuzzySearch && pageCommands.visible.contains { $0.sessionActions != nil }
+        let choices: (@MainActor (String) -> [PaletteEntry])? = hasSessionActions
+          ? { @MainActor [pageCommands] in pageCommands.sessionEntries($0, state: state) } : nil
         return CommandPalette(
           state: state,
-          commands: PaletteCatalog.entries(state: state, commands: capturedCommands)
-            + pageCommands.entries(for: state) + recentEntry(state),
+          commands: PaletteCatalog.entries(state: state, commands: capturedCommands) + pageCommands.entries(for: state) + recentEntry(state),
           findsSessions: scope == .sessions, initialQuery: query, search: actions.search,
           recent: actions.recent, sessionActions: choices, context: environment
         ) { [weak self] target in
@@ -760,10 +699,8 @@ public struct OpenCommandPaletteAction: Equatable {
     pendingTarget = nil
     switch target {
     case .recentSessions(let direction): recentSwitch?.open(holdingDirection: direction)
-    case .sessionCommand(let source, let session, let id):
-      pageCommands.perform(source: source, id: id, state: state(), session: session)
-    case .pageCommand(let source, let id):
-      pageCommands.perform(source: source, id: id, state: state())
+    case .sessionCommand(let source, let session, let id): pageCommands.perform(source: source, id: id, state: state(), session: session)
+    case .pageCommand(let source, let id): pageCommands.perform(source: source, id: id, state: state())
     case .focusedCommand(let id): FocusedPaletteCommand.perform(id, in: capturedCommands)
     case .composer: capturedCommands.focusComposer?()
     case .toggleTerminal: capturedCommands.toggleViewMode?()
@@ -829,35 +766,49 @@ public struct SessionCommandActions {
   public init(
     send: (@MainActor () -> Void)? = nil, interrupt: (@MainActor () -> Void)? = nil,
     jumpToLatest: (@MainActor () -> Void)? = nil, focusComposer: (@MainActor () -> Void)? = nil,
-    toggleInspector: (@MainActor () -> Void)? = nil,
-    previousSession: (@MainActor () -> Void)? = nil, nextSession: (@MainActor () -> Void)? = nil,
-    toggleViewMode: (@MainActor () -> Void)? = nil, openChanges: (@MainActor () -> Void)? = nil
+    toggleInspector: (@MainActor () -> Void)? = nil, previousSession: (@MainActor () -> Void)? = nil,
+    nextSession: (@MainActor () -> Void)? = nil, toggleViewMode: (@MainActor () -> Void)? = nil,
+    openChanges: (@MainActor () -> Void)? = nil
   ) {
-    (self.send, self.interrupt, self.jumpToLatest) = (send, interrupt, jumpToLatest)
-    (self.focusComposer, self.toggleInspector) = (focusComposer, toggleInspector)
-    (self.previousSession, self.nextSession) = (previousSession, nextSession)
+    (self.send, self.interrupt, self.jumpToLatest, self.focusComposer) = (send, interrupt, jumpToLatest, focusComposer)
+    (self.toggleInspector, self.previousSession, self.nextSession) = (toggleInspector, previousSession, nextSession)
     (self.toggleViewMode, self.openChanges) = (toggleViewMode, openChanges)
   }
 }
 extension NativeViewContext {
+  private enum ServerCommandsTag {}
+  private enum SidebarAliasTag {}
+  private enum PaletteCommandsTag {}
+  private enum OpenCommandPaletteTag {}
+  private enum SessionCommandsTag {}
+  private enum SessionListCommandsTag {}
+  /// The focused scene's server commands.
+  public var serverCommands: ServerCommandActions? {
+    get { self[NilContextKey<ServerCommandsTag, ServerCommandActions>.self] }
+    set { self[NilContextKey<ServerCommandsTag, ServerCommandActions>.self] = newValue }
+  }
+  var paletteToggleSidebar: (@MainActor () -> Void)? {
+    get { self[NilContextKey<SidebarAliasTag, @MainActor () -> Void>.self] }
+    set { self[NilContextKey<SidebarAliasTag, @MainActor () -> Void>.self] = newValue }
+  }
   /// The focused scene's palette and shortcut help.
   public var paletteCommands: PaletteCommandActions? {
-    get { self[PaletteCommandsOption.self] }
-    set { self[PaletteCommandsOption.self] = newValue }
+    get { self[NilContextKey<PaletteCommandsTag, PaletteCommandActions>.self] }
+    set { self[NilContextKey<PaletteCommandsTag, PaletteCommandActions>.self] = newValue }
   }
   /// Opens the command palette; `nil` outside a window with one.
   public var openCommandPalette: OpenCommandPaletteAction? {
-    get { self[OpenCommandPaletteOption.self] }
-    set { self[OpenCommandPaletteOption.self] = newValue }
+    get { self[NilContextKey<OpenCommandPaletteTag, OpenCommandPaletteAction>.self] }
+    set { self[NilContextKey<OpenCommandPaletteTag, OpenCommandPaletteAction>.self] = newValue }
   }
   /// The key window's conversation commands.
   public var sessionCommands: SessionCommandActions? {
-    get { self[SessionCommandsOption.self] }
-    set { self[SessionCommandsOption.self] = newValue }
+    get { self[NilContextKey<SessionCommandsTag, SessionCommandActions>.self] }
+    set { self[NilContextKey<SessionCommandsTag, SessionCommandActions>.self] = newValue }
   }
   var sessionListCommands: SessionListCommandActions? {
-    get { self[SessionListCommandsOption.self] }
-    set { self[SessionListCommandsOption.self] = newValue }
+    get { self[NilContextKey<SessionListCommandsTag, SessionListCommandActions>.self] }
+    set { self[NilContextKey<SessionListCommandsTag, SessionListCommandActions>.self] = newValue }
   }
   /// Updates the window’s View > Session List submenu, including saved views and group ordering.
   public mutating func setSessionListCommands(_ state: SidebarViewState, actions: SidebarActions) {
@@ -868,69 +819,6 @@ extension NativeViewContext {
         saved: actions.savedViews.map { _ in SidebarSavedMenuState(state) },
         savedActions: actions.savedViews, set: setDisplay, setGroupSort: actions.setGroupSort)
     }
-  }
-  private enum PaletteCommandsOption: NativeContextKey {
-    static let defaultValue: PaletteCommandActions? = nil
-  }
-  private enum OpenCommandPaletteOption: NativeContextKey {
-    static let defaultValue: OpenCommandPaletteAction? = nil
-  }
-  private enum SessionCommandsOption: NativeContextKey {
-    static let defaultValue: SessionCommandActions? = nil
-  }
-  private enum SessionListCommandsOption: NativeContextKey {
-    static let defaultValue: SessionListCommandActions? = nil
-  }
-}
-extension OmnigentCommands {
-  static func navigation(_ ctx: NativeViewContext?) -> [WindowMenuCommand] {
-    let (tabs, pal) = (ctx?.tabCommands, ctx?.paletteCommands)
-    let recent: [WindowMenuCommand] =
-      ctx?.recentSessions.map { r in
-        [
-          .init("Next Recent Session", K.recentSessions) { r.step(1) },
-          .init("Previous Recent Session", K.recentSessionsBack) { r.step(-1) },
-        ]
-      } ?? []
-    return [
-      .init("Back", K.goBack, ctx?.pageBack?.perform ?? tabs?.goBack),
-      .init("Forward", K.goForward, tabs?.goForward),
-    ] + recent + [
-      .divider, .init("Command Palette…", K.commandPalette, pal?.openPalette),
-      .init("Find Session by Name…", K.findSession, pal?.findSession),
-      .init("Keyboard Shortcuts…", K.keyboardShortcuts, pal?.openShortcuts),
-    ]
-  }
-  static func conversation(_ a: SessionCommandActions?) -> [WindowMenuCommand] {
-    let send = a?.approveOwnsCommandReturn == true ? nil : K.send
-    let split: [WindowMenuCommand] =
-      a?.offersTerminalSplit == true
-      ? [
-        .init("Split Terminal Right", K.splitTerminalRight, a?.splitTerminalRight),
-        .init("Split Terminal Down", K.splitTerminalDown, a?.splitTerminalDown),
-        .init("Close Terminal Pane…", nil, a?.closeTerminalPane),
-        .init("Next Terminal Pane", K.nextPane, a?.nextTerminalPane),
-        .init("Previous Terminal Pane", K.previousPane, a?.previousTerminalPane),
-      ] : []
-    return [
-      .init("Send Message", send, a?.send), .init("Stop Agent", K.stopAgent, a?.interrupt),
-      .divider, .init("Rename Session…", K.renameSession, a?.rename),
-      .init("Mark Unread or Read", K.toggleUnread, a?.toggleUnread),
-      .init("Pin or Unpin Session", K.togglePin, a?.togglePin),
-      .init("Fork Session", K.forkSession, a?.fork),
-      .init("Archive Session", K.archiveSession, a?.archive),
-      .init("Add Nested Agent", K.addNestedAgent, a?.addNestedAgent),
-      .init("Focus Composer", K.focusComposer, a?.focusComposer),
-      .init("Jump to Latest", K.jumpToLatest, a?.jumpToLatest), .divider,
-      .init("Choose Model…", K.chooseModel, a?.chooseModel),
-      .init("Next Model", K.cycleModel, a?.cycleModel),
-      .init("Next Reasoning Effort", K.cycleEffort, a?.cycleEffort), .divider,
-      .init("Toggle Chat and Terminal", K.toggleViewMode, a?.toggleViewMode),
-    ] + split + [
-      .init("Toggle Right Panel", K.toggleInspector, a?.toggleInspector), .divider,
-      .init("Previous Session", K.previousSession, a?.previousSession),
-      .init("Next Session", K.nextSession, a?.nextSession),
-    ]
   }
 }
 struct SessionListCommandActions: FocusedActions {
@@ -947,29 +835,20 @@ struct SessionListCommandActions: FocusedActions {
   var savedActions: SidebarSavedViewActions?
   var set: @MainActor (SessionDisplayOptions) -> Void
   var setGroupSort: (@MainActor (SessionGroup, SessionGroupSort) -> Void)?
-  var menuSignature: MenuSignature {
-    MenuSignature(options: options, showsShared: showsShared, groups: groups, saved: saved)
-  }
+  var menuSignature: MenuSignature { MenuSignature(options: options, showsShared: showsShared, groups: groups, saved: saved) }
   func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
-    var copy = Self(
-      options: options, showsShared: showsShared, groups: groups, saved: saved,
-      set: { latest()?.set($0) })
+    var copy = Self(options: options, showsShared: showsShared, groups: groups, saved: saved, set: { latest()?.set($0) })
     if savedActions != nil {
       copy.savedActions = SidebarSavedViewActions(
         choose: { latest()?.savedActions?.choose($0) }, save: { latest()?.savedActions?.save() },
-        apply: { latest()?.savedActions?.apply($0) }, delete: { latest()?.savedActions?.delete($0) }
-      )
+        apply: { latest()?.savedActions?.apply($0) }, delete: { latest()?.savedActions?.delete($0) })
     }
     if setGroupSort != nil { copy.setGroupSort = { latest()?.setGroupSort?($0, $1) } }
     return copy
   }
   func menu(locale: Locale) -> SidebarHeadingMenu {
-    let savedViews = saved.flatMap { state in
-      savedActions.map { SidebarSavedViewMenu(state: state, actions: $0) }
-    }
-    let menu = DisplayMenu(
-      options: options, showsShared: showsShared, savedViews: savedViews, set: set
-    ).sectionMenu(locale: locale)
+    let savedViews = saved.flatMap { state in savedActions.map { SidebarSavedViewMenu(state: state, actions: $0) } }
+    let menu = DisplayMenu(options: options, showsShared: showsShared, savedViews: savedViews, set: set).sectionMenu(locale: locale)
     guard let setGroupSort, !groups.isEmpty else { return menu }
     #if os(macOS)
       menu.addItem(.separator())
@@ -980,15 +859,12 @@ struct SessionListCommandActions: FocusedActions {
       if choice.group == .pinned {
         submenu = menu.sidebarSubmenu(String(localized: "Sort Pinned Sessions By", locale: locale))
       } else {
-        let projectMenu =
-          projects
-          ?? menu.sidebarSubmenu(String(localized: "Sort Project Sessions By", locale: locale))
+        let projectMenu = projects ?? menu.sidebarSubmenu(String(localized: "Sort Project Sessions By", locale: locale))
         projects = projectMenu
         submenu = projectMenu.sidebarSubmenu(choice.title)
       }
       let picker = GroupSortPicker(sort: choice.sort) { setGroupSort(choice.group, $0) }
-      submenu.addSidebarChoices(
-        SessionGroupSort.allCases.map { ($0, $0.title) }, selection: picker.selection)
+      submenu.addSidebarChoices(SessionGroupSort.allCases.map { ($0, $0.title) }, selection: picker.selection)
     }
     return menu
   }

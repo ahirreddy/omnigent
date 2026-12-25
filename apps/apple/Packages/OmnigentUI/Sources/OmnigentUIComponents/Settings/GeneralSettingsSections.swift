@@ -16,9 +16,7 @@ public struct ComposerSettingsSection: SettingsContent {
   /// Creates the section.
   public init() {}
   /// Builds the composer settings controls.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SwitchGroupsView([.composer], in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { SwitchGroupsView([.composer], in: context) }
 }
 /// Settings > General > Sessions preferences.
 public struct SessionSettingsSection: SettingsContent {
@@ -27,27 +25,21 @@ public struct SessionSettingsSection: SettingsContent {
   /// Creates the section.
   public init() {}
   /// Builds the session settings controls.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SwitchGroupsView([.sessions], in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { SwitchGroupsView([.sessions], in: context) }
 }
 /// Settings > General > Projects preferences.
 public struct ProjectBoardSettingsSection: SettingsContent {
   /// Creates the section.
   public init() {}
   /// Builds the project board settings controls.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SwitchGroupsView([.projects], in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { SwitchGroupsView([.projects], in: context) }
 }
 /// Settings > General > Links and Sub-agents preferences.
 public struct LinksAndSessionsSettingsSection: SettingsContent {
   /// Creates the section.
   public init() {}
   /// Builds the links and sub-agents switches.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SwitchGroupsView([.links], in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { SwitchGroupsView([.links], in: context) }
 }
 #if os(macOS)
   /// General preferences shared with the phone and tablet forms.
@@ -55,9 +47,7 @@ public struct LinksAndSessionsSettingsSection: SettingsContent {
     /// Creates the general preferences section.
     public init() {}
     /// Builds the general settings switches in `context`.
-    public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-      SwitchGroupsView(SettingsSwitchGroup.Kind.allCases, in: context)
-    }
+    public func makeView(in context: NativeViewContext = .init()) -> NativeView { SwitchGroupsView(SettingsSwitchGroup.Kind.allCases, in: context) }
     /// Reusable, width-aware settings content for the Mac window.
     public var content: NativeSettingsContent {
       NativeSettingsContent(
@@ -73,70 +63,30 @@ struct SettingsSwitchGroup {
   enum Kind: CaseIterable {
     case composer, projects, sessions, links
     func group(_ store: UserDefaults) -> SettingsSwitchGroup {
-      func row(
-        _ title: LocalizedStringResource, _ detail: LocalizedStringResource, _ id: String,
-        _ key: String, _ fallback: Bool = false
-      ) -> SettingsSwitchRow {
-        SettingsSwitchRow(
-          title: title, detail: detail, identifier: "settings." + id,
-          isOn: store.setting(key, default: fallback))
+      func row(_ title: LocalizedStringResource, _ detail: LocalizedStringResource, _ id: String, _ key: String, _ fallback: Bool = false) -> SettingsSwitchRow {
+        SettingsSwitchRow(title: title, detail: detail, identifier: "settings." + id, isOn: store.setting(key, default: fallback))
       }
       let spec: (LocalizedStringResource, [SettingsSwitchRow]) =
         switch self {
-        case .composer:
-          {
-            let submit = store.setting(
-              ComposerPreferences.submitWithCommandReturnKey, default: false)
-            return (
-              "Composer",
-              [
-                SettingsSwitchRow(
-                  title: "Send with Command-Return",
-                  detail: submit.value
-                    ? "Return inserts a new line; Command-Return sends."
-                    : "Return sends; Shift-Return or Option-Return inserts a new line.",
-                  identifier: "settings.submit-with-command-return", isOn: submit),
-                row(
-                  "Always steer",
-                  "Send follow-ups straight into the running turn instead of queuing them. The agent folds each one into its current work where the harness supports it.",
-                  "always-steer", ComposerPreferences.alwaysSteerKey, true),
-              ]
-            )
-          }()
+        case .composer: {
+          let submit = store.setting(ComposerPreferences.submitWithCommandReturnKey, default: false)
+          return ("Composer", [
+            SettingsSwitchRow(
+              title: "Send with Command-Return",
+              detail: submit.value ? "Return inserts a new line; Command-Return sends." : "Return sends; Shift-Return or Option-Return inserts a new line.",
+              identifier: "settings.submit-with-command-return", isOn: submit),
+            row("Always steer", "Send follow-ups straight into the running turn instead of queuing them. The agent folds each one into its current work where the harness supports it.", "always-steer", ComposerPreferences.alwaysSteerKey, true),
+          ])
+        }()
         case .projects:
-          (
-            "Projects",
-            [
-              row(
-                "Kanban board views",
-                "Monitor a project's agents in one view and respond the moment one needs you.",
-                "project-kanban-board", InterfacePreferences.projectBoardKey, true)
-            ]
-          )
+          ("Projects", [row("Kanban board views", "Monitor a project's agents in one view and respond the moment one needs you.", "project-kanban-board", InterfacePreferences.projectBoardKey, true)])
         case .sessions:
-          (
-            "Sessions",
-            [
-              row(
-                "Automatically name new sessions",
-                "Generate a concise title in the background after the first message. Turn this off to keep the default session name.",
-                "background-session-titles", SessionSettingsSection.backgroundTitlesKey, true)
-            ]
-          )
+          ("Sessions", [row("Automatically name new sessions", "Generate a concise title in the background after the first message. Turn this off to keep the default session name.", "background-session-titles", SessionSettingsSection.backgroundTitlesKey, true)])
         case .links:
-          (
-            "Links and Sub-agents",
-            [
-              row(
-                "Open links in the in-app browser",
-                "Open web links from chat and terminals inside Omnigent.", "open-links-in-app",
-                InterfacePreferences.openLinksInAppKey, true),
-              row(
-                "Open sub-agents in a new window",
-                "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.",
-                "open-subagents-in-panel", InterfacePreferences.openSubagentsInPanelKey),
-            ]
-          )
+          ("Links and Sub-agents", [
+            row("Open links in the in-app browser", "Open web links from chat and terminals inside Omnigent.", "open-links-in-app", InterfacePreferences.openLinksInAppKey, true),
+            row("Open sub-agents in a new window", "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.", "open-subagents-in-panel", InterfacePreferences.openSubagentsInPanelKey),
+          ])
         }
       return SettingsSwitchGroup(title: spec.0, rows: spec.1)
     }
@@ -150,16 +100,14 @@ final class SwitchGroupsView: NativeSlot {
   init(_ kinds: [SettingsSwitchGroup.Kind], in ctx: NativeViewContext) {
     (self.kinds, self.ctx) = (kinds, ctx)
     super.init(frame: .zero)
-    content = vStack(
-      Theme.Spacing.extraLarge,
-      kinds.map { kind in
-        let group = kind.group(ctx.settingsDefaults)
-        let views = group.rows.map { $0.makeView(in: ctx) }
-        controls += views
-        var title = group.title
-        title.locale = ctx.locale
-        return ctx.group(String(localized: title), views)
-      })
+    content = vStack(Theme.Spacing.extraLarge, kinds.map { kind in
+      let group = kind.group(ctx.settingsDefaults)
+      let views = group.rows.map { $0.makeView(in: ctx) }
+      controls += views
+      var title = group.title
+      title.locale = ctx.locale
+      return ctx.group(String(localized: title), views)
+    })
     apply(ctx)
   }
   func apply(_ ctx: NativeViewContext) {
@@ -168,9 +116,7 @@ final class SwitchGroupsView: NativeSlot {
     refresh()
   }
   private func refresh() {
-    for (row, ctrl) in zip(kinds.flatMap { $0.group(ctx.settingsDefaults).rows }, controls) {
-      ctrl.apply(row, in: ctx)
-    }
+    for (row, ctrl) in zip(kinds.flatMap { $0.group(ctx.settingsDefaults).rows }, controls) { ctrl.apply(row, in: ctx) }
     invalidateMeasurement()
   }
 }
@@ -182,84 +128,38 @@ public struct InterfaceAppearanceSections: SettingsContent {
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let (store, isMac) = (context.settingsDefaults, platformValue(mac: true, ios: false))
     return settingsForm(in: context) { col in
-      @MainActor func flag(
-        _ title: LocalizedStringResource, _ detail: LocalizedStringResource = "", _ id: String,
-        _ key: String, _ fallback: Bool = false
-      ) -> NativeView {
-        col.toggle(
-          title, detail: detail, identifier: "settings." + id,
-          isOn: store.setting(key, default: fallback))
+      @MainActor func flag(_ title: LocalizedStringResource, _ detail: LocalizedStringResource = "", _ id: String, _ key: String, _ fallback: Bool = false) -> NativeView {
+        col.toggle(title, detail: detail, identifier: "settings." + id, isOn: store.setting(key, default: fallback))
       }
-      @MainActor func pick<Option: RawRepresentable & CaseIterable & Equatable & Sendable>(
-        _ title: String, _ detail: String? = nil, _ id: String, _ key: String,
-        default fallback: Option, titleOf: (Option) -> String
-      ) -> NativeView where Option.RawValue == String {
-        col.choice(
-          title, detail: detail, identifier: "settings." + id,
-          selection: store.setting(key, default: fallback), choices: Array(Option.allCases),
-          title: titleOf)
+      @MainActor func pick<Option: RawRepresentable & CaseIterable & Equatable & Sendable>(_ title: String, _ detail: String? = nil, _ id: String, _ key: String, default fallback: Option, titleOf: (Option) -> String) -> NativeView where Option.RawValue == String {
+        col.choice(title, detail: detail, identifier: "settings." + id, selection: store.setting(key, default: fallback), choices: Array(Option.allCases), title: titleOf)
       }
-      let hide = flag(
-        "Hide unconfigured harnesses",
-        "The new-session picker shows only harnesses set up on the selected host, instead of badging the others.",
-        "hide-unconfigured-harnesses", InterfacePreferences.hideUnconfiguredHarnessesKey)
-      let transcript = pick(
-        "Default transcript view",
-        "Whether terminal-backed chats open in Chat or Terminal. A terminal you open in a window stays open as its tab.",
-        "default-transcript-view", TranscriptViewDefault.key, default: TranscriptViewDefault.chat,
-        titleOf: \.title)
+      let hide = flag("Hide unconfigured harnesses", "The new-session picker shows only harnesses set up on the selected host, instead of badging the others.", "hide-unconfigured-harnesses", InterfacePreferences.hideUnconfiguredHarnessesKey)
+      let transcript = pick("Default transcript view", "Whether terminal-backed chats open in Chat or Terminal. A terminal you open in a window stays open as its tab.", "default-transcript-view", TranscriptViewDefault.key, default: TranscriptViewDefault.chat, titleOf: \.title)
       let (visibility, chat) = (NativeSlot(), NativeSlot())
       var showsVis = false
       col.onUpdate { ctx in
         let src = ctx.pickerVisibilitySource
         visibility.isHidden = src == nil
         if let src {
-          visibility.mountOrUpdate(
-            make: { PickerVisibilityControls(source: src, in: ctx) },
-            update: { ($0 as? PickerVisibilityControls)?.update(src, in: ctx) })
+          visibility.mountOrUpdate(make: { PickerVisibilityControls(source: src, in: ctx) }, update: { ($0 as? PickerVisibilityControls)?.update(src, in: ctx) })
         } else {
           visibility.content = nil
         }
         guard chat.content == nil || showsVis != (src != nil) else { return }
         showsVis = src != nil
-        chat.content = ctx.group(
-          "Chat defaults", showsVis ? [hide, visibility, transcript] : [hide, transcript])
+        chat.content = ctx.group("Chat defaults", showsVis ? [hide, visibility, transcript] : [hide, transcript])
       }
       let sessionRows =
-        [
-          pick(
-            "Harness icons",
-            "The mark at the start of each session and on a new session's agent. Color while active shows a session's brand colors while it runs or its sandbox is up.",
-            "harness-icon", InterfacePreferences.harnessIconKey, default: HarnessIconStyle.default,
-            titleOf: \.title)
-        ]
-        + (isMac
-          ? [
-            flag(
-              "Show Pin and Archive buttons on session rows",
-              "Turn this off to keep Pin and Archive in the session row’s More menu and right-click menu only, so they are harder to click by mistake.",
-              "session-row-quick-actions", InterfacePreferences.sessionRowQuickActionsKey, true)
-          ] : [])
+        [pick("Harness icons", "The mark at the start of each session and on a new session's agent. Color while active shows a session's brand colors while it runs or its sandbox is up.", "harness-icon", InterfacePreferences.harnessIconKey, default: HarnessIconStyle.default, titleOf: \.title)]
+        + (isMac ? [flag("Show Pin and Archive buttons on session rows", "Turn this off to keep Pin and Archive in the session row’s More menu and right-click menu only, so they are harder to click by mistake.", "session-row-quick-actions", InterfacePreferences.sessionRowQuickActionsKey, true)] : [])
       let workspaceRows =
-        [
-          pick(
-            "Workspace panel", nil, "workspace-panel", InterfacePreferences.workspacePanelKey,
-            default: WorkspacePanelDefault.collapsed, titleOf: \.title)
-        ]
-        + (isMac
-          ? [
-            flag(
-              "Widen the window when opening the workspace panel", "", "widen-workspace-window",
-              InterfacePreferences.widenWindowForInspectorKey)
-          ] : []) + [
-          pick(
-            "Default tab", nil, "workspace-tab", InterfacePreferences.defaultWorkspaceTabKey,
-            default: DefaultWorkspaceTab.files, titleOf: \.title)
-        ]
+        [pick("Workspace panel", nil, "workspace-panel", InterfacePreferences.workspacePanelKey, default: WorkspacePanelDefault.collapsed, titleOf: \.title)]
+        + (isMac ? [flag("Widen the window when opening the workspace panel", "", "widen-workspace-window", InterfacePreferences.widenWindowForInspectorKey)] : [])
+        + [pick("Default tab", nil, "workspace-tab", InterfacePreferences.defaultWorkspaceTabKey, default: DefaultWorkspaceTab.files, titleOf: \.title)]
       let code = NativeValue.constant(CodeTypography.shared)
       let family = ContentField("System monospaced", text: code.family, in: context)
-      family.field.configureAccessibility(
-        id: "settings.code-font-family", label: "Code font family")
+      family.field.configureAccessibility(id: "settings.code-font-family", label: "Code font family")
       let sample = contentLabel("let answer = 42", font: Theme.codeFont, color: .secondaryText)
       col.onUpdate {
         family.setEditable($0.isEnabled)
@@ -267,43 +167,22 @@ public struct InterfaceAppearanceSections: SettingsContent {
       }
       return [
         chat, context.group("Session list", sessionRows),
-        context.group(
-          "Tabs",
-          [
-            flag(
-              "Use tiling manager",
-              "Arrange tabs in rows and columns. Turn off to use two side-by-side groups of tabs.",
-              "tab-tiling", InterfacePreferences.tabTilingKey)
-          ]),
-        context.group(
-          "Workspace",
-          footer:
-            "Whether chats open with the right panel shown, and its first tab. Showing or hiding the panel updates this.",
-          workspaceRows),
-        context.group(
-          "Code typography",
-          [
-            col.pointSize(
-              "Code font size", identifier: "settings.code-font-size", value: code.size,
-              range: CodeTypography.sizes),
-            ContentPair(context.caption("Code font family"), SizedContent(family, width: 220)),
-            col.toggle(
-              "Heavier code font", identifier: "settings.code-font-weight", isOn: code.isHeavier),
-            sample,
-          ]),
+        context.group("Tabs", [flag("Use tiling manager", "Arrange tabs in rows and columns. Turn off to use two side-by-side groups of tabs.", "tab-tiling", InterfacePreferences.tabTilingKey)]),
+        context.group("Workspace", footer: "Whether chats open with the right panel shown, and its first tab. Showing or hiding the panel updates this.", workspaceRows),
+        context.group("Code typography", [
+          col.pointSize("Code font size", identifier: "settings.code-font-size", value: code.size, range: CodeTypography.sizes),
+          ContentPair(context.caption("Code font family"), SizedContent(family, width: 220)),
+          col.toggle("Heavier code font", identifier: "settings.code-font-weight", isOn: code.isHeavier), sample,
+        ]),
       ]
     }
   }
   /// Refreshes the mounted settings column for the latest window context.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? SettingsColumn)?.apply(context)
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? SettingsColumn)?.apply(context) }
 }
 struct PickerVisibilitySetting: SettingsContent {
   let source: PickerVisibilitySource
-  func makeView(in ctx: NativeViewContext) -> NativeView {
-    PickerVisibilityControls(source: source, in: ctx)
-  }
+  func makeView(in ctx: NativeViewContext) -> NativeView { PickerVisibilityControls(source: source, in: ctx) }
 }
 final class PickerVisibilityControls: NativeSlot {
   private let summary: ContentLabel
@@ -316,33 +195,22 @@ final class PickerVisibilityControls: NativeSlot {
   private var (failure, task): (String?, Task<Void, Never>?) = (nil, nil)
   init(source: PickerVisibilitySource, in ctx: NativeViewContext) {
     self.ctx = ctx
-    summary = contentLabel("", font: ctx.font(.caption1)).named(
-      "settings.picker-visibility-summary")
-    edit = ContentAction("Edit…", in: ctx) {}
-    reset = ContentAction("Show All", in: ctx) {}
-    retry = ContentAction("Retry", in: ctx) {}.named("settings.picker-visibility-retry")
+    summary = contentLabel("", font: ctx.font(.caption1)).named("settings.picker-visibility-summary")
+    (edit, reset, retry) = (ContentAction("Edit…", in: ctx) {}, ContentAction("Show All", in: ctx) {}, ContentAction("Retry", in: ctx) {}.named("settings.picker-visibility-retry"))
     actions = hStack(8, [retry, edit, reset])
     super.init(frame: .zero)
-    edit.configureAccessibility(
-      id: "settings.picker-visibility-edit", label: "Edit which agents the pickers show")
-    reset.configureAccessibility(
-      id: "settings.picker-visibility-reset", label: "Show all agents in the pickers")
+    edit.configureAccessibility(id: "settings.picker-visibility-edit", label: "Edit which agents the pickers show")
+    reset.configureAccessibility(id: "settings.picker-visibility-reset", label: "Show all agents in the pickers")
     edit.invoke = { [weak self] in
       guard let self else { return }
-      self.ctx.setting(\.presentationAnchor, self).presentSheet(
-        "Show in Agent Pickers", size: CGSize(width: 440, height: 520)
-      ) { PickerVisibilityEditor(entries: self.entries, in: $0) }
+      self.ctx.setting(\.presentationAnchor, self).presentSheet("Show in Agent Pickers", size: CGSize(width: 440, height: 520)) { PickerVisibilityEditor(entries: self.entries, in: $0) }
     }
     reset.invoke = { [weak self] in
       self?.ctx.settingsDefaults.removeObject(forKey: PickerVisibility.key)
       self?.refresh()
     }
     retry.invoke = { [weak self] in self?.read() }
-    let label = ctx.caption(
-      "Show in agent pickers",
-      detail:
-        "Choose which of this server's harnesses and agents appear when you start a chat or set a project default. Existing sessions are unaffected, and the entry you have selected always stays visible."
-    )
+    let label = ctx.caption("Show in agent pickers", detail: "Choose which of this server's harnesses and agents appear when you start a chat or set a project default. Existing sessions are unaffected, and the entry you have selected always stays visible.")
     content = ContentPair(vStack(3, [label, summary]), actions)
     update(source, in: ctx)
   }
@@ -372,14 +240,9 @@ final class PickerVisibilityControls: NativeSlot {
   private func refresh() {
     let hidden = PickerVisibility.hidden(in: ctx.settingsDefaults)
     summary.setContent(
-      isLoaded
-        ? (entries.isEmpty
-          ? "No agents available on this server yet."
-          : PickerVisibility.summary(entries, hidden: hidden))
-        : (failure.map { "Couldn't load this server's harnesses and agents: \($0)" }
-          ?? "Loading agents…"))
-    (retry.isHidden, edit.isEnabled) = (failure == nil, ctx.isEnabled && !entries.isEmpty)
-    reset.isEnabled = ctx.isEnabled && entries.contains { hidden.contains($0.name) }
+      isLoaded ? (entries.isEmpty ? "No agents available on this server yet." : PickerVisibility.summary(entries, hidden: hidden))
+        : (failure.map { "Couldn't load this server's harnesses and agents: \($0)" } ?? "Loading agents…"))
+    (retry.isHidden, edit.isEnabled, reset.isEnabled) = (failure == nil, ctx.isEnabled && !entries.isEmpty, ctx.isEnabled && entries.contains { hidden.contains($0.name) })
     actions.invalidateMeasurement()
   }
 }
@@ -394,14 +257,10 @@ private final class PickerVisibilityEditor: NativeSlot {
     let store = ctx.settingsDefaults
     selection = .local(PickerVisibility.hidden(in: store))
     super.init(frame: .zero)
-    let search = SearchField(
-      "Filter harnesses and agents",
-      text: NativeValue(
-        { [filter] in filter.value },
-        { [weak self] in
-          self?.filter.value = $0
-          self?.reload()
-        }))
+    let search = SearchField("Filter harnesses and agents", text: NativeValue({ [filter] in filter.value }, { [weak self] in
+      self?.filter.value = $0
+      self?.reload()
+    }))
     let column = NativeStack(spacing: 10, insets: ContentInsets(12))
     column.append(search.makeView(in: ctx))
     column.append(NativeScrollPane(content: results), share: 1)
@@ -417,28 +276,19 @@ private final class PickerVisibilityEditor: NativeSlot {
     results.reset()
     for group in PickerVisibilityEntry.Group.allCases {
       let matches = entries.filter {
-        $0.group == group
-          && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-            || $0.name.localizedCaseInsensitiveContains(query))
+        $0.group == group && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query))
       }
       guard !matches.isEmpty else { continue }
-      results.append(
-        ctx.group(
-          group.rawValue,
-          matches.map { entry in
-            let (store, selection) = (ctx.settingsDefaults, selection)
-            let shown = NativeValue(
-              { !selection.value.contains(entry.name) },
-              { visible in
-                var hidden = PickerVisibility.hidden(in: store)
-                if visible { hidden.remove(entry.name) } else { hidden.insert(entry.name) }
-                selection.value = hidden
-                store.set(PickerVisibility.stored(hidden), forKey: PickerVisibility.key)
-              })
-            return ContentToggle(
-              entry.title, isOn: shown,
-              identifier: "settings.picker-visibility-toggle-\(entry.name)", in: ctx)
-          }))
+      results.append(ctx.group(group.rawValue, matches.map { entry in
+        let (store, selection) = (ctx.settingsDefaults, selection)
+        let shown = NativeValue({ !selection.value.contains(entry.name) }, { visible in
+          var hidden = PickerVisibility.hidden(in: store)
+          hidden.setMember(entry.name, present: !visible)
+          selection.value = hidden
+          store.set(PickerVisibility.stored(hidden), forKey: PickerVisibility.key)
+        })
+        return ContentToggle(entry.title, isOn: shown, identifier: "settings.picker-visibility-toggle-\(entry.name)", in: ctx)
+      }))
     }
   }
 }
@@ -449,9 +299,7 @@ public struct SettingsDataSection: SettingsContent {
   public init(theme: ThemePreferences) { self.init(flow: SettingsDataFlow(theme: theme)) }
   init(flow: SettingsDataFlow) { self.flow = flow }
   /// Builds the settings data export/import/reset group.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SettingsDataControls(flow, in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { SettingsDataControls(flow, in: context) }
   enum ImportResult: Equatable {
     case imported(String)
     case failed(String)
@@ -460,11 +308,10 @@ public struct SettingsDataSection: SettingsContent {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     do {
-      let count = SettingsPortability.apply(
-        try SettingsPortability.settings(in: Data(contentsOf: url)), to: defaults)
+      let count = SettingsPortability.apply(try SettingsPortability.settings(in: Data(contentsOf: url)), to: defaults)
       return .imported("Imported \(count) setting\(count == 1 ? "" : "s").")
-    } catch let error as SettingsPortability.ImportError { return .failed(error.description) } catch
-    { return .failed("Could not read the file: \(error.localizedDescription)") }
+    } catch let error as SettingsPortability.ImportError { return .failed(error.description) }
+    catch { return .failed("Could not read the file: \(error.localizedDescription)") }
   }
 }
 @MainActor @Observable final class SettingsDataFlow {
@@ -475,21 +322,12 @@ public struct SettingsDataSection: SettingsContent {
   @ObservationIgnored private let theme: ThemePreferences
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let makeExport: () throws -> Data
-  init(
-    theme: ThemePreferences, defaults: UserDefaults = .standard,
-    makeExport: (() throws -> Data)? = nil
-  ) {
-    (self.theme, self.defaults) = (theme, defaults)
-    self.makeExport = makeExport ?? { try SettingsPortability.export(defaults) }
+  init(theme: ThemePreferences, defaults: UserDefaults = .standard, makeExport: (() throws -> Data)? = nil) {
+    (self.theme, self.defaults, self.makeExport) = (theme, defaults, makeExport ?? { try SettingsPortability.export(defaults) })
   }
-  var isExporting: Bool {
-    get { exporting != nil }
-    set { if !newValue { exporting = nil } }
-  }
+  var isExporting: Bool { get { exporting != nil } set { if !newValue { exporting = nil } } }
   func beginExport() {
-    do { exporting = SettingsFile(data: try makeExport()) } catch {
-      show(failure: "Could not export: \(error.localizedDescription)")
-    }
+    do { exporting = SettingsFile(data: try makeExport()) } catch { show(failure: "Could not export: \(error.localizedDescription)") }
   }
   func finishExport(_ result: Result<URL, any Error>) {
     switch result {
@@ -518,9 +356,7 @@ public struct SettingsDataSection: SettingsContent {
     theme.reload(from: defaults)
     CodeTypography.shared.reload()
   }
-  private func show(status: String? = nil, failure: String? = nil) {
-    (self.status, self.failure) = (status, failure)
-  }
+  private func show(status: String? = nil, failure: String? = nil) { (self.status, self.failure) = (status, failure) }
 }
 struct SettingsFile {
   static let readableContentTypes: [UTType] = [.json]
@@ -532,10 +368,7 @@ private final class SettingsDataControls: NativeSlot {
     self.flow = flow
     super.init(frame: .zero)
     let message = ObservedContent {
-      if let failure = flow.failure {
-        return contentCaption(
-          failure, symbol: "exclamationmark.triangle", in: ctx, color: .systemRed)
-      }
+      if let failure = flow.failure { return contentCaption(failure, symbol: "exclamationmark.triangle", in: ctx, color: .systemRed) }
       return flow.status.map { ctx.formDetail($0) }
     }
     let buttons = [
@@ -543,15 +376,10 @@ private final class SettingsDataControls: NativeSlot {
       ctx.actionButton("Import…", id: "settings.data.import") { [weak self] in self?.open() },
       ctx.actionButton("Reset to Defaults…", id: "settings.data.reset") { [weak self] in
         guard let self else { return }
-        _ = ctx.setting(\.presentationAnchor, self).confirm(
-          "Reset appearance?",
-          message: "This will reset every appearance choice back to its default.", accept: "Reset",
-          destructive: true, action: flow.resetAppearance)
+        _ = ctx.setting(\.presentationAnchor, self).confirm("Reset appearance?", message: "This will reset every appearance choice back to its default.", accept: "Reset", destructive: true, action: flow.resetAppearance)
       },
     ]
-    content = ctx.group(
-      "Settings data", footer: "Settings files move between this app and Omnigent on the web.",
-      platformValue(mac: [ContentPair(message, hStack(10, buttons))], ios: [message] + buttons))
+    content = ctx.group("Settings data", footer: "Settings files move between this app and Omnigent on the web.", platformValue(mac: [ContentPair(message, hStack(10, buttons))], ios: [message] + buttons))
   }
   #if os(macOS)
     private func save() {
@@ -559,8 +387,7 @@ private final class SettingsDataControls: NativeSlot {
       flow.beginExport()
       guard let file = flow.exporting else { return }
       let panel = NSSavePanel()
-      panel.allowedContentTypes = [.json]
-      panel.nameFieldStringValue = SettingsPortability.fileName
+      (panel.allowedContentTypes, panel.nameFieldStringValue) = ([.json], SettingsPortability.fileName)
       panel.beginSheetModal(for: window) { [flow] response in
         flow.isExporting = false
         guard response == .OK, let url = panel.url else { return }
@@ -591,8 +418,7 @@ private final class SettingsDataControls: NativeSlot {
       flow.beginExport()
       guard let export = flow.exporting else { return }
       do {
-        let output = try MessageTextExportFile(
-          data: export.data, filename: SettingsPortability.fileName)
+        let output = try MessageTextExportFile(data: export.data, filename: SettingsPortability.fileName)
         file = output
         presentPicker(UIDocumentPickerViewController(forExporting: [output.url], asCopy: true))
       } catch {
@@ -602,22 +428,15 @@ private final class SettingsDataControls: NativeSlot {
     }
     private func open() {
       flow.isImporting = true
-      presentPicker(
-        UIDocumentPickerViewController(forOpeningContentTypes: SettingsFile.readableContentTypes))
+      presentPicker(UIDocumentPickerViewController(forOpeningContentTypes: SettingsFile.readableContentTypes))
     }
     private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
       weak var owner: SettingsDataControls?
       init(owner: SettingsDataControls) { self.owner = owner }
-      func documentPicker(
-        _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
-      ) {
+      func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         defer { documentPickerWasCancelled(controller) }
         guard let owner, let url = urls.first else { return }
-        if owner.flow.isImporting {
-          owner.flow.finishImport(.success(url))
-        } else {
-          owner.flow.finishExport(.success(url))
-        }
+        if owner.flow.isImporting { owner.flow.finishImport(.success(url)) } else { owner.flow.finishExport(.success(url)) }
       }
       func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         guard let owner else { return }

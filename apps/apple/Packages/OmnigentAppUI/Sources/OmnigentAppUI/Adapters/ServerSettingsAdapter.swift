@@ -12,49 +12,45 @@ enum ServerSettingsAdapter {
     projects: [OmnigentCoreFFI.ProjectSummary] = [], advisor: AdvisorStore? = nil, now: Date = .now
   ) -> ServerSettingsViewState {
     guard let store else { return ServerSettingsViewState(servers: servers, panes: []) }
-    let info = store.info.value
+    let (info, archived) = (store.info.value, store.archived.value ?? [])
     let loads: [CoreError?] = [
       store.info.error, store.members.error, store.policies.error, store.sharing.error,
       store.mcpServices.error, store.connections.error, store.importHosts.error,
       store.archived.error, store.policyRegistry.error,
     ]
-    let archived = store.archived.value ?? []
-    var state = ServerSettingsViewState(
+    var out = ServerSettingsViewState(
       servers: servers, panes: panes(info), mcpServices: store.mcpServices.value ?? [],
       connections: store.connections.value ?? [], members: store.members.value ?? [],
       policies: store.policies.value ?? [], sharing: store.sharing.value,
-      archived: archived.map { OmnigentUIComponents.SessionSummary($0) },
-      hasMoreArchived: store.hasMoreArchived,
+      archived: archived.map { UISession($0) }, hasMoreArchived: store.hasMoreArchived,
       importHosts: store.importHosts.value?.map { SettingChoice(id: $0.hostId, title: $0.name) }
         ?? [], importSources: importSources().map { SettingChoice(id: $0.id, title: $0.title) },
       archiveWorktreeCleanup: info?.archiveWorktreeCleanup ?? false,
       isAdmin: info?.isAdmin ?? false, isLoading: store.info.isLoading || store.archived.isLoading,
       isSaving: store.isSaving,
       errorMessage: (store.error ?? loads.compactMap(\.self).first)?.message)
-    state.policyTemplates = store.policyRegistry.value ?? []
-    state.account = info.map {
+    out.policyTemplates = store.policyRegistry.value ?? []
+    out.account = info.map {
       ServerAccountState(
         userID: $0.userId, isAdmin: $0.isAdmin, canChangePassword: $0.accountsEnabled,
         offersAdminView: $0.adminView, adminViewOn: $0.adminViewOn)
     }
-    state.archivedInfo = archived.keyed(by: \.id) {
+    out.archivedInfo = archived.keyed(by: \.id) {
       ArchivedSessionInfo(
         projectID: projectKey($0), archivedAt: $0.archivedAt ?? $0.updatedAt,
         canDelete: $0.owner == nil || $0.owner == info?.userId)
     }
-    (state.archivedProjects, state.selectedArchiveProject, state.archiveProjectRevision) = (
+    out.archivedProjects =
       store.archiveProjects.choices.value?.map(archiveChoice)
-        ?? archivedProjects(archived, projects: projects),
-      store.archivedProject.map(archiveChoice)?.id, store.archiveProjects.revision
-    )
-    (state.archiveProjectFailure, state.titleInstructions, state.advisor) = (
-      store.archiveProjects.error?.message,
-      store.titleInstructions.project(
-        loading: .loading, failed: { _ in .failed },
-        loaded: { .ready(saved: $0.instructions ?? "", maxChars: Int(clamping: $0.maxChars)) }),
-      AdvisorMapping.state(advisor, info: info)
-    )
-    return state
+      ?? archivedProjects(archived, projects: projects)
+    out.selectedArchiveProject = store.archivedProject.map(archiveChoice)?.id
+    out.archiveProjectRevision = store.archiveProjects.revision
+    out.archiveProjectFailure = store.archiveProjects.error?.message
+    out.titleInstructions = store.titleInstructions.project(
+      loading: .loading, failed: { _ in .failed },
+      loaded: { .ready(saved: $0.instructions ?? "", maxChars: Int(clamping: $0.maxChars)) })
+    out.advisor = AdvisorMapping.state(advisor, info: info)
+    return out
   }
   static func panes(_ info: ServerSettingsInfo?) -> [ServerSettingsPane] {
     guard let info else { return [.harnesses, .git, .importSessions, .archived] }
@@ -73,7 +69,7 @@ enum ServerSettingsAdapter {
     SettingChoice(id: project.id ?? "label:\(project.name)", title: project.name)
   }
   private static func archivedProjects(
-    _ sessions: [OmnigentCoreFFI.SessionSummary], projects: [OmnigentCoreFFI.ProjectSummary]
+    _ sessions: [CoreSession], projects: [OmnigentCoreFFI.ProjectSummary]
   ) -> [SettingChoice] {
     let names = projects.compactMap { project in project.id.map { ($0, project.name) } }.keyed(
       by: \.0, value: \.1)
@@ -86,7 +82,7 @@ enum ServerSettingsAdapter {
       return SettingChoice(id: key, title: title)
     }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
   }
-  private static func projectKey(_ session: OmnigentCoreFFI.SessionSummary) -> String? {
+  private static func projectKey(_ session: CoreSession) -> String? {
     session.projectId ?? session.projectLabel.map { "label:\($0)" }
   }
   static func update(_ change: SharingChange) -> SharingUpdateRecord {
@@ -99,9 +95,11 @@ enum ServerSettingsAdapter {
     }
   }
   static func importSummary(_ result: ImportResultRecord) -> String {
-    var parts = ["Imported \(result.imported)"]
-    if result.alreadyImported > 0 { parts.append("\(result.alreadyImported) already imported") }
-    if result.failed > 0 { parts.append("\(result.failed) failed") }
+    let parts = [
+      "Imported \(result.imported)",
+      result.alreadyImported > 0 ? "\(result.alreadyImported) already imported" : nil,
+      result.failed > 0 ? "\(result.failed) failed" : nil,
+    ].compactMap(\.self)
     let summary = parts.joined(separator: ", ") + "."
     return result.failures.isEmpty
       ? summary : summary + " " + result.failures.prefix(3).joined(separator: "; ")
@@ -115,20 +113,21 @@ extension ServerSettingsStore {
 }
 nonisolated extension SignInPhase {
   init(_ phase: ConnectionPhase, method: SignInOption?) {
-    switch phase {
-    case .disconnected: self = .disconnected
-    case .discovering(let url): self = .discovering(serverUrl: url)
-    case .signInRequired(let url, let name, let mode, let methods, let reason):
-      self = .signInRequired(
-        baseUrl: url, serverName: name, mode: mode, methods: methods,
-        reason: reason.map(SignInError.init))
-    case .signingIn(let url): self = .signingIn(baseUrl: url, method: method)
-    case .awaitingBrowserLogin(let url, let login):
-      self = .awaitingBrowserLogin(baseUrl: url, login: login)
-    case .connecting(let url): self = .connecting(baseUrl: url)
-    case .connected(let server): self = .connected(server: server)
-    case .failed(let url, let error): self = .failed(serverUrl: url, error: SignInError(error))
-    }
+    self =
+      switch phase {
+      case .disconnected: .disconnected
+      case .discovering(let url): .discovering(serverUrl: url)
+      case .signInRequired(let url, let name, let mode, let methods, let reason):
+        .signInRequired(
+          baseUrl: url, serverName: name, mode: mode, methods: methods,
+          reason: reason.map(SignInError.init))
+      case .signingIn(let url): .signingIn(baseUrl: url, method: method)
+      case .awaitingBrowserLogin(let url, let login):
+        .awaitingBrowserLogin(baseUrl: url, login: login)
+      case .connecting(let url): .connecting(baseUrl: url)
+      case .connected(let server): .connected(server: server)
+      case .failed(let url, let error): .failed(serverUrl: url, error: SignInError(error))
+      }
   }
 }
 nonisolated extension SignInError {
@@ -153,11 +152,11 @@ nonisolated extension SignInError {
 enum ProjectBoardAdapter {
   struct Board {
     var columns: [ProjectBoardColumn]
-    var sessions: [OmnigentCoreFFI.SessionSummary]
+    var sessions: [CoreSession]
     var sessionIDs: Set<String>
   }
   static func board(
-    project: ProjectSummary, list: SessionListStore, filter: String, previews: [String: String]
+    project: ProjectSummary, list: ListStore, filter: String, previews: [String: String]
   ) -> Board {
     let (sessions, unread, drafts) = (
       Array(list.sessionsByID.values), list.unreadIDs, list.draftSessionIDs
@@ -178,7 +177,7 @@ enum ProjectBoardAdapter {
           guard let head = list.sessionsByID[card.sessionId] else { return nil }
           let headAttention = attention[head.id] ?? idle
           return ProjectBoardCard(
-            session: OmnigentUIComponents.SessionSummary(head, attention: headAttention),
+            session: UISession(head, attention: headAttention),
             info: SidebarAdapter.rowInfo(
               head, isOwned: list.isOwned(head), environments: list.hostEnvironments,
               hasDraft: drafts.contains(head.id), lookup: { list.sessionsByID[$0] }),
@@ -195,8 +194,7 @@ enum ProjectBoardAdapter {
     if let failure = paging.folderFailures[folderID] { return .failed(message: failure.message) }
     return paging.projects[folderID]?.isLoaded == true ? .loaded : .loading
   }
-  static func readMarks(_ card: ProjectBoardCard, unread: Bool, list: SessionListStore) -> [String]
-  {
+  static func readMarks(_ card: ProjectBoardCard, unread: Bool, list: ListStore) -> [String] {
     boardReadMarks(
       card: BoardCard(sessionId: card.id, memberIds: card.memberIDs, lane: card.lane),
       action: unread ? .markUnread : .markRead, unreadIds: Array(list.unreadIDs))
@@ -217,18 +215,15 @@ enum ProjectSettingsAdapter {
     if !state.showsEffort { resolved.effort = nil }
     return resolved
   }
-  static func modelHost(_ draft: ProjectSettingsDraft, catalog: OmnigentCoreFFI.CreationCatalog?)
-    -> String?
-  {
+  static func modelHost(_ draft: ProjectSettingsDraft, catalog: CoreCatalog?) -> String? {
     let online = catalog?.hosts.filter(\.isAvailable).map(\.hostId) ?? []
     return draft.hostID.flatMap { online.contains($0) ? $0 : nil } ?? online.first
   }
   static func state(
-    projectName: String, settings: CreationLoad<ProjectSettings>,
-    catalog: CreationLoad<OmnigentCoreFFI.CreationCatalog>, models: CreationLoad<[ModelChoice]>,
-    draft: ProjectSettingsDraft
+    projectName: String, settings: Load<ProjectSettings>, catalog: Load<CoreCatalog>,
+    models: Load<[ModelChoice]>, draft: ProjectSettingsDraft
   ) -> ProjectSettingsViewState {
-    var state = ProjectSettingsViewState(
+    var out = ProjectSettingsViewState(
       projectName: projectName,
       phase: settings.project(
         loading: .loading, failed: { .failed($0.message) }, loaded: { _ in .loaded }))
@@ -236,39 +231,32 @@ enum ProjectSettingsAdapter {
     var hosts = (catalog.value?.hosts ?? []).filter(\.isAvailable).map {
       ProjectSettingsChoice(id: $0.hostId, title: $0.name)
     }
-    state.browsableHost = hosts.first { $0.id == draft.hostID }
+    out.browsableHost = hosts.first { $0.id == draft.hostID }
     if catalog.value?.managedSandboxes == true {
       hosts.insert(ProjectSettingsChoice(id: sandbox, title: "Sandbox"), at: 0)
     }
-    (state.hosts, state.hostTakesFolder) = (
-      keeping(draft.hostID, in: hosts, unavailable: true),
-      draft.hostID.map { !$0.hasPrefix(sandbox) } ?? false
-    )
+    out.hosts = keeping(draft.hostID, in: hosts, unavailable: true)
+    out.hostTakesFolder = draft.hostID.map { !$0.hasPrefix(sandbox) } ?? false
     let agents = agentChoices(
-      catalog: catalog.value, hostID: state.browsableHost?.id, selectedID: draft.agentID,
+      catalog: catalog.value, hostID: out.browsableHost?.id, selectedID: draft.agentID,
       hideUnconfigured: InterfacePreferences.read(InterfacePreferences.hideUnconfiguredHarnessesKey)
     )
-    state.agents = keeping(draft.agentID, in: agents, unavailable: true)
-    guard draft.agentID != nil else { return state }
+    out.agents = keeping(draft.agentID, in: agents, unavailable: true)
+    guard draft.agentID != nil else { return out }
     let listed = (models.value ?? []).filter { $0.hidden != true }
     let modelChoices = listed.map { ProjectSettingsChoice(id: $0.value, title: $0.title) }
-    (state.showsModel, state.models) = (
-      !modelChoices.isEmpty || draft.model != nil,
-      keeping(draft.model, in: modelChoices, unavailable: false)
-    )
+    out.showsModel = !modelChoices.isEmpty || draft.model != nil
+    out.models = keeping(draft.model, in: modelChoices, unavailable: false)
     let model = listed.first { $0.value == draft.model } ?? listed.first { $0.isDefault == true }
     let efforts = (model?.supportedReasoningEfforts ?? []).map {
       ProjectSettingsChoice(id: $0.reasoningEffort, title: $0.reasoningEffort.capitalized)
     }
-    (state.showsEffort, state.efforts) = (
-      !efforts.isEmpty || draft.effort != nil,
-      keeping(draft.effort, in: efforts, unavailable: false)
-    )
-    return state
+    out.showsEffort = !efforts.isEmpty || draft.effort != nil
+    out.efforts = keeping(draft.effort, in: efforts, unavailable: false)
+    return out
   }
   static func agentChoices(
-    catalog: OmnigentCoreFFI.CreationCatalog?, hostID: String?, selectedID: String?,
-    hideUnconfigured: Bool
+    catalog: CoreCatalog?, hostID: String?, selectedID: String?, hideUnconfigured: Bool
   ) -> [ProjectSettingsChoice] {
     guard let catalog else { return [] }
     let reports = catalog.hosts.first { $0.hostId == hostID && $0.isAvailable }?.configuredHarnesses
@@ -305,22 +293,22 @@ enum AgentTreeAdapter {
       currentID: tools.sessionID, isLoading: tools.agentTree == nil && tools.agentTreeError == nil,
       errorMessage: tools.agentTreeError?.message)
   }
-  static func costSource(_ conversation: ConversationStore) -> AgentCostSource {
+  static func costSource(_ chat: ChatStore) -> AgentCostSource {
     AgentCostSource {
-      do throws(CoreError) { return .success(try await conversation.agentCostTags()) } catch {
+      do throws(CoreError) { return .success(try await chat.agentCostTags()) } catch {
         return .failure(LogReadFailure(message: error.message))
       }
     }
   }
-  static func childSignature(_ store: ConversationStore) -> [String] {
+  static func childSignature(_ store: ChatStore) -> [String] {
     store.sections.filter { $0.id.hasPrefix("child-") }.map {
       "\($0.id):\($0.detail("state") ?? "")"
     }
   }
 }
 struct AgentTreePanelHost: PageAdapter {
-  let conversation: ConversationStore
-  let open: @MainActor (String) -> Void
+  let conversation: ChatStore
+  let open: IDAction
   var refreshInterval: Duration = .seconds(15)
   var local = NativeValue.local((tags: [String: String](), isSupported: true))
   var identity: AnyHashable { ObjectIdentifier(conversation) }
@@ -348,8 +336,8 @@ struct AgentTreePanelHost: PageAdapter {
   }
 }
 extension AnswerSessionDirectory {
-  init(list: SessionListStore, current: String) {
-    let eligible: @MainActor @Sendable (OmnigentCoreFFI.SessionSummary) -> AnswerSession? = { row in
+  init(list: ListStore, current: String) {
+    let eligible: @MainActor @Sendable (CoreSession) -> AnswerSession? = { row in
       guard row.id != current, !row.id.hasPrefix("temp:"), !row.isArchived,
         row.configuration?.parentId == nil
       else { return nil }
@@ -364,7 +352,7 @@ extension AnswerSessionDirectory {
   }
 }
 struct ForkContext: Equatable {
-  let source: OmnigentCoreFFI.SessionSummary
+  let source: CoreSession
   let upToResponseID: String?
   let kind: ForkViewState.Kind
 }
@@ -373,34 +361,31 @@ enum ForkAdapter {
     context: ForkContext, plan: ForkPlan, models: [ModelChoice] = [], isForking: Bool,
     errorMessage: String?
   ) -> ForkViewState {
-    var (modes, harnessNames) = (
-      [String: [OmnigentUIComponents.ApprovalModeOption]](), [String: String]()
-    )
+    var modes: [String: [OmnigentUIComponents.ApprovalModeOption]] = [:]
+    var harnessNames: [String: String] = [:]
     for agent in plan.agents {
       if let menu = creationApprovalModeMenu(agent: agent) {
-        (modes[agent.id], harnessNames[agent.id]) = (
-          ComposerAdapter.approvalModes(menu).options, menu.harness
-        )
+        modes[agent.id] = ComposerAdapter.approvalModes(menu).options
+        harnessNames[agent.id] = menu.harness
       }
     }
     var options = ForkOptions(
       hosts: plan.hosts, offersSandbox: plan.offersSandbox,
       models: NewSessionAdapter.models(models), approvalModes: modes)
-    (options.sourceHostID, options.sourceSandboxProvider, options.harnessNames) = (
-      plan.hostId, plan.sourceSandboxProvider, harnessNames
-    )
+    options.sourceHostID = plan.hostId
+    options.sourceSandboxProvider = plan.sourceSandboxProvider
+    options.harnessNames = harnessNames
     options.originalApprovalMode = context.source.configuration?.approvalMode
     if context.kind == .anotherDirectory { options.offersSandbox = false }
-    var state = ForkViewState(
+    var out = ForkViewState(
       id: "fork-\(context.source.id)-\(context.upToResponseID ?? "all")", kind: context.kind,
       agents: plan.agents, agentID: plan.agentId,
       directory: context.kind == .anotherDirectory ? "" : plan.directory, isForking: isForking,
       errorMessage: errorMessage, startUnavailableReason: plan.startUnavailableReason)
-    (state.options, state.needsDestination) = (
-      options, plan.isCoding || context.kind == .anotherDirectory
-    )
-    if !context.source.title.isEmpty { state.namePlaceholder = "Fork of \(context.source.title)" }
-    return state
+    out.options = options
+    out.needsDestination = plan.isCoding || context.kind == .anotherDirectory
+    if !context.source.title.isEmpty { out.namePlaceholder = "Fork of \(context.source.title)" }
+    return out
   }
   static func request(context: ForkContext, plan: ForkPlan, choices: ForkChoices) -> ForkRequest {
     let forkStart: ForkStart? =
@@ -422,9 +407,9 @@ enum ForkAdapter {
   }
 }
 @MainActor enum ShareAdapter {
-  static let restricted = "Restricted"
-  static let anyoneWithLink = "Anyone with the link can view"
-  static let anyoneCanEdit = "Anyone with the link can edit"
+  static let (restricted, anyoneWithLink, anyoneCanEdit) = (
+    "Restricted", "Anyone with the link can view", "Anyone with the link can edit"
+  )
   static func unavailableReason(_ pages: ServerPages?) -> String? {
     pages?.sharingDisabled == true
       ? automationShareDisabledReason(sharingDisabled: true, shareable: true, canClone: false) : nil
@@ -463,16 +448,13 @@ enum ForkAdapter {
       }, link: link, isSaving: store.isSaving || store.grants.isLoading,
       errorMessage: store.error?.message ?? store.grants.errorMessage)
     if policy?.sharingReadOnly == true { (state.roles, state.isReadOnlySharing) = ([.read], true) }
-    (state.mobileLink, state.blockedReason, state.managedBy, state.workspaceFiles) = (
-      link.flatMap { OmnigentDeepLinks.DeepLinkRoute.mobileShareURL(session: $0) }, blockedReason,
-      store.managedBy.map { $0.name.isEmpty ? "Automation" : $0.name },
-      store.workspaceFiles?.enabled ?? false
-    )
+    state.mobileLink = link.flatMap { OmnigentDeepLinks.DeepLinkRoute.mobileShareURL(session: $0) }
+    state.blockedReason = blockedReason
+    state.workspaceFiles = store.workspaceFiles?.enabled ?? false
+    state.managedBy = store.managedBy.map { $0.name.isEmpty ? "Automation" : $0.name }
     return state
   }
-  static func actions(_ store: ShareStore, openAutomation: (@MainActor (String) -> Void)? = nil)
-    -> ShareActions
-  {
+  static func actions(_ store: ShareStore, openAutomation: IDAction? = nil) -> ShareActions {
     let level: (ShareGrant.Role) -> UInt8 = { $0 == .edit ? 2 : 1 }
     var actions = ShareActions(
       setGeneralAccess: asyncAction {
@@ -502,7 +484,7 @@ enum ForkAdapter {
   }
 }
 enum ExecutionLogsAdapter {
-  static func source(_ store: ConversationStore) -> ExecutionLogSource {
+  static func source(_ store: ChatStore) -> ExecutionLogSource {
     let children = store.sections.filter { $0.id.hasPrefix("child-") }.map {
       ExecutionLogSource.Session(
         id: $0.sessionId ?? String($0.id.dropFirst("child-".count)), title: $0.title, isMain: false)
@@ -531,23 +513,23 @@ enum ExecutionLogsAdapter {
   }
 }
 @MainActor enum BrowserTargetAdapter {
-  static func state(_ panel: SessionPanelStore?, isShared: Bool) -> BrowserTargetState? {
+  static func state(_ panel: PanelStore?, isShared: Bool) -> BrowserTargetState? {
     guard let panel, panel.offersAgentBrowser, let target = panel.browserTarget else { return nil }
     let choice: BrowserTargetChoice = target == .auto ? .auto : target == .local ? .local : .remote
     return BrowserTargetState(
       choice: choice, localUnavailableReason: isShared ? BrowserTargetState.ownerOnly : nil)
   }
-  static func chooser(_ panel: SessionPanelStore?, report: @escaping @MainActor (String) -> Void)
-    -> (@MainActor (BrowserTargetChoice) -> Void)?
-  {
+  static func chooser(_ panel: PanelStore?, report: @escaping IDAction) -> (
+    @MainActor (BrowserTargetChoice) -> Void
+  )? {
     guard let panel, panel.offersAgentBrowser else { return nil }
     return asyncAction { choice in
       let target: BrowserTarget = choice == .auto ? .auto : choice == .local ? .local : .remote
       if let error = await panel.setBrowserTarget(target) {
         let message =
-          if case .Session(.forbidden, _, _, _, _) = error {
-            BrowserTargetState.ownerOnly
-          } else { error.message }
+          if case .Session(.forbidden, _, _, _, _) = error { BrowserTargetState.ownerOnly } else {
+            error.message
+          }
         report(message)
       }
     }
@@ -567,14 +549,11 @@ enum TasksAdapter {
   private static let todoStatuses: [(String, NativeTaskStatus)] = [
     ("completed", .completed), ("in progress", .inProgress), ("pending", .pending),
   ]
-  struct Routes {
-    var showRow: @MainActor (String) -> Void
-    var report: @MainActor (String) -> Void
-  }
+  struct Routes { var showRow, report: IDAction }
   struct Workflows {
     var store: WorkflowsStore
     var sharing: Bool
-    var openSession: (@MainActor (String) -> Void)?
+    var openSession: IDAction?
   }
   static func nativeTasks(_ sections: [OmnigentCoreFFI.EventSection]) -> [NativeTask] {
     (sections.first { $0.id == "todos" }?.details ?? []).compactMap { detail in
@@ -598,28 +577,25 @@ enum TasksAdapter {
     }
     return found
   }
-  static func awaitsUser(_ conversation: ConversationStore) -> Bool {
-    conversation.decisions.pending.contains {
+  static func awaitsUser(_ chat: ChatStore) -> Bool {
+    chat.decisions.pending.contains {
       $0.phase != "workflow_request_input"
-        && ($0.targetSessionId.isEmpty || $0.targetSessionId == conversation.sessionID)
+        && ($0.targetSessionId.isEmpty || $0.targetSessionId == chat.sessionID)
     }
   }
-  static func isWorking(_ conversation: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> Bool
-  {
+  static func isWorking(_ chat: ChatStore, summary: CoreSession?) -> Bool {
     let background =
-      conversation.sections.first { $0.id == "status" }?.details.first { $0.id == "background" }
-      .flatMap { Int($0.text) } ?? 0
+      chat.sections.first { $0.id == "status" }?.details.first { $0.id == "background" }.flatMap {
+        Int($0.text)
+      } ?? 0
     let launching =
-      SandboxAdapter.launchNote(conversation.header?.sandboxLaunch).map { $0.standing != .failed }
-      ?? false
-    return conversation.isRunning || background > 0 || launching
+      SandboxAdapter.launchNote(chat.header?.sandboxLaunch).map { $0.standing != .failed } ?? false
+    return chat.isRunning || background > 0 || launching
       || summary.map { $0.status == .running || $0.backgroundWorkRunning } == true
   }
-  static func view(
-    tasks: SessionTasksStore?, conversation: ConversationStore,
-    summary: OmnigentCoreFFI.SessionSummary?
-  ) -> TasksView? {
+  static func view(tasks: SessionTasksStore?, conversation: ChatStore, summary: CoreSession?)
+    -> TasksView?
+  {
     let (native, supported) = (nativeTasks(conversation.sections), keepsJournal(tasks))
     guard supported || !native.isEmpty else { return nil }
     let working = isWorking(conversation, summary: summary)
@@ -633,8 +609,7 @@ enum TasksAdapter {
           ?? false))
   }
   static func content(
-    tasks: SessionTasksStore?, conversation: ConversationStore,
-    summary: OmnigentCoreFFI.SessionSummary?, routes: Routes
+    tasks: SessionTasksStore?, conversation: ChatStore, summary: CoreSession?, routes: Routes
   ) -> TasksPanelContent {
     guard let view = view(tasks: tasks, conversation: conversation, summary: summary) else {
       return TasksPanelContent(state: .empty)
@@ -647,15 +622,14 @@ enum TasksAdapter {
         case .unsupported, .loaded: view.rows.isEmpty ? .empty : .loaded(view)
         }
       } else { view.rows.isEmpty ? .empty : .loaded(view) }
-    var content = TasksPanelContent(state: panelState, markerRows: markerRows(conversation.rows))
-    (content.taskToShow, content.showInChat) = (tasks?.taskToShow, routes.showRow)
-    content.shown = { tasks?.taskToShow = nil }
-    content.retry = asyncAction { await tasks?.retry() }
-    let send: @MainActor (String) -> Void = { message in
+    var out = TasksPanelContent(state: panelState, markerRows: markerRows(conversation.rows))
+    (out.taskToShow, out.showInChat) = (tasks?.taskToShow, routes.showRow)
+    (out.shown, out.retry) = ({ tasks?.taskToShow = nil }, asyncAction { await tasks?.retry() })
+    let send: IDAction = { message in
       if let reason = blockedReason(conversation) { return routes.report(reason) }
       Task { await conversation.composer.sendTaskMessage(message) }
     }
-    let stop: @MainActor () -> Void = {
+    let stop: VoidAction = {
       if let reason = blockedReason(conversation) { return routes.report(reason) }
       let started = tasks?.beginPlanStop(latest: conversation.latestRequest)
       Task {
@@ -663,29 +637,27 @@ enum TasksAdapter {
         if let started { tasks?.planStopDelivered(started, taken: taken) }
       }
     }
-    content.perform = { action, row in
+    out.perform = { action, row in
       if action == .stop {
         stop()
       } else if let message = taskActionMessage(action: action, taskName: row.name) {
         send(message)
       }
     }
-    content.stop = stop
-    content.continuePlan = { send(continuePlanMessage(planName: view.planName)) }
-    return content
+    (out.stop, out.continuePlan) = (stop, { send(continuePlanMessage(planName: view.planName)) })
+    return out
   }
-  static func blockedReason(_ conversation: ConversationStore) -> String? {
-    awaitsUser(conversation)
-      ? "Answer the agent's question first." : ComposerAdapter.availability(conversation).reason
+  static func blockedReason(_ chat: ChatStore) -> String? {
+    awaitsUser(chat)
+      ? "Answer the agent's question first." : ComposerAdapter.availability(chat).reason
   }
   static func keepsJournal(_ tasks: SessionTasksStore?) -> Bool {
     tasks.map { $0.journal != .idle && $0.journal != .unsupported } ?? false
   }
-  static func showsTab(tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
+  static func showsTab(tasks: SessionTasksStore?, conversation: ChatStore) -> Bool {
     keepsJournal(tasks) || !nativeTasks(conversation.sections).isEmpty
   }
-  static func listedTasks(tasks: SessionTasksStore?, conversation: ConversationStore) -> ListedTasks
-  {
+  static func listedTasks(tasks: SessionTasksStore?, conversation: ChatStore) -> ListedTasks {
     let (native, supported) = (nativeTasks(conversation.sections), keepsJournal(tasks))
     guard supported || !native.isEmpty else { return .hidden }
     let view = tasksView(
@@ -696,8 +668,8 @@ enum TasksAdapter {
     return .shown(Set(view.rows.map(\.id)))
   }
   @discardableResult static func point(
-    _ links: TaskMarkerLinks, tasks: SessionTasksStore?, conversation: ConversationStore,
-    showTasks: @escaping @MainActor () -> Void
+    _ links: TaskMarkerLinks, tasks: SessionTasksStore?, conversation: ChatStore,
+    showTasks: @escaping VoidAction
   ) -> TaskMarkerLinks {
     links.listed = { listedTasks(tasks: tasks, conversation: conversation) }
     links.open = { task in
@@ -707,18 +679,16 @@ enum TasksAdapter {
     return links
   }
   private static func journalRead(_ tasks: SessionTasksStore?) -> Bool {
-    if case .failed? = tasks?.journal { return false }
-    return true
+    if case .failed? = tasks?.journal { false } else { true }
   }
-  static func tasksKnown(_ tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
+  static func tasksKnown(_ tasks: SessionTasksStore?, conversation: ChatStore) -> Bool {
     guard conversation.header != nil else { return false }
     guard let journal = tasks?.journal else { return true }
     return journal != .idle && journal != .loading
   }
-  static func preview(
-    tasks: SessionTasksStore?, conversation: ConversationStore,
-    summary: OmnigentCoreFFI.SessionSummary?
-  ) -> ChatTasksPreviewState? {
+  static func preview(tasks: SessionTasksStore?, conversation: ChatStore, summary: CoreSession?)
+    -> ChatTasksPreviewState?
+  {
     guard tasks?.journal != .loading,
       let view = view(tasks: tasks, conversation: conversation, summary: summary),
       !view.rows.isEmpty
@@ -727,15 +697,16 @@ enum TasksAdapter {
       finished: Int(view.finished), total: view.rows.count, text: view.preview,
       planName: view.planName)
   }
-  static func hasTasks(_ tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
+  static func hasTasks(_ tasks: SessionTasksStore?, conversation: ChatStore) -> Bool {
     if case .shown(let ids) = listedTasks(tasks: tasks, conversation: conversation) {
-      return !ids.isEmpty
+      !ids.isEmpty
+    } else {
+      false
     }
-    return false
   }
   static func addWorkflows(
-    to content: inout TasksPanelContent, tasks: SessionTasksStore?, conversation: ConversationStore,
-    summary: OmnigentCoreFFI.SessionSummary?, workflows: Workflows?
+    to content: inout TasksPanelContent, tasks: SessionTasksStore?, conversation: ChatStore,
+    summary: CoreSession?, workflows: Workflows?
   ) {
     let (composer, readOnly) = (conversation.composer, ComposerAdapter.isReadOnly(conversation))
     let blocked: @MainActor () -> String? = { blockedReason(conversation) }
@@ -772,9 +743,12 @@ enum TasksAdapter {
     guard let run = store.sessionRuns[key], !run.descendantRuns.isEmpty else { return }
     content.workflowRun = WorkflowsMapping.run(
       run, owned: run.workflowName != nil, store: store, stopping: store.stoppingRuns)
-    var actions = WorkflowDetailActions()
-    actions.openSession = workflows.openSession
-    actions.runControl = asyncAction { runID, control in
+    var acts = WorkflowDetailActions()
+    acts.openSession = workflows.openSession
+    acts.loadMoreDescendants = asyncAction { _ in
+      await store.loadMoreDescendants(of: run, workflowID: workflowID)
+    }
+    acts.runControl = asyncAction { runID, control in
       guard let target = store.descendants(of: run).first(where: { $0.id == runID }) else { return }
       if control == .stop {
         await store.stop(target, planName: target.workflowName, workflowID: workflowID)
@@ -782,16 +756,13 @@ enum TasksAdapter {
         await store.continuePlan(target, planName: target.workflowName, workflowID: workflowID)
       }
     }
-    actions.loadMoreDescendants = asyncAction { _ in
-      await store.loadMoreDescendants(of: run, workflowID: workflowID)
-    }
-    content.workflowRunActions = actions
+    content.workflowRunActions = acts
   }
 }
 final class TasksTabOnOpen {
   private var opened: String?
-  private let ready = NativeObservation()
-  func update(_ input: ConversationContainer, in context: NativeViewContext) {
+  private let ready = Watch()
+  func update(_ input: ConversationContainer, in context: ViewContext) {
     let store = input.conversation
     guard opened != store.sessionID else { return }
     ready.bind {

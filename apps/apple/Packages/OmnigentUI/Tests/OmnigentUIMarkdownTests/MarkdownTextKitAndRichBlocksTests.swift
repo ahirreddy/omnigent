@@ -17,14 +17,11 @@ import Testing
 #elseif os(iOS)
   import UIKit
 #endif
-
 #if os(macOS)
-  extension NSView {
-    func frameIn(_ dst: NSView? = nil) -> CGRect { convert(bounds, to: dst) }
-    func subviewsOf<View: NSView>(_ type: View.Type) -> [View] {
-      subviews.compactMap { $0 as? View }
-    }
-  }
+  private typealias Fix = MessageTextFixture
+  private typealias MTView = MessageTextContentView
+  private typealias MTDoc = MessageTextDocument
+  private typealias MTBld = MessageTextBuilder
   extension NSFont {
     func has(_ trait: NSFontDescriptor.SymbolicTraits) -> Bool {
       fontDescriptor.symbolicTraits.contains(trait)
@@ -32,8 +29,8 @@ import Testing
   }
   extension OffscreenWindow {
     func dragSelection(from start: CGPoint, to end: CGPoint) throws {
-      func evt(_ type: NSEvent.EventType, _ pos: CGPoint, _ delay: TimeInterval) throws -> NSEvent {
-        try mouseEvent(type, location: host.convert(pos, to: nil), delay: delay)
+      func evt(_ type: NSEvent.EventType, _ pnt: CGPoint, _ delay: TimeInterval) throws -> NSEvent {
+        try mouseEvent(type, location: host.convert(pnt, to: nil), delay: delay)
       }
       nonisolated(unsafe) let rest = [
         try evt(.leftMouseDragged, pos((start.x + end.x) / 2, (start.y + end.y) / 2), 0.03),
@@ -44,76 +41,61 @@ import Testing
           for item in unsafe rest { NSApp.postEvent(item, atStart: false) }
         }
       }
-      RunLoop.main.add(post, forMode: .common)
-      window.makeKey()
-      send(try evt(.leftMouseDown, start, 0))
-      post.invalidate()
-      NSApp.discardEvents(matching: [.leftMouseDragged, .leftMouseUp], before: nil)
-      settle()
+      _ = (RunLoop.main.add(post, forMode: .common), window.makeKey())
+      _ = (send(try evt(.leftMouseDown, start, 0)), post.invalidate())
+      _ = (NSApp.discardEvents(matching: [.leftMouseDragged, .leftMouseUp], before: nil), settle())
     }
   }
-  @MainActor func copyText(_ attr: NSAttributedString) -> String {
-    attr.messageCopyText(in: rng(0, attr.length))
+  @MainActor func copyText(_ str: NSAttributedString) -> String {
+    str.messageCopyText(in: rng(0, str.length))
   }
-  @MainActor func axLinks(in field: NSTextField) -> [any NSAccessibilityProtocol] {
-    field.cell?.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol } ?? []
+  @MainActor func axLinks(in fld: NSTextField) -> [any NSAccessibilityProtocol] {
+    fld.cell?.accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityProtocol } ?? []
   }
-  @MainActor func axRect(_ elem: any NSAccessibilityProtocol, in win: NSWindow, to view: NSView)
+  @MainActor func axRect(_ obj: any NSAccessibilityProtocol, in win: NSWindow, to view: NSView)
     -> CGRect
-  {
-    view.convert(win.convertFromScreen(elem.accessibilityFrame()), from: nil)
-  }
-
+  { view.convert(win.convertFromScreen(obj.accessibilityFrame()), from: nil) }
   @MainActor final class LinkedTextScreen {
-    let screen: OffscreenWindow<NSView>
+    let screen: Win
     private let slot = ViewSlot(NSView())
     private let log = HostLog()
     var opened: [String] { log.entries }
-    init(_ makeView: @MainActor (NativeViewContext) -> NSView, width: CGFloat = 700) {
-      screen = OffscreenWindow(slot, width: width, height: 500)
+    init(_ makeView: @MainActor (Ctx) -> NSView, width: CGFloat = 700) {
+      screen = Win(slot, width: width, height: 500)
       show(makeView)
     }
-    func show(_ makeView: @MainActor (NativeViewContext) -> NSView) {
-      var ctx = NativeViewContext(view: screen.host)
-      (ctx.flattensGlass, ctx.openURL) = (true, { [log] in log.add($0.absoluteString) })
-      slot.show(makeView(ctx), on: screen)
-      _ = (screen.window.makeKey(), NSCursor.arrow.set())
+    func show(_ makeView: @MainActor (Ctx) -> NSView) {
+      var env = Ctx(view: screen.host)
+      (env.flattensGlass, env.openURL) = (true, { [log] in log.add($0.absoluteString) })
+      _ = (slot.show(makeView(env), on: screen), screen.window.makeKey(), NSCursor.arrow.set())
     }
     var linkRects: [CGRect] {
-      MessageTextFixture.contentViews(in: screen).flatMap { view in
+      Fix.contentViews(in: screen).flatMap { view in
         view.linkRects.map { view.textView.convert($0.rect, to: screen.host) }
       }
     }
-    func openedByClicking(_ point: CGPoint) throws -> [String] {
-      log.clear()
-      screen.window.makeFirstResponder(nil)
-      try screen.click(point)
-      screen.settle()
+    func openedByClicking(_ pnt: CGPoint) throws -> [String] {
+      _ = (log.clear(), screen.focus(nil), try screen.click(pnt), screen.settle())
       return opened
     }
-    func moved(to point: CGPoint) throws -> NSEvent {
+    func moved(to pnt: CGPoint) throws -> NSEvent {
       try screen.mouseEvent(
-        .mouseMoved, location: screen.host.convert(point, to: nil), count: 0, pressure: 0)
+        .mouseMoved, location: screen.host.convert(pnt, to: nil), count: 0, pressure: 0)
     }
   }
-
   @MainActor @Suite("TextKit documents, streaming, prewarm & raster", .serialized)
   struct MessageTextDocumentAndRuntimeTests {
-    private typealias Fix = MessageTextFixture
     private static let sampleAnswer =
       "## Step 3\n\nA paragraph with `code` and [a link](https://example.com/a).\n\n```swift\nlet a = 1\nlet b = 2\n```"
     private var rasterStyle: MessageTextRasterStyle {
-      let pal = MessageTextPalette(Fix.style)
-      return MessageTextRasterStyle(
+      let pal = Fix.palette
+      return .init(
         codeSurface: pal.codeSurface.cgColor, codeHeader: pal.hover.cgColor,
         separator: pal.separator.cgColor, border: pal.border.cgColor,
         quoteBar: pal.tertiary.cgColor, link: pal.link.cgColor, codeRadius: 16)
     }
-    private func raster(_ doc: MessageTextDocument, width: CGFloat = 500, scale: CGFloat = 2)
-      -> MessageTextRaster
-    {
-      MessageTextRaster.make(doc.run, width: width, scale: scale, style: rasterStyle)
-    }
+    private func raster(_ doc: MTDoc, width: CGFloat = 500, scale: CGFloat = 2) -> MessageTextRaster
+    { MessageTextRaster.make(doc.run, width: width, scale: scale, style: rasterStyle) }
     @Test func documentFormattingListsCodeAndTables() throws {
       let doc = Fix.document(
         "# Title\n\nSome **bold**, *slanted*, `code` and [a link](https://example.com/a).")
@@ -137,27 +119,26 @@ import Testing
       func ind(_ word: String) -> CGFloat? {
         Fix.paragraph(at: Fix.offset(of: word, in: listDoc), in: listDoc)?.headIndent
       }
-      #expect(
-        txt.string == "Title\nSome bold, slanted, code and a link."
-          && Fix.font(at: 0, in: txt)?.pointSize == Fix.ramp.heading(1)
-          && Fix.font(at: "bold", in: txt).map {
-            abs(Fix.weight(of: $0) - NSFont.Weight.bold.rawValue) < 0.01
-          } == true && Fix.font(at: "slanted", in: txt)?.has(.italic) == true
-          && Fix.font(at: "code", in: txt)?.has(.monoSpace) == true
-          && Fix.value(.link, at: "a link", in: txt, as: URL.self) == url
-          && doc.links.map(\.url) == [url]
-          && listDoc.string == "\t•\tone\n\t•\ttwo\n\t•\tnested\n\t3.\tthree\n\t4.\tfour\nquoted"
-          && (ind("nested") ?? -1) > (ind("two") ?? 999)
-          && Fix.value(
-            .messageQuotes, at: Fix.offset(of: "quoted", in: listDoc), in: listDoc,
-            as: MessageQuoteMarks.self)?.bars.count == 1
-          && codeDoc.text.string == "Before\nSwift\nlet a = 1\n\nlet b = 2" && codeDoc.hasWideBlocks
-          && fgCol(off) != nil && fgCol(off) != fgCol(off + 4)
-          && Fix.font(at: off, in: codeDoc.text)?.has(.monoSpace) == true
-          && copyText(tblDoc) == "Step\tOwner\tLatency\n1\tteam-a\t40"
-          && Fix.paragraph(at: Fix.offset(of: "team-a", in: tblDoc), in: tblDoc)?.tabStops.map(
-            \.alignment) == [.center, .right]
-          && MessageTextSplit(parseMD(tblMd), ramp: Fix.ramp).pieces.count == 1 && wide.count == 1)
+      chk(
+        txt.string == "Title\nSome bold, slanted, code and a link.",
+        Fix.font(at: 0, in: txt)?.pointSize == Fix.ramp.heading(1),
+        Fix.font(at: "bold", in: txt).map {
+          abs(Fix.weight(of: $0) - NSFont.Weight.bold.rawValue) < 0.01
+        } == true, Fix.font(at: "slanted", in: txt)?.has(.italic) == true,
+        Fix.font(at: "code", in: txt)?.has(.monoSpace) == true,
+        Fix.value(.link, at: "a link", in: txt, as: URL.self) == url, doc.links.map(\.url) == [url],
+        listDoc.string == "\t•\tone\n\t•\ttwo\n\t•\tnested\n\t3.\tthree\n\t4.\tfour\nquoted",
+        (ind("nested") ?? -1) > (ind("two") ?? 999),
+        Fix.value(
+          .messageQuotes, at: Fix.offset(of: "quoted", in: listDoc), in: listDoc,
+          as: MessageQuoteMarks.self)?.bars.count == 1,
+        codeDoc.text.string == "Before\nSwift\nlet a = 1\n\nlet b = 2", codeDoc.hasWideBlocks,
+        fgCol(off) != nil, fgCol(off) != fgCol(off + 4),
+        Fix.font(at: off, in: codeDoc.text)?.has(.monoSpace) == true,
+        copyText(tblDoc) == "Step\tOwner\tLatency\n1\tteam-a\t40",
+        Fix.paragraph(at: Fix.offset(of: "team-a", in: tblDoc), in: tblDoc)?.tabStops.map(
+          \.alignment) == [.center, .right],
+        MessageTextSplit(parseMD(tblMd), ramp: Fix.ramp).pieces.count == 1, wide.count == 1)
     }
     @Test func splitCopyTextCacheBoldAndInlineMath() throws {
       let splitMd = "First.\n\n$$\nx^2\n$$\n\nSecond.\n\n```mermaid\ngraph TD\n  A --> B\n```"
@@ -177,9 +158,7 @@ import Testing
           "Before\nlet a = 1\n\nlet b = 2\nAfter"
         ), ("Above\n\n---\n\nBelow", "Above\nBelow"),
         ("| A | B |\n| --- | --- |\n| 1 | 2 |", "A\tB\n1\t2"),
-      ] {
-        #expect(copyText(Fix.document(src).text).trimmingCharacters(in: .newlines) == exp)
-      }
+      ] { chk(copyText(Fix.document(src).text).trimmingCharacters(in: .newlines) == exp) }
       let cache = MessageTextDocuments(limit: 2)
       func key(_ text: String) -> MessageTextDocumentKey {
         .init(text: text, piece: 0, style: Fix.style, linked: [])
@@ -192,10 +171,8 @@ import Testing
       _ = cache.prepare(for: key("Distant")) { Fix.document("Distant") }
       _ = cache.prepare(for: key("Visible"), forDisplay: true) { orig }
       _ = cache.prepare(for: key("New")) { Fix.document("New") }
-      let boldStyle = MessageTextStyle(
-        environment: NativeViewContext().setting(\.legibilityWeight, .bold), code: MessageCodeFont()
-      )
-      var boldBuilder = MessageTextBuilder(palette: MessageTextPalette(boldStyle))
+      let boldStyle = Fix.style(ctx(\.legibilityWeight, .bold))
+      var boldBuilder = MTBld(palette: MessageTextPalette(boldStyle))
       let boldDoc = boldBuilder.document(parseMD("Plain **strong** `inline`."))
       let mathBlocks = parseMD(
         "Area \\(x^2\\) here.\n\n## Heading \\(x^2\\)\n\n| A |\n| --- |\n| \\(x^2\\) |")
@@ -204,27 +181,24 @@ import Testing
           data: nil, width: 40, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
           space: CGColorSpaceCreateDeviceRGB(),
           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-      var mathBuilder = MessageTextBuilder(palette: MessageTextPalette(Fix.style))
+      var mathBuilder = MTBld(palette: Fix.palette)
       mathBuilder.typesetMath = [
         "x^2": RenderedRichBlock(
-          image: try req(cgCtx.makeImage()), scale: 2, size: CGSize(width: 20, height: 18),
-          baseline: 14)
+          image: try req(cgCtx.makeImage()), scale: 2, size: dim(20, 18), baseline: 14)
       ]
       let mathText = mathBuilder.document(mathBlocks).text
       let spot = Fix.offset(of: "\u{FFFC}", in: mathText)
       let mark = Fix.value(.messageMath, at: spot, in: mathText, as: MessageMathMark.self)
-      #expect(
-        kinds == ["text 1", "math", "text 1", "code mermaid"]
-          && MessageTextSplit(
-            parseMD("Intro.\n\n- item\n\n  $$\n  x^2\n  $$\n\nOutro."), ramp: Fix.ramp
-          ).pieces.count == 3 && sameCached && built == 1 && cache.cached(key("Visible")) === orig
-          && cache.cached(key("Distant")) == nil && !Fix.style.hasSameLook(as: boldStyle)
-          && (Fix.font(at: "Plain", in: boldDoc.text).map(Fix.weight) ?? -1)
-            > (Fix.font(at: "Plain", in: Fix.document("Plain **strong** `inline`.").text).map(
-              Fix.weight) ?? 99)
-          && MarkdownBlock.inlineMath(in: mathBlocks) == ["x^2"] && spot == 5
-          && mark?.baseline == 14 && mark?.size == CGSize(width: 20, height: 18)
-          && copyText(mathText).hasPrefix("Area x² here.\n"))
+      chk(
+        kinds == ["text 1", "math", "text 1", "code mermaid"],
+        MessageTextSplit(parseMD("Intro.\n\n- item\n\n  $$\n  x^2\n  $$\n\nOutro."), ramp: Fix.ramp)
+          .pieces.count == 3, sameCached, built == 1, cache.cached(key("Visible")) === orig,
+        cache.cached(key("Distant")) == nil, !Fix.style.hasSameLook(as: boldStyle),
+        (Fix.font(at: "Plain", in: boldDoc.text).map(Fix.weight) ?? -1)
+          > (Fix.font(at: "Plain", in: Fix.document("Plain **strong** `inline`.").text).map(
+            Fix.weight) ?? 99),
+        MarkdownBlock.inlineMath(in: mathBlocks) == ["x^2"], spot == 5, mark?.baseline == 14,
+        mark?.size == dim(20, 18), copyText(mathText).hasPrefix("Area x² here.\n"))
     }
     @Observable fileprivate final class Streamed {
       var text: String
@@ -233,14 +207,13 @@ import Testing
     }
     @Test func streamingRemeasureAndPoolReuse() async throws {
       func host(_ answer: Streamed) -> NSView {
-        ObservedSlot(
-          { MarkdownView(answer.text, isStreaming: answer.isStreaming) },
-          apply: { input, slot in
-            slot.mount(
-              make: { input.makeView(in: .init()) }, update: { input.update($0, in: .init()) })
-          })
+        ObservedSlot {
+          MarkdownView(answer.text, isStreaming: answer.isStreaming)
+        } apply: { inp, slot in
+          slot.mount({ inp.makeView(in: .init()) }, { inp.update($0, in: .init()) })
+        }
       }
-      func color(_ word: String, in view: MessageTextContentView) throws -> NSColor? {
+      func color(_ word: String, in view: MTView) throws -> NSColor? {
         Fix.value(
           .foregroundColor, at: word,
           in: try req(view.textView.textContentStorage?.attributedString), as: NSColor.self)
@@ -253,9 +226,8 @@ import Testing
           await win.settleTasks()
         }
         let view = try req(Fix.contentViews(in: win).first)
-        let (initH, startOK) = (
-          view.frame.height, view.isStreaming && view.textView.string == "First paragraph"
-        )
+        let initH = view.frame.height
+        let startOK = view.isStreaming && view.textView.string == "First paragraph"
         await set("First paragraph.\n\nSecond: " + rep("more words ", 20))
         let grewOK = Fix.contentViews(in: win).first === view && view.frame.height > initH
         await set(answer.text + "\n\n```swift\nlet a = 1")
@@ -270,36 +242,30 @@ import Testing
         let passes = views.first?.layoutPasses
         splitAnswer.text += " and more"
         await win.settleTasks()
-        let streamOK =
-          startOK && grewOK && openSame && codeOK
-          && views.map(\.textView.string) == ["Intro.", "After"] && passes != nil
-          && views.first?.layoutPasses == passes
-          && Fix.contentViews(in: win).last?.textView.string == "After and more"
-        #expect(streamOK)
+        chk(
+          startOK, grewOK, openSame, codeOK, views.map(\.textView.string) == ["Intro.", "After"],
+          passes != nil, views.first?.layoutPasses == passes,
+          Fix.contentViews(in: win).last?.textView.string == "After and more")
       }
-      let sBuilder = MessageTextStreamBuilder(palette: MessageTextPalette(Fix.style))
+      let sBuilder = MessageTextStreamBuilder(palette: Fix.palette)
       let history = "# Heading\n\n> Quoted\n\n```sh\necho example\n```\n\n"
       let firstDoc = sBuilder.document(parseMD(history + "Open"))
-      let streamView = MessageTextContentView(document: firstDoc, isStreaming: true)
-      func check(_ width: CGFloat, _ next: MessageTextDocument, from start: Int) {
-        #expect(
-          streamView.measurement(for: width)
-            == MessageTextContentView(document: next).measurement(for: width)
-            && streamView.fragmentFit.measuredFrom == start)
+      let streamView = MTView(document: firstDoc, isStreaming: true)
+      func check(_ width: CGFloat, _ next: MTDoc, from start: Int) {
+        chk(streamView.measurement(for: width) == MTView(document: next).measurement(for: width))
+        chk(streamView.fragmentFit.measuredFrom == start)
       }
       check(240, firstDoc, from: 0)
       let wrapDoc = sBuilder.document(parseMD(history + rep("Open line ", 30)))
       streamView.show(wrapDoc, isStreaming: true)
-      check(240, wrapDoc, from: firstDoc.tailStart)
-      check(480, wrapDoc, from: 0)
+      _ = (check(240, wrapDoc, from: firstDoc.tailStart), check(480, wrapDoc, from: 0))
       let editedDoc = sBuilder.document(parseMD("A replacement 🙂\n\nNew tail"))
       streamView.show(editedDoc, isStreaming: true, continuesStream: false)
       check(480, editedDoc, from: 0)
     }
     @Test func closedPrefixAndViewPoolReuse() throws {
-      let (origin, keyAttr) = (
-        MessageTextClosedPrefix.Origin(), NSAttributedString.Key("link-target")
-      )
+      let origin = MessageTextClosedPrefix.Origin()
+      let keyAttr = NSAttributedString.Key("link-target")
       let origAttr = NSMutableAttributedString(string: "One\nOpen this\nTail")
       origAttr.addAttribute(keyAttr, value: "https://example.org/old", range: rng(9, 4))
       let updAttr = NSMutableAttributedString(attributedString: origAttr)
@@ -309,29 +275,23 @@ import Testing
       let (hostA, hostB) = (MessageTextHostView(), MessageTextHostView())
       hostA.show(poolDoc, fillsWidth: true) { _ in }
       let (madeBefore, content) = (MessageTextViews.shared.made, try req(hostA.content))
-      _ = hostA.fittingSize(for: 500)
-      hostA.releaseContent()
-      hostB.show(poolDoc, fillsWidth: true) { _ in }
-      _ = hostB.fittingSize(for: 500)
+      _ = (hostA.fittingSize(for: 500), hostA.releaseContent())
+      _ = (hostB.show(poolDoc, fillsWidth: true) { _ in }, hostB.fittingSize(for: 500))
       defer { hostB.releaseContent() }
-      var darkBuilder = MessageTextBuilder(
-        palette: MessageTextPalette(
-          MessageTextStyle(
-            environment: NativeViewContext().setting(\.colorScheme, .dark), code: MessageCodeFont())
-        ))
+      var darkBuilder = MTBld(palette: MessageTextPalette(Fix.style(ctx(\.colorScheme, .dark))))
       let pool = MessageTextViews(limit: 8)
       pool.checkIn(pool.checkOut(Fix.document("Words")))
       let idleBefore = pool.idleCount
       _ = pool.checkOut(darkBuilder.document(parseMD("Words")))
-      #expect(
+      chk(
         MessageTextClosedPrefix(length: 3, origin: origin).unchangedLength(
           from: NSAttributedString(string: "🙂\nOne"),
           to: NSAttributedString(string: "🙂\nOne grows"), with: .init(length: 6, origin: origin),
-          upTo: 8) == 3
-          && pref.unchangedLength(from: origAttr, to: updAttr, with: pref, upTo: .max) == 4
-          && pref.unchangedLength(from: origAttr, to: origAttr, with: pref, upTo: .max) == 14
-          && hostB.content === content && MessageTextViews.shared.made == madeBefore
-          && content.layoutPasses == 1 && idleBefore == 1 && pool.idleCount == 0)
+          upTo: 8) == 3,
+        pref.unchangedLength(from: origAttr, to: updAttr, with: pref, upTo: .max) == 4,
+        pref.unchangedLength(from: origAttr, to: origAttr, with: pref, upTo: .max) == 14,
+        hostB.content === content, MessageTextViews.shared.made == madeBefore,
+        content.layoutPasses == 1, idleBefore == 1, pool.idleCount == 0)
     }
     @Test func codeWrapOverflowAndLinks() async throws {
       final class ScrollSpy: NSResponder {
@@ -344,9 +304,8 @@ import Testing
       } run: { win in
         let codeView = try req(Fix.contentViews(in: win).first)
         let header = try codeView.firstSubview(MessageCodeHeaderView.self)
-        let (wrappedH, initWrap) = (
-          codeView.frame.height, header.wrapsLines && codeView.overflows.isEmpty
-        )
+        let wrappedH = codeView.frame.height
+        let initWrap = header.wrapsLines && codeView.overflows.isEmpty
         _ = (try win.click(header.wrapButton), win.settle())
         let overflow = try req(codeView.overflows.values.first)
         let overOK =
@@ -365,10 +324,8 @@ import Testing
         overflow.scrollWheel(with: try wheel(0, -40))
         overflow.scrollWheel(with: try wheel(-60, 0))
         _ = (try win.click(header.wrapButton), win.settle())
-        let wrapOK =
-          initWrap && overOK && spy.scrolls == 1 && header.wrapsLines && codeView.overflows.isEmpty
-          && abs(codeView.frame.height - wrappedH) < 1
-        #expect(wrapOK)
+        chk(initWrap, overOK, spy.scrolls == 1, header.wrapsLines, codeView.overflows.isEmpty)
+        chk(abs(codeView.frame.height - wrappedH) < 1)
       }
       let addr = "https://example.com/first"
       let hosted = LinkedTextScreen({
@@ -395,25 +352,24 @@ import Testing
       let dragRect = try req(hosted.linkRects.first)
       try hosted.screen.dragSelection(
         from: pos(dragRect.minX - 20, dragRect.midY), to: pos(dragRect.maxX + 20, dragRect.midY))
-      let editor = try req(hosted.screen.window.firstResponder as? NSTextView)
+      let editor = try req(hosted.screen.responder as? NSTextView)
       let sel = Range(editor.selectedRange(), in: editor.string).map { editor.string[$0] }
-      #expect(hoverOK && sel?.contains("the site") == true && hosted.opened.isEmpty)
-      hosted.screen.window.setContentSize(NSSize(width: 260, height: 500))
+      chk(hoverOK, sel?.contains("the site") == true, hosted.opened.isEmpty)
+      hosted.screen.resize(260, 500)
       hosted.show {
         MarkdownView(
           "Read [a link with enough words in it to run on to a second line](\(addr)) first."
         ).makeView(in: $0)
       }
       try #require(hosted.linkRects.count >= 2)
-      for rect in hosted.linkRects { #expect(try hosted.openedByClicking(rect.center) == [addr]) }
+      for rect in hosted.linkRects { chk(try hosted.openedByClicking(rect.center) == [addr]) }
     }
     @Test func prewarmConcurrencyCitationsAndRaster() async throws {
       let prewarm = MessageTextPrewarm(limit: 8)
-      prewarm.offer(Self.sampleAnswer)
-      prewarm.note(palette: MessageTextPalette(Fix.style), width: 500)
+      _ = (prewarm.offer(Self.sampleAnswer), prewarm.note(palette: Fix.palette, width: 500))
       let key = MessageTextDocumentKey(
         text: Self.sampleAnswer, piece: 0, style: Fix.style, linked: [])
-      var ready: MessageTextDocument?
+      var ready: MTDoc?
       for _ in 0..<400 where ready == nil {
         ready = prewarm.takeDocument(for: key)
         if ready == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -441,14 +397,12 @@ import Testing
       let citeDoc = Fix.document("🌿 [Notes](docs/missing.md:7) and [Web](https://example.com).")
       let citeRaster = raster(citeDoc, width: 410)
       let (area, firstLink) = (try req(citeRaster.fileAreas.first), try req(citeRaster.links.first))
-      let citeView = MessageTextContentView(document: citeDoc)
-      let copied = HostLog()
+      let (citeView, copied) = (MTView(document: citeDoc), HostLog())
       citeView.copyFileCitation = { copied.add($0) }
       _ = citeView.measurement(for: 410)
       let item = try req(citeView.textView.fileMenu?(area.rect.center)?.items.first)
-      let itemAction = try req(item.action)
-      let drawn = raster(built)
-      let liveMeasure = MessageTextContentView(document: built).measurement(for: 500)
+      let (itemAction, drawn) = (try req(item.action), raster(built))
+      let liveMeasure = MTView(document: built).measurement(for: 500)
       let one = raster(Fix.document("One line."), width: 300, scale: 1)
       let rasters = MessageTextRasters(byteLimit: one.byteCount * 2)
       let keys = (0..<3).map { MessageTextRasterKey(document: UInt64($0), width: 300, scale: 1) }
@@ -457,37 +411,33 @@ import Testing
       _ = rasters.raster(for: keys[0])
       rasters.store(raster(Fix.document("Three."), width: 300, scale: 1), for: keys[2])
       let rView = MessageTextRasterView(document: built, raster: drawn)
-      rView.frame = CGRect(x: 0, y: 0, width: 500, height: drawn.size.height)
+      rView.frame = box(0, 0, 500, drawn.size.height)
       _ = (rView.layoutSubtreeIfNeeded(), rView.releaseBitmap())
       let wasReleased = rView.isReleased && rView.raster.surface == nil
       rView.show(drawn)
       let live = rView.activate()
       let wasLive = !rView.isReleased && rView.raster === drawn && rView.live === live
       rView.deactivate()
-      #expect(
-        doc.text.string == built.text.string && doc.takePreparedLayout() == nil
-          && MessageTextContentView(document: doc).fittingSize(for: 500, fillsWidth: true)
-            == MessageTextContentView(document: built).fittingSize(for: 500, fillsWidth: true)
-          && stats.0 == 4 && stats.1 > 1 && queue.pendingTexts.isEmpty
-          && area.path == "docs/missing.md:7" && item.title == "Copy Path"
-          && citeView.link(at: area.rect.center) == nil
-          && NSApplication.shared.sendAction(itemAction, to: item.target, from: item)
-          && copied.entries == ["docs/missing.md:7"]
-          && citeView.fileMenu(at: firstLink.rect.center) == nil
-          && drawn.size
-            == MessageTextSize(height: liveMeasure.height, usedWidth: liveMeasure.usedWidth)
-          && rasters.contains(keys[0]) && !rasters.contains(keys[1]) && rasters.contains(keys[2])
-          && wasReleased && rView.raster.links == drawn.links && wasLive
-          && live.frame == rView.bounds && rView.live == nil)
+      chk(
+        doc.text.string == built.text.string, doc.takePreparedLayout() == nil,
+        MTView(document: doc).fittingSize(for: 500, fillsWidth: true)
+          == MTView(document: built).fittingSize(for: 500, fillsWidth: true), stats.0 == 4,
+        stats.1 > 1, queue.pendingTexts.isEmpty, area.path == "docs/missing.md:7",
+        item.title == "Copy Path", citeView.link(at: area.rect.center) == nil,
+        NSApplication.shared.sendAction(itemAction, to: item.target, from: item),
+        copied.entries == ["docs/missing.md:7"],
+        citeView.fileMenu(at: firstLink.rect.center) == nil,
+        drawn.size == MessageTextSize(height: liveMeasure.height, usedWidth: liveMeasure.usedWidth),
+        rasters.contains(keys[0]), !rasters.contains(keys[1]), rasters.contains(keys[2]),
+        wasReleased, rView.raster.links == drawn.links, wasLive, live.frame == rView.bounds,
+        rView.live == nil)
     }
   }
-
   @MainActor
   @Suite(
     "Code blocks, rich blocks, images, cited links & CLI rendering", .serialized,
-    .timeLimit(.minutes(1)))
-  struct MarkdownBlocksAndRichRenderTests {
-    private typealias Fix = MessageTextFixture
+    .timeLimit(.minutes(1))) struct MarkdownBlocksAndRichRenderTests
+  {
     private let renderer = RichBlockRenderer.shared
     private func makeTempDir() throws -> URL {
       let dir = tempURL("md-\(UUID())")
@@ -495,21 +445,21 @@ import Testing
       return dir
     }
     @Test func codeBlockStreamingAndDownload() async throws {
-      try await withScratchDefaults("code-wrap") { defs in
+      try await withDefs("code-wrap") { defs in
         defs.set(true, forKey: codeBlockWordWrapKey)
-        let ctx = NativeViewContext().setting(\.settingsDefaults, defs)
+        let env = ctx(\.settingsDefaults, defs)
         let output = (["🐈\t" + rep("long line ", 45)] + (1...72).map { "line \($0)" }).joined(
           separator: "\n")
         func codeBlock(_ code: String) -> CodeBlockView {
-          CodeBlockView(code: code, language: nil, maxLines: 30)
+          .init(code: code, language: nil, maxLines: 30)
         }
         func swiftBlock(_ code: String) -> MarkdownBlockView {
-          MarkdownBlockView(block: .code(language: "swift", code: code))
+          .init(block: .code(language: "swift", code: code))
         }
-        let codeView = codeBlock(output).makeView(in: ctx)
+        let codeView = codeBlock(output).makeView(in: env)
         try await withSlot(NativeStack(views: [codeView]), width: 280, height: 700) { win in
           @MainActor func updateCode(_ code: String) {
-            _ = (codeBlock(code).update(codeView, in: ctx), win.settle())
+            _ = (codeBlock(code).update(codeView, in: env), win.settle())
           }
           let panel = try win.first(MacCodeBlock.Panel.self)
           let header = try panel.firstSubview(MessageCodeHeaderView.self)
@@ -524,21 +474,19 @@ import Testing
           vis.scroll(to: pos(120, 90))
           let scrolledOK = vis.bounds.minX > 0 && vis.bounds.minY > 0
           let (sel, updated) = (rng(0, 2), output + "\u{301}\ncomplete")
-          try win.click(header.wrapButton)
-          _ = (text.setSelectedRange(sel), updateCode(updated), text.copy(nil))
+          _ = (
+            try win.click(header.wrapButton), text.setSelectedRange(sel), updateCode(updated),
+            text.copy(nil)
+          )
           let wrappedOK =
             vis.bounds.minX == 0 && header.wrapsLines && win.allViews.contains(panel)
             && text.string == updated && text.selectedRange() == sel && copiedText() == "🐈"
           try win.click(header.copyButton)
-          let copiedOK =
-            copiedText() == updated && header.copyButton.accessibilityLabel() == "Copied"
+          let copiedOK = copiedText() == updated && header.copyButton.axLbl == "Copied"
           updateCode("different\nresult")
-          let codeBlockOK =
-            initOK && unwrappedOK && scrolledOK && wrappedOK && copiedOK
-            && text.selectedRange().length == 0 && text.string == "different\nresult"
-          #expect(codeBlockOK)
-          let openCtx = NativeViewContext().setting(\.markdownBlockIsOpen, true)
-          let first = "let a = \"🛠\""
+          chk(initOK, unwrappedOK, scrolledOK, wrappedOK, copiedOK)
+          chk(text.selectedRange().length == 0, text.string == "different\nresult")
+          let (openCtx, first) = (ctx(\.markdownBlockIsOpen, true), "let a = \"🛠\"")
           let card = swiftBlock(first).makeView(in: openCtx)
           win.show(card)
           let cardPanel = try win.first(MacCodeBlock.Panel.self)
@@ -556,25 +504,20 @@ import Testing
             && swiftBlock(full).makeView(in: .init(), reusing: card) === card
           win.settle()
           let kwCol = fgCol()
-          let highlightOK =
-            reusedOpen && openOK && kwCol != nil && kwCol != plainCol
-            && cardPanel.textView.selectedRange() == emoji
-          #expect(highlightOK)
+          chk(reusedOpen, openOK, kwCol != nil, kwCol != plainCol)
+          chk(cardPanel.textView.selectedRange() == emoji)
           try win.expectShows("Swift")
           let dir = try makeTempDir()
           defer { try? FileManager.default.removeItem(at: dir) }
           let codeURL = dir.appendingPathComponent("snippet.swift")
-          _ = (SystemSideEffects.reset(), SystemSideEffects.answer(panel: .OK, panelURL: codeURL))
-          let flat = NativeViewContext(view: win.host).setting(\.flattensGlass, true)
+          _ = (Side.reset(), Side.answer(panel: .OK, panelURL: codeURL))
+          let flat = Ctx(view: win.host).setting(\.flattensGlass, true)
           win.show(CodeBlockView(code: "let a = 1", language: "swift").makeView(in: flat))
           try win.clickButton(id: "markdown.code.download")
           let wrote = await win.waitUntil {
             (try? String(contentsOf: codeURL, encoding: .utf8)) == "let a = 1"
           }
-          let saveOK =
-            wrote && SystemSideEffects.record.panelCount == 1
-            && SystemSideEffects.record.alertMessages.isEmpty
-          #expect(saveOK)
+          chk(wrote, Side.record.panelCount == 1, Side.record.alertMessages.isEmpty)
         }
       }
     }
@@ -591,18 +534,18 @@ import Testing
       ]
       try withSlot(width: 420, height: 700) { win in
         for src in hostile { win.show(NativeScrollPane(content: MarkdownView(src).makeView())) }
-        let ctx = NativeViewContext(view: win.host).setting(\.flattensGlass, true)
+        let env = Ctx(view: win.host).setting(\.flattensGlass, true)
         win.show(
           CLIStyledMarkdown(
             text:
               "# Title\n\nfirst line\nsecond line\n\n- [x] done\n- [ ] open\n\n> quoted\n> more\n\n```swift\nlet answer = 42\n```\n\n![a chart](./chart.png)\n\n$$x^2$$"
-          ).makeView(in: ctx))
+          ).makeView(in: env))
         try win.expectShows(
           "# Title", "first line", "second line", "\u{2611}", "\u{2610}", "quoted", "more",
           "let answer", "[Image: a chart]", "x\u{00B2}")
         win.show(
           CLIStyledMarkdown(text: "```swift\nlet answer = 42\n```", isStreaming: true).makeView(
-            in: ctx))
+            in: env))
         try win.expectShows("let answer")
       }
       let cmds = [
@@ -617,25 +560,22 @@ import Testing
           points: CGFloat(TranscriptAppearance.defaultFontSize), scale: 2,
           palette: CLIPalette(theme: .nord, dark: true, increasedContrast: false),
           promptCommands: cmds, commandTint: tint))
-      #expect(
-        depth == MarkdownParser.maxNesting
-          && ["/unknown thing", "please /review", "/reviewer"].allSatisfy {
-            PromptCommand.marked($0, commands: cmds) == $0
-          }
-          && PromptCommand.marked("/review the store", commands: cmds)
-            == "[/review](omnigent-command:) the store"
-          && PromptCommand.marked("$lint src", commands: cmds) == "[$lint](omnigent-command:) src"
-          && String(cmdPara.characters) == "/review it"
-          && cmdPara.runs.allSatisfy { $0.link == nil }
-          && cmdPara.runs[PromptCommandAttribute.self].filter { $0.0 == true }.map {
-            String(cmdPara[$0.1].characters)
-          } == ["/review"]
-          && Fix.value(.foregroundColor, at: 1, in: cmdDoc.text, as: NSColor.self)
-            == MessageTextPalette(Fix.style).accent
-          && Fix.value(.link, at: 1, in: cmdDoc.text, as: URL.self) == nil
-          && (unsafe cliBuild.text.attribute(.foregroundColor, at: 1, effectiveRange: nil)
-            as? NSColor) == tint.platformColor
-      )
+      chk(
+        depth == MarkdownParser.maxNesting,
+        ["/unknown thing", "please /review", "/reviewer"].allSatisfy {
+          PromptCommand.marked($0, commands: cmds) == $0
+        },
+        PromptCommand.marked("/review the store", commands: cmds)
+          == "[/review](omnigent-command:) the store",
+        PromptCommand.marked("$lint src", commands: cmds) == "[$lint](omnigent-command:) src",
+        String(cmdPara.characters) == "/review it", cmdPara.runs.allSatisfy { $0.link == nil },
+        cmdPara.runs[PromptCommandAttribute.self].filter { $0.0 == true }.map {
+          String(cmdPara[$0.1].characters)
+        } == ["/review"],
+        Fix.value(.foregroundColor, at: 1, in: cmdDoc.text, as: NSColor.self) == Fix.palette.accent,
+        Fix.value(.link, at: 1, in: cmdDoc.text, as: URL.self) == nil,
+        (unsafe cliBuild.text.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor)
+          == tint.platformColor)
     }
     @Test func richBlockRenderingFallbacksAndRecovery() async throws {
       func mathReq(_ src: String, display: Bool = true, size: CGFloat = 15) -> RichBlockRequest {
@@ -653,7 +593,7 @@ import Testing
       do {
         _ = try await renderer.render(.init(kind: .mermaid(dark: true), source: "graph TD\nA -->"))
         Issue.record("broken diagram rendered")
-      } catch let RichBlockError.invalidSource(msg) { #expect(!msg.isEmpty) }
+      } catch let RichBlockError.invalidSource(msg) { chk(!msg.isEmpty) }
       _ = try await renderer.render(reqOne)
       renderer.webViewWebContentProcessDidTerminate(WKWebView())
       let recovered = try await renderer.render(reqOne)
@@ -672,53 +612,40 @@ import Testing
       await #expect(throws: RichBlockError.unavailable("math and diagram")) {
         try await missing.render(reqOne)
       }
-      #expect(
-        typeset.size.width > 100 && typeset.size.height > 30 && renderer.cached(display) != nil
-          && typeset.image.width >= Int(typeset.size.width) && inline.baseline > 0
-          && inline.baseline < inline.size.height && flow.size.width > 100 && flow.size.height > 100
-          && recovered.size.width > 0 && unpacked == "graph" && missing.cached(reqOne) == nil)
+      chk(typeset.size.width > 100, typeset.size.height > 30, renderer.cached(display) != nil)
+      chk(typeset.image.width >= Int(typeset.size.width), inline.baseline > 0)
+      chk(inline.baseline < inline.size.height, flow.size.width > 100, flow.size.height > 100)
+      chk(recovered.size.width > 0, unpacked == "graph", missing.cached(reqOne) == nil)
       _ = try await renderer.render(.init(kind: .mermaid(dark: false), source: cachedDiag))
       try await withSlot(width: 700, height: 500) { win in
-        let flat = NativeViewContext(view: win.host).setting(\.flattensGlass, true)
-        win.show(MathBlockView(tex: "x^2").makeView(in: flat.setting(\.markdownBlockIsOpen, true)))
-        try win.expectShows("x\u{00B2}")
-        win.show(MathBlockView(tex: badTex).makeView(in: flat))
-        await #expect(throws: RichBlockError.self) {
-          try await renderer.render(mathReq(badTex, size: TypeRamp.defaultBody))
-        }
-        try await win.letTasksRun(passes: 20)
-        try win.expectShows(MathText.unicode(badTex))
-        win.show(MermaidBlockView(source: "graph TD; A-->B").makeView(in: flat))
-        let showedDiag = try await win.waitUntil { try win.shows("Diagram") }
+        let flat = Ctx(view: win.host).setting(\.flattensGlass, true)
         let btns = { win.controlFrames(including: { $0 is NSButton }) }
-        let cnt4 = btns().count == 4
-        try win.click(btns()[2].center)
-        let copiedDiag = copiedText() == "graph TD; A-->B"
-        try win.click(btns()[0].center)
-        try win.expectShows("graph TD; A-->B", "Show Diagram")
-        try win.click(btns()[btns().count - 1].center)
-        try win.expectShows(hidden: ["Show Diagram"])
-        try win.click(btns()[1].center)
-        let hadSheet = win.window.attachedSheet != nil
-        if let sheet = win.window.attachedSheet { win.window.endSheet(sheet) }
-        win.settle()
-        win.show(MermaidBlockView(source: "graph TD; A--").makeView(in: flat))
-        let showedErr = try await win.waitUntil {
-          try win.shows("Mermaid couldn\u{2019}t render this diagram")
-        }
-        try win.expectShows("graph TD; A--")
-        win.show(
-          MermaidBlockView(source: cachedDiag).makeView(
-            in: flat.setting(\.colorScheme, .light).setting(\.markdownBlockIsOpen, true)))
-        try await letTasksRun(win)
-        try win.expectShows(cachedDiag, hidden: ["Diagram"])
-        #expect(showedDiag && cnt4 && copiedDiag && hadSheet && showedErr)
+        try await win.drive(
+          .show(MathBlockView(tex: "x^2").makeView(in: flat.setting(\.markdownBlockIsOpen, true))),
+          .has("x\u{00B2}"), .show(MathBlockView(tex: badTex).makeView(in: flat)),
+          .act { _ in
+            await #expect(throws: RichBlockError.self) {
+              try await self.renderer.render(mathReq(badTex, size: TypeRamp.defaultBody))
+            }
+          }, .run(410), .has(MathText.unicode(badTex)),
+          .show(MermaidBlockView(source: "graph TD; A-->B").makeView(in: flat)), .sees("Diagram"),
+          .exp(btns().count == 4), .act { try $0.click(btns()[2].center) },
+          .exp(copiedText() == "graph TD; A-->B"), .act { try $0.click(btns()[0].center) },
+          .has("graph TD; A-->B", "Show Diagram"),
+          .act { try $0.click(btns()[btns().count - 1].center) }, .not("Show Diagram"),
+          .act { try $0.click(btns()[1].center) }, .exp(win.sheet != nil), .endSht, .tick,
+          .show(MermaidBlockView(source: "graph TD; A--").makeView(in: flat)),
+          .sees("Mermaid couldn\u{2019}t render this diagram"), .has("graph TD; A--"),
+          .show(
+            MermaidBlockView(source: cachedDiag).makeView(
+              in: flat.setting(\.colorScheme, .light).setting(\.markdownBlockIsOpen, true))),
+          .run(), .see([cachedDiag], hidden: ["Diagram"]))
       }
     }
     @Test func citedFilesLoadedImageAndCaches() async throws {
       var (listed, opened, reads, imgOpened):
         ([String], [WorkspaceFileTarget], [String], [String]) = ([], [], [], [])
-      let owner = EditedValue(false)
+      let owner = Val(false)
       let fileLinks = WorkspaceFileLinks(
         root: { "/home/u/ws" }, home: { "/home/u" },
         listFolder: { path in also({ listed.append(path) }, folder(["a.ts"])) },
@@ -739,8 +666,9 @@ import Testing
       imgLinks.open(target)
       owner.value = false
       imgLinks.open(target)
-      let mainImg = try await imgLinks.image(at: "/main/chart.png")
-      let workerImg = try await imgLinks.image(at: "/worker/chart.png")
+      let (mainImg, workerImg) = try await (
+        imgLinks.image(at: "/main/chart.png"), imgLinks.image(at: "/worker/chart.png")
+      )
       await #expect(throws: WorkspaceImageError.self) {
         try await imgLinks.image(at: "/worker/../chart.png")
       }
@@ -752,41 +680,34 @@ import Testing
       var resume: CheckedContinuation<Data, Never>?
       defer { resume?.resume(returning: pixel) }
       func makeImg(_ id: String) -> LoadedImageView {
-        LoadedImageView(
+        .init(
           id: id, alt: id,
           load: { id == "pending" ? await withCheckedContinuation { resume = $0 } : pixel },
           unavailable: { contentLabel($0, font: .systemFont(ofSize: 14)) })
       }
       let root = makeImg("first").makeView(in: .init())
       try await withSlot(
-        MarkdownView("[src/a.ts](src/a.ts)").makeView(
-          in: NativeViewContext().setting(\.workspaceFileLinks, fileLinks)), width: 320, height: 160
+        MarkdownView("[src/a.ts](src/a.ts)").makeView(in: ctx(\.workspaceFileLinks, fileLinks)),
+        width: 320, height: 160
       ) { win in
-        try await letTasksRun(win)
-        try win.click(pos(12, 10))
-        win.show(root)
         let ready = { (try? win.button("chat-image-preview", visibleOnly: true)) != nil }
-        let ready1 = await win.waitUntil(ready)
-        try win.clickButton(id: "chat-image-preview", visibleOnly: true)
-        let firstTitle = win.window.attachedSheet?.title
+        try await win.drive(
+          .run(), .clkPt(pos(12, 10)), .show(root), .til(ready()), .vis("chat-image-preview"))
+        let firstTitle = win.sheet?.title
         let reusedPending = makeImg("pending").makeView(in: .init(), reusing: root) === root
-        let cleared = await win.waitUntil { resume != nil && win.window.attachedSheet == nil }
+        let cleared = await win.waitUntil { resume != nil && win.sheet == nil }
         let reusedLatest = makeImg("latest").makeView(in: .init(), reusing: root) === root
         let ready2 = await win.waitUntil(ready)
         resume?.resume(returning: Data())
         resume = nil
-        try await letTasksRun(win)
-        try win.clickButton(id: "chat-image-preview", visibleOnly: true)
-        #expect(
-          listed == ["src"] && opened == [WorkspaceFileTarget(path: "src/a.ts")] && badImagesOK
-            && imgOpened == ["/worker/chart.png"] && mainImg == Data([1]) && workerImg == Data([2])
-            && reads == ["workspace chart.png", "family /worker/chart.png"] && ready1
-            && firstTitle == "first" && reusedPending && cleared && reusedLatest && ready2
-            && win.window.attachedSheet?.title == "latest")
+        try await win.drive(.run(), .vis("chat-image-preview"))
+        chk(listed == ["src"], opened == [WorkspaceFileTarget(path: "src/a.ts")], badImagesOK)
+        chk(imgOpened == ["/worker/chart.png"], mainImg == Data([1]), workerImg == Data([2]))
+        chk(reads == ["workspace chart.png", "family /worker/chart.png"], firstTitle == "first")
+        chk(reusedPending, cleared, reusedLatest, ready2, win.sheet?.title == "latest")
       }
       let (cache, scoped) = (ScopedImageCache(maxImages: 2, maxBytes: 32), ScopedImageCache())
-      let (started, release) = (AsyncGate(), AsyncGate())
-      let page = cache.retain(["viewer"])
+      let (started, release, page) = (AsyncGate(), AsyncGate(), cache.retain(["viewer"]))
       var cacheReads: [String] = []
       for name in ["first", "second", "first", "third", "first", "second"] {
         _ = try await cache.image(name, on: page) {
@@ -797,27 +718,24 @@ import Testing
       let oldPage = scoped.retain(["viewer"])
       let stale = Task {
         try await scoped.image("asset", on: oldPage) {
-          started.open()
-          await release.wait()
+          _ = (started.open(), await release.wait())
           return Data([1])
         }
       }
-      await started.wait()
-      scoped.release(oldPage)
+      _ = (await started.wait(), scoped.release(oldPage))
       let nextPage = scoped.retain(["viewer"])
       release.open()
       await #expect(throws: CancellationError.self) { try await stale.value }
       let loaded = try await scoped.image("asset", on: nextPage) { Data([2]) }
-      #expect(cacheReads == ["first", "second", "third", "second"] && loaded == Data([2]))
+      chk(cacheReads == ["first", "second", "third", "second"], loaded == Data([2]))
       scoped.release(nextPage)
     }
   }
 #elseif os(iOS)
-  @MainActor @Suite("A live UIKit Markdown run")
-  struct MobileMessageRunTests {
+  @MainActor @Suite("A live UIKit Markdown run") struct MobileMessageRunTests {
     @Test func selectedPrefix() throws {
       func block(_ tail: String) -> MessageTextBlocksView {
-        MessageTextBlocksView(
+        .init(
           source: nil, blocks: parseMD("Select this.\n\n" + tail), linked: [],
           code: MessageCodeFont(), fillsWidth: true, isStreaming: true, lastBlockIsOpen: true)
       }
@@ -829,7 +747,7 @@ import Testing
       let grewOK =
         view.contentSizeThatFits(width: 180).height > initial.height && text.copiedText == "Select"
       view.control.releaseContent()
-      #expect(grewOK && text.text.isEmpty && view.control.fittingSize(for: 180) == nil)
+      chk(grewOK, text.text.isEmpty, view.control.fittingSize(for: 180) == nil)
     }
   }
 #endif

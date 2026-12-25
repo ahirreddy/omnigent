@@ -46,39 +46,36 @@ public struct PullRequestsPanel {
 private final class RequestPanelContent: NativeLayoutView {
   private let (remote, body, activity) = (NativeSlot(), NativeSlot(), VisibleActivity())
   private let images = PullRequestImagePage(reader: nil)
-  private var source: PullRequestsPanel?
-  private var ctx = NativeViewContext()
-  private var (availability, soleURL): (SessionHostAvailability?, String?) = (nil, nil)
-  private var refresh: Task<Void, Never>?
+  private var (source, ctx): (PullRequestsPanel?, NativeViewContext) = (nil, .init())
+  private var availability: SessionHostAvailability?
+  private var (soleURL, refresh): (String?, Task<Void, Never>?) = (nil, nil)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let stack = NativeStack(views: [remote])
-    stack.append(body, share: 1)
-    addSubview(stack)
+    addSubview(NativeStack.columnFilling([remote], fill: body))
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
-      self.refresh?.cancel()
+      refresh?.cancel()
       if attached {
-        self.refresh = Task { [weak self] in if !Task.isCancelled { self?.source?.refresh?() } }
+        refresh = Task { [weak self] in if !Task.isCancelled { self?.source?.refresh?() } }
       }
-      self.updateActivity()
+      updateActivity()
     }
   }
   isolated deinit { refresh?.cancel() }
   func show(_ source: PullRequestsPanel, in ctx: NativeViewContext) {
-    (self.source, self.ctx) = (source, ctx)
+    var env = ctx.setting(\.presentationAnchor, self)
+    env.pullRequestMarkdownSearch = source.extras.markdownSearch
+    (self.source, self.ctx) = (source, env)
     let extras = source.extras
-    self.ctx.presentationAnchor = self
-    self.ctx.pullRequestMarkdownSearch = extras.markdownSearch
-    remote.content = prBaseRemotePicker(extras, in: self.ctx)
+    remote.content = prBaseRemotePicker(extras, in: env)
     images.update(reader: extras.detail == nil ? nil : extras.imageReader)
     if let detail = extras.detail {
-      PullRequestDetailView(
-        content: detail, extras: extras, listCount: source.listCount, open: source.open
-      ).mount(
-        in: body, keeping: !(body.content is RequestListContent), context: images.context(self.ctx))
+      let view = PullRequestDetailView(
+        content: detail, extras: extras, listCount: source.listCount, open: source.open)
+      view.mount(
+        in: body, keeping: !(body.content is RequestListContent), context: images.context(env))
     } else {
-      body.reuse { RequestListContent() }.show(source, in: self.ctx)
+      body.reuse(RequestListContent.init).show(source, in: env)
     }
     updateActivity()
   }
@@ -88,7 +85,7 @@ private final class RequestPanelContent: NativeLayoutView {
     guard contentIsAttached else { return }
     if availability != source.extras.hostAvailability {
       availability = source.extras.hostAvailability
-      source.extras.hostStatusChanged?(source.extras.hostAvailability)
+      if let availability { source.extras.hostStatusChanged?(availability) }
     }
     if soleURL != source.soleURL {
       soleURL = source.soleURL
@@ -101,20 +98,18 @@ private final class RequestPanelContent: NativeLayoutView {
 private final class RequestListContent: NativeLayoutView {
   private let (toolbar, discovery, entry) = (NativeSlot(), NativeSlot(), RequestLinkEntry())
   private let (error, list) = (NativeSlot(), NativeSlot())
-  private var source: PullRequestsPanel?
-  private var ctx = NativeViewContext()
+  private var (source, ctx): (PullRequestsPanel?, NativeViewContext) = (nil, .init())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let stack = NativeStack(views: [toolbar, discovery, entry, error])
-    stack.append(list, share: 1)
-    addSubview(stack)
+    addSubview(NativeStack.columnFilling([toolbar, discovery, entry, error], fill: list))
   }
   func show(_ source: PullRequestsPanel, in ctx: NativeViewContext) {
     (self.source, self.ctx) = (source, ctx)
     (toolbar.content, discovery.content) = (controls(source, in: ctx), source.extras.discovery)
     entry.configure(extras: source.extras, in: ctx) { [weak self] in
-      guard let self, let source = self.source, source.listCount == 0 else { return }
-      self.showList(source, in: self.ctx)
+      if let self, let source = self.source, source.listCount == 0 {
+        showList(source, in: self.ctx)
+      }
     }
     error.content = source.extras.error.map {
       ctx.prError($0, dismiss: source.extras.actions.dismissError)
@@ -124,22 +119,19 @@ private final class RequestListContent: NativeLayoutView {
   private func controls(_ source: PullRequestsPanel, in ctx: NativeViewContext) -> NativeView? {
     guard source.extras.actions.link != nil || source.refresh != nil else { return nil }
     let count = source.listCount == 1 ? "1 pull request" : "\(source.listCount) pull requests"
-    let row = prRow(insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
-    row.append(ctx.prLabel(count, style: .caption1), share: 1)
-    if source.extras.actions.link != nil {
-      row.append(
-        ctx.prAction(
-          "Link a PR", symbol: "plus", help: "Link a pull request to this session", id: "pr-link"
-        ) { [weak self] in self?.entry.toggle() })
+    let link = source.extras.actions.link.map { _ in
+      ctx.prAction(
+        "Link a PR", symbol: "plus", help: "Link a pull request to this session", id: "pr-link"
+      ) { [weak self] in self?.entry.toggle() }
     }
-    if let open = source.extras.openInTab {
-      row.append(
-        ContentAction("Open in Tab", symbol: "rectangle.on.rectangle", in: ctx, action: open))
+    let openTab = source.extras.openInTab.map {
+      ContentAction("Open in Tab", symbol: "rectangle.on.rectangle", in: ctx, action: $0)
     }
-    if let refresh = source.refresh {
-      row.append(ctx.prIcon("Refresh", "arrow.clockwise", action: refresh))
-    }
-    return NativeStack(views: [row, contentDivider()])
+    let refresh = source.refresh.map { ctx.prIcon("Refresh", "arrow.clockwise", action: $0) }
+    return NativeStack(views: [
+      NativeStack.spread(ctx.prCap(count), [link, openTab, refresh], insets: .toolbar),
+      contentDivider(),
+    ])
   }
   private func showList(_ source: PullRequestsPanel, in ctx: NativeViewContext) {
     switch source.state {
@@ -149,59 +141,46 @@ private final class RequestListContent: NativeLayoutView {
       list.content = ctx.prNotice(
         "Pull Requests", message: "This server doesn't track pull requests.")
     case .failed(let message):
+      let retry = source.refresh.map { ContentAction("Try Again", in: ctx, action: $0) }
       list.content = ctx.prNotice(
         "Couldn't Load Pull Requests", symbol: "exclamationmark.triangle", message: message,
-        action: source.refresh.map { ContentAction("Try Again", in: ctx, action: $0) })
+        action: retry)
     case .loaded(let requests, let synced) where requests.isEmpty:
-      let message =
+      let fallback = "The server hasn't read this session's pull requests from its host yet."
+      let msg =
         synced
         ? "Pull requests created in this session appear here. You can also link an existing PR."
-        : source.extras.notSyncedHint
-          ?? "The server hasn't read this session's pull requests from its host yet."
-      let link: NativeView? =
+        : (source.extras.notSyncedHint ?? fallback)
+      let link =
         !entry.isOpen && source.extras.actions.link != nil
         ? ContentAction("Link a PR", in: ctx) { [weak self] in self?.entry.setOpen(true) } : nil
-      list.content = ctx.prNotice(
-        synced ? "No pull requests" : "Looking for pull requests", message: message, action: link)
+      let title = synced ? "No pull requests" : "Looking for pull requests"
+      list.content = ctx.prNotice(title, message: msg, action: link)
     case .loaded(let requests, _):
-      PullRequestList(
+      let view = PullRequestList(
         pullRequests: requests, open: source.open, actions: source.extras.actions,
-        rows: source.extras.rows, providerName: source.extras.provider.name
-      ).mount(in: list, context: ctx)
+        rows: source.extras.rows, providerName: source.extras.provider.name)
+      view.mount(in: list, context: ctx)
     }
   }
 }
-struct PullRequestStatusIcon {
-  let status: PullRequestSummary.Status
-  func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
-    contentIcon(Self.symbol(status), size: 16, color: Self.color(status).resolve(in: ctx))
-  }
+enum PullRequestStatusIcon {
+  private static let specs: [PullRequestSummary.Status: (symbol: String, color: ThemeColor)] = [
+    .merged: ("arrow.triangle.merge", .prPurple), .closed: ("xmark.circle", .prRed),
+    .conflicts: ("arrow.left.arrow.right.circle", .prRed), .failing: ("xmark.circle.fill", .prRed),
+    .ready: ("checkmark.circle.fill", .prGreen), .running: ("circle.dotted.circle", .prAmber),
+    .draft: ("circle.dashed", .secondary), .open: ("arrow.triangle.pull", .prGreen),
+  ]
   static func symbol(_ status: PullRequestSummary.Status) -> String {
-    switch status {
-    case .merged: "arrow.triangle.merge"
-    case .closed: "xmark.circle"
-    case .conflicts: "arrow.left.arrow.right.circle"
-    case .failing: "xmark.circle.fill"
-    case .ready: "checkmark.circle.fill"
-    case .running: "circle.dotted.circle"
-    case .draft: "circle.dashed"
-    case .open, .unknown: "arrow.triangle.pull"
-    }
+    specs[status]?.symbol ?? "arrow.triangle.pull"
   }
   static func color(_ status: PullRequestSummary.Status) -> ThemeColor {
-    switch status {
-    case .ready, .open: .prGreen
-    case .conflicts, .failing, .closed: .prRed
-    case .running: .prAmber
-    case .merged: .prPurple
-    case .draft, .unknown: .secondary
-    }
+    specs[status]?.color ?? .secondary
   }
 }
 struct PullRequestList: PRMountable {
   struct Command {
-    let title: String
-    let symbol: String
+    let (title, symbol): (String, String)
     var destructive = false
     let run: @MainActor () -> Void
   }
@@ -217,13 +196,13 @@ struct PullRequestList: PRMountable {
     return { [open] in if let url { open?(url) } }
   }
   func commands(for request: PullRequestSummary) -> [Command] {
-    var commands: [Command] = []
-    if let url = URL(string: request.url) {
-      commands += [
-        Command(title: "Open in \(providerName)", symbol: "safari") { open?(url) },
-        Command(title: "Copy PR Link", symbol: "link") { Pasteboard.copy(request.url) },
-      ]
-    }
+    var commands: [Command] =
+      URL(string: request.url).map { url in
+        [
+          Command(title: "Open in \(providerName)", symbol: "safari") { open?(url) },
+          Command(title: "Copy PR Link", symbol: "link") { Pasteboard.copy(request.url) },
+        ]
+      } ?? []
     if let unlink = actions.unlink {
       commands.append(
         Command(title: "Unlink PR", symbol: "minus.circle", destructive: true) {
@@ -234,8 +213,7 @@ struct PullRequestList: PRMountable {
   }
 }
 final class LinkedRequestContent: NativeSlot, PRViewHost {
-  private var clock: Timer?
-  private var (visible, lastCtx) = (false, NativeViewContext())
+  private var (clock, visible, lastCtx): (Timer?, Bool, NativeViewContext) = (nil, false, .init())
   override init(frame: CGRect) {
     super.init(frame: frame)
     attachmentDidChange = { [weak self] _ in self?.schedule() }
@@ -248,7 +226,7 @@ final class LinkedRequestContent: NativeSlot, PRViewHost {
         "No pull requests",
         message: "Pull requests created or worked on in this session appear here.")
     } else {
-      reuse { LinkedPullRequestListView() }.update(source, environment: ctx, now: .now)
+      reuse(LinkedPullRequestListView.init).update(source, environment: ctx, now: .now)
     }
     schedule()
   }
@@ -262,63 +240,22 @@ final class LinkedRequestContent: NativeSlot, PRViewHost {
     }
     guard clock == nil else { return }
     clock = makeMainTimer(interval: 60) { [weak self] in
-      guard let self, let list = self.content as? LinkedPullRequestListView,
-        let source = list.source
+      guard let self, let list = content as? LinkedPullRequestListView, let source = list.source
       else { return }
-      list.update(source, environment: self.lastCtx, now: .now)
+      list.update(source, environment: lastCtx, now: .now)
     }
-  }
-}
-struct LinkedPullRequestBadge: Equatable {
-  let text: String
-  var symbol: String?
-  var color = ThemeColor.secondary
-  var help: String?
-  var spoken: String?
-  static func badges(_ extras: PullRequestRowExtras?, now: Date) -> [Self] {
-    guard let extras, !extras.isEmpty else { return [] }
-    var values: [Self] = []
-    if let size = extras.diffSize {
-      values.append(Self(text: size, help: "Added and removed lines"))
-    }
-    if let count = extras.changedFiles { values.append(Self(text: "\(count) files")) }
-    if let date = extras.updatedAt {
-      values.append(Self(text: Theme.relativeDate(date, now: now), help: date.formatted()))
-    }
-    if let offline = extras.offline {
-      values.append(Self(text: offline.title, symbol: "moon.zzz", help: offline.hint))
-    } else if extras.checksUnavailable {
-      values.append(
-        Self(text: "Checks unavailable", help: "Checks can’t be read with the signed-in account."))
-    }
-    if extras.failing > 0 {
-      values.append(
-        Self(
-          text: String(extras.failing), symbol: "xmark.circle.fill", color: .prRed,
-          help: "\(extras.failing) failed", spoken: "\(extras.failing) failed"))
-    }
-    if extras.pending > 0 {
-      values.append(
-        Self(
-          text: String(extras.pending), symbol: "circle.dotted.circle", color: .prAmber,
-          help: "\(extras.pending) pending", spoken: "\(extras.pending) pending"))
-    }
-    return values
   }
 }
 final class LinkedPullRequestFace: NativeLayoutView {
   struct Appearance: Equatable {
-    let titleFont: PlatformFont
-    let captionFont: PlatformFont
-    let primary: PlatformColor
-    let secondary: PlatformColor
+    let (titleFont, captionFont): (PlatformFont, PlatformFont)
+    let (primary, secondary): (PlatformColor, PlatformColor)
     private let colors: [ThemeColor: PlatformColor]
     init(_ env: NativeViewContext) {
       (titleFont, captionFont) = (env.font(.body), env.font(.caption1))
-      (primary, secondary) = (ThemeColor.primary.resolve(in: env), Theme.secondary.resolve(in: env))
-      colors = Dictionary(
-        uniqueKeysWithValues: ([.secondary, .prGreen, .prRed, .prAmber, .prPurple] as [ThemeColor])
-          .map { ($0, $0.resolve(in: env)) })
+      (primary, secondary) = (env.tint(.primary), env.tint(Theme.secondary))
+      let palette: [ThemeColor] = [.secondary, .prGreen, .prRed, .prAmber, .prPurple]
+      colors = Dictionary(uniqueKeysWithValues: palette.map { ($0, env.tint($0)) })
     }
     func tint(_ status: PullRequestSummary.Status) -> PlatformColor {
       colors[PullRequestStatusIcon.color(status)] ?? secondary
@@ -328,12 +265,12 @@ final class LinkedPullRequestFace: NativeLayoutView {
     }
     func fragment(_ value: String, symbol: String?, color: ThemeColor) -> NSMutableAttributedString
     {
-      let (tone, result) = (colors[color] ?? secondary, NSMutableAttributedString(string: ""))
+      let (tone, result) = (colors[color] ?? secondary, NSMutableAttributedString())
       if let symbol {
+        let size = captionFont.pointSize
         let attachment = NSTextAttachment()
-        attachment.image = NativeImage.symbol(symbol, pointSize: captionFont.pointSize, tint: tone)
-        attachment.bounds = CGRect(
-          x: 0, y: -1, width: captionFont.pointSize, height: captionFont.pointSize)
+        attachment.image = NativeImage.symbol(symbol, pointSize: size, tint: tone)
+        attachment.bounds = CGRect(x: 0, y: -1, width: size, height: size)
         result.append(NSAttributedString(attachment: attachment))
         result.append(text(" "))
       }
@@ -341,13 +278,19 @@ final class LinkedPullRequestFace: NativeLayoutView {
       return result
     }
   }
-  private let (stack, title) = (prCol(spacing: Theme.Spacing.extraSmall), NativeLabel(lines: 2))
-  private let (metadata, detail) = (NativeLabel(lines: 0), NativeLabel(lines: 0))
-  private let badges = NativeLabel(lines: 0)
-  private var (request, badgeValues): (PullRequestSummary?, [LinkedPullRequestBadge]) = (nil, [])
-  private var currentStyle: Appearance?
-  private(set) var spoken = ""
-  private(set) var hints = ""
+  private struct Badge: Equatable {
+    let text: String
+    var symbol: String?
+    var color = ThemeColor.secondary
+    var help: String?
+    var spoken: String?
+  }
+  private let (stack, title) = (vCol(Space.extraSmall), NativeLabel(lines: 2))
+  private let metadata = NativeLabel(lines: 0)
+  private let (detail, badges) = (NativeLabel(lines: 0), NativeLabel(lines: 0))
+  private var request: PullRequestSummary?
+  private var (badgeValues, currentStyle) = ([Badge](), nil as Appearance?)
+  private(set) var (spoken, hints) = ("", "")
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(isElement: false)
@@ -367,32 +310,53 @@ final class LinkedPullRequestFace: NativeLayoutView {
   func show(
     _ request: PullRequestSummary, extras: PullRequestRowExtras?, appearance: Appearance, now: Date
   ) {
-    let values = LinkedPullRequestBadge.badges(extras, now: now)
+    let values = Self.buildBadges(extras, now: now)
     guard self.request != request || values != badgeValues || currentStyle != appearance else {
       return
     }
     (self.request, currentStyle, badgeValues) = (request, appearance, values)
     set(title, appearance.text(request.title, caption: false))
+    let icon = PullRequestStatusIcon.self
     let status = appearance.fragment(
-      request.status.title, symbol: PullRequestStatusIcon.symbol(request.status),
-      color: PullRequestStatusIcon.color(request.status))
-    let repository = "\(request.repo) \(request.numberLabel)"
-    status.append(appearance.text("   \(repository)"))
+      request.status.title, symbol: icon.symbol(request.status), color: icon.color(request.status))
+    let repo = "\(request.repo) \(request.numberLabel)"
+    status.append(appearance.text("   \(repo)"))
     set(metadata, status)
     set(detail, appearance.text(request.detail ?? ""))
-    let badgesText = NSMutableAttributedString(string: "")
+    let badgesText = NSMutableAttributedString()
     for value in values {
       if badgesText.length > 0 { badgesText.append(appearance.text("   ")) }
       badgesText.append(appearance.fragment(value.text, symbol: value.symbol, color: value.color))
     }
     set(badges, badgesText)
-    spoken =
-      ([request.title, request.status.title, repository, request.detail ?? ""]
-      + values.map { $0.spoken ?? $0.text }).filter { !$0.isEmpty }.joined(separator: ", ")
+    let parts =
+      [request.title, request.status.title, repo, request.detail ?? ""]
+      + values.map { $0.spoken ?? $0.text }
+    spoken = parts.filter { !$0.isEmpty }.joined(separator: ", ")
     hints = values.compactMap(\.help).joined(separator: "\n")
     badges.setToolTip(hints.isEmpty ? nil : hints)
     badges.identify(extras?.offline == nil ? nil : "pr-row-offline")
     invalidateMeasurement()
+  }
+  private static func buildBadges(_ extras: PullRequestRowExtras?, now: Date) -> [Badge] {
+    guard let extras, !extras.isEmpty else { return [] }
+    let unavailable = Badge(
+      text: "Checks unavailable", help: "Checks can’t be read with the signed-in account.")
+    let offline = extras.offline.map { Badge(text: $0.title, symbol: "moon.zzz", help: $0.hint) }
+    return [
+      extras.diffSize.map { Badge(text: $0, help: "Added and removed lines") },
+      extras.changedFiles.map { Badge(text: "\($0) files") },
+      extras.updatedAt.map { Badge(text: Theme.relativeDate($0, now: now), help: $0.formatted()) },
+      offline ?? (extras.checksUnavailable ? unavailable : nil),
+      extras.failing > 0
+        ? Badge(
+          text: "\(extras.failing)", symbol: "xmark.circle.fill", color: .prRed,
+          help: "\(extras.failing) failed", spoken: "\(extras.failing) failed") : nil,
+      extras.pending > 0
+        ? Badge(
+          text: "\(extras.pending)", symbol: "circle.dotted.circle", color: .prAmber,
+          help: "\(extras.pending) pending", spoken: "\(extras.pending) pending") : nil,
+    ].compactMap(\.self)
   }
   private func set(_ label: NativeLabel, _ value: NSAttributedString) {
     (label.attributedText, label.isHidden) = (value, value.length == 0)
@@ -402,9 +366,8 @@ final class LinkedPullRequestListView: NativeLayoutView {
   let list = NativeListView<Int, String>(
     style: .plain, rowHeight: .automatic(estimated: platformValue(mac: 52, ios: 64)))
   private(set) var source: PullRequestList?
-  private var items: [String: PullRequestSummary] = [:]
-  private var faceAppearance: LinkedPullRequestFace.Appearance?
-  private var now = Date.now
+  private var items = [String: PullRequestSummary]()
+  private var (faceAppearance, now) = (nil as LinkedPullRequestFace.Appearance?, Date.now)
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
@@ -413,12 +376,10 @@ final class LinkedPullRequestListView: NativeLayoutView {
     list.allowsInnerControlFocus = true
     list.typeSelectString = { [weak self] id in self?.items[id]?.title }
     list.onActivate = { [weak self] id, _ in
-      if let self, let source = self.source, let item = self.items[id] {
-        source.activation(for: item)()
-      }
+      if let self, let source, let item = items[id] { source.activation(for: item)() }
     }
     list.contextMenu = { [weak self] id in
-      guard let self, let source = self.source, let item = self.items[id] else { return [] }
+      guard let self, let source, let item = items[id] else { return [] }
       return source.commands(for: item).map { cmd in
         NativeListAction(
           title: cmd.title, symbol: cmd.symbol, isDestructive: cmd.destructive,
@@ -427,26 +388,25 @@ final class LinkedPullRequestListView: NativeLayoutView {
     }
     list.makeRow = { _ in LinkedRequestRowView() }
     list.configureRow = { [weak self] view, id, state in
-      guard let self, let source = self.source, let appearance = self.faceAppearance,
-        let item = self.items[id], let cell = view as? LinkedRequestRowView
+      guard let self, let source, let appearance = faceAppearance, let item = items[id],
+        let cell = view as? LinkedRequestRowView
       else { return }
-      cell.show(item, source: source, appearance: appearance, now: self.now)
+      cell.show(item, source: source, appearance: appearance, now: now)
       cell.measure(width: state.width)
     }
     list.onWidthChanged = { ($0 as? LinkedRequestRowView)?.measure(width: $1) }
   }
   func update(_ next: PullRequestList, environment env: NativeViewContext, now: Date) {
-    (source, faceAppearance, self.now) = (next, .init(env), now)
-    items = Dictionary(
-      next.pullRequests.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    (source, faceAppearance) = (next, .init(env))
+    (self.now, items) = (now, next.pullRequests.keyed(by: \.id))
     list.apply(rows: next.pullRequests.map(\.id))
   }
 }
 private final class LinkedRequestRowView: InspectorMeasuredRow {
   private static let menuSide: CGFloat = platformValue(mac: 26, ios: 44)
-  let (face, primary) = (LinkedPullRequestFace(), ContentButton(frame: .zero))
-  let more = NativeMenuButton()
-  private let rowStack = prRow(insets: .init(Theme.Spacing.small), alignment: .start)
+  let face = LinkedPullRequestFace()
+  let (primary, more) = (ContentButton(frame: .zero), NativeMenuButton())
+  private let rowStack = hRow(insets: .small, alignment: .start)
   private var open: (() -> Void)?
   private var commands: [PullRequestList.Command] = []
   override init(frame: CGRect) {
@@ -459,7 +419,13 @@ private final class LinkedRequestRowView: InspectorMeasuredRow {
     configureAccessibility(isElement: false)
     setAccessibleElements([primary, more])
     more.show("More actions", symbol: "ellipsis.circle", iconOnly: true, help: "More actions")
-    let menuBuilder: @MainActor () -> [NativeMenuItem] = { [weak self] in self?.menuItems() ?? [] }
+    let menuBuilder: @MainActor () -> [NativeMenuItem] = { [weak self] in
+      (self?.commands ?? []).enumerated().map { index, cmd in
+        NativeMenuItem(
+          title: cmd.title, symbol: cmd.symbol, isDestructive: cmd.destructive,
+          separatorBefore: cmd.destructive && index > 0, perform: cmd.run)
+      }
+    }
     more.items = menuBuilder
     attachContextMenu(menuBuilder)
     primary.attachContextMenu(menuBuilder)
@@ -481,37 +447,25 @@ private final class LinkedRequestRowView: InspectorMeasuredRow {
     let size = rowStack.preferredSize(in: limit)
     return CGSize(
       width: limit.width ?? size.width,
-      height: ceil(max(Self.menuSide + 2 * Theme.Spacing.small, size.height)))
+      height: ceil(max(Self.menuSide + 2 * Space.small, size.height)))
   }
   override func arrange(in rect: CGRect) {
     rowStack.place(in: rect)
     rowStack.layoutNow()
-    let edge = Theme.Spacing.small
     primary.place(
-      x: face.frame.minX - edge, y: 0, width: face.frame.width + 2 * edge, height: rect.height)
-  }
-  private func menuItems() -> [NativeMenuItem] {
-    commands.enumerated().map { index, cmd in
-      NativeMenuItem(
-        title: cmd.title, symbol: cmd.symbol, isDestructive: cmd.destructive,
-        separatorBefore: cmd.destructive && index > 0, perform: cmd.run)
-    }
+      x: face.frame.minX - Space.small, y: 0, width: face.frame.width + 2 * Space.small,
+      height: rect.height)
   }
   @objc private func activate() { open?() }
 }
 nonisolated struct PullRequestDescriptionDraft: Equatable, Sendable {
-  var original: String
-  var body: String
+  var (original, body): (String, String)
   var uploading = 0
   var uploads = 0
   var error: String?
   var insertion: Range<Int>?
   static func placeholder(_ name: String, _ index: Int) -> String {
     "![Uploading \(name.isEmpty ? "file" : name)\u{2026}](#upload-\(index))"
-  }
-  mutating func append(_ text: String) {
-    if !body.isEmpty, !body.hasSuffix("\n") { body += "\n" }
-    body += text
   }
   mutating func insert(_ text: String) {
     let count = body.count
@@ -520,11 +474,9 @@ nonisolated struct PullRequestDescriptionDraft: Equatable, Sendable {
     let from = body.index(body.startIndex, offsetBy: start)
     let to = body.index(body.startIndex, offsetBy: end)
     let before = start > 0 && body[body.index(before: from)] != "\n" ? "\n" : ""
-    let after = end < count && body[to] != "\n" ? "\n" : ""
-    let inserted = before + text + after
+    let inserted = before + text + (end < count && body[to] != "\n" ? "\n" : "")
     body.replaceSubrange(from..<to, with: inserted)
-    let caret = start + inserted.count
-    insertion = caret..<caret
+    insertion = (start + inserted.count)..<(start + inserted.count)
   }
 }
 struct PullRequestDescriptionSection: PRMountable {
@@ -567,40 +519,39 @@ final class RequestDescription: NativeSlot, PRViewHost {
   private let (observation, heading, body) = (NativeObservation(), NativeSlot(), NativeSlot())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    content = prCol([heading, body])
+    content = vCol([heading, body])
   }
   func show(_ section: PullRequestDescriptionSection, in ctx: NativeViewContext) {
-    observation.bind {
-      section.canEdit && section.draft.value != nil
-    } update: { [weak self] editing in
-      guard let self else { return }
-      let edit: NativeView? =
-        section.canEdit && !editing
-        ? ctx.prIcon("Edit description", "pencil", id: "pr-edit-description") {
-          let text = section.state.body ?? ""
-          section.draft.value = PullRequestDescriptionDraft(original: text, body: text)
-        } : nil
-      heading.content = ctx.prHeading("Description", trailing: edit)
-      if editing {
-        body.reuse { RequestDescriptionEditor(section, in: ctx) }.show(section, in: ctx)
-      } else if let text = section.state.body {
-        body.content = MarkdownView(text).makeView(in: ctx)
-      } else {
-        body.content = ctx.prLabel("No description provided.", style: .body)
-      }
-    }
+    observation.bind(
+      { section.canEdit && section.draft.value != nil },
+      update: { [weak self] editing in
+        guard let self else { return }
+        let edit: NativeView? =
+          section.canEdit && !editing
+          ? ctx.prIcon("Edit description", "pencil", id: "pr-edit-description") {
+            let text = section.state.body ?? ""
+            section.draft.value = PullRequestDescriptionDraft(original: text, body: text)
+          } : nil
+        heading.content = ctx.prHeading("Description", trailing: edit)
+        if editing {
+          body.reuse { RequestDescriptionEditor(section, in: ctx) }.show(section, in: ctx)
+        } else {
+          body.content =
+            section.state.body.map { MarkdownView($0).makeView(in: ctx) }
+            ?? ctx.prLabel("No description provided.", style: .body)
+        }
+      })
   }
 }
 private final class RequestDescriptionEditor: NativeSlot {
   private struct Display: Equatable {
-    let preview: String?
-    let error: String?
+    let (preview, error): (String?, String?)
     let uploading: Int
   }
   private let (mode, observation) = (NativeValue<Int>.local(0), NativeObservation())
-  private let tools = NativeSlot()
+  private let (tools, preview) = (NativeSlot(), NativeSlot())
+  private let (error, buttons) = (NativeSlot(), NativeSlot())
   private let field: PullRequestMarkdownField
-  private let (preview, error, buttons) = (NativeSlot(), NativeSlot(), NativeSlot())
   private var section: PullRequestDescriptionSection
   init(_ section: PullRequestDescriptionSection, in ctx: NativeViewContext) {
     self.section = section
@@ -609,8 +560,12 @@ private final class RequestDescriptionEditor: NativeSlot {
     super.init(frame: .zero)
     field.editor.identify("pr-description-field")
     field.editor.setFont(.monospaced(size: ctx.font(.callout).pointSize))
-    content = prCol([tools, field, preview, error, buttons])
-    enableFileDrop()
+    content = vCol([tools, field, preview, error, buttons])
+    #if os(macOS)
+      registerForDraggedTypes([.fileURL])
+    #else
+      field.addInteraction(UIDropInteraction(delegate: self))
+    #endif
   }
   private static func text(_ draft: NativeValue<PullRequestDescriptionDraft?>) -> NativeValue<
     String
@@ -626,45 +581,39 @@ private final class RequestDescriptionEditor: NativeSlot {
     self.section = section
     field.update(text: Self.text(section.draft), in: ctx)
     field.editor.setEditable(ctx.isEnabled && !section.extras.isBusy)
-    let row = prRow([
-      ContentSegments("Description editor", labels: ["Write", "Preview"], selection: mode, in: ctx)
-    ])
+    let segments = ContentSegments(
+      "Description editor", labels: ["Write", "Preview"], selection: mode, in: ctx)
+    let row = hRow([segments])
     row.appendSpace()
     if section.canAttach {
       row.append(
         ctx.prIcon("Attach images or videos", "paperclip") { [weak self] in self?.chooseFiles() })
     }
     tools.content = row
-    observation.bind { [mode] in
-      let draft = section.draft.value
-      return Display(
-        preview: mode.value == 1 ? draft?.body : nil, error: draft?.error,
-        uploading: draft?.uploading ?? 0)
-    } update: { [weak self] in
-      self?.show($0, in: ctx)
-    }
+    observation.bind(
+      { [mode] in
+        let draft = section.draft.value
+        return Display(
+          preview: mode.value == 1 ? draft?.body : nil, error: draft?.error,
+          uploading: draft?.uploading ?? 0)
+      }, update: { [weak self] in self?.show($0, in: ctx) })
   }
   private func show(_ display: Display, in ctx: NativeViewContext) {
     (field.isHidden, preview.isHidden) = (display.preview != nil, display.preview == nil)
-    if let text = display.preview {
-      let scroll = ctx.prPreview(text, maxHeight: 320, card: false)
+    preview.content = display.preview.map { text in
       let height = min(320, max(160, field.preferredSize(in: .init(width: bounds.width)).height))
-      preview.content = SizedContent(scroll, height: height)
-    } else {
-      preview.content = nil
+      return SizedContent(ctx.prPreview(text, maxHeight: 320, card: false), height: height)
     }
-    error.display(display.error.map { ctx.prLabel($0, color: Theme.failure.resolve(in: ctx)) })
+    error.display(display.error.map { ctx.prErr($0) })
     buttons.content = actions(uploading: display.uploading, in: ctx)
     invalidateMeasurement()
   }
   private func actions(uploading: Int, in ctx: NativeViewContext) -> NativeView {
-    let row = prRow()
+    let row = hRow()
     if uploading > 0 {
       row.append(inspectorSpinner(compact: true))
       row.append(
-        ctx.prLabel(
-          "Uploading \(uploading) \(uploading == 1 ? "file" : "files")…", style: .caption1),
-        share: 1)
+        ctx.prCap("Uploading \(uploading) \(uploading == 1 ? "file" : "files")…"), share: 1)
     } else {
       row.appendSpace()
     }
@@ -675,17 +624,17 @@ private final class RequestDescriptionEditor: NativeSlot {
         if current.body == current.original {
           section.draft.value = nil
         } else {
+          let discard = "Discard your description changes?"
           ctx.setting(\.presentationAnchor, self).confirm(
-            "Discard your description changes?", message: "", accept: "Discard", destructive: true
+            discard, message: "", accept: "Discard", destructive: true
           ) { [draft = self.section.draft] in draft.value = nil }
         }
       })
+    let title = busy ? "Saving…" : "Save"
     row.append(
-      ctx.prAction(
-        busy ? "Saving…" : "Save", id: "pr-save-description", enabled: enabled && uploading == 0
-      ) { [weak self] in
-        guard let self, let draft = section.draft.value, draft.uploading == 0 else { return }
-        section.save(draft)
+      ctx.prAction(title, id: "pr-save-description", enabled: enabled && uploading == 0) {
+        [weak self] in
+        if let self, let draft = section.draft.value, draft.uploading == 0 { section.save(draft) }
       })
     return row
   }
@@ -699,7 +648,6 @@ private final class RequestDescriptionEditor: NativeSlot {
     for url in urls where url.isFileURL { section.attach(url) }
   }
   #if os(macOS)
-    private func enableFileDrop() { registerForDraggedTypes([.fileURL]) }
     private func chooseFiles() {
       guard let owner = unsafe window else { return }
       let panel = NSOpenPanel()
@@ -711,18 +659,14 @@ private final class RequestDescriptionEditor: NativeSlot {
     }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       guard section.canAttach, !field.isHidden else { return false }
-      let files = (sender.draggingPasteboard.pasteboardItems ?? []).compactMap { item -> URL? in
-        guard let value = item.string(forType: .fileURL), let url = URL(string: value),
-          url.isFileURL
-        else { return nil }
-        return url
-      }
+      let files = (sender.draggingPasteboard.pasteboardItems ?? []).compactMap {
+        $0.string(forType: .fileURL).flatMap(URL.init(string:))
+      }.filter(\.isFileURL)
       guard !files.isEmpty else { return false }
       attach(files)
       return true
     }
   #else
-    private func enableFileDrop() { field.addInteraction(UIDropInteraction(delegate: self)) }
     private func chooseFiles() {
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie])
       (picker.allowsMultipleSelection, picker.delegate) = (true, self)
@@ -782,13 +726,11 @@ public struct PullRequestMarkdownSearch: Sendable {
   ) { (self.scope, self.search) = (scope, search) }
 }
 extension NativeViewContext {
+  private enum PRSearchTag {}
   /// Provides mention and reference suggestions for the current pull request.
   public var pullRequestMarkdownSearch: PullRequestMarkdownSearch? {
-    get { self[PullRequestMarkdownSearchOption.self] }
-    set { self[PullRequestMarkdownSearchOption.self] = newValue }
-  }
-  private enum PullRequestMarkdownSearchOption: NativeContextKey {
-    static let defaultValue: PullRequestMarkdownSearch? = nil
+    get { self[NilContextKey<PRSearchTag, PullRequestMarkdownSearch>.self] }
+    set { self[NilContextKey<PRSearchTag, PullRequestMarkdownSearch>.self] = newValue }
   }
 }
 struct PullRequestCompletionToken: Hashable {
@@ -797,39 +739,35 @@ struct PullRequestCompletionToken: Hashable {
   let range: Range<String.Index>
   static func read(_ text: String, caret: String.Index) -> Self? {
     guard let caret = caret.samePosition(in: text) else { return nil }
-    func tokenCharacter(_ character: Character) -> Bool {
-      character.isASCII && (character.isLetter || character.isNumber || "_./-".contains(character))
+    func isToken(_ char: Character) -> Bool {
+      char.isASCII && (char.isLetter || char.isNumber || "_./-".contains(char))
     }
-    guard caret == text.endIndex || !tokenCharacter(text[caret]) else { return nil }
+    guard caret == text.endIndex || !isToken(text[caret]) else { return nil }
     var start = caret
-    while start > text.startIndex, tokenCharacter(text[text.index(before: start)]) {
+    while start > text.startIndex, isToken(text[text.index(before: start)]) {
       start = text.index(before: start)
     }
     guard start > text.startIndex else { return nil }
     let sign = text.index(before: start)
     guard text[sign] == "#" || text[sign] == "@" else { return nil }
     if sign > text.startIndex {
-      let preceding = text[text.index(before: sign)]
-      guard preceding.isWhitespace || "([{\"'>*_~".contains(preceding) else { return nil }
+      let prev = text[text.index(before: sign)]
+      guard prev.isWhitespace || "([{\"'>*_~".contains(prev) else { return nil }
     }
-    let lineStart =
-      text[..<sign].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+    let lineStart = text[..<sign].lastIndex(of: "\n").map(text.index(after:)) ?? text.startIndex
     let line = text[lineStart..<sign]
     let trimmed = line.drop { $0 == " " }
     guard !line.hasPrefix("    "), !trimmed.hasPrefix("```"), !trimmed.hasPrefix("~~~"),
-      line.filter({ $0 == "`" }).count.isMultiple(of: 2)
+      line.count(where: { $0 == "`" }).isMultiple(of: 2)
     else { return nil }
     if let link = line.range(of: "](", options: .backwards), !line[link.upperBound...].contains(")")
     {
       return nil
     }
     let (query, references) = (String(text[start..<caret]), text[sign] == "#")
-    guard
-      references
-        ? !query.contains("/")
-        : (query.isEmpty
-          || query.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9_.-]*)?/) != nil)
-    else { return nil }
+    let validUser =
+      query.isEmpty || query.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9_.-]*)?/) != nil
+    guard references ? !query.contains("/") : validUser else { return nil }
     return Self(references: references, query: query, range: sign..<caret)
   }
   func inserting(_ pick: String, in text: String) -> (text: String, caret: String.Index) {
@@ -844,16 +782,14 @@ struct PullRequestCompletionToken: Hashable {
 public final class PullRequestMarkdownField: NativeLayoutView {
   /// The text field that owns the selection while suggestions change.
   public let editor: ContentField
-  private var text: NativeValue<String>
-  private var ctx: NativeViewContext
+  private var (text, ctx): (NativeValue<String>, NativeViewContext)
   private let (column, suggestions) = (NativeStack(spacing: 3), NativeStack(spacing: 3))
   private var selection: NSRange?
   private(set) var lastSelection: NSRange?
   private var (pending, request): (Task<Void, Never>?, Request?) = (nil, nil)
   private struct Request: Equatable {
-    let scope: String
+    let (scope, original): (String, String)
     let token: PullRequestCompletionToken
-    let original: String
   }
   /// Creates a Markdown editor bound to the draft with a range of visible line counts.
   public init(
@@ -893,7 +829,7 @@ public final class PullRequestMarkdownField: NativeLayoutView {
       let range = Range(selection, in: value),
       let token = PullRequestCompletionToken.read(value, caret: range.lowerBound)
     else { return nil }
-    return Request(scope: source.scope, token: token, original: value)
+    return Request(scope: source.scope, original: value, token: token)
   }
   private func search() {
     let next = current()
@@ -907,19 +843,19 @@ public final class PullRequestMarkdownField: NativeLayoutView {
     pending = Task { [weak self] in
       do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(180))) } catch { return }
       let rows = await source.search(next.token.references, next.token.query)
-      guard !Task.isCancelled, let self, self.current() == next else { return }
-      self.show(rows, for: next)
+      guard !Task.isCancelled, let self, current() == next else { return }
+      show(rows, for: next)
     }
   }
   private func show(_ rows: [PullRequestMarkdownChoice], for request: Request) {
     for choice in rows.prefix(8) {
       let button = ContentAction("\(choice.insert)  \(choice.title)", in: ctx) { [weak self] in
-        guard let self, self.current() == request else { return }
+        guard let self, current() == request else { return }
         let edit = request.token.inserting(choice.insert, in: request.original)
-        self.text.value = edit.text
-        self.selection = NSRange(edit.caret..<edit.caret, in: edit.text)
-        self.search()
-        self.editor.focus(selection: self.selection)
+        text.value = edit.text
+        selection = NSRange(edit.caret..<edit.caret, in: edit.text)
+        search()
+        editor.focus(selection: selection)
       }
       button.setLeadingAlignment()
       button.setSmallControlSize()

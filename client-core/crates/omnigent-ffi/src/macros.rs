@@ -317,7 +317,50 @@ macro_rules! export_impl {
     ($Ty:ident { $($item:tt)* }) => { $crate::macros::export_impl!(@munch $Ty [] $($item)*); };
 }
 
+macro_rules! impl_fns {
+    (@munch $ty:ident [] [$($out:tt)*]) => { impl $ty { $($out)* } };
+    (@munch $ty:ident [$($tg:tt)+] [$($out:tt)*]) => { impl<$($tg)+> $ty<$($tg)+> { $($out)* } };
+    (@munch $ty:ident $tg:tt [$($out:tt)*] $(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        $crate::macros::impl_fns!(@munch $ty $tg [$($out)* $(#[$m])* $v const fn $n($($a)*) -> $r { $b }] $($rest)*);
+    };
+    (@munch $ty:ident $tg:tt [$($out:tt)*] $(#[$m:meta])* $v:vis async fn $n:ident [$($g:tt)+] ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $crate::macros::impl_fns!(@munch $ty $tg [$($out)* $(#[$m])* $v async fn $n<$($g)+>($($a)*) $(-> $r)? { $b }] $($rest)*);
+    };
+    (@munch $ty:ident $tg:tt [$($out:tt)*] $(#[$m:meta])* $v:vis async fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $crate::macros::impl_fns!(@munch $ty $tg [$($out)* $(#[$m])* $v async fn $n($($a)*) $(-> $r)? { $b }] $($rest)*);
+    };
+    (@munch $ty:ident $tg:tt [$($out:tt)*] $(#[$m:meta])* $v:vis fn $n:ident [$($g:tt)+] ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $crate::macros::impl_fns!(@munch $ty $tg [$($out)* $(#[$m])* $v fn $n<$($g)+>($($a)*) $(-> $r)? { $b }] $($rest)*);
+    };
+    (@munch $ty:ident $tg:tt [$($out:tt)*] $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $crate::macros::impl_fns!(@munch $ty $tg [$($out)* $(#[$m])* $v fn $n($($a)*) $(-> $r)? { $b }] $($rest)*);
+    };
+    (@munch $($bad:tt)*) => { compile_error!("invalid impl_fns! item"); };
+    ($( $ty:ident $([$($tg:tt)+])? { $($body:tt)* } )+) => {
+        $($crate::macros::impl_fns!(@munch $ty [$($($tg)+)?] [] $($body)*);)+
+    };
+}
+
+macro_rules! fns {
+    () => {};
+    ($(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v const fn $n($($a)*) -> $r { $b } $crate::macros::fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis async fn $n:ident [$($g:tt)+] ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v async fn $n<$($g)+>($($a)*) $(-> $r)? { $b } $crate::macros::fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis async fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v async fn $n($($a)*) $(-> $r)? { $b } $crate::macros::fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident [$($g:tt)+] ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v fn $n<$($g)+>($($a)*) $(-> $r)? { $b } $crate::macros::fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v fn $n($($a)*) $(-> $r)? { $b } $crate::macros::fns! { $($rest)* }
+    };
+}
+
 pub(crate) use {
     bidi_struct_from, debug_name, entry_pairs, enum_from, export_fns, export_impl, ffi_enums,
-    ffi_records, map_struct, mirror_enum, session_methods, struct_from,
+    ffi_records, fns, impl_fns, map_struct, mirror_enum, session_methods, struct_from,
 };

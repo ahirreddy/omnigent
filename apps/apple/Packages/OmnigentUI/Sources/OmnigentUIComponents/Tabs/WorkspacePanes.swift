@@ -10,9 +10,8 @@ import QuartzCore
   import UIKit
   typealias WorkspaceDividerGripBase = UIControl
 #endif
-final class WorkspaceDividerLayer: PassthroughLayoutView {
-  fileprivate var model: WorkspaceDividerLayout?
-  private var source: WorkspaceDividerLayout?
+final class WorkspaceDividerLayer: NativeLayoutView {
+  fileprivate var (model, source): (WorkspaceDividerLayout?, WorkspaceDividerLayout?) = (nil, nil)
   private var color = NativeColor.separator
   fileprivate var grips: [[Int]: WorkspaceDividerGrip] = [:]
   fileprivate var drag: (([Int], Double) -> Void)?
@@ -21,287 +20,246 @@ final class WorkspaceDividerLayer: PassthroughLayoutView {
   fileprivate weak var trackingGrip: WorkspaceDividerGrip?
   override init(frame: CGRect) {
     super.init(frame: frame)
+    hitTestBehavior = .passThroughBackground
     attachmentDidChange = { [weak self] attached in if !attached { self?.cancel?() } }
   }
-  func show(
-    _ controls: WorkspacePaneDividers?, in context: NativeViewContext, cancel: @escaping () -> Void
-  ) {
-    let sourceChanged = source != nil && source != controls?.source
-    source = controls?.source
-    if sourceChanged {
+  func show(_ ctrls: WorkspacePaneDividers?, in ctx: TabCtx, cancel: @escaping () -> Void) {
+    let changed = source != nil && source != ctrls?.source
+    source = ctrls?.source
+    if changed {
       for grip in grips.values { grip.cancelActiveDrag() }
       self.cancel?()
     }
-    self.cancel = cancel
-    isHidden = controls == nil
-    guard let controls else {
+    (self.cancel, isHidden) = (cancel, ctrls == nil)
+    guard let ctrls else {
       model = nil
-      for grip in grips.values { grip.removeFromSuperview() }
-      grips.removeAll()
+      tabPrune(in: &grips, keep: [])
       return
     }
-    drag = controls.drag
-    commit = controls.commit
-    let nextColor = ThemeColor.border.resolve(in: context)
-    let nextLayout = sourceChanged ? controls.source : controls.layout
-    guard model != nextLayout || color != nextColor else { return }
-    (model, color) = (nextLayout, nextColor)
+    (drag, commit) = (ctrls.drag, ctrls.commit)
+    let nextColor = ctx.tint(.border)
+    let nextLay = changed ? ctrls.source : ctrls.layout
+    guard model != nextLay || color != nextColor else { return }
+    (model, color) = (nextLay, nextColor)
     placeGrips()
   }
   override func arrange(in rect: CGRect) { placeGrips() }
   private func placeGrips() {
     guard let model else { return }
-    let placements = model.grips(in: bounds)
-    let paths = Set(placements.map(\.divider.path))
-    for path in grips.keys where !paths.contains(path) {
-      grips.removeValue(forKey: path)?.removeFromSuperview()
+    let list = model.grips(in: bounds)
+    tabPrune(in: &grips, keep: Set(list.map(\.divider.path)))
+    for item in list {
+      tabSync(in: &grips, item.divider.path) { WorkspaceDividerGrip() }.show(item, color: color)
     }
-    for placement in placements {
-      let path = placement.divider.path
-      let grip = grips[path] ?? WorkspaceDividerGrip(frame: .zero)
-      if grips[path] == nil {
-        grips[path] = grip
-        addSubview(grip)
-      }
-      grip.show(placement, color: color)
-    }
-    setAccessibleElements(placements.compactMap { $0.isLocked ? nil : grips[$0.divider.path] })
+    setAccessibleElements(list.compactMap { $0.isLocked ? nil : grips[$0.divider.path] })
   }
 }
 final class WorkspaceDividerGrip: WorkspaceDividerGripBase {
   private let line = CALayer()
   fileprivate var placement: WorkspaceDividerGeometry?
+  fileprivate var gesture: WorkspaceDividerDrag?
   fileprivate var divider: PaneDivider? { placement?.divider }
   private var color = NativeColor.separator
-  fileprivate var gesture: WorkspaceDividerDrag?
   fileprivate var owner: WorkspaceDividerLayer? { contentParent as? WorkspaceDividerLayer }
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addOverlayLayer(line)
-    configureGripPlatform()
+    addSublayer(line)
+    #if os(iOS)
+      accessibilityTraits = .adjustable
+    #endif
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   fileprivate func show(_ next: WorkspaceDividerGeometry, color: NativeColor) {
-    let colorChanged = self.color != color || placement == nil
-    if colorChanged { self.color = color }
-    let layoutChanged = placement != next
-    guard colorChanged || layoutChanged else { return }
-    let previous = placement
-    placement = next
-    if layoutChanged { place(in: next.frame) }
-    let thickness = TabSplitMetrics.divider
+    let (colChg, layChg) = (self.color != color || placement == nil, placement != next)
+    guard colChg || layChg else { return }
+    let prev = placement
+    (self.color, placement) = (color, next)
+    if layChg { place(in: next.frame) }
+    let wid = TabSplitMetrics.divider
     withoutLayerAnimations {
-      if colorChanged { line.backgroundColor = color.cgColor }
-      if layoutChanged {
+      if colChg { line.backgroundColor = color.cgColor }
+      if layChg {
         line.frame =
           next.divider.axis == .columns
-          ? CGRect(x: bounds.midX - thickness / 2, y: 0, width: thickness, height: bounds.height)
-          : CGRect(x: 0, y: bounds.midY - thickness / 2, width: bounds.width, height: thickness)
+          ? CGRect(x: bounds.midX - wid / 2, y: 0, width: wid, height: bounds.height)
+          : CGRect(x: 0, y: bounds.midY - wid / 2, width: bounds.width, height: wid)
       }
     }
-    if layoutChanged { applyGripAccessibility(previous: previous, next: next) }
+    if layChg { applyGripA11y(prev, next) }
+  }
+  fileprivate func moveDrag(to point: CGPoint) {
+    if let placement, let ratio = gesture?.move(to: point, in: placement) {
+      owner?.drag?(placement.divider.path, ratio)
+    }
+  }
+  fileprivate func endDrag(at point: CGPoint) {
+    let ratio = placement.flatMap { gesture?.finish(at: point, in: $0) }
+    cancelActiveDrag()
+    if let placement, let ratio { owner?.commit?(placement.divider.path, ratio) }
   }
   fileprivate func cancelActiveDrag() {
     gesture = nil
     if owner?.trackingGrip === self { owner?.trackingGrip = nil }
   }
-  @discardableResult fileprivate func adjust(_ direction: AdjustmentStep) -> Bool {
+  @discardableResult fileprivate func adjust(_ dir: AdjustmentStep) -> Bool {
     guard let placement, !placement.isLocked, let commit = owner?.commit else { return false }
-    commit(placement.divider.path, placement.adjusted(direction))
+    commit(placement.divider.path, placement.adjusted(dir))
     return true
   }
 }
-final class WorkspacePaneOverlay: PassthroughLayoutView {
+final class WorkspacePaneOverlay: NativeLayoutView {
   struct Presentation {
-    let dividers: WorkspacePaneDividers?
-    let classic: TabSplitState?
-    let fraction: Double
-    let isTiled: Bool
-    let drop: PaneLayout<String>?
-    let actions: TabActions
+    let (dividers, classic): (WorkspacePaneDividers?, TabSplitState?)
+    let (fraction, isTiled): (Double, Bool)
+    let (drop, actions): (PaneLayout<String>?, TabActions)
   }
-  private let dividers = WorkspaceDividerLayer(frame: .zero)
-  private let (highlight, observation) = (WorkspaceDropHighlight(frame: .zero), NativeObservation())
-  private var markers: [TabPane: NativeView] = [:]
+  private let (dividers, highlight) = (WorkspaceDividerLayer(), WorkspaceDropHighlight())
+  private let obs = NativeObservation()
+  private var markers: [TabPane: NativeLayoutView] = [:]
   fileprivate var classic: TabSplitState?
-  private var hinge: CGRect?
-  private var (fraction, isTiled) = (0.5, false)
   fileprivate var (drop, actions): (PaneLayout<String>?, TabActions?) = (nil, nil)
-  fileprivate var focus: (@MainActor (CGPoint) -> Void)?
-  fileprivate var context = NativeViewContext()
-  fileprivate var platformFocusControl: AnyObject?
-  fileprivate var fallbackTracker: TabDragTracker?
-  private enum DropTarget: Equatable {
-    case pane(TabPane)
-    case tile(CGRect)
-  }
-  override var hitTestDelegateView: NativeView? { dividers.isHidden ? nil : dividers }
+  private var (hinge, fraction, isTiled): (CGRect?, Double, Bool) = (nil, 0.5, false)
+  fileprivate var (focus, ctx): ((@MainActor (CGPoint) -> Void)?, TabCtx) = (nil, .init())
+  fileprivate var (focusControl, fallbackTracker): (AnyObject?, TabDragTracker?) = (nil, nil)
   private var classicLayout: TabSplitLayout {
     TabSplitLayout(width: bounds.width, fraction: classic == nil ? 0.5 : fraction, hinge: hinge)
   }
   fileprivate var activeTracker: TabDragTracker? {
-    context.isTabContentHidden ? nil : (context.tabDragTracker ?? fallbackTracker)
+    ctx.isTabContentHidden ? nil : (ctx.tabDragTracker ?? fallbackTracker)
   }
   override init(frame: CGRect) {
     super.init(frame: frame)
+    hitTestBehavior = .passThroughBackground
     addSubviews([dividers, highlight])
     highlight.isHidden = true
   }
   func show(
-    _ presentation: Presentation, in context: NativeViewContext,
-    focus: @escaping @MainActor (CGPoint) -> Void, cancel: @escaping () -> Void
+    _ pres: Presentation, in ctx: TabCtx, focus: @escaping @MainActor (CGPoint) -> Void,
+    cancel: @escaping () -> Void
   ) {
-    (self.context, classic, fraction, isTiled, drop, actions) = (
-      context, presentation.classic, presentation.fraction, presentation.isTiled, presentation.drop,
-      presentation.actions
-    )
-    self.focus = focus
-    dividers.show(presentation.dividers, in: context, cancel: cancel)
-    hinge =
-      if case .classic(_, let hingeRect) = presentation.dividers?.layout { hingeRect } else { nil }
-    syncFocusTracking(enabled: !context.isTabContentHidden && (classic != nil || isTiled))
+    (self.ctx, classic, fraction, isTiled) = (ctx, pres.classic, pres.fraction, pres.isTiled)
+    (drop, actions, self.focus) = (pres.drop, pres.actions, focus)
+    dividers.show(pres.dividers, in: ctx, cancel: cancel)
+    hinge = if case .classic(_, let rect) = pres.dividers?.layout { rect } else { nil }
+    syncFocusTracking(!ctx.isTabContentHidden && (classic != nil || isTiled))
     updateMarkers()
-    observation.observe { [weak self] in self?.updateDropPreview() }
+    obs.observe { [weak self] in self?.updateDropPreview() }
   }
   override func arrange(in rect: CGRect) {
     dividers.place(in: rect)
-    (platformFocusControl as? NativeView)?.place(in: rect)
+    (focusControl as? NativeView)?.place(in: rect)
     updateMarkers()
     updateDropPreview()
   }
   private func updateMarkers() {
     guard let focused = classic?.focused else {
-      for marker in markers.values { marker.removeFromSuperview() }
-      markers.removeAll()
+      tabPrune(in: &markers, keep: [])
       return
     }
     let frames = classicLayout
     for pane in TabPane.allCases {
-      let marker = markers[pane] ?? NativeView(frame: .zero)
-      if markers[pane] == nil {
-        marker.setInteractionEnabled(false)
-        addSubview(marker)
-        markers[pane] = marker
+      let mark = tabSync(in: &markers, pane) {
+        NativeLayoutView().tabWith { $0.hitTestBehavior = .ignoreAll }
       }
-      let description: String.LocalizationValue =
-        focused == pane ? "\(pane.label) pane, focused" : "\(pane.label) pane"
-      marker.configureAccessibility(
-        id: "tab-pane-\(pane.rawValue)",
-        label: String(localized: description, locale: context.locale), role: .group, isElement: true
-      )
-      marker.place(in: frames.frame(of: pane, in: bounds))
+      let lbl = ctx.locale.loc(
+        focused == pane ? "\(pane.label) pane, focused" : "\(pane.label) pane")
+      mark.configureAccessibility(
+        id: "tab-pane-\(pane.rawValue)", label: lbl, role: .group, isElement: true)
+      mark.place(in: frames.frame(of: pane, in: bounds))
     }
   }
   private func updateDropPreview() {
-    let target: DropTarget? =
-      if let tracker = activeTracker, tracker.draggedID != nil {
-        if let tile = tracker.tileTarget {
-          .tile(tile.highlight)
-        } else if !isTiled, let pane = tracker.target {
-          .pane(pane)
-        } else {
-          nil
-        }
-      } else { nil }
-    let revealing = highlight.isHidden && target != nil
-    guard let target else {
+    guard let trk = activeTracker, trk.draggedID != nil else {
       highlight.isHidden = true
       return
     }
-    let accent = ThemeColor.focus.resolve(in: context)
-    highlight.isHidden = false
-    switch target {
-    case .tile(let rect):
-      highlight.place(in: rect)
-      highlight.show(tile: true, pane: nil, accent: accent, in: context)
-    case .pane(let pane):
-      let inset = Theme.Spacing.small
-      highlight.place(in: classicLayout.frame(of: pane, in: bounds).insetBy(dx: inset, dy: inset))
-      highlight.show(tile: false, pane: pane, accent: accent, in: context)
-      if revealing, !context.accessibilityReduceMotion && Theme.Motion.isEnabled {
+    let (revealing, accent) = (highlight.isHidden, ctx.tint(.focus))
+    if let tile = trk.tileTarget {
+      highlight.isHidden = false
+      highlight.place(in: tile.highlight)
+      highlight.show(tile: true, pane: nil, accent: accent, in: ctx)
+    } else if !isTiled, let pane = trk.target {
+      highlight.isHidden = false
+      let pad = Space.small
+      highlight.place(in: classicLayout.frame(of: pane, in: bounds).insetBy(dx: pad, dy: pad))
+      highlight.show(tile: false, pane: pane, accent: accent, in: ctx)
+      if revealing, !ctx.accessibilityReduceMotion && Theme.Motion.isEnabled {
         let fade = CABasicAnimation(keyPath: "opacity")
         (fade.fromValue, fade.toValue, fade.duration) = (0, 1, 0.16)
-        highlight.addLayerAnimation(fade, forKey: "tabDrop")
+        highlight.backingLayer?.add(fade, forKey: "tabDrop")
       }
+    } else {
+      highlight.isHidden = true
     }
   }
 }
 private final class WorkspaceDropHighlight: NativeLayoutView {
-  private let badgeBackdrop = ThemeBackdrop(.glass(), in: .init(), radius: 15)
-  private let badgeIcon = NativeIcon(symbol: "rectangle.split.2x1", pointSize: 13)
-  private let badgeLabel = NativeLabel(lines: 1)
-  private let badgeRow = NativeStack(
-    .horizontal, spacing: Theme.Spacing.small,
-    insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
-    alignment: .center)
+  private let backdrop = ThemeBackdrop(.glass(), in: .init(), radius: 15)
+  private let icon = NativeIcon(symbol: "rectangle.split.2x1", pointSize: 13)
+  private let label = NativeLabel(lines: 1)
+  private let row = NativeStack(
+    .horizontal, spacing: Space.small,
+    insets: .init(horizontal: Space.medium, vertical: Space.small), alignment: .center)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    setInteractionEnabled(false)
-    badgeRow.backdrop = badgeBackdrop
-    badgeRow.setViews([badgeIcon, badgeLabel])
-    badgeRow.configureAccessibility(role: .staticText, isElement: true)
-    badgeRow.setAccessibleElements([])
-    addSubview(badgeRow)
+    (hitTestBehavior, row.backdrop) = (.ignoreAll, backdrop)
+    row.setViews([icon, label])
+    row.configureAccessibility(role: .staticText, isElement: true)
+    row.setAccessibleElements([])
+    addSubview(row)
   }
-  func show(tile: Bool, pane: TabPane?, accent: NativeColor, in context: NativeViewContext) {
+  func show(tile: Bool, pane: TabPane?, accent: NativeColor, in ctx: TabCtx) {
     setSurface(
       background: accent.withAlphaComponent(tile ? 0.18 : 0.12),
       border: tile ? nil : accent.withAlphaComponent(0.6), borderWidth: tile ? 0 : 2,
       cornerRadius: Theme.Radius.medium)
     if let pane {
-      let text = String(localized: "\(pane.label) Pane", locale: context.locale)
-      (badgeLabel.font, badgeLabel.value, badgeRow.isHidden) = (
-        context.font(.callout, weight: .medium), text, false
-      )
-      badgeRow.configureAccessibility(id: "tab-drop-\(pane.rawValue)", label: text)
-      badgeBackdrop.configure(.glass(), in: context, radius: 15)
+      let text = ctx.locale.loc("\(pane.label) Pane")
+      (label.font, label.value, row.isHidden) = (ctx.font(.callout, weight: .medium), text, false)
+      row.configureAccessibility(id: "tab-drop-\(pane.rawValue)", label: text)
+      backdrop.configure(.glass(), in: ctx, radius: 15)
     } else {
-      badgeRow.isHidden = true
+      row.isHidden = true
     }
     requestLayout()
   }
   override func arrange(in rect: CGRect) {
-    guard !badgeRow.isHidden else { return }
-    let ideal = badgeRow.preferredSize(in: .init(width: rect.width, height: rect.height))
-    let (width, height) = (min(rect.width, ideal.width), min(rect.height, ideal.height))
-    badgeRow.place(
-      x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+    guard !row.isHidden else { return }
+    let fit = row.preferredSize(in: .init(rect.size))
+    let (wid, hgt) = (min(rect.width, fit.width), min(rect.height, fit.height))
+    row.place(x: rect.midX - wid / 2, y: rect.midY - hgt / 2, width: wid, height: hgt)
   }
 }
 #if os(macOS)
   extension WorkspaceDividerGrip {
     var isDraggingColumn: Bool { gesture != nil && divider?.axis == .columns }
     override var acceptsFirstResponder: Bool { true }
-    fileprivate func configureGripPlatform() {}
-    fileprivate func applyGripAccessibility(
-      previous: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
+    fileprivate func applyGripA11y(
+      _ prev: WorkspaceDividerGeometry?, _ next: WorkspaceDividerGeometry
     ) {
-      if previous?.frame.size != next.frame.size || previous?.divider.axis != next.divider.axis {
+      if prev?.frame.size != next.frame.size || prev?.divider.axis != next.divider.axis {
         noteFocusRingMaskChanged()
       }
-      if previous == nil {
+      if prev == nil {
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
       }
-      if previous?.divider.axis != next.divider.axis {
+      if prev?.divider.axis != next.divider.axis {
         setAccessibilityOrientation(next.divider.axis == .columns ? .vertical : .horizontal)
         unsafe window?.invalidateCursorRects(for: self)
       }
-      if previous?.identifier != next.identifier {
+      if prev?.identifier != next.identifier {
         setAccessibilityIdentifier(next.identifier)
         setAccessibilityLabel(next.label)
       }
-      if previous?.divider.ratio != next.divider.ratio || previous?.isClassic != next.isClassic {
+      if prev?.divider.ratio != next.divider.ratio || prev?.isClassic != next.isClassic {
         setAccessibilityValue(next.value)
       }
     }
     override var focusRingMaskBounds: NSRect {
-      let vertical = divider?.axis == .columns
-      let (width, height) = (
-        min(bounds.width, vertical ? 3 : 36), min(bounds.height, vertical ? 36 : 3)
-      )
-      return NSRect(
-        x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+      let vert = divider?.axis == .columns
+      let (wid, hgt) = (min(bounds.width, vert ? 3 : 36), min(bounds.height, vert ? 36 : 3))
+      return NSRect(x: bounds.midX - wid / 2, y: bounds.midY - hgt / 2, width: wid, height: hgt)
     }
     override func drawFocusRingMask() {
       NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 1.5, yRadius: 1.5).fill()
@@ -311,48 +269,44 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
       addCursorRect(bounds, cursor: divider?.axis == .columns ? .resizeLeftRight : .resizeUpDown)
     }
     override func mouseDown(with event: NSEvent) {
-      if let window = unsafe window { window.makeFirstResponder(self) }
+      if let win = unsafe window { win.makeFirstResponder(self) }
       gesture = owner.map {
         WorkspaceDividerDrag(start: $0.convert(event.locationInWindow, from: nil))
       }
     }
     override func mouseDragged(with event: NSEvent) {
-      guard let placement, let point = owner?.convert(event.locationInWindow, from: nil),
-        let ratio = gesture?.move(to: point, in: placement)
-      else { return }
-      owner?.drag?(placement.divider.path, ratio)
+      if let pos = owner?.convert(event.locationInWindow, from: nil) { moveDrag(to: pos) }
     }
     override func mouseUp(with event: NSEvent) {
-      defer { gesture = nil }
-      guard let placement, let point = owner?.convert(event.locationInWindow, from: nil),
-        let ratio = gesture?.finish(at: point, in: placement)
-      else { return }
-      owner?.commit?(placement.divider.path, ratio)
+      if let pos = owner?.convert(event.locationInWindow, from: nil) {
+        endDrag(at: pos)
+      } else {
+        gesture = nil
+      }
     }
     override func keyDown(with event: NSEvent) {
-      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if event.keyCode == 48, modifiers.subtracting(.shift).isEmpty, let divider {
-        if owner?.focusNeighbor(of: divider.path, backwards: modifiers.contains(.shift)) == true {
-          return
-        }
-        if let window = unsafe window {
-          if modifiers.contains(.shift) {
-            window.selectKeyView(preceding: self)
+      let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if event.keyCode == 48, mods.subtracting(.shift).isEmpty, let div = divider {
+        if owner?.focusNeighbor(of: div.path, back: mods.contains(.shift)) == true { return }
+        if let win = unsafe window {
+          if mods.contains(.shift) {
+            win.selectKeyView(preceding: self)
           } else {
-            window.selectKeyView(following: self)
+            win.selectKeyView(following: self)
           }
           return
         }
       }
-      if modifiers.isEmpty, let divider {
-        switch (divider.axis, event.keyCode) {
-        case (.columns, 123), (.rows, 126):
-          _ = adjust(.decrement)
+      if mods.isEmpty, let div = divider {
+        let step: AdjustmentStep? =
+          switch (div.axis, event.keyCode) {
+          case (.columns, 123), (.rows, 126): .decrement
+          case (.columns, 124), (.rows, 125): .increment
+          default: nil
+          }
+        if let step {
+          _ = adjust(step)
           return
-        case (.columns, 124), (.rows, 125):
-          _ = adjust(.increment)
-          return
-        default: break
         }
       }
       super.keyDown(with: event)
@@ -361,76 +315,55 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
     override func accessibilityPerformDecrement() -> Bool { adjust(.decrement) }
   }
   extension WorkspaceDividerLayer {
-    fileprivate func focusNeighbor(of path: [Int], backwards: Bool) -> Bool {
+    fileprivate func focusNeighbor(of path: [Int], back: Bool) -> Bool {
       guard let model else { return false }
       let paths = model.grips(in: bounds).map(\.divider.path)
-      guard let index = paths.firstIndex(of: path) else { return false }
-      let neighbor = index + (backwards ? -1 : 1)
-      guard paths.indices.contains(neighbor), let grip = grips[paths[neighbor]],
-        let window = unsafe window
+      guard let idx = paths.firstIndex(of: path), paths.indices.contains(idx + (back ? -1 : 1)),
+        let grip = grips[paths[idx + (back ? -1 : 1)]], let win = unsafe window
       else { return false }
-      return window.makeFirstResponder(grip)
+      return win.makeFirstResponder(grip)
     }
   }
   extension WorkspacePaneOverlay {
     func observeInteractions(on parent: NativeView) {}
-    fileprivate func syncFocusTracking(enabled: Bool) {
+    fileprivate func syncFocusTracking(_ enabled: Bool) {
       if enabled {
-        let monitor = (platformFocusControl as? PaneClickMonitor) ?? PaneClickMonitor(frame: bounds)
-        if platformFocusControl == nil {
-          addSubview(monitor)
-          platformFocusControl = monitor
-        }
-        monitor.onClick = focus
+        let mon =
+          (focusControl as? PaneClickMonitor)
+          ?? PaneClickMonitor(frame: bounds).tabWith { addSubview($0) }
+        focusControl = mon
+        mon.onClick = focus
       } else {
-        (platformFocusControl as? PaneClickMonitor)?.removeFromSuperview()
-        platformFocusControl = nil
+        (focusControl as? PaneClickMonitor)?.removeFromSuperview()
+        focusControl = nil
       }
     }
   }
 #else
   extension WorkspaceDividerGrip {
-    fileprivate func configureGripPlatform() { accessibilityTraits = .adjustable }
-    fileprivate func applyGripAccessibility(
-      previous _: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
-    ) {
-      (
-        isAccessibilityElement, isUserInteractionEnabled, accessibilityIdentifier,
-        accessibilityLabel, accessibilityValue
-      ) = (
-        !next.isLocked, !next.isLocked, next.isLocked ? nil : next.identifier, next.label,
-        next.value
-      )
+    fileprivate func applyGripA11y(_: WorkspaceDividerGeometry?, _ next: WorkspaceDividerGeometry) {
+      let active = !next.isLocked
+      (isAccessibilityElement, isUserInteractionEnabled) = (active, active)
+      accessibilityIdentifier = active ? next.identifier : nil
+      (accessibilityLabel, accessibilityValue) = (next.label, next.value)
       if next.isLocked { cancelDrag() }
     }
-    func begin(at point: CGPoint) -> Bool {
-      guard placement?.isLocked == false, let owner, owner.trackingGrip == nil else { return false }
-      (gesture, owner.trackingGrip) = (.init(start: point), self)
-      return true
-    }
-    func move(to point: CGPoint) {
-      guard let placement, let ratio = gesture?.move(to: point, in: placement) else { return }
-      owner?.drag?(placement.divider.path, ratio)
-    }
-    func end(at point: CGPoint) {
-      let ratio = placement.flatMap { gesture?.finish(at: point, in: $0) }
-      cancelActiveDrag()
-      if let placement, let ratio { owner?.commit?(placement.divider.path, ratio) }
-    }
-    func cancelDrag() {
+    private func cancelDrag() {
       let previewed = gesture?.lastRatio != nil
       cancelActiveDrag()
       if previewed { owner?.cancel?() }
     }
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-      begin(at: touch.location(in: owner))
+      guard placement?.isLocked == false, let owner, owner.trackingGrip == nil else { return false }
+      (gesture, owner.trackingGrip) = (.init(start: touch.location(in: owner)), self)
+      return true
     }
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-      move(to: touch.location(in: owner))
+      moveDrag(to: touch.location(in: owner))
       return gesture != nil
     }
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-      if let touch { end(at: touch.location(in: owner)) } else { cancelDrag() }
+      if let touch { endDrag(at: touch.location(in: owner)) } else { cancelDrag() }
     }
     override func cancelTracking(with event: UIEvent?) { cancelDrag() }
     override func accessibilityIncrement() { adjust(.increment) }
@@ -440,54 +373,52 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
     func observeInteractions(on parent: NativeView) {
       let tap = PaneTapRecognizer()
       tap.addTarget(self, action: #selector(tapped))
-      (platformFocusControl, fallbackTracker) = (tap, TabDragTracker())
+      (focusControl, fallbackTracker) = (tap, TabDragTracker())
       parent.addGestureRecognizer(tap)
       parent.addInteraction(UIDropInteraction(delegate: self))
     }
     @objc private func tapped() {
-      if let tap = platformFocusControl as? PaneTapRecognizer, tap.state == .ended {
+      if let tap = focusControl as? PaneTapRecognizer, tap.state == .ended {
         focus?(tap.location(in: self))
       }
     }
-    fileprivate func syncFocusTracking(enabled: Bool) {
-      if let tap = platformFocusControl as? PaneTapRecognizer, tap.isEnabled != enabled {
+    fileprivate func syncFocusTracking(_ enabled: Bool) {
+      if let tap = focusControl as? PaneTapRecognizer, tap.isEnabled != enabled {
         tap.isEnabled = enabled
       }
-      if context.tabDragTracker == nil, let fallbackTracker {
-        (fallbackTracker.tileLayout, fallbackTracker.contentFrame, fallbackTracker.isSplit) = (
-          drop, tabCoordinates, classic != nil
-        )
+      if ctx.tabDragTracker == nil, let trk = fallbackTracker {
+        (trk.tileLayout, trk.contentFrame, trk.isSplit) = (drop, tabCoordinates, classic != nil)
       }
     }
-    private func source(_ session: any UIDropSession) -> String? {
-      session.items.count == 1 ? (session.items.first?.localObject as? TabReorderDrag)?.tab : nil
+    private func source(_ ses: any UIDropSession) -> String? {
+      ses.items.count == 1 ? (ses.items.first?.localObject as? TabReorderDrag)?.tab : nil
     }
-    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
-      -> Bool
-    { !context.isTabContentHidden && actions?.showInPane != nil && source(session) != nil }
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
-    ) -> UIDropProposal {
-      guard let key = source(session) else { return UIDropProposal(operation: .forbidden) }
+    func dropInteraction(_ inter: UIDropInteraction, canHandle ses: any UIDropSession) -> Bool {
+      !ctx.isTabContentHidden && actions?.showInPane != nil && source(ses) != nil
+    }
+    func dropInteraction(_ inter: UIDropInteraction, sessionDidUpdate ses: any UIDropSession)
+      -> UIDropProposal
+    {
+      guard let key = source(ses) else { return UIDropProposal(operation: .forbidden) }
       let pane = TabPane.allCases.first { classic?.activeID($0) == key }
-      activeTracker?.update(
-        id: key, pane: pane, location: convert(session.location(in: self), to: nil))
+      activeTracker?.update(id: key, pane: pane, location: convert(ses.location(in: self), to: nil))
       return UIDropProposal(
         operation: drop != nil && activeTracker?.tileTarget == nil ? .forbidden : .move)
     }
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) { activeTracker?.end() }
-    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession)
-    { activeTracker?.end() }
-    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+    func dropInteraction(_ inter: UIDropInteraction, sessionDidExit ses: any UIDropSession) {
+      activeTracker?.end()
+    }
+    func dropInteraction(_ inter: UIDropInteraction, sessionDidEnd ses: any UIDropSession) {
+      activeTracker?.end()
+    }
+    func dropInteraction(_ inter: UIDropInteraction, performDrop ses: any UIDropSession) {
       defer { activeTracker?.end() }
-      guard let key = source(session), let actions, let show = actions.showInPane else { return }
-      let point = session.location(in: self)
+      guard let key = source(ses), let actions, let show = actions.showInPane else { return }
+      let pos = ses.location(in: self)
       if let drop {
-        _ = TabTileDrop.find(in: drop, size: bounds.size, at: point)?.perform(key, actions: actions)
+        _ = TabTileDrop.find(in: drop, size: bounds.size, at: pos)?.perform(key, actions: actions)
       } else {
-        show(key, point.x < bounds.midX ? .leading : .trailing)
+        show(key, pos.x < bounds.midX ? .leading : .trailing)
       }
     }
   }

@@ -17,38 +17,48 @@ import Testing
   import MetricKit
 #endif
 
+private func pnt(_ across: CGFloat, _ down: CGFloat) -> CGPoint { CGPoint(x: across, y: down) }
+private func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
+private func box(_ wid: CGFloat, _ hgt: CGFloat) -> CGRect {
+  CGRect(x: 0, y: 0, width: wid, height: hgt)
+}
+private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
+  for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
+}
+private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val
+{ try #require(val, sourceLocation: sourceLocation) }
+private nonisolated func bad<Err: Error, Out>(
+  _ kind: Err.Type, _ act: @autoclosure () throws -> Out
+) -> Bool { if case .failure(let err) = Result(catching: act) { err is Err } else { false } }
+
 @MainActor @Suite struct NativeListAndPrimitivesTests {
   private typealias List = NativeListView
   private final class RowBox: NativeLayoutView {
-    var boundID: String?
-    var lastState: NativeListRowState?
+    var (boundID, lastState) = (nil as String?, nil as NativeListRowState?)
   }
   @MainActor @Observable final class ObservedModel {
-    var text: String?
-    var selected = false
+    var (text, selected) = (nil as String?, false)
   }
   private func mount<Section: Hashable, Row: Hashable>(
     _ list: List<Section, Row>, _ wid: CGFloat = 300, _ hgt: CGFloat = 200
   ) {
-    list.frame = CGRect(x: 0, y: 0, width: wid, height: hgt)
+    list.frame = box(wid, hgt)
     #if os(macOS)
-      list.layoutSubtreeIfNeeded()
-      list.tableView.layoutSubtreeIfNeeded()
+      _ = (list.layoutSubtreeIfNeeded(), list.tableView.layoutSubtreeIfNeeded())
       if list.tableView.numberOfRows > 0 {
         list.tableView.prepareContent(in: list.tableView.visibleRect)
       }
     #else
-      list.layoutIfNeeded()
-      list.tableView.layoutIfNeeded()
+      _ = (list.layoutIfNeeded(), list.tableView.layoutIfNeeded())
     #endif
   }
-  private func makeList<Section: Hashable>(
-    _ height: NativeListRowHeight<String> = .fixed(28)
-  ) -> List<Section, String> {
+  private func makeList<Section: Hashable>(_ height: NativeListRowHeight<String> = .fixed(28))
+    -> List<Section, String>
+  {
     List(
       rowHeight: height, makeRow: { _ in RowBox(frame: .zero) },
       configureRow: { view, id, state in
-        if let box = view as? RowBox { (box.boundID, box.lastState) = (id, state) }
+        if let row = view as? RowBox { (row.boundID, row.lastState) = (id, state) }
       })
   }
   #if os(macOS)
@@ -82,17 +92,16 @@ import Testing
     }
     let (dupOld, dupNew) = (["a", "b", "a", "c", "b"], ["b", "a", "a", "d", "b"])
     let flat: List<Int, String> = makeList(.fixed(30))
-    flat.apply(rows: ["a", "b", "c"])
-    mount(flat)
+    _ = (flat.apply(rows: ["a", "b", "c"]), mount(flat))
     let firstB = flat.visibleRowView(for: "b") as? RowBox
-    flat.apply(rows: ["a", "x", "b"])
-    mount(flat)
+    _ = (flat.apply(rows: ["a", "x", "b"]), mount(flat))
     let secondB = flat.visibleRowView(for: "b") as? RowBox
     var headers: [String] = []
     let (sec, empty) = (makeList() as List<String, String>, NativeLabel("Empty"))
-    (sec.makeHeader, sec.configureHeader, sec.emptyView) = (
-      { _ in NativeLabel() }, { _, sid in headers.append(sid) }, empty
+    (sec.makeHeader, sec.configureHeader) = (
+      { _ in NativeLabel() }, { _, sid in headers.append(sid) }
     )
+    sec.emptyView = empty
     mount(sec)
     let shownEmpty = !empty.isHidden
     sec.apply(sections: [
@@ -101,51 +110,47 @@ import Testing
     ])
     mount(sec)
     let secHidden =
-      empty.isHidden && sec.visibleRowView(for: "r1") != nil
-      && sec.visibleRowView(for: "r3") != nil
+      empty.isHidden && sec.visibleRowView(for: "r1") != nil && sec.visibleRowView(for: "r3") != nil
     #if os(macOS)
       let grp: (Int) -> Bool = {
         sec.tableView.delegate?.tableView?(sec.tableView, isGroupRow: $0) ?? false
       }
       let tblOK =
-        flat.tableView.numberOfRows == 3 && sec.tableView.numberOfRows == 6
-        && grp(0) && grp(3) && !grp(1)
+        flat.tableView.numberOfRows == 3 && sec.tableView.numberOfRows == 6 && grp(0) && grp(3)
+        && !grp(1)
     #else
       let tblOK =
-        flat.tableView.numberOfRows(inSection: 0) == 3
-        && sec.tableView.numberOfSections == 2 && sec.tableView.numberOfRows(inSection: 0) == 2
+        flat.tableView.numberOfRows(inSection: 0) == 3 && sec.tableView.numberOfSections == 2
+        && sec.tableView.numberOfRows(inSection: 0) == 2
         && sec.tableView.numberOfRows(inSection: 1) == 1
     #endif
     sec.apply(sections: [])
-    #expect(
-      diffsOK && replay(dupOld, dupNew, NativeTableRowDiff(from: dupOld, to: dupNew)) == dupNew
-        && firstB?.boundID == "b" && secondB === firstB && flat.visibleRowView(for: "c") == nil
-        && shownEmpty && secHidden && headers.contains("s2") && tblOK && !empty.isHidden)
+    chk(
+      diffsOK, replay(dupOld, dupNew, NativeTableRowDiff(from: dupOld, to: dupNew)) == dupNew,
+      firstB?.boundID == "b", secondB === firstB, flat.visibleRowView(for: "c") == nil, shownEmpty,
+      secHidden, headers.contains("s2"), tblOK, !empty.isHidden)
   }
   @Test func selectionKeyboardRevealAndHeights() {
-    var (history, keys): ([Set<String>], [NativeListKey]) = ([], [])
+    var (history, keys) = ([] as [Set<String>], [] as [NativeListKey])
     var acts: [(String, NativeListActivation)] = []
     let list: List<Int, String> = makeList()
-    (list.selectionMode, list.activatesOnReturn, list.activatesOnSpace) = (
-      .single(allowsEmpty: true), true, true
-    )
-    (list.canSelect, list.onSelectionChanged, list.onActivate) = (
-      { $0 != "skip" }, { history.append($0) }, { acts.append(($0, $1)) }
-    )
+    list.selectionMode = .single(allowsEmpty: true)
+    (list.activatesOnReturn, list.activatesOnSpace) = (true, true)
+    list.canSelect = { $0 != "skip" }
+    (list.onSelectionChanged, list.onActivate) = ({ history.append($0) }, { acts.append(($0, $1)) })
     list.onKeyDown = { key in
       keys.append(key)
       return key == .escape || key == .down
     }
-    list.apply(rows: ["first", "skip", "third"])
-    mount(list)
+    _ = (list.apply(rows: ["first", "skip", "third"]), mount(list))
     let isSel = { (list.visibleRowView(for: $0) as? RowBox)?.lastState?.isSelected == true }
     list.setSelection(["first"])
     let initOK = list.selection == ["first"] && history.isEmpty && isSel("first")
     let moved = list.moveSelection(by: 1)
     list.requestFocus()
     let movedOK =
-      moved == "third" && list.selection == ["third"] && history == [["third"]]
-      && !isSel("first") && isSel("third")
+      moved == "third" && list.selection == ["third"] && history == [["third"]] && !isSel("first")
+      && isSel("third")
     #if os(macOS)
       for (str, code, mods) in [
         ("\r", UInt16(36), NSEvent.ModifierFlags.command), (" ", 49, []), ("", 125, []),
@@ -164,8 +169,7 @@ import Testing
     #endif
     let scr: List<Int, String> = makeList(.fixed(40))
     scr.apply(rows: (0..<50).map(String.init))
-    scr.reveal("30", position: .top)
-    mount(scr, 260, 120)
+    _ = (scr.reveal("30", position: .top), mount(scr, 260, 120))
     #if os(macOS)
       let revOK =
         abs((scr.scrollView?.contentView.bounds.minY ?? -1) - (scr.rowRect(for: "30")?.minY ?? 0))
@@ -178,8 +182,7 @@ import Testing
       scrolls: false,
       rowHeight: .measured(estimated: 30) { id, _ in (id == "b" && expanded) ? 90 : 30 },
       makeRow: { _ in RowBox(frame: .zero) }, configureRow: { _, _, _ in })
-    noScroll.apply(rows: ["a", "b", "c"])
-    mount(noScroll, 240, 200)
+    _ = (noScroll.apply(rows: ["a", "b", "c"]), mount(noScroll, 240, 200))
     let fit = { noScroll.preferredSize(in: .init(width: 240)).height }
     let beforeH = (fit(), noScroll.rowRect(for: "b")?.height)
     expanded = true
@@ -192,21 +195,19 @@ import Testing
     #else
       let scrOK = true
     #endif
-    #expect(
-      initOK && movedOK && keyOK && revOK && beforeH == (90, 30) && fit() == 150
-        && noScroll.rowRect(for: "b")?.height == 90 && scrOK)
+    chk(
+      initOK, movedOK, keyOK, revOK, beforeH == (90, 30), fit() == 150,
+      noScroll.rowRect(for: "b")?.height == 90, scrOK)
   }
   @Test func viewsStylingMenusAndControls() throws {
-    let view = NativeView(frame: CGRect(x: 0, y: 0, width: 80, height: 32))
+    let view = NativeView(frame: box(80, 32))
     view.configureAccessibility(
       id: "demo", label: "Demo", value: "Active", help: "Details", role: .button, isElement: true,
       selected: true)
     view.setSurface(
       background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8,
       continuous: true)
-    view.setOpacity(0.5)
-    view.setNeedsRedraw()
-    view.setToolTip("Hint")
+    _ = (view.setOpacity(0.5), view.setNeedsRedraw(), view.setToolTip("Hint"))
     var hovers: [Bool] = []
     #if os(macOS)
       let areasBefore = view.trackingAreas.count
@@ -234,8 +235,7 @@ import Testing
     let host = NativeView(frame: .zero)
     host.attachContextMenu { items }
     #if os(macOS)
-      let built = NativeMenu.makeNSMenu(items)
-      let menu = try #require(host.menu)
+      let (built, menu) = (NativeMenu.makeNSMenu(items), try req(host.menu))
       menu.delegate?.menuNeedsUpdate?(menu)
       let menuOK =
         built.items.count == 3 && built.items[0].keyEquivalent == "o"
@@ -244,31 +244,27 @@ import Testing
     #else
       let menuOK = !NativeMenu.makeUIMenu(items).children.isEmpty && !host.interactions.isEmpty
     #endif
-    let (mini, reg) = (
-      NativeSpinner(size: .mini, spinning: true), NativeSpinner(size: .regular, spinning: false)
-    )
+    let mini = NativeSpinner(size: .mini, spinning: true)
+    let reg = NativeSpinner(size: .regular, spinning: false)
     reg.isSpinning = true
     let spinning = reg.isSpinning
     reg.isSpinning = false
-    let (search, toggle) = (
-      NativeSearchField("Filter", id: "search"), NativeToggle(isOn: true, label: "On", id: "toggle")
-    )
+    let search = NativeSearchField("Filter", id: "search")
+    let toggle = NativeToggle(isOn: true, label: "On", id: "toggle")
     let wasOn = toggle.isOn
     (search.value, toggle.isOn) = ("query", false)
     let picker = NativeChoicePicker(
       items: [
         .init(title: "Light", identifier: "l"),
         .init(title: "Dark", identifier: "d", separatorBefore: true),
-      ],
-      selectedID: "d", label: "Theme", id: "picker")
+      ], selectedID: "d", label: "Theme", id: "picker")
     let wasDark = picker.selectedID == "d" && picker.selectedTitle == "Dark"
     picker.selectedID = "l"
     let step = NativeStepper(value: 4, range: 1...10, step: 2, label: "Count", id: "step")
     step.value = 50
     let lbl = NativeLabel("Hello", lines: 2)
-    (lbl.attributedText, lbl.maximumNumberOfLines, lbl.textColor) = (
-      NSAttributedString(string: "Styled"), 1, .secondaryLabel
-    )
+    lbl.attributedText = NSAttributedString(string: "Styled")
+    (lbl.maximumNumberOfLines, lbl.textColor) = (1, .secondaryLabel)
     var presses = 0
     let btn = NativeButton("Run", role: .link) { presses += 1 }
     #if os(macOS)
@@ -277,21 +273,20 @@ import Testing
       let btnOK = btn.accessibilityActivate()
     #endif
     let blur = NativeBlurSurface(style: .hudWindow, cornerRadius: 12, content: lbl)
-    blur.arrange(in: CGRect(x: 0, y: 0, width: 120, height: 40))
+    blur.arrange(in: box(120, 40))
     let miniW = mini.intrinsicContentSize.width
-    #expect(
-      viewOK && !view.isAttachedToWindow && !firstTrk.isHovered && !trk.isHovered && hovers.isEmpty
-        && icon != nil && mono.lineHeight > 0 && mono.boldVariant().pointSize == 13
-        && NativeFont.monospacedDigit(size: 13).lineHeight > 0 && menuOK && miniW > 0
-        && reg.intrinsicContentSize.width >= miniW && spinning && !reg.isSpinning
-        && search.value == "query" && !search.hasMarkedText && wasOn && !toggle.isOn && wasDark
-        && picker.selectedTitle == "Light" && step.value == 10 && btnOK && presses == 1
-        && lbl.attributedText?.string == "Styled" && blur.cornerRadius == 12)
+    chk(
+      viewOK, !view.isAttachedToWindow, !firstTrk.isHovered, !trk.isHovered, hovers.isEmpty,
+      icon != nil, mono.lineHeight > 0, mono.boldVariant().pointSize == 13,
+      NativeFont.monospacedDigit(size: 13).lineHeight > 0, menuOK, miniW > 0,
+      reg.intrinsicContentSize.width >= miniW, spinning, !reg.isSpinning, search.value == "query",
+      !search.hasMarkedText, wasOn, !toggle.isOn, wasDark, picker.selectedTitle == "Light",
+      step.value == 10, btnOK, presses == 1, lbl.attributedText?.string == "Styled",
+      blur.cornerRadius == 12)
   }
   @Test func observationAndDefaults() async throws {
     func step(_ body: () -> Void) async throws {
-      body()
-      try await Task.sleep(for: .milliseconds(20))
+      _ = try await (body(), Task.sleep(for: .milliseconds(20)))
     }
     var hits = 0
     let defs = NativeDefaultsObservation(.standard) { hits += 1 }
@@ -308,12 +303,11 @@ import Testing
     let end = ContinuousClock.now + .seconds(1)
     while hits == 1 && ContinuousClock.now < end { await Task.yield() }
     let (draft, draftObs) = (NativeValue.local("Initial"), NativeObservation())
-    var (updates, log): ([String], [String]) = ([], [])
+    var (updates, log) = ([] as [String], [] as [String])
     draftObs.bind({ draft.value }, update: { updates.append($0) })
     try await step { draft.value = "Edited" }
     let (obs, mdl) = (NativeObservation(), ObservedModel())
-    var vals: [String?] = []
-    var reads = 0
+    var (vals, reads) = ([] as [String?], 0)
     obs.bind(
       {
         reads += 1
@@ -336,16 +330,13 @@ import Testing
       mdl.selected = false
       obs.cancel()
     }
-    #expect(
-      hadMain && hits > 1 && updates == ["Initial", "Edited"] && reads == 4
-        && vals == [nil, "final", nil] && log == ["hidden", "first", "selected"])
+    chk(
+      hadMain, hits > 1, updates == ["Initial", "Edited"], reads == 4, vals == [nil, "final", nil],
+      log == ["hidden", "first", "selected"])
   }
 }
 #if os(macOS)
-  @MainActor private final class Recorder {
-    var values: [String] = []
-    var releases = 0
-  }
+  @MainActor private final class Recorder { var (values, releases) = ([] as [String], 0) }
   private struct TestConfiguration: NativeControlConfiguration {
     typealias Control = NSTextField
     typealias Coordinator = Recorder
@@ -358,7 +349,7 @@ import Testing
       context.coordinator.values.append(text)
     }
     func measure(_ limit: ControlSizeLimit, control: NSTextField, context: Context) -> CGSize? {
-      CGSize(width: limit.width ?? 92, height: 24)
+      dim(limit.width ?? 92, 24)
     }
     static func releaseControl(_ control: NSTextField, coordinator: Recorder) {
       coordinator.releases += 1
@@ -366,10 +357,7 @@ import Testing
   }
   @MainActor @Suite(.serialized) struct PlatformShimTests {
     private typealias Ctx = NativeViewContext
-    init() {
-      SystemSideEffects.install()
-      SystemSideEffects.reset()
-    }
+    init() { _ = (SystemSideEffects.install(), SystemSideEffects.reset()) }
     private final class CancelTarget: NSObject {
       var calls = 0
       @objc func cancel() { calls += 1 }
@@ -399,10 +387,8 @@ import Testing
         Pasteboard.copy(txt)
         return Pasteboard.string == txt
       }
-      let (link, bad) = (
-        try #require(URL(string: "https://example.com/a?b=c")),
-        try #require(URL(string: "nope://x"))
-      )
+      let link = try req(URL(string: "https://example.com/a?b=c"))
+      let badURL = try req(URL(string: "nope://x"))
       try await ExternalURLOpener.open(link)
       let (rec, ctx) = (Recorder(), Ctx())
       let hostOK = autoreleasepool { () -> Bool in
@@ -413,27 +399,27 @@ import Testing
           in: ctx.setting(\.isEnabled, false))
         return host.control === editor && !editor.isEnabled && editor.stringValue == "After"
           && host.context.coordinator === rec && rec.values == ["Before", "After"]
-          && host.preferredSize(in: .init(width: 145)) == CGSize(width: 145, height: 24)
+          && host.preferredSize(in: .init(width: 145)) == dim(145, 24)
       }
-      let (minSz, bigSz) = (CGSize(width: 100, height: 120), CGSize(width: 720, height: 620))
+      let (minSz, bigSz) = (dim(100, 120), dim(720, 620))
       var frame = CGRect(x: 1, y: 2, width: 3, height: 4)
       let orig = NativeValue(get: { frame }, set: { frame = $0 }).field(\.origin)
-      (frame.size.width, orig.value) = (5, CGPoint(x: 9, y: 7))
+      (frame.size.width, orig.value) = (5, pnt(9, 7))
       let readOnly = NativeValue.constant(3)
       readOnly.value = 6
       enum Option: NativeContextKey { static let defaultValue = "shared" }
       var child = ctx
       child[Option.self] = "child"
-      #expect(
-        hadFirst && hadRep && slot.subviews.isEmpty && setID && emptyPB && pbOK
-          && btn.cell?.accessibilityIdentifier() != "act"
-          && SystemSideEffects.pasteboard.string(forType: .string) == "second"
-          && SystemSideEffects.record.openedURLs == [link]
-          && PlatformError.cannotOpenURL(bad).description.contains("nope://x") && hostOK
-          && rec.releases == 1 && MinimumSizeLayout.size(for: .init(bigSz), minimum: minSz) == bigSz
-          && MinimumSizeLayout.size(for: .init(height: 98), minimum: minSz) == minSz
-          && frame == CGRect(x: 9, y: 7, width: 5, height: 4) && readOnly.value == 3
-          && ctx[Option.self] == "shared" && child[Option.self] == "child")
+      chk(
+        hadFirst, hadRep, slot.subviews.isEmpty, setID, emptyPB, pbOK,
+        btn.cell?.accessibilityIdentifier() != "act",
+        SystemSideEffects.pasteboard.string(forType: .string) == "second",
+        SystemSideEffects.record.openedURLs == [link],
+        PlatformError.cannotOpenURL(badURL).description.contains("nope://x"), hostOK,
+        rec.releases == 1, MinimumSizeLayout.size(for: .init(bigSz), minimum: minSz) == bigSz,
+        MinimumSizeLayout.size(for: .init(height: 98), minimum: minSz) == minSz,
+        frame == CGRect(x: 9, y: 7, width: 5, height: 4), readOnly.value == 3,
+        ctx[Option.self] == "shared", child[Option.self] == "child")
     }
     @Test func viewsLayoutAndSheets() throws {
       var retries = 0
@@ -442,81 +428,70 @@ import Testing
       }
       let load = LoadingCaptionView(title: "Loading")
       try withWin(load) { win in
-        let cap = try #require(win.allViews.compactMap { $0 as? NSTextField }.first)
+        let cap = try req(win.allViews.compactMap { $0 as? NSTextField }.first)
         load.title = "History"
-        #expect(
-          retries == 1 && cap.stringValue == "History" && Ctx(view: load).isDark
-            && load.intrinsicContentSize.height > cap.intrinsicContentSize.height)
+        chk(
+          retries == 1, cap.stringValue == "History", Ctx(view: load).isDark,
+          load.intrinsicContentSize.height > cap.intrinsicContentSize.height)
       }
       let stk = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(5))
       let (first, hid, last) = (NSView(), NSView(), NSView())
       hid.isHidden = true
-      stk.append(first, fixed: 20)
-      stk.append(hid, fixed: 30)
-      stk.append(last, share: 1)
-      let box = CGRect(x: 0, y: 0, width: 110, height: 30)
-      stk.arrange(in: box)
+      _ = (stk.append(first, fixed: 20), stk.append(hid, fixed: 30), stk.append(last, share: 1))
+      let rect = box(110, 30)
+      stk.arrange(in: rect)
       let ltrOK = first.frame.minX == 5 && last.frame.width == 76 && last.frame.maxX == 105
       stk.userInterfaceLayoutDirection = .rightToLeft
-      stk.arrange(in: box)
+      stk.arrange(in: rect)
       let rtlOK = first.frame.maxX == 105 && last.frame.minX == 5
       hid.isHidden = false
-      stk.arrange(in: box)
-      let unhidW = last.frame.width
-      let add = NSTextField(labelWithString: "A")
-      stk.setViews([last, first, add])
-      stk.arrange(in: box)
+      stk.arrange(in: rect)
+      let (unhidW, add) = (last.frame.width, NSTextField(labelWithString: "A"))
+      _ = (stk.setViews([last, first, add]), stk.arrange(in: rect))
       let wrapped = NSTextField(
         wrappingLabelWithString: String(repeating: "Wrap this sentence. ", count: 20))
       let doc = NativeStack(views: [wrapped])
       let narrow = doc.contentSizeThatFits(width: 140)
       let pane = NativeScrollPane(content: doc, maximumHeight: 64)
       let cappedH = pane.contentSizeThatFits(width: 140).height
-      pane.arrange(in: CGRect(x: 0, y: 0, width: 140, height: 64))
+      pane.arrange(in: box(140, 64))
       let docH = doc.frame.height
       pane.replaceContent(NSTextField(labelWithString: "Done"))
-      #expect(
-        unsafe ltrOK && rtlOK && unhidW == 42 && hid.superview == nil && add.superview === stk
-          && last.frame.maxX == 105 && first.frame.width == 20
-          && first.frame.maxX == last.frame.minX - 4 && add.frame.minX == 5
-          && narrow.height > doc.contentSizeThatFits(width: 440).height && cappedH == 64
-          && docH >= narrow.height && pane.contentSizeThatFits(width: 140).height < 64
-          && doc.superview == nil)
+      chk(
+        ltrOK, rtlOK, unhidW == 42, unsafe hid.superview == nil, unsafe add.superview === stk,
+        last.frame.maxX == 105, first.frame.width == 20, first.frame.maxX == last.frame.minX - 4,
+        add.frame.minX == 5, narrow.height > doc.contentSizeThatFits(width: 440).height,
+        cappedH == 64, docH >= narrow.height, pane.contentSizeThatFits(width: 140).height < 64,
+        unsafe doc.superview == nil)
       try withWin(NSView(), 480, 360) { win in
         let tgt = CancelTarget()
-        var dismissals = 0
-        var presented: Ctx?
-        let sheetHandle = Ctx(view: win.host).presentSheet(
-          "Details", size: CGSize(width: 320, height: 200), onDismiss: { dismissals += 1 }
-        ) { ctx in
-          presented = ctx
-          ctx.setInteractiveDismissDisabled(true)
-          let btn = NSButton(title: "Cancel", target: tgt, action: #selector(CancelTarget.cancel))
-          btn.keyEquivalent = "\u{1b}"
-          return btn
-        }
-        let hnd = try #require(sheetHandle)
+        var (dismissals, presented) = (0, nil as Ctx?)
+        let hnd = try req(
+          Ctx(view: win.host).presentSheet(
+            "Details", size: dim(320, 200), onDismiss: { dismissals += 1 }
+          ) { ctx in
+            presented = ctx
+            ctx.setInteractiveDismissDisabled(true)
+            let btn = NSButton(title: "Cancel", target: tgt, action: #selector(CancelTarget.cancel))
+            btn.keyEquivalent = "\u{1b}"
+            return btn
+          })
         defer { hnd.dismiss() }
-        let (ctx, pnl) = (try #require(presented), try #require(win.window.attachedSheet))
-        let done = try #require(
-          pnl.contentView?.subviews.first?.subviews.last?.subviews
-            .compactMap { $0 as? NSButton }.first)
+        let (ctx, pnl) = (try req(presented), try req(win.window.attachedSheet))
+        let done = try req(
+          pnl.contentView?.subviews.first?.subviews.last?.subviews.compactMap { $0 as? NSButton }
+            .first)
         pnl.cancelOperation(nil)
         let locked = tgt.calls == 0 && !done.isEnabled && win.window.attachedSheet === pnl
-        ctx.setInteractiveDismissDisabled(false)
-        pnl.cancelOperation(nil)
+        _ = (ctx.setInteractiveDismissDisabled(false), pnl.cancelOperation(nil))
         let unlocked = tgt.calls == 1 && done.isEnabled && win.window.attachedSheet === pnl
-        done.performClick(nil)
-        hnd.dismiss()
-        win.settle(0.35)
+        _ = (done.performClick(nil), hnd.dismiss(), win.settle(0.35))
         var built = false
         let det = Ctx(view: NSView()).presentSheet("Edit") { _ in
           built = true
           return NSView()
         }
-        #expect(
-          locked && unlocked && win.window.attachedSheet == nil && dismissals == 1 && det == nil
-            && !built)
+        chk(locked, unlocked, win.window.attachedSheet == nil, dismissals == 1, det == nil, !built)
       }
     }
   }
@@ -531,8 +506,7 @@ import Testing
   }
 #endif
 @Suite(.serialized) struct PerformanceAndRelayTests {
-  private static let at60: TimeInterval = 1.0 / 60
-  private static let at120: TimeInterval = 1.0 / 120
+  private static let (at60, at120) = (1.0 / 60, 1.0 / 120)
   private struct SignpostFailure: Error {}
   private func stats(_ samples: (TimeInterval, TimeInterval)...) -> FrameStats {
     var out = FrameStats()
@@ -557,23 +531,21 @@ import Testing
   @Test func metricsAndSignposts() {
     var (steady, empty) = (FrameStats(), FrameStats())
     for _ in 0..<60 { steady.record(interval: Self.at60, expected: Self.at60) }
-    for bad in [0, -1, .nan, -.infinity] as [TimeInterval] {
-      empty.record(interval: bad, expected: Self.at60)
-      empty.record(interval: Self.at60, expected: bad)
+    for badVal in [0, -1, .nan, -.infinity] as [TimeInterval] {
+      empty.record(interval: badVal, expected: Self.at60)
+      empty.record(interval: Self.at60, expected: badVal)
     }
     let jit = stats((Self.at60 + 0.0005, Self.at60), (Self.at120 + 0.0005, Self.at120))
     let hit = stats((Self.at60, Self.at60), (0.05, Self.at60))
     let expFrame =
-      "fps=30.0 frames=2 hitch=500.0ms/s dropped=2 >8.3ms=2 >16.7ms=1 >33ms=1"
-      + " worst=50.0ms refresh=16.7ms"
+      "fps=30.0 frames=2 hitch=500.0ms/s dropped=2 >8.3ms=2 >16.7ms=1 >33ms=1 worst=50.0ms refresh=16.7ms"
     var edge = stats((1.0 / 30 + FrameStats.tolerance, 1))
     let atBound = edge.over33ms == 0
     edge.record(interval: 1.0 / 30 + FrameStats.tolerance + 1e-9, expected: 1)
     let loop = loopStats([0.002, 0.004, 0.009, 0.020, 0.001, -1.0])
     let ranked = loopStats((1...20).map { Double($0) / 1_000 })
     let expLoop =
-      "loop.passes=2 loop.busy=12.0ms loop.p50=2.0ms loop.p95=10.0ms loop.p99=10.0ms"
-      + " loop.>8.3ms=1 loop.>16.7ms=0 loop.worst=10.0ms"
+      "loop.passes=2 loop.busy=12.0ms loop.p50=2.0ms loop.p95=10.0ms loop.p99=10.0ms loop.>8.3ms=1 loop.>16.7ms=0 loop.worst=10.0ms"
     let log = PerformanceSignposts.transcript
     let val = PerformanceSignposts.measure(log, "out") {
       PerformanceSignposts.measure(log, "in") { 7 }
@@ -581,21 +553,21 @@ import Testing
     #expect(throws: SignpostFailure.self) {
       try PerformanceSignposts.measure(log, "throws") { throw SignpostFailure() }
     }
-    #expect(
-      steady.frames == 60 && abs(steady.framesPerSecond - 60) < 0.01 && steady.hitchTime == 0
-        && steady.dropped == 0 && steady.over16ms == 0 && steady.over8ms == 60 && jit.over16ms == 0
-        && jit.over8ms == 1 && jit.hitchTime == 0 && jit.refresh == Self.at120 && hit.dropped == 2
-        && abs(hit.hitchTime - Self.at60 * 2) < 1e-9 && hit.over16ms == 1 && hit.over33ms == 1
-        && abs(hit.worst - 0.05) < 1e-9 && hit.summary == expFrame && empty == FrameStats()
-        && empty.framesPerSecond == 0 && empty.hitchRatio == 0 && atBound && edge.over33ms == 1
-        && stats((1.5, 1)).hitchTime == 0 && stats((1.5000001, 1)).dropped == 1
-        && stats((1, .infinity)).dropped == 0 && RunLoopPassStats().percentile(0.5) == 0
-        && loop.passes == 5 && loop.over8ms == 2 && loop.over16ms == 1 && loop.worst == 0.020
-        && abs(loop.busy - 0.036) < 1e-9 && loopStats([0.002, 0.010]).summary == expLoop
-        && ranked.percentile(0) == 0.001 && ranked.percentile(0.5) == 0.010
-        && ranked.percentile(0.95) == 0.019 && ranked.percentile(1) == 0.020 && val == 7
-        && PerformanceSignposts.subsystem == "ai.omnigent.performance"
-        && PerformanceSignposts.measure(log, "after") { true })
+    chk(
+      steady.frames == 60, abs(steady.framesPerSecond - 60) < 0.01, steady.hitchTime == 0,
+      steady.dropped == 0, steady.over16ms == 0, steady.over8ms == 60, jit.over16ms == 0,
+      jit.over8ms == 1, jit.hitchTime == 0, jit.refresh == Self.at120, hit.dropped == 2,
+      abs(hit.hitchTime - Self.at60 * 2) < 1e-9, hit.over16ms == 1, hit.over33ms == 1,
+      abs(hit.worst - 0.05) < 1e-9, hit.summary == expFrame, empty == FrameStats(),
+      empty.framesPerSecond == 0, empty.hitchRatio == 0, atBound, edge.over33ms == 1,
+      stats((1.5, 1)).hitchTime == 0, stats((1.5000001, 1)).dropped == 1,
+      stats((1, .infinity)).dropped == 0, RunLoopPassStats().percentile(0.5) == 0, loop.passes == 5,
+      loop.over8ms == 2, loop.over16ms == 1, loop.worst == 0.020, abs(loop.busy - 0.036) < 1e-9,
+      loopStats([0.002, 0.010]).summary == expLoop, ranked.percentile(0) == 0.001,
+      ranked.percentile(0.5) == 0.010, ranked.percentile(0.95) == 0.019,
+      ranked.percentile(1) == 0.020, val == 7,
+      PerformanceSignposts.subsystem == "ai.omnigent.performance",
+      PerformanceSignposts.measure(log, "after") { true })
   }
   @Test func phoneRelayPairingAndValidation() throws {
     typealias Link = PhoneRelayLink
@@ -617,61 +589,60 @@ import Testing
     let (keyOne, keyTwo) = try (Link.generateKey(), Link.generateKey())
     _ = scan.tlsOptions()
     let pick = Link.preferredLANAddress
-    let host = try #require(pick(["127.0.0.1", "192.0.2.2", "192.168.10.2", "fd12::2"]))
+    let host = try req(pick(["127.0.0.1", "192.0.2.2", "192.168.10.2", "fd12::2"]))
     let svc = UUID()
     let offer = try make(host: host, port: 4321, shared: true, nearby: svc)
     let lan = try make(host: host, port: 4321, shared: true)
     let (scanOffer, scanLAN) = try (Link(scanned: offer.qrText), Link(scanned: lan.qrText))
-    #expect(
-      scan == link && scan.serverURL.path == "/team" && scan.serverURL.query == "o=12345"
-        && !String(describing: scan).contains(link.qrText)
-        && !String(reflecting: scan).contains(defKey.base64EncodedString()) && keyOne.count == 32
-        && keyTwo != keyOne && host == "192.168.10.2"
-        && pick(["fe80::1", "fd12::2"]) == "fd12::2"
-        && pick(["mac.local", "2001:db8::1"]) == nil && scanOffer == offer
-        && scanOffer.nearbyID == svc && scanLAN == lan && scanLAN.nearbyID == nil && lan != offer)
-    #expect(throws: Link.LinkError.invalidLink) { try make(nearby: svc) }
-    #expect(throws: Link.LinkError.self) {
-      try Link(
-        serverURL: try parse("https://server.example/team"), host: "mac.local", port: 443,
-        key: Data())
-    }
-    for peer in ["192.168.10.2", "10.0.0.4", "172.31.20.5", "fd12::2", "Desk-1.local"] {
-      let valid = try make(host: peer, port: 1234)
-      #expect(try Link(scanned: valid.qrText) == valid)
-    }
-    for peer in [
+    let badPeers = [
       "127.0.0.1", "0.0.0.0", "2001:db8::1", "host.example", "foo..local", "sneaky.local/path",
       "-a.local", "fd00::1%en0",
-    ] { #expect(throws: Link.LinkError.self) { try make(host: peer, port: 1234) } }
-    for badHost in [
+    ]
+    let badHosts = [
       "localhost", "127.0.0.1", "127.1", "2130706433", "0177.0.0.1", "0x7f.0x1", "[::1]",
       "[::ffff:127.0.0.1]", "server", "server.LOCAL", "v4.localhost", "localhost.localdomain",
       "server.local.", "server..example",
-    ] {
-      #expect(try !Link.supportsUpstream(parse("https://" + badHost)))
+    ]
+    let badTails = ["/?code=a", "/#f", "/?o=", "/?o=a", "/?o=1&code=a", "/?o=1&o=2"]
+    let badURLs =
+      ["http://server.example", "https://u@server.example"]
+      + badTails.map { "https://server.example" + $0 }
+    let badScans = ["omnigent:pair?v=1", Link.qrPrefix + "?", String(repeating: "A", count: 2049)]
+    let noKeyOK = bad(
+      Link.LinkError.self,
+      try Link(
+        serverURL: try parse("https://server.example/team"), host: "mac.local", port: 443,
+        key: Data()))
+    try chk(
+      scan == link, scan.serverURL.path == "/team", scan.serverURL.query == "o=12345",
+      !String(describing: scan).contains(link.qrText),
+      !String(reflecting: scan).contains(defKey.base64EncodedString()), keyOne.count == 32,
+      keyTwo != keyOne, host == "192.168.10.2", pick(["fe80::1", "fd12::2"]) == "fd12::2",
+      pick(["mac.local", "2001:db8::1"]) == nil, scanOffer == offer, scanOffer.nearbyID == svc,
+      scanLAN == lan, scanLAN.nearbyID == nil, lan != offer, noKeyOK,
+      ["192.168.10.2", "10.0.0.4", "172.31.20.5", "fd12::2", "Desk-1.local"].allSatisfy { peer in
+        let valid = try make(host: peer, port: 1234)
+        return try Link(scanned: valid.qrText) == valid
+      }, badPeers.allSatisfy { bad(Link.LinkError.self, try make(host: $0, port: 1234)) },
+      badHosts.allSatisfy { try !Link.supportsUpstream(parse("https://" + $0)) },
+      badURLs.allSatisfy { bad(Link.LinkError.self, try make($0, port: 443)) },
+      badScans.allSatisfy { bad(Link.LinkError.self, try Link(scanned: $0)) },
+      [
+        ("https://SERVER.example:443/a", "https://server.example"),
+        ("wss://server.example/ws", "https://server.example"),
+        ("wss://[fd00::1]:8443/live", "https://[fd00::1]:8443"), ("http://server.example", nil),
+      ].allSatisfy { try Link.origin(for: parse($0.0)) == $0.1 })
+    #expect(throws: Link.LinkError.invalidLink) { try make(nearby: svc) }
+    for badHost in badHosts {
       #expect(throws: Link.LinkError.unsupportedServer) {
         try make("https://" + badHost, port: 443)
       }
     }
-    let badTails = ["/?code=a", "/#f", "/?o=", "/?o=a", "/?o=1&code=a", "/?o=1&o=2"]
-    for raw in ["http://server.example", "https://u@server.example"]
-      + badTails.map({ "https://server.example" + $0 })
-    { #expect(throws: Link.LinkError.self) { try make(raw, port: 443) } }
-    for raw in ["omnigent:pair?v=1", Link.qrPrefix + "?", String(repeating: "A", count: 2049)] {
-      #expect(throws: Link.LinkError.self) { try Link(scanned: raw) }
-    }
-    for (raw, exp) in [
-      ("https://SERVER.example:443/a", "https://server.example"),
-      ("wss://server.example/ws", "https://server.example"),
-      ("wss://[fd00::1]:8443/live", "https://[fd00::1]:8443"), ("http://server.example", nil),
-    ] { #expect(try Link.origin(for: parse(raw)) == exp) }
   }
   #if DEBUG
     @MainActor @Test func notificationsCommandsMonitorsAndHooks() async throws {
-      let (one, two) = (
-        "ai.omnigent.tests.\(UUID().uuidString)", "ai.omnigent.tests.\(UUID().uuidString)"
-      )
+      let one = "ai.omnigent.tests.\(UUID().uuidString)"
+      let two = "ai.omnigent.tests.\(UUID().uuidString)"
       var (hits1, twin, hits2) = (0, 0, 0)
       let tok1 = DarwinNotifications.observe(one) { hits1 += 1 }
       let tok2 = DarwinNotifications.observe(one) { twin += 1 }
@@ -683,36 +654,31 @@ import Testing
       let hitBoth = await waitUntil { hits1 == 1 && twin == 1 }
       for token in [tok1, tok1, -1, .max] { DarwinNotifications.cancel(token) }
       _ = unsafe notify_post(one)
-      let hitTwin = await waitUntil { twin == 2 }
-      let ovf = String(repeating: "9", count: 40)
+      let (hitTwin, ovf) = await (waitUntil { twin == 2 }, String(repeating: "9", count: 40))
       let cmds = PerfCommandFile.commands(in: "1 begin\r\n \n\(ovf) ovf\n-3 neg\nbad\n2  sp \n")
       let temp = FileManager.default.temporaryDirectory.appending(path: "Perf-\(UUID().uuidString)")
       let missingMod = PerfCommandFile.modified(temp) == nil
       try Data("1 begin\n".utf8).write(to: temp)
       defer { try? FileManager.default.removeItem(at: temp) }
-      let mod = try #require(PerfCommandFile.modified(temp))
-      #expect(
-        tok1 != tok3 && hitTwo && hitBoth && hitTwin && hits1 == 1
-          && cmds.map(\.sequence) == [1, -3, 2] && cmds.map(\.name) == ["begin", "neg", "sp"]
-          && PerfCommandFile.commands(in: "").isEmpty && missingMod
-          && abs(mod.timeIntervalSinceNow) < 60)
+      let mod = try req(PerfCommandFile.modified(temp))
+      chk(
+        tok1 != tok3, hitTwo, hitBoth, hitTwin, hits1 == 1, cmds.map(\.sequence) == [1, -3, 2],
+        cmds.map(\.name) == ["begin", "neg", "sp"], PerfCommandFile.commands(in: "").isEmpty,
+        missingMod, abs(mod.timeIntervalSinceNow) < 60)
       #if os(macOS)
         let (mon, frame) = (FrameMonitor(), 1.0 / 60)
-        mon.start(with: nil)
-        mon.recordFrame(timestamp: 100, expected: frame)
+        _ = (mon.start(with: nil), mon.recordFrame(timestamp: 100, expected: frame))
         let zeroDur = mon.second.duration
         mon.recordFrame(timestamp: 100 + frame, expected: frame)
         let posDur = mon.second.duration
         mon.recordFrame(timestamp: 100 + frame + 1.1, expected: frame)
         let (log, met) = (MetricKitLog(), FakeMetricPayload())
-        log.didReceive([met])
-        _ = NSApplication.shared
+        _ = (log.didReceive([met]), NSApplication.shared)
         let name = "omnigent-hook-\(UUID().uuidString)"
         var heard: [String] = []
         let host = PerformanceHooks([name]) { heard.append($0) }
         let win = NSWindow(
-          contentRect: CGRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless],
-          backing: .buffered, defer: false)
+          contentRect: box(20, 20), styleMask: [.borderless], backing: .buffered, defer: false)
         (win.isReleasedWhenClosed, win.contentView) = (false, host)
         host.layoutSubtreeIfNeeded()
         _ = unsafe notify_post("ai.omnigent.perf.\(name)")
@@ -720,11 +686,11 @@ import Testing
         win.contentView = nil
         _ = unsafe notify_post("ai.omnigent.perf.\(name)")
         _ = await waitUntil(seconds: 0.1) { false }
-        #expect(
-          mon.link == nil && zeroDur == 0 && posDur > 0 && mon.second.duration == 0
-            && FrameMonitor.subsystem == "ai.omnigent.perf" && met.reads == 1
-            && MetricKitLog.logLine("m", Data("{\"a\":1}".utf8)) == "m {\"a\":1}"
-            && MetricKitLog.logLine("d", Data([0xFF, 0xFE])) == nil && gotFirst && heard == [name])
+        chk(
+          mon.link == nil, zeroDur == 0, posDur > 0, mon.second.duration == 0,
+          FrameMonitor.subsystem == "ai.omnigent.perf", met.reads == 1,
+          MetricKitLog.logLine("m", Data("{\"a\":1}".utf8)) == "m {\"a\":1}",
+          MetricKitLog.logLine("d", Data([0xFF, 0xFE])) == nil, gotFirst, heard == [name])
       #endif
     }
   #endif

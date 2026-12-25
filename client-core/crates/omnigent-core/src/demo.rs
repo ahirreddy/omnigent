@@ -20,538 +20,236 @@ use crate::config::session::{
 };
 use crate::creation::HarnessReadiness;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
-use crate::macros::{pub_structs, table};
+use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_structs, table};
 use crate::workspace_store::{Workspace, WorkspaceError, WorkspaceSession, append_text};
 
-/// The demo's API root. The transport answers it without any network access.
-pub const DEMO_SERVER_URL: &str = "http://127.0.0.1:6767";
-/// The demo host's id.
-pub const DEMO_HOST_ID: &str = "demo-host";
-const DEMO_PROJECT_ID: &str = "demo-mobile";
-const DEMO_PROJECT_NAME: &str = "Mobile release";
-/// The sample reply the demo streams for a message.
-pub const DEMO_REPLY_TEXT: &str = "Got it. This is a sample reply from the offline demo. Your message stayed in this conversation. You can try another message or create a new session.";
+pub_consts! {
+    pub const DEMO_SERVER_URL: &str = "http://127.0.0.1:6767" => "The demo's API root. The transport answers it without any network access.";
+    pub const DEMO_HOST_ID: &str = "demo-host" => "The demo host's id.";
+    const DEMO_PROJECT_ID: &str = "demo-mobile";
+    const DEMO_PROJECT_NAME: &str = "Mobile release";
+    pub const DEMO_REPLY_TEXT: &str = "Got it. This is a sample reply from the offline demo. Your message stayed in this conversation. You can try another message or create a new session." => "The sample reply the demo streams for a message.";
+}
 /// The reply to a message that asks for detail: long and slow enough to queue follow-ups, with files, while it streams.
 pub const DEMO_DETAILED_REPLY_TEXT: &str = "Here is the detailed version. The offline demo streams this answer one word at a time so there is time to try what a running turn allows: type a follow-up and queue it for after this turn, attach a file or an image to it, steer the agent with Send now, or stop the reply. Queued messages wait in the strip above the composer, keep their files and paths, and send in order as soon as the turn ends. You can edit a queued message before it goes, move it back into the composer, or remove it, and the queue keeps the rest in the order you added them. The open questions in the sample sessions fall into three groups. The first is the approval flow: whether a reviewer must approve every change or only those that touch shared settings, and who can approve when the usual reviewer is away. The second is the rollout: whether the new layout ships to everyone at once or to a small group first, and what the team watches before widening it. The third is the cleanup: which old screens can go once the new ones are in place, and how long the old links keep working for people who saved them. Each question has a draft answer in the design notes, but none is settled yet, so the next step is to pick an owner for each one and agree on a date to decide. Until then the work can continue on the parts that do not depend on the answers, such as the layout of the review screen and the wording of the notices people see when something changes. For the approval flow, the draft suggests that changes to shared settings always need a second reviewer, while changes that stay inside one project need only the owner. When the usual reviewer is away, anyone listed as a backup for that project can approve, and the session notes who did. The open part is whether a backup can approve their own change, which the draft leaves to each team for now. For the rollout, the draft starts with the people who asked for the new layout, then widens to each team in turn over two weeks. The team watches how often people switch back to the old layout, how long reviews take, and how many questions come in about where things moved. If any of those get worse, the rollout pauses until the cause is understood and fixed. For the cleanup, the draft keeps the old screens for one release after everyone has moved, then removes them. Saved links to old screens open the matching new screen, with a short notice that explains the move, for at least six months. The open part is what to do with reports that only exist on the old screens, which may need to be rebuilt or retired. If you want, I can turn these into a short checklist with an owner and a date for each item, or draft the message that asks each owner to confirm. Either way, the decisions are small enough to make in one meeting if the owners read the notes beforehand. Nothing here reaches a real agent or host, and every session stays on this device until you connect to a server.";
-const DETAILED_REPLY_TICKS_PER_WORD: usize = 3;
-/// The text appended to a reply the user stopped.
-pub const REPLY_STOPPED: &str = "Reply stopped.";
-/// The title of a session created without one.
-pub const DEFAULT_TITLE: &str = "New conversation";
-const SWIFT_REFERENCE_OFFSET: f64 = 978_307_200.0;
-const PATCH_FIELDS: [&str; 7] = table! { "title", "labels", "archived", "model_override", "reasoning_effort", "permission_mode", "approval_mode" };
-/// The demo's time until the host sets one: the fixtures' reference instant.
-pub const DEFAULT_NOW: i64 = 1_700_000_000;
-
-const FIXTURES: [&str; 3] = [
-    include_str!("../../../fixtures/sessions/DemoFixtures--demo-design.json"),
-    include_str!("../../../fixtures/sessions/DemoFixtures--demo-question.json"),
-    include_str!("../../../fixtures/sessions/DemoFixtures--demo-notes.json"),
-];
-
-/// The endpoint to connect a [`crate::ClientCore`] over a [`DemoTransport`] with.
-/// # Errors
-/// Never in practice; [`ServerEndpoint::new`]'s error type.
-pub fn demo_endpoint() -> Result<ServerEndpoint, HostedAuthError> {
-    ServerEndpoint::new(DEMO_SERVER_URL)
-}
-
-fn require(cond: bool, status: u16, msg: &'static str) -> Result<(), Reject> {
-    cond.then_some(()).ok_or(Reject(status, msg))
-}
-
-fn demo_models() -> Vec<ModelChoice> {
-    let model = |id: &str, name: &str, default: Option<bool>, efforts: &[&str]| ModelChoice {
-        id: id.into(),
-        display_name: Some(name.into()),
-        description: Some("Offline preview only".into()),
-        is_default: default,
-        supported_reasoning_efforts: Some(
-            efforts
-                .iter()
-                .map(|e| ReasoningChoice {
-                    reasoning_effort: (*e).into(),
-                    description: None,
-                })
-                .collect(),
-        ),
-        ..ModelChoice::default()
+pub_consts! {
+    const DETAILED_REPLY_TICKS_PER_WORD: usize = 3;
+    pub const REPLY_STOPPED: &str = "Reply stopped." => "The text appended to a reply the user stopped.";
+    pub const DEFAULT_TITLE: &str = "New conversation" => "The title of a session created without one.";
+    const SWIFT_REFERENCE_OFFSET: f64 = 978_307_200.0;
+    const PATCH_FIELDS: [&str; 7] = table! { "title", "labels", "archived", "model_override", "reasoning_effort", "permission_mode", "approval_mode" };
+    pub const DEFAULT_NOW: i64 = 1_700_000_000 => "The demo's time until the host sets one: the fixtures' reference instant.";
+    const FIXTURES: [&str; 3] = table! {
+        include_str!("../../../fixtures/sessions/DemoFixtures--demo-design.json"),
+        include_str!("../../../fixtures/sessions/DemoFixtures--demo-question.json"),
+        include_str!("../../../fixtures/sessions/DemoFixtures--demo-notes.json")
     };
-    vec![
-        model(
-            "sample-balanced",
-            "Sample Balanced",
-            Some(true),
-            &["low", "high"],
-        ),
-        model("sample-fast", "Sample Fast", None, &["low"]),
-    ]
 }
-
-/// The configuration every demo session reports.
-#[must_use]
-pub fn demo_configuration() -> SessionConfiguration {
-    SessionConfiguration {
-        agent_id: Some("demo-codex".into()),
-        harness: Some("codex-native".into()),
-        wrapper: Some("codex-native-ui".into()),
-        model_override: Some("sample-balanced".into()),
-        base_model: Some("sample-balanced".into()),
-        model_reported: Some(true),
-        effort_reported: Some(true),
-        host_id: Some(DEMO_HOST_ID.into()),
-        host_online: Some(true),
-        runner_online: Some(true),
-        models: demo_models(),
-        ..SessionConfiguration::default()
+methods! {
+    pub fn demo_endpoint() -> Result<ServerEndpoint, HostedAuthError> => "The endpoint to connect a [`crate::ClientCore`] over a [`DemoTransport`] with.\n# Errors\nNever in practice; [`ServerEndpoint::new`]'s error type." { ServerEndpoint::new(DEMO_SERVER_URL) }
+    fn require(cond: bool, status: u16, msg: &'static str) -> Result<(), Reject> { cond.then_some(()).ok_or(Reject(status, msg)) }
+    fn demo_models() -> Vec<ModelChoice> {
+        let model = |id: &str, name: &str, is_default: Option<bool>, efforts: &[&str]| build! { ModelChoice {
+            id: id.into(), display_name: Some(name.into()), description: Some("Offline preview only".into()), is_default,
+            supported_reasoning_efforts: Some(efforts.iter().map(|e| build! { ReasoningChoice { reasoning_effort: (*e).into(), description: None } }).collect()),
+            ..ModelChoice::default()
+        } };
+        vec![model("sample-balanced", "Sample Balanced", Some(true), &["low", "high"]), model("sample-fast", "Sample Fast", None, &["low"])]
+    }
+    #[must_use] pub fn demo_configuration() -> SessionConfiguration => "The configuration every demo session reports." {
+        build! { SessionConfiguration {
+            agent_id: Some("demo-codex".into()), harness: Some("codex-native".into()), wrapper: Some("codex-native-ui".into()),
+            model_override: Some("sample-balanced".into()), base_model: Some("sample-balanced".into()),
+            model_reported: Some(true), effort_reported: Some(true), host_id: Some(DEMO_HOST_ID.into()),
+            host_online: Some(true), runner_online: Some(true), models: demo_models(), ..SessionConfiguration::default()
+        } }
+    }
+    #[must_use] pub fn demo_catalog() -> ConfigurationCatalog => "The harness-switch catalog of the demo host." {
+        build! { ConfigurationCatalog {
+            agents: demo_agents(),
+            host: Some(build! { ConfigurationHost {
+                host_id: DEMO_HOST_ID.into(), name: "Offline demo host".into(), status: "online".into(),
+                configured_harnesses: Some(BTreeMap::from([("codex-native".to_owned(), HarnessReadiness::Ready), ("claude-native".to_owned(), HarnessReadiness::Ready)])),
+            } }), ..ConfigurationCatalog::default()
+        } }
+    }
+    fn demo_agents() -> Vec<HarnessChoice> {
+        let choice = |id: &str, name: &str, harness: &str| build! { HarnessChoice { id: id.into(), name: name.into(), harness: Some(harness.into()), builtin: Some(true) } };
+        vec![choice("demo-codex", "Sample Codex", "codex-native"), choice("demo-claude", "Sample Claude", "claude-native")]
+    }
+    fn wrapper_for(harness: &str) -> &'static str { choose! { harness == "codex-native" => "codex-native-ui"; "claude-code-native-ui" } }
+    fn confirm_model(snapshot: &mut Map<String, Value>, model: Value) {
+        snapshot.insert("llm_model".into(), model.clone());
+        snapshot.insert("reported_model".into(), model);
+    }
+    const fn touch(session: &mut WorkspaceSession, now: i64) {
+        session.snapshot.updated_at = Field::Present(now);
+        session.revision = session.revision.saturating_add(1);
+    }
+    fn bool_of(v: &Value, key: &str) -> Option<bool> { v.get(key).and_then(Value::as_bool) }
+    fn set_wrapper(object: &mut Map<String, Value>, wrapper: &str) {
+        if let Value::Object(labels) = object.entry("labels").or_insert_with(|| Value::Object(Map::new())) {
+            labels.insert("omnigent.wrapper".into(), json!(wrapper));
+        }
+    }
+    fn configure_snapshot(object: &mut Map<String, Value>) {
+        let cfg = demo_configuration();
+        confirm_model(object, json!(cfg.base_model));
+        for (key, value) in [
+            ("agent_id", json!(cfg.agent_id)), ("harness", json!(cfg.harness)), ("model_override", json!(cfg.model_override)),
+            ("reasoning_effort", Value::Null), ("host_id", json!(cfg.host_id)), ("host_online", json!(true)), ("runner_online", json!(true)),
+            ("model_options", Value::Array(cfg.models.iter().map(ModelChoice::to_value).collect())),
+        ] { object.insert(key.into(), value); }
+        if let Some(wrapper) = cfg.wrapper.as_deref() { set_wrapper(object, wrapper); }
+    }
+    fn fixture_error(message: impl Into<String>) -> WorkspaceError { WorkspaceError::Corrupt { message: message.into() } }
+    fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
+        let fixture: Value = serde_json::from_str(text).map_err(|e| fixture_error(e.to_string()))?;
+        let session = fixture.get("session").and_then(Value::as_object).ok_or_else(|| fixture_error("fixture has no session"))?;
+        let string = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or_default();
+        let flag = |k: &str| session.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let reference = session.get("updatedAt").and_then(Value::as_f64).ok_or_else(|| fixture_error("fixture has no updatedAt"))?;
+        let updated_at = unix_seconds(reference + SWIFT_REFERENCE_OFFSET);
+        let mut labels = Map::new();
+        if flag("isPinned") { labels.insert("omnigent.pinned".into(), json!(updated_at.to_string())); }
+        let arr = |k: &str| fixture.get(k).and_then(Value::as_array).into_iter().flatten();
+        let items: Vec<Value> = arr("messages").map(|m| {
+            let role = str_of(m, "role").unwrap_or("user");
+            let kind = choose! { role == "user" => "input_text"; "output_text" };
+            let status = choose! { bool_of(m, "isStreaming") == Some(true) => "in_progress"; "completed" };
+            json!({ "id": m.get("id"), "type": "message", "role": role, "status": status, "content": [{"type": kind, "text": m.get("text")}] })
+        }).collect();
+        let pending: Vec<Value> = arr("decisions").filter(|d| d.get("response").is_none_or(Value::is_null)).map(fixture_decision).collect();
+        let snapshot = json!({
+            "id": string("id"), "status": choose! { string("status") == "running" => "running"; "idle" },
+            "created_at": updated_at, "updated_at": updated_at, "title": string("title"), "workspace": string("workspace"),
+            "agent_name": string("agentName"), "labels": labels, "archived": flag("isArchived"),
+            "permission_level": choose! { flag("isReadOnly") => 1; 4 }, "items": items, "pending_elicitations": pending
+        });
+        let revision = fixture.get("revision").and_then(Value::as_u64).ok_or_else(|| fixture_error("fixture has no revision"))?;
+        Ok(build! { WorkspaceSession { revision, snapshot: SessionSnapshot::from_value(snapshot).map_err(|e| fixture_error(e.to_string()))? } })
+    }
+    fn fixture_decision(decision: &Value) -> Value {
+        let text = |k: &str| str_of(decision, k).unwrap_or_default();
+        let options: Vec<&str> = decision.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let schema = choose! { options.is_empty() => json!({}); json!({"type": "object", "properties": {"choice": {"type": "string", "enum": options}}, "required": ["choice"]}) };
+        let mut params = json!({ "mode": "form", "message": fmt! { "{}\n\n{}", text("title"), text("detail") }, "requestedSchema": schema });
+        if let (Some(changes), Value::Object(params)) = (decision.get("changes"), &mut params) {
+            params.insert("content_preview".into(), json!(fmt! { "apply_patch({})", json!({"changes": changes}) }));
+            params.insert("phase".into(), json!("tool_call"));
+        }
+        json!({"elicitation_id": text("id"), "method": "elicitation/create", "params": params})
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::as_conversions, reason = "fixture timestamps fit i64")]
+    const fn unix_seconds(value: f64) -> i64 { value as i64 }
+    pub fn sample_workspace() -> Result<Workspace, WorkspaceError> => "The sample workspace from the fixtures, before recovery and upgrade.\n# Errors\n[`WorkspaceError::Corrupt`] when a fixture does not convert." {
+        Ok(Workspace::new(FIXTURES.iter().map(|t| fixture_session(t)).collect::<Result<Vec<_>, _>>()?, BTreeMap::new()))
     }
 }
-
-/// The harness-switch catalog of the demo host.
-#[must_use]
-pub fn demo_catalog() -> ConfigurationCatalog {
-    ConfigurationCatalog {
-        agents: demo_agents(),
-        host: Some(ConfigurationHost {
-            host_id: DEMO_HOST_ID.into(),
-            name: "Offline demo host".into(),
-            status: "online".into(),
-            configured_harnesses: Some(BTreeMap::from([
-                ("codex-native".to_owned(), HarnessReadiness::Ready),
-                ("claude-native".to_owned(), HarnessReadiness::Ready),
-            ])),
-        }),
-        ..ConfigurationCatalog::default()
-    }
-}
-
-fn demo_agents() -> Vec<HarnessChoice> {
-    let choice = |id: &str, name: &str, harness: &str| HarnessChoice {
-        id: id.into(),
-        name: name.into(),
-        harness: Some(harness.into()),
-        builtin: Some(true),
-    };
-    vec![
-        choice("demo-codex", "Sample Codex", "codex-native"),
-        choice("demo-claude", "Sample Claude", "claude-native"),
-    ]
-}
-
-fn wrapper_for(harness: &str) -> &'static str {
-    if harness == "codex-native" {
-        "codex-native-ui"
-    } else {
-        "claude-code-native-ui"
-    }
-}
-
-fn confirm_model(snapshot: &mut Map<String, Value>, model: Value) {
-    snapshot.insert("llm_model".into(), model.clone());
-    snapshot.insert("reported_model".into(), model);
-}
-
-const fn touch(session: &mut WorkspaceSession, now: i64) {
-    session.snapshot.updated_at = Field::Present(now);
-    session.revision = session.revision.saturating_add(1);
-}
-
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
-
-fn bool_of(v: &Value, key: &str) -> Option<bool> {
-    v.get(key).and_then(Value::as_bool)
-}
-
-fn set_wrapper(object: &mut Map<String, Value>, wrapper: &str) {
-    if let Value::Object(labels) = object
-        .entry("labels")
-        .or_insert_with(|| Value::Object(Map::new()))
-    {
-        labels.insert("omnigent.wrapper".into(), json!(wrapper));
-    }
-}
-
-fn configure_snapshot(object: &mut Map<String, Value>) {
-    let cfg = demo_configuration();
-    confirm_model(object, json!(cfg.base_model));
-    for (key, value) in [
-        ("agent_id", json!(cfg.agent_id)),
-        ("harness", json!(cfg.harness)),
-        ("model_override", json!(cfg.model_override)),
-        ("reasoning_effort", Value::Null),
-        ("host_id", json!(cfg.host_id)),
-        ("host_online", json!(true)),
-        ("runner_online", json!(true)),
-        (
-            "model_options",
-            Value::Array(cfg.models.iter().map(ModelChoice::to_value).collect()),
-        ),
-    ] {
-        object.insert(key.into(), value);
-    }
-    if let Some(wrapper) = cfg.wrapper.as_deref() {
-        set_wrapper(object, wrapper);
-    }
-}
-
-fn fixture_error(message: impl Into<String>) -> WorkspaceError {
-    WorkspaceError::Corrupt {
-        message: message.into(),
-    }
-}
-
-fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
-    let fixture: Value = serde_json::from_str(text).map_err(|e| fixture_error(e.to_string()))?;
-    let session = fixture
-        .get("session")
-        .and_then(Value::as_object)
-        .ok_or_else(|| fixture_error("fixture has no session"))?;
-    let string = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or_default();
-    let flag = |k: &str| session.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let reference = session
-        .get("updatedAt")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| fixture_error("fixture has no updatedAt"))?;
-    let updated_at = unix_seconds(reference + SWIFT_REFERENCE_OFFSET);
-    let mut labels = Map::new();
-    if flag("isPinned") {
-        labels.insert("omnigent.pinned".into(), json!(updated_at.to_string()));
-    }
-    let arr = |k: &str| {
-        fixture
-            .get(k)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-    };
-    let items: Vec<Value> = arr("messages")
-        .map(|m| {
-            let role = str_of(m, "role").unwrap_or("user");
-            let kind = if role == "user" {
-                "input_text"
-            } else {
-                "output_text"
-            };
-            let status = if bool_of(m, "isStreaming") == Some(true) {
-                "in_progress"
-            } else {
-                "completed"
-            };
-            json!({
-                "id": m.get("id"), "type": "message", "role": role, "status": status,
-                "content": [{"type": kind, "text": m.get("text")}],
-            })
-        })
-        .collect();
-    let pending: Vec<Value> = arr("decisions")
-        .filter(|d| d.get("response").is_none_or(Value::is_null))
-        .map(fixture_decision)
-        .collect();
-    let snapshot = json!({
-        "id": string("id"),
-        "status": if string("status") == "running" { "running" } else { "idle" },
-        "created_at": updated_at, "updated_at": updated_at,
-        "title": string("title"), "workspace": string("workspace"),
-        "agent_name": string("agentName"), "labels": labels,
-        "archived": flag("isArchived"),
-        "permission_level": if flag("isReadOnly") { 1 } else { 4 },
-        "items": items, "pending_elicitations": pending,
-    });
-    let revision = fixture
-        .get("revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| fixture_error("fixture has no revision"))?;
-    Ok(WorkspaceSession {
-        revision,
-        snapshot: SessionSnapshot::from_value(snapshot)
-            .map_err(|e| fixture_error(e.to_string()))?,
-    })
-}
-
-fn fixture_decision(decision: &Value) -> Value {
-    let text = |k: &str| str_of(decision, k).unwrap_or_default();
-    let options: Vec<&str> = decision
-        .get("options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let schema = if options.is_empty() {
-        json!({})
-    } else {
-        json!({"type": "object", "properties": {"choice": {"type": "string", "enum": options}}, "required": ["choice"]})
-    };
-    let mut params = json!({
-        "mode": "form",
-        "message": format!("{}\n\n{}", text("title"), text("detail")),
-        "requestedSchema": schema,
-    });
-    if let (Some(changes), Value::Object(params)) = (decision.get("changes"), &mut params) {
-        params.insert(
-            "content_preview".into(),
-            json!(format!("apply_patch({})", json!({"changes": changes}))),
-        );
-        params.insert("phase".into(), json!("tool_call"));
-    }
-    json!({"elicitation_id": text("id"), "method": "elicitation/create", "params": params})
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::as_conversions,
-    reason = "fixture timestamps are whole seconds well inside i64"
-)]
-const fn unix_seconds(value: f64) -> i64 {
-    value as i64
-}
-
-/// The sample workspace from the fixtures, before recovery and upgrade.
-/// # Errors
-/// [`WorkspaceError::Corrupt`] when a fixture does not convert.
-pub fn sample_workspace() -> Result<Workspace, WorkspaceError> {
-    let sessions = FIXTURES
-        .iter()
-        .map(|text| fixture_session(text))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Workspace::new(sessions, BTreeMap::new()))
-}
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] struct ActiveReply { item_id: String, words_sent: usize, text: &'static str, ticks_per_word: usize, idle_ticks: usize }
     #[derive(Debug)] struct DemoState { sessions: Vec<WorkspaceSession>, replies: BTreeMap<String, ActiveReply>, next_id: u64, now: i64, reads: BTreeMap<String, (i64, bool)> }
 }
-
 #[derive(Debug)]
 struct Reject(u16, &'static str);
-
 type Routed = Result<(u16, Value), Reject>;
-
 /// The demo server.
 #[derive(Debug)]
 pub struct DemoTransport {
     state: Mutex<DemoState>,
 }
-
 impl DemoTransport {
-    /// The demo serving `workspace`, recovered and upgraded.
-    #[must_use]
-    pub fn new(workspace: Workspace) -> Self {
-        let mut recovered = workspace.recovering_interrupted_replies();
-        for session in &mut recovered.sessions {
-            if session.snapshot.harness.is_absent() {
-                upgrade(session);
+    methods! {
+        #[must_use] pub fn new(workspace: Workspace) -> Self => "The demo serving `workspace`, recovered and upgraded." {
+            let mut recovered = workspace.recovering_interrupted_replies();
+            for session in &mut recovered.sessions {
+                if session.snapshot.harness.is_absent() { upgrade(session); }
+                if session.snapshot.project_id.is_absent() && matches!(session.snapshot.id.as_str(), "demo-design" | "demo-question") {
+                    session.snapshot.project_id = Field::Present(DEMO_PROJECT_ID.to_owned());
+                }
             }
-            if session.snapshot.project_id.is_absent()
-                && matches!(
-                    session.snapshot.id.as_str(),
-                    "demo-design" | "demo-question"
-                )
-            {
-                session.snapshot.project_id = Field::Present(DEMO_PROJECT_ID.to_owned());
-            }
+            let next_id = next_sequence(&recovered.sessions);
+            Self { state: Mutex::new(build! { DemoState { sessions: recovered.sessions, replies: BTreeMap::new(), next_id, now: DEFAULT_NOW, reads: BTreeMap::new() } }) }
         }
-        let next_id = next_sequence(&recovered.sessions);
-        Self {
-            state: Mutex::new(DemoState {
-                sessions: recovered.sessions,
-                replies: BTreeMap::new(),
-                next_id,
-                now: DEFAULT_NOW,
-                reads: BTreeMap::new(),
-            }),
+        pub fn sample() -> Result<Self, WorkspaceError> => "The demo serving the sample workspace.\n# Errors\nAs [`sample_workspace`]." { Ok(Self::new(sample_workspace()?)) }
+        fn lock(&self) -> std::sync::MutexGuard<'_, DemoState> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
+        pub fn set_now(&self, unix_seconds: i64) => "Sets the time stamped on activity, in Unix seconds." { self.lock().now = unix_seconds; }
+        #[must_use] pub fn workspace(&self, drafts: BTreeMap<String, String>) -> Workspace => "The current state, with `drafts`, for saving." { Workspace::new(self.lock().sessions.clone(), drafts) }
+        #[must_use] pub fn revision(&self, session_id: &str) -> Option<u64> => "`session_id`'s revision; it increases with every change to the session." { self.lock().find(session_id).ok().map(|s| s.revision) }
+        #[must_use] pub fn session(&self, session_id: &str) -> Option<WorkspaceSession> => "`session_id`'s saved state." { self.lock().find(session_id).ok().cloned() }
+        #[must_use] pub fn is_replying(&self) -> bool => "Whether any sample reply is streaming." { !self.lock().replies.is_empty() }
+        #[allow(clippy::significant_drop_tightening, reason = "applied under one guard")]
+        pub fn advance_replies(&self) -> Vec<String> => "Streams the next word of every running reply, finishing those with none left." {
+            let mut guard = self.lock();
+            let DemoState { sessions, replies, now, .. } = &mut *guard;
+            let mut changed = Vec::new();
+            replies.retain(|session_id, reply| {
+                let Some(session) = sessions.iter_mut().find(|s| &s.snapshot.id == session_id) else { return false; };
+                let Some(item) = session.snapshot.items.iter_mut().find(|i| i.id == reply.item_id) else { return false; };
+                reply.idle_ticks = reply.idle_ticks.saturating_add(1);
+                if reply.idle_ticks < reply.ticks_per_word { return true; }
+                reply.idle_ticks = 0;
+                let streaming = if let Some(word) = reply.text.split(' ').nth(reply.words_sent) {
+                    append_word(item, word);
+                    reply.words_sent = reply.words_sent.saturating_add(1);
+                    true
+                } else {
+                    item.status = Some(ItemStatus::Completed);
+                    session.snapshot.status = SessionStatus::Idle;
+                    false
+                };
+                touch(session, *now);
+                changed.push(session_id.clone());
+                streaming
+            });
+            changed
         }
-    }
-
-    /// The demo serving the sample workspace.
-    /// # Errors
-    /// As [`sample_workspace`].
-    pub fn sample() -> Result<Self, WorkspaceError> {
-        Ok(Self::new(sample_workspace()?))
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, DemoState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Sets the time stamped on activity, in Unix seconds.
-    pub fn set_now(&self, unix_seconds: i64) {
-        self.lock().now = unix_seconds;
-    }
-
-    /// The current state, with `drafts`, for saving.
-    #[must_use]
-    pub fn workspace(&self, drafts: BTreeMap<String, String>) -> Workspace {
-        Workspace::new(self.lock().sessions.clone(), drafts)
-    }
-
-    /// `session_id`'s revision; it increases with every change to the session.
-    #[must_use]
-    pub fn revision(&self, session_id: &str) -> Option<u64> {
-        self.lock().find(session_id).ok().map(|s| s.revision)
-    }
-
-    /// `session_id`'s saved state.
-    #[must_use]
-    pub fn session(&self, session_id: &str) -> Option<WorkspaceSession> {
-        self.lock().find(session_id).ok().cloned()
-    }
-
-    /// Whether any sample reply is streaming.
-    #[must_use]
-    pub fn is_replying(&self) -> bool {
-        !self.lock().replies.is_empty()
-    }
-
-    /// Streams the next word of every running reply, finishing those with none left.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the whole step is applied under one guard"
-    )]
-    pub fn advance_replies(&self) -> Vec<String> {
-        let mut guard = self.lock();
-        let DemoState {
-            sessions,
-            replies,
-            now,
-            ..
-        } = &mut *guard;
-        let mut changed = Vec::new();
-        replies.retain(|session_id, reply| {
-            let Some(session) = sessions
-                .iter_mut()
-                .find(|session| &session.snapshot.id == session_id)
-            else {
-                return false;
-            };
-            let Some(item) = session
-                .snapshot
-                .items
-                .iter_mut()
-                .find(|item| item.id == reply.item_id)
-            else {
-                return false;
-            };
-            reply.idle_ticks = reply.idle_ticks.saturating_add(1);
-            if reply.idle_ticks < reply.ticks_per_word {
-                return true;
-            }
-            reply.idle_ticks = 0;
-            let streaming = if let Some(word) = reply.text.split(' ').nth(reply.words_sent) {
-                append_word(item, word);
-                reply.words_sent = reply.words_sent.saturating_add(1);
-                true
-            } else {
-                item.status = Some(ItemStatus::Completed);
-                session.snapshot.status = SessionStatus::Idle;
-                false
-            };
-            touch(session, *now);
-            changed.push(session_id.clone());
-            streaming
-        });
-        changed
-    }
-
-    fn handle(&self, request: &HttpRequest) -> HttpResponse {
-        let routed = self.route(request);
-        let (status, body) = match routed {
-            Ok(response) => response,
-            Err(Reject(status, detail)) => (status, json!({"detail": detail})),
-        };
-        HttpResponse {
-            status,
-            headers: vec![HttpHeader::new("Content-Type", "application/json")],
-            body: serde_json::to_vec(&body).unwrap_or_default(),
+        fn handle(&self, request: &HttpRequest) -> HttpResponse {
+            let (status, body) = lut! { self.route(request); Ok(resp) => resp; Err(Reject(s, d)) => (s, json!({"detail": d})); };
+            build! { HttpResponse { status, headers: vec![HttpHeader::new("Content-Type", "application/json")], body: serde_json::to_vec(&body).unwrap_or_default() } }
         }
-    }
-
-    fn route(&self, request: &HttpRequest) -> Routed {
-        let url = Url::parse(&request.url).map_err(|_| Reject(400, "Invalid URL"))?;
-        let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
-        let segments: Vec<&str> = url
-            .path_segments()
-            .map(Iterator::collect)
-            .unwrap_or_default();
-        let body = || -> Result<Value, Reject> {
-            request
-                .body
-                .as_deref()
-                .map_or(Ok(Value::Null), serde_json::from_slice)
-                .map_err(|_| Reject(400, "Invalid JSON body"))
-        };
-        let mut state = self.lock();
-        match (request.method.as_str(), segments.as_slice()) {
-            ("GET", ["v1", "info"]) => Ok((
-                200,
-                json!({"single_user": true, "accounts_enabled": false, "server_version": "demo",
-                       "session_rewind": true, "features": {"project_kanban": true}}),
-            )),
-            ("POST", ["v1", "sessions", id, "rewind"]) => state.rewind(id, &body()?),
-            ("GET", ["v1", "me"]) => Ok((200, json!({"user_id": "local", "is_admin": true}))),
-            ("GET", ["v1", "sessions"]) => Ok(state.list(&query)),
-            ("GET", ["v1", "sessions", "projects"]) => Ok((
-                200,
-                json!([{"id": DEMO_PROJECT_ID, "name": DEMO_PROJECT_NAME}]),
-            )),
-            ("POST", ["v1", "sessions"]) => state.create(&body()?),
-            ("GET", ["v1", "sessions", id]) => state.snapshot(id),
-            ("PATCH", ["v1", "sessions", id]) => state.patch(id, &body()?),
-            ("DELETE", ["v1", "sessions", id]) => state.delete(id),
-            ("GET", ["v1", "sessions", id, "items"]) => state.items(id, &query),
-            ("GET", ["v1", "sessions", id, "child_sessions"]) => {
-                state.find(id)?;
-                let children: Vec<_> = state.sessions.iter()
-                    .filter(|child| child.snapshot.parent_session_id.value().map(String::as_str) == Some(*id))
-                    .map(|child| snapshot_json(child, false))
-                    .collect();
-                Ok((200, json!({"object": "list", "data": children})))
+        fn route(&self, request: &HttpRequest) -> Routed {
+            let url = Url::parse(&request.url).map_err(|_| Reject(400, "Invalid URL"))?;
+            let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+            let segments: Vec<&str> = url.path_segments().map(Iterator::collect).unwrap_or_default();
+            let body = || request.body.as_deref().map_or(Ok(Value::Null), serde_json::from_slice).map_err(|_| Reject(400, "Invalid JSON body"));
+            let mut state = self.lock();
+            lut! { (request.method.as_str(), segments.as_slice());
+                ("GET", ["v1", "info"]) => Ok((200, json!({"single_user": true, "accounts_enabled": false, "server_version": "demo", "session_rewind": true, "features": {"project_kanban": true}})));
+                ("POST", ["v1", "sessions", id, "rewind"]) => state.rewind(id, &body()?);
+                ("GET", ["v1", "me"]) => Ok((200, json!({"user_id": "local", "is_admin": true})));
+                ("GET", ["v1", "sessions"]) => Ok(state.list(&query));
+                ("GET", ["v1", "sessions", "projects"]) => Ok((200, json!([{"id": DEMO_PROJECT_ID, "name": DEMO_PROJECT_NAME}])));
+                ("POST", ["v1", "sessions"]) => state.create(&body()?);
+                ("GET", ["v1", "sessions", id]) => state.snapshot(id);
+                ("PATCH", ["v1", "sessions", id]) => state.patch(id, &body()?);
+                ("DELETE", ["v1", "sessions", id]) => state.delete(id);
+                ("GET", ["v1", "sessions", id, "items"]) => state.items(id, &query);
+                ("GET", ["v1", "sessions", id, "child_sessions"]) => {
+                    state.find(id)?;
+                    let children: Vec<_> = state.sessions.iter().filter(|c| c.snapshot.parent_session_id.value().map(String::as_str) == Some(*id)).map(|c| snapshot_json(c, false)).collect();
+                    Ok((200, json!({"object": "list", "data": children})))
+                };
+                ("GET", ["v1", "sessions", id, "agent"]) => state.find(id).map(|s| (200, json!({"id": s.snapshot.agent_id.value(), "object": "agent", "terminals": []})) );
+                ("POST", ["v1", "sessions", id, "events"]) => state.event(id, &body()?);
+                ("POST", ["v1", "sessions", id, "switch-agent"]) => state.switch_agent(id, &body()?);
+                ("PUT", ["v1", "sessions", id, "read-state"]) => state.read_state(id, &body()?);
+                ("POST", ["v1", "sessions", id, "resources", "files"]) => { state.find(id)?; Ok((201, json!({"id": fmt! { "demo-file-{}", state.allocate() }, "session_id": id}))) };
+                ("POST", ["v1", "sessions", id, "elicitations", decision, "resolve"]) => state.resolve(id, decision, &body()?);
+                ("GET", ["v1", "sessions", id, "resources", "environments", _, "changes"]) => state.find(id).map(|_| (200, json!({"entries": []})));
+                ("GET", ["v1", "hosts"]) => Ok((200, hosts()));
+                ("GET", ["v1", "agents"]) => Ok((200, agents()));
+                ("GET", ["v1", "agents", id]) => agent(id);
+                ("GET", ["v1", "hosts", DEMO_HOST_ID, "filesystem", directory @ ..]) => demo_directory(directory);
+                ("GET", ["v1", "hosts", DEMO_HOST_ID, "harnesses", _, "model-options"]) => Ok((200, json!({"models": demo_models().iter().map(ModelChoice::to_value).collect::<Vec<_>>()})));
+                _ => Err(Reject(404, "Not Found"));
             }
-            // The sample agents declare no terminals.
-            ("GET", ["v1", "sessions", id, "agent"]) => state
-                .find(id)
-                .map(|session| (200, json!({"id": session.snapshot.agent_id.value(), "object": "agent", "terminals": []}))),
-            ("POST", ["v1", "sessions", id, "events"]) => state.event(id, &body()?),
-            ("POST", ["v1", "sessions", id, "switch-agent"]) => state.switch_agent(id, &body()?),
-            ("PUT", ["v1", "sessions", id, "read-state"]) => state.read_state(id, &body()?),
-            // Files are accepted but not kept: the sample transcript shows only their names.
-            ("POST", ["v1", "sessions", id, "resources", "files"]) => {
-                state.find(id)?;
-                let file_id = format!("demo-file-{}", state.allocate());
-                Ok((201, json!({"id": file_id, "session_id": id})))
-            }
-            ("POST", ["v1", "sessions", id, "elicitations", decision, "resolve"]) => {
-                state.resolve(id, decision, &body()?)
-            }
-            (
-                "GET",
-                [
-                    "v1",
-                    "sessions",
-                    id,
-                    "resources",
-                    "environments",
-                    _,
-                    "changes",
-                ],
-            ) => state.find(id).map(|_| (200, json!({"entries": []}))),
-            ("GET", ["v1", "hosts"]) => Ok((200, hosts())),
-            ("GET", ["v1", "agents"]) => Ok((200, agents())),
-            ("GET", ["v1", "agents", id]) => agent(id),
-            ("GET", ["v1", "hosts", DEMO_HOST_ID, "filesystem", directory @ ..]) => {
-                demo_directory(directory)
-            }
-            ("GET", ["v1", "hosts", DEMO_HOST_ID, "harnesses", _, "model-options"]) => Ok((
-                200,
-                json!({"models": demo_models().iter().map(ModelChoice::to_value).collect::<Vec<_>>()}),
-            )),
-            _ => Err(Reject(404, "Not Found")),
         }
     }
 }
-
 impl HttpTransport for DemoTransport {
     fn send(
         &self,
@@ -560,711 +258,283 @@ impl HttpTransport for DemoTransport {
         ready(Ok(self.handle(&request)))
     }
 }
-
-fn demo_directory(directory: &[&str]) -> Routed {
-    match directory {
-        [] | [""] => Ok((
-            200,
-            json!({"data": [
-                {"name": "demo", "path": "/demo", "type": "directory"},
-                {"name": "notes.txt", "path": "/demo-notes.txt", "type": "file"},
-            ], "has_more": false}),
-        )),
-        ["demo"] => Ok((200, json!({"data": [], "has_more": false}))),
-        _ => Err(Reject(404, "Not Found")),
-    }
-}
-
-fn hosts() -> Value {
-    json!({"hosts": [{
-        "host_id": DEMO_HOST_ID,
-        "name": "Offline demo host",
-        "status": "online",
-        "configured_harnesses": {"codex-native": true, "claude-native": true},
-    }]})
-}
-
-fn agent_value(agent: &HarnessChoice) -> Value {
-    json!({"id": agent.id, "name": agent.name, "harness": agent.harness, "builtin": true})
-}
-
-fn agents() -> Value {
-    let data: Vec<Value> = demo_agents().iter().map(agent_value).collect();
-    json!({"data": data, "has_more": false})
-}
-
-fn agent(id: &str) -> Routed {
-    demo_agents()
-        .iter()
-        .find(|agent| agent.id == id)
-        .map(|agent| (200, agent_value(agent)))
-        .ok_or(Reject(404, "Not Found"))
-}
-
-fn upgrade(session: &mut WorkspaceSession) {
-    if let Some(snapshot) = configured_snapshot(&session.snapshot) {
-        session.snapshot = snapshot;
-        session.revision = session.revision.saturating_add(1);
-    }
-}
-
-fn configured_snapshot(snapshot: &SessionSnapshot) -> Option<SessionSnapshot> {
-    let mut object = snapshot_fields(snapshot).ok()?;
-    configure_snapshot(&mut object);
-    SessionSnapshot::from_value(Value::Object(object)).ok()
-}
-
-fn snapshot_fields(snapshot: &SessionSnapshot) -> Result<Map<String, Value>, Reject> {
-    encoded_fields(serde_json::to_value(snapshot))
-}
-
-fn encoded_fields(encoded: Result<Value, serde_json::Error>) -> Result<Map<String, Value>, Reject> {
-    match encoded {
-        Ok(Value::Object(fields)) => Ok(fields),
-        _ => Err(Reject(500, "Could not encode the session")),
-    }
-}
-
-fn labels_mut(object: &mut Map<String, Value>) -> Result<&mut Map<String, Value>, Reject> {
-    match object
-        .entry("labels")
-        .or_insert_with(|| Value::Object(Map::new()))
-    {
-        Value::Object(labels) => Ok(labels),
-        _ => Err(Reject(500, "labels are not an object")),
-    }
-}
-
-fn next_sequence(sessions: &[WorkspaceSession]) -> u64 {
-    let suffix = |id: &str| {
-        id.rsplit_once('-')
-            .and_then(|(_, number)| number.parse::<u64>().ok())
-    };
-    sessions
-        .iter()
-        .flat_map(|session| {
-            std::iter::once(suffix(&session.snapshot.id))
-                .chain(session.snapshot.items.iter().map(|item| suffix(&item.id)))
-        })
-        .flatten()
-        .max()
-        .map_or(1, |max| max.saturating_add(1))
-}
-
-fn append_word(item: &mut ConversationItem, word: &str) {
-    let ItemData::Message(message) = &mut item.data else {
-        return;
-    };
-    let current = message.visible_text();
-    let text = if current.is_empty() {
-        word.to_owned()
-    } else {
-        format!("{current} {word}")
-    };
-    message.content = vec![ContentPart::Text {
-        kind: TextPartKind::OutputText,
-        text,
-    }];
-}
-
-fn list_row(mut row: Value, pending_count: usize, read: Option<&(i64, bool)>) -> Value {
-    if let Value::Object(object) = &mut row {
-        object.remove("items");
-        object.remove("pending_elicitations");
-        object.insert("pending_elicitations_count".into(), json!(pending_count));
-        object.insert(
-            "viewer_last_seen".into(),
-            json!(read.map(|(last_seen, _)| last_seen)),
-        );
-        object.insert(
-            "viewer_unread".into(),
-            json!(read.is_some_and(|(_, unread)| *unread)),
-        );
-    }
-    row
-}
-
-fn snapshot_json(session: &WorkspaceSession, include_items: bool) -> Value {
-    let mut value = serde_json::to_value(&session.snapshot).unwrap_or(Value::Null);
-    if !include_items && let Value::Object(object) = &mut value {
-        object.insert("items".into(), Value::Array(Vec::new()));
-    }
-    value
-}
-
-fn permission(session: &WorkspaceSession) -> i64 {
-    session
-        .snapshot
-        .permission_level
-        .value()
-        .copied()
-        .unwrap_or(0)
-}
-
-fn clearable(value: &Value) -> Result<Value, Reject> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::String(text) if matches!(text.as_str(), "default" | "off" | "reset") => {
-            Ok(Value::Null)
+methods! {
+    fn demo_directory(directory: &[&str]) -> Routed {
+        lut! { directory;
+            [] | [""] => Ok((200, json!({"data": [{"name": "demo", "path": "/demo", "type": "directory"}, {"name": "notes.txt", "path": "/demo-notes.txt", "type": "file"}], "has_more": false})));
+            ["demo"] => Ok((200, json!({"data": [], "has_more": false})));
+            _ => Err(Reject(404, "Not Found"));
         }
-        Value::String(_) => Ok(value.clone()),
-        _ => Err(Reject(422, "Expected a string")),
+    }
+    fn hosts() -> Value { json!({"hosts": [{"host_id": DEMO_HOST_ID, "name": "Offline demo host", "status": "online", "configured_harnesses": {"codex-native": true, "claude-native": true}}]}) }
+    fn agent_value(agent: &HarnessChoice) -> Value { json!({"id": agent.id, "name": agent.name, "harness": agent.harness, "builtin": true}) }
+    fn agents() -> Value { json!({"data": demo_agents().iter().map(agent_value).collect::<Vec<_>>(), "has_more": false}) }
+    fn agent(id: &str) -> Routed { demo_agents().iter().find(|a| a.id == id).map(|a| (200, agent_value(a))).ok_or(Reject(404, "Not Found")) }
+    fn upgrade(session: &mut WorkspaceSession) {
+        if let Some(snapshot) = configured_snapshot(&session.snapshot) {
+            session.snapshot = snapshot;
+            session.revision = session.revision.saturating_add(1);
+        }
+    }
+    fn configured_snapshot(snapshot: &SessionSnapshot) -> Option<SessionSnapshot> {
+        let mut object = snapshot_fields(snapshot).ok()?;
+        configure_snapshot(&mut object);
+        SessionSnapshot::from_value(Value::Object(object)).ok()
+    }
+    fn snapshot_fields(snapshot: &SessionSnapshot) -> Result<Map<String, Value>, Reject> { encoded_fields(serde_json::to_value(snapshot)) }
+    fn encoded_fields(encoded: Result<Value, serde_json::Error>) -> Result<Map<String, Value>, Reject> {
+        lut! { encoded; Ok(Value::Object(fields)) => Ok(fields); _ => Err(Reject(500, "Could not encode the session")); }
+    }
+    fn labels_mut(object: &mut Map<String, Value>) -> Result<&mut Map<String, Value>, Reject> {
+        lut! { object.entry("labels").or_insert_with(|| Value::Object(Map::new())); Value::Object(labels) => Ok(labels); _ => Err(Reject(500, "labels are not an object")); }
+    }
+    fn next_sequence(sessions: &[WorkspaceSession]) -> u64 {
+        let suffix = |id: &str| id.rsplit_once('-').and_then(|(_, n)| n.parse::<u64>().ok());
+        sessions.iter().flat_map(|s| std::iter::once(suffix(&s.snapshot.id)).chain(s.snapshot.items.iter().map(|i| suffix(&i.id)))).flatten().max().map_or(1, |m| m.saturating_add(1))
+    }
+    fn append_word(item: &mut ConversationItem, word: &str) {
+        let ItemData::Message(message) = &mut item.data else { return; };
+        let current = message.visible_text();
+        let text = choose! { current.is_empty() => word.to_owned(); fmt! { "{current} {word}" } };
+        message.content = vec![ContentPart::Text { kind: TextPartKind::OutputText, text }];
+    }
+    fn list_row(mut row: Value, pending_count: usize, read: Option<&(i64, bool)>) -> Value {
+        if let Value::Object(obj) = &mut row {
+            obj.remove("items");
+            obj.remove("pending_elicitations");
+            obj.insert("pending_elicitations_count".into(), json!(pending_count));
+            obj.insert("viewer_last_seen".into(), json!(read.map(|(s, _)| s)));
+            obj.insert("viewer_unread".into(), json!(read.is_some_and(|(_, u)| *u)));
+        }
+        row
+    }
+    fn snapshot_json(session: &WorkspaceSession, include_items: bool) -> Value {
+        let mut value = serde_json::to_value(&session.snapshot).unwrap_or(Value::Null);
+        if !include_items && let Value::Object(obj) = &mut value { obj.insert("items".into(), Value::Array(Vec::new())); }
+        value
+    }
+    fn permission(session: &WorkspaceSession) -> i64 { session.snapshot.permission_level.value().copied().unwrap_or(0) }
+    fn clearable(value: &Value) -> Result<Value, Reject> {
+        lut! { value; Value::Null => Ok(Value::Null); Value::String(t) if matches!(t.as_str(), "default" | "off" | "reset") => Ok(Value::Null); Value::String(_) => Ok(value.clone()); _ => Err(Reject(422, "Expected a string")); }
+    }
+    fn list_envelope<T>(items: &[T], query: &BTreeMap<String, String>, default_limit: usize, id_of: impl Fn(&T) -> &str, encode: impl Fn(&T) -> Value) -> (u16, Value) {
+        let limit = query.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(default_limit);
+        let start = query.get("after").map_or(0, |a| items.iter().position(|i| id_of(i) == a).map_or(items.len(), |i| i.saturating_add(1)));
+        let page: Vec<Value> = items.iter().skip(start).take(limit).map(encode).collect();
+        let id_at = |row: Option<&Value>| row.and_then(|r| r.get("id")).cloned();
+        (200, json!({"object": "list", "first_id": id_at(page.first()), "last_id": id_at(page.last()), "has_more": start.saturating_add(page.len()) < items.len(), "data": page}))
     }
 }
-
-fn list_envelope<T>(
-    items: &[T],
-    query: &BTreeMap<String, String>,
-    default_limit: usize,
-    id_of: impl Fn(&T) -> &str,
-    encode: impl Fn(&T) -> Value,
-) -> (u16, Value) {
-    let limit = query
-        .get("limit")
-        .and_then(|limit| limit.parse::<usize>().ok())
-        .unwrap_or(default_limit);
-    let start = query.get("after").map_or(0, |after| {
-        items
-            .iter()
-            .position(|item| id_of(item) == after)
-            .map_or(items.len(), |index| index.saturating_add(1))
-    });
-    let page: Vec<Value> = items.iter().skip(start).take(limit).map(encode).collect();
-    let has_more = start.saturating_add(page.len()) < items.len();
-    let id_at = |row: Option<&Value>| row.and_then(|row| row.get("id")).cloned();
-    (
-        200,
-        json!({
-            "object": "list",
-            "first_id": id_at(page.first()),
-            "last_id": id_at(page.last()),
-            "has_more": has_more,
-            "data": page,
-        }),
-    )
-}
-
 impl DemoState {
-    fn find(&self, id: &str) -> Result<&WorkspaceSession, Reject> {
-        self.sessions
-            .iter()
-            .find(|session| session.snapshot.id == id)
-            .ok_or(Reject(404, "Session not found"))
-    }
-
-    fn find_mut(&mut self, id: &str) -> Result<&mut WorkspaceSession, Reject> {
-        self.sessions
-            .iter_mut()
-            .find(|session| session.snapshot.id == id)
-            .ok_or(Reject(404, "Session not found"))
-    }
-
-    fn require_write(&self, id: &str) -> Result<&WorkspaceSession, Reject> {
-        let session = self.find(id)?;
-        require(
-            permission(session) >= 2,
-            403,
-            "You have read-only access to this session.",
-        )?;
-        Ok(session)
-    }
-
-    fn commit_snapshot(&mut self, id: &str, object: Map<String, Value>, err: Reject) -> Routed {
-        let snapshot = SessionSnapshot::from_value(Value::Object(object)).map_err(|_| err)?;
-        let session = self.find_mut(id)?;
-        session.snapshot = snapshot;
-        session.revision = session.revision.saturating_add(1);
-        Ok((200, snapshot_json(session, false)))
-    }
-
-    const fn allocate(&mut self) -> u64 {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        id
-    }
-
-    fn list(&self, query: &BTreeMap<String, String>) -> (u16, Value) {
-        let include_archived = query.get("include_archived").map(String::as_str) == Some("true");
-        let mut rows: Vec<&WorkspaceSession> = self
-            .sessions
-            .iter()
-            .filter(|session| include_archived || session.snapshot.archived.value() != Some(&true))
-            .filter(|session| {
-                query.get("project").is_none_or(|name| {
-                    name == DEMO_PROJECT_NAME
-                        && session.snapshot.project_id.value().map(String::as_str)
-                            == Some(DEMO_PROJECT_ID)
-                })
-            })
-            .collect();
-        if query.contains_key("project")
-            && query.get("sort_by").map(String::as_str) == Some("updated_at")
-        {
-            rows.sort_by(|left, right| {
-                right
-                    .snapshot
-                    .updated_at
-                    .value()
-                    .cmp(&left.snapshot.updated_at.value())
-                    .then_with(|| left.snapshot.id.cmp(&right.snapshot.id))
-            });
+    methods! {
+        fn find(&self, id: &str) -> Result<&WorkspaceSession, Reject> { self.sessions.iter().find(|s| s.snapshot.id == id).ok_or(Reject(404, "Session not found")) }
+        fn find_mut(&mut self, id: &str) -> Result<&mut WorkspaceSession, Reject> { self.sessions.iter_mut().find(|s| s.snapshot.id == id).ok_or(Reject(404, "Session not found")) }
+        fn require_write(&self, id: &str) -> Result<&WorkspaceSession, Reject> {
+            let session = self.find(id)?;
+            require(permission(session) >= 2, 403, "You have read-only access to this session.")?;
+            Ok(session)
         }
-        list_envelope(
-            &rows,
-            query,
-            20,
-            |session| session.snapshot.id.as_str(),
-            |session| {
-                list_row(
-                    snapshot_json(session, false),
-                    session.snapshot.pending_elicitations.len(),
-                    self.reads.get(&session.snapshot.id),
-                )
-            },
-        )
-    }
-
-    fn read_state(&mut self, id: &str, body: &Value) -> Routed {
-        self.find(id)?;
-        let last_seen = body
-            .get("last_seen")
-            .and_then(Value::as_i64)
-            .ok_or(Reject(422, "last_seen must be an integer"))?;
-        let unread = body
-            .get("unread")
-            .and_then(Value::as_bool)
-            .ok_or(Reject(422, "unread must be a boolean"))?;
-        self.reads.insert(id.to_owned(), (last_seen, unread));
-        Ok((204, Value::Null))
-    }
-
-    fn snapshot(&self, id: &str) -> Routed {
-        Ok((200, snapshot_json(self.find(id)?, false)))
-    }
-
-    fn items(&self, id: &str, query: &BTreeMap<String, String>) -> Routed {
-        let session = self.find(id)?;
-        let mut items: Vec<&ConversationItem> = session.snapshot.items.iter().collect();
-        if query.get("type").map(String::as_str) == Some("message") {
-            items.retain(|item| matches!(item.data, ItemData::Message(_)));
+        fn commit_snapshot(&mut self, id: &str, object: Map<String, Value>, err: Reject) -> Routed {
+            let snapshot = SessionSnapshot::from_value(Value::Object(object)).map_err(|_| err)?;
+            let session = self.find_mut(id)?;
+            session.snapshot = snapshot;
+            session.revision = session.revision.saturating_add(1);
+            Ok((200, snapshot_json(session, false)))
         }
-        if query.get("order").map(String::as_str) == Some("desc") {
-            items.reverse();
+        const fn allocate(&mut self) -> u64 { let id = self.next_id; self.next_id = self.next_id.saturating_add(1); id }
+        fn list(&self, query: &BTreeMap<String, String>) -> (u16, Value) {
+            let include_archived = query.get("include_archived").map(String::as_str) == Some("true");
+            let mut rows: Vec<&WorkspaceSession> = self.sessions.iter()
+                .filter(|s| include_archived || s.snapshot.archived.value() != Some(&true))
+                .filter(|s| query.get("project").is_none_or(|n| n == DEMO_PROJECT_NAME && s.snapshot.project_id.value().map(String::as_str) == Some(DEMO_PROJECT_ID)))
+                .collect();
+            if query.contains_key("project") && query.get("sort_by").map(String::as_str) == Some("updated_at") {
+                rows.sort_by(|l, r| r.snapshot.updated_at.value().cmp(&l.snapshot.updated_at.value()).then_with(|| l.snapshot.id.cmp(&r.snapshot.id)));
+            }
+            list_envelope(&rows, query, 20, |s| s.snapshot.id.as_str(), |s| list_row(snapshot_json(s, false), s.snapshot.pending_elicitations.len(), self.reads.get(&s.snapshot.id)))
         }
-        Ok(list_envelope(
-            &items,
-            query,
-            100,
-            |item| item.id.as_str(),
-            |item| serde_json::to_value(item).unwrap_or(Value::Null),
-        ))
-    }
-
-    fn patch(&mut self, id: &str, body: &Value) -> Routed {
-        let fields = body.as_object().ok_or(Reject(422, "Expected an object"))?;
-        require(
-            fields.keys().all(|k| PATCH_FIELDS.contains(&k.as_str())),
-            422,
-            "Extra inputs are not permitted",
-        )?;
-        let session = self.find(id)?;
-        let level = permission(session);
-        let only_pin = fields.len() == 1 && fields.contains_key("labels");
-        require(
-            level >= 2 || (only_pin && level >= 1),
-            403,
-            "You have read-only access to this session.",
-        )?;
-        require(
-            !fields.contains_key("archived") || level >= 4,
-            403,
-            "Only the owner can archive this session.",
-        )?;
-        let mut object = snapshot_fields(&session.snapshot)?;
-        for (key, value) in fields {
-            match key.as_str() {
-                "labels" => {
-                    let updates = value
-                        .as_object()
-                        .ok_or(Reject(422, "labels must be an object"))?;
-                    let labels = labels_mut(&mut object)?;
-                    for (label, text) in updates {
-                        match text.as_str() {
-                            Some("") => {
-                                labels.remove(label);
-                            }
-                            Some(_) => {
-                                labels.insert(label.clone(), text.clone());
-                            }
-                            None => return Err(Reject(422, "label values must be strings")),
+        fn read_state(&mut self, id: &str, body: &Value) -> Routed {
+            self.find(id)?;
+            let last_seen = body.get("last_seen").and_then(Value::as_i64).ok_or(Reject(422, "last_seen must be an integer"))?;
+            let unread = body.get("unread").and_then(Value::as_bool).ok_or(Reject(422, "unread must be a boolean"))?;
+            self.reads.insert(id.to_owned(), (last_seen, unread));
+            Ok((204, Value::Null))
+        }
+        fn snapshot(&self, id: &str) -> Routed { Ok((200, snapshot_json(self.find(id)?, false))) }
+        fn items(&self, id: &str, query: &BTreeMap<String, String>) -> Routed {
+            let mut items: Vec<&ConversationItem> = self.find(id)?.snapshot.items.iter().collect();
+            if query.get("type").map(String::as_str) == Some("message") { items.retain(|i| matches!(i.data, ItemData::Message(_))); }
+            if query.get("order").map(String::as_str) == Some("desc") { items.reverse(); }
+            Ok(list_envelope(&items, query, 100, |i| i.id.as_str(), |i| serde_json::to_value(i).unwrap_or(Value::Null)))
+        }
+        fn patch(&mut self, id: &str, body: &Value) -> Routed {
+            let fields = body.as_object().ok_or(Reject(422, "Expected an object"))?;
+            require(fields.keys().all(|k| PATCH_FIELDS.contains(&k.as_str())), 422, "Extra inputs are not permitted")?;
+            let session = self.find(id)?;
+            let level = permission(session);
+            let only_pin = fields.len() == 1 && fields.contains_key("labels");
+            require(level >= 2 || (only_pin && level >= 1), 403, "You have read-only access to this session.")?;
+            require(!fields.contains_key("archived") || level >= 4, 403, "Only the owner can archive this session.")?;
+            let mut object = snapshot_fields(&session.snapshot)?;
+            for (key, value) in fields {
+                lut! { key.as_str();
+                    "labels" => {
+                        let updates = value.as_object().ok_or(Reject(422, "labels must be an object"))?;
+                        let labels = labels_mut(&mut object)?;
+                        for (label, text) in updates {
+                            lut! { text.as_str(); Some("") => { labels.remove(label); }; Some(_) => { labels.insert(label.clone(), text.clone()); }; None => return Err(Reject(422, "label values must be strings")); }
                         }
-                    }
-                }
-                "model_override" => {
-                    let choice = clearable(value)?;
-                    let running = if choice.is_null() {
-                        json!(demo_configuration().base_model)
-                    } else {
-                        choice.clone()
                     };
-                    confirm_model(&mut object, running);
-                    object.insert(key.clone(), choice);
-                }
-                "reasoning_effort" => {
-                    object.insert(key.clone(), clearable(value)?);
-                }
-                // A harness confirms a switched mode through its label.
-                "permission_mode" | "approval_mode" => {
-                    let label = if key == "permission_mode" {
-                        PERMISSION_MODE_LABEL
-                    } else {
-                        APPROVAL_MODE_LABEL
+                    "model_override" => {
+                        let choice = clearable(value)?;
+                        confirm_model(&mut object, choose! { choice.is_null() => json!(demo_configuration().base_model); choice.clone() });
+                        object.insert(key.clone(), choice);
                     };
-                    labels_mut(&mut object)?.insert(label.to_owned(), value.clone());
+                    "reasoning_effort" => { object.insert(key.clone(), clearable(value)?); };
+                    "permission_mode" | "approval_mode" => { labels_mut(&mut object)?.insert(choose! { key == "permission_mode" => PERMISSION_MODE_LABEL; APPROVAL_MODE_LABEL }.to_owned(), value.clone()); };
+                    _ => { object.insert(key.clone(), value.clone()); };
                 }
-                _ => {
-                    object.insert(key.clone(), value.clone());
-                }
             }
+            self.commit_snapshot(id, object, Reject(422, "Invalid update"))
         }
-        self.commit_snapshot(id, object, Reject(422, "Invalid update"))
-    }
-
-    fn delete(&mut self, id: &str) -> Routed {
-        require(
-            permission(self.find(id)?) >= 4,
-            403,
-            "Only the owner can delete this session.",
-        )?;
-        self.sessions.retain(|session| session.snapshot.id != id);
-        self.replies.remove(id);
-        self.reads.remove(id);
-        Ok((200, json!({"deleted": true})))
-    }
-
-    fn event(&mut self, id: &str, body: &Value) -> Routed {
-        self.require_write(id)?;
-        match str_of(body, "type") {
-            Some("message") => self.message(id, body),
-            Some("interrupt") => {
-                self.interrupt(id)?;
-                Ok((202, json!({"queued": false})))
+        fn delete(&mut self, id: &str) -> Routed {
+            require(permission(self.find(id)?) >= 4, 403, "Only the owner can delete this session.")?;
+            self.sessions.retain(|s| s.snapshot.id != id);
+            self.replies.remove(id);
+            self.reads.remove(id);
+            Ok((200, json!({"deleted": true})))
+        }
+        fn event(&mut self, id: &str, body: &Value) -> Routed {
+            self.require_write(id)?;
+            lut! { str_of(body, "type"); Some("message") => self.message(id, body); Some("interrupt") => { self.interrupt(id)?; Ok((202, json!({"queued": false}))) }; _ => Err(Reject(400, "Unsupported event type")); }
+        }
+        fn message(&mut self, id: &str, body: &Value) -> Routed {
+            let session = self.find(id)?;
+            require(session.snapshot.archived.value() != Some(&true), 409, "Restore this session before sending a message.")?;
+            require(session.snapshot.pending_elicitations.is_empty(), 409, "Respond to the pending request before sending a message.")?;
+            require(!self.replies.contains_key(id), 409, "Wait for the reply or stop it before sending another message.")?;
+            let content = body.get("data").and_then(|d| d.get("content")).and_then(Value::as_array).ok_or(Reject(400, "A message needs content"))?;
+            let text = content.iter().filter(|p| str_of(p, "type") == Some("input_text")).filter_map(|p| str_of(p, "text")).collect::<Vec<_>>().join("\n");
+            let text = text.trim();
+            let mut parts: Vec<Value> = content.iter().filter(|p| str_of(p, "type") != Some("input_text")).cloned().collect();
+            require(!text.is_empty() || !parts.is_empty(), 400, "Write a message before sending.")?;
+            if !text.is_empty() { parts.push(json!({"type": "input_text", "text": text})); }
+            let seq = self.allocate();
+            let (user_id, reply_id, now) = (fmt! { "{id}-user-{seq}" }, fmt! { "{id}-reply-{seq}" }, self.now);
+            let user = ConversationItem::from_value(json!({"id": user_id, "type": "message", "role": "user", "status": "completed", "created_at": now, "content": parts})).map_err(|_| Reject(400, "Invalid message content"))?;
+            let reply = ConversationItem::from_value(json!({"id": reply_id, "type": "message", "role": "assistant", "status": "in_progress", "created_at": now, "content": []})).map_err(|_| Reject(500, "Could not start the reply"))?;
+            let session = self.find_mut(id)?;
+            session.snapshot.items.extend([user, reply]);
+            session.snapshot.status = SessionStatus::Running;
+            touch(session, now);
+            let (reply_text, ticks_per_word) = choose! { text.to_lowercase().contains("in detail") => (DEMO_DETAILED_REPLY_TEXT, DETAILED_REPLY_TICKS_PER_WORD); (DEMO_REPLY_TEXT, 1) };
+            self.replies.insert(id.to_owned(), build! { ActiveReply { item_id: reply_id, words_sent: 0, text: reply_text, ticks_per_word, idle_ticks: 0 } });
+            Ok((202, json!({"queued": true, "item_id": user_id})))
+        }
+        fn interrupt(&mut self, id: &str) -> Result<(), Reject> {
+            let Some(reply) = self.replies.remove(id) else { return Ok(()); };
+            let now = self.now;
+            let session = self.find_mut(id)?;
+            if let Some(item) = session.snapshot.items.iter_mut().find(|i| i.id == reply.item_id) {
+                append_text(item, REPLY_STOPPED);
+                item.status = Some(ItemStatus::Incomplete);
             }
-            _ => Err(Reject(400, "Unsupported event type")),
+            session.snapshot.status = SessionStatus::Idle;
+            touch(session, now);
+            Ok(())
         }
-    }
-
-    fn message(&mut self, id: &str, body: &Value) -> Routed {
-        let session = self.find(id)?;
-        require(
-            session.snapshot.archived.value() != Some(&true),
-            409,
-            "Restore this session before sending a message.",
-        )?;
-        require(
-            session.snapshot.pending_elicitations.is_empty(),
-            409,
-            "Respond to the pending request before sending a message.",
-        )?;
-        require(
-            !self.replies.contains_key(id),
-            409,
-            "Wait for the reply or stop it before sending another message.",
-        )?;
-        let content = body
-            .get("data")
-            .and_then(|d| d.get("content"))
-            .and_then(Value::as_array)
-            .ok_or(Reject(400, "A message needs content"))?;
-        let text = content
-            .iter()
-            .filter(|p| str_of(p, "type") == Some("input_text"))
-            .filter_map(|p| str_of(p, "text"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let text = text.trim();
-        let mut parts: Vec<Value> = content
-            .iter()
-            .filter(|p| str_of(p, "type") != Some("input_text"))
-            .cloned()
-            .collect();
-        require(
-            !text.is_empty() || !parts.is_empty(),
-            400,
-            "Write a message before sending.",
-        )?;
-        if !text.is_empty() {
-            parts.push(json!({"type": "input_text", "text": text}));
+        fn resolve(&mut self, id: &str, decision_id: &str, body: &Value) -> Routed {
+            let session = self.require_write(id)?;
+            let request = session.snapshot.pending_elicitations.iter().find(|r| r.elicitation_id == decision_id).ok_or(Reject(404, "This request is no longer available."))?;
+            let (action, content) = (body.get("action").and_then(Value::as_str), body.get("content").and_then(Value::as_object));
+            let properties = request.params.requested_schema.as_ref().and_then(|s| s.get("properties")).and_then(Value::as_object);
+            let valid = lut! { (action, properties);
+                (Some("decline" | "cancel"), _) => true;
+                (Some("accept"), None) => content.is_none_or(Map::is_empty);
+                (Some("accept"), Some(p)) if p.is_empty() => content.is_none_or(Map::is_empty);
+                (Some("accept"), Some(p)) => content.is_some_and(|c| !c.is_empty() && c.iter().all(|(k, v)| p.get(k).is_some_and(|prop| prop.get("enum").and_then(Value::as_array).is_none_or(|opts| opts.contains(v)))));
+                _ => false;
+            };
+            require(valid, 422, "Choose a valid response for this request.")?;
+            let now = self.now;
+            let session = self.find_mut(id)?;
+            session.snapshot.pending_elicitations.retain(|r| r.elicitation_id != decision_id);
+            touch(session, now);
+            Ok((202, json!({"queued": false})))
         }
-        let sequence = self.allocate();
-        let user_id = format!("{id}-user-{sequence}");
-        let reply_id = format!("{id}-reply-{sequence}");
-        let now = self.now;
-        let user = ConversationItem::from_value(json!({
-            "id": user_id, "type": "message", "role": "user", "status": "completed", "created_at": now, "content": parts,
-        }))
-        .map_err(|_| Reject(400, "Invalid message content"))?;
-        let reply = ConversationItem::from_value(json!({
-            "id": reply_id, "type": "message", "role": "assistant", "status": "in_progress", "created_at": now, "content": [],
-        }))
-        .map_err(|_| Reject(500, "Could not start the reply"))?;
-        let session = self.find_mut(id)?;
-        session.snapshot.items.extend([user, reply]);
-        session.snapshot.status = SessionStatus::Running;
-        touch(session, now);
-        let (reply_text, ticks_per_word) = if text.to_lowercase().contains("in detail") {
-            (DEMO_DETAILED_REPLY_TEXT, DETAILED_REPLY_TICKS_PER_WORD)
-        } else {
-            (DEMO_REPLY_TEXT, 1)
-        };
-        self.replies.insert(
-            id.to_owned(),
-            ActiveReply {
-                item_id: reply_id,
-                words_sent: 0,
-                text: reply_text,
-                ticks_per_word,
-                idle_ticks: 0,
-            },
-        );
-        Ok((202, json!({"queued": true, "item_id": user_id})))
-    }
-
-    fn interrupt(&mut self, id: &str) -> Result<(), Reject> {
-        let Some(reply) = self.replies.remove(id) else {
-            return Ok(());
-        };
-        let now = self.now;
-        let session = self.find_mut(id)?;
-        if let Some(item) = session
-            .snapshot
-            .items
-            .iter_mut()
-            .find(|item| item.id == reply.item_id)
-        {
-            append_text(item, REPLY_STOPPED);
-            item.status = Some(ItemStatus::Incomplete);
+        fn insert_new(&mut self, fields: Map<String, Value>, err: &'static str) -> Result<Value, Reject> {
+            let snapshot = SessionSnapshot::from_value(Value::Object(fields)).map_err(|_| Reject(500, err))?;
+            let session = WorkspaceSession { revision: 1, snapshot };
+            let response = snapshot_json(&session, false);
+            self.sessions.insert(0, session);
+            Ok(response)
         }
-        session.snapshot.status = SessionStatus::Idle;
-        touch(session, now);
-        Ok(())
-    }
-
-    fn resolve(&mut self, id: &str, decision_id: &str, body: &Value) -> Routed {
-        let session = self.require_write(id)?;
-        let request = session
-            .snapshot
-            .pending_elicitations
-            .iter()
-            .find(|request| request.elicitation_id == decision_id)
-            .ok_or(Reject(404, "This request is no longer available."))?;
-        let action = body.get("action").and_then(Value::as_str);
-        let content = body.get("content").and_then(Value::as_object);
-        let properties = request
-            .params
-            .requested_schema
-            .as_ref()
-            .and_then(|schema| schema.get("properties"))
-            .and_then(Value::as_object);
-        let valid = match (action, properties) {
-            (Some("decline" | "cancel"), _) => true,
-            (Some("accept"), None) => content.is_none_or(Map::is_empty),
-            (Some("accept"), Some(properties)) if properties.is_empty() => {
-                content.is_none_or(Map::is_empty)
+        fn find_agent(body: &Value, key: &str, status: u16, msg: &'static str) -> Result<HarnessChoice, Reject> {
+            let id = str_of(body, key).ok_or(Reject(status, msg))?;
+            demo_agents().into_iter().find(|a| a.id == id).ok_or(Reject(400, "Unknown agent"))
+        }
+        fn create(&mut self, body: &Value) -> Routed {
+            let agent = Self::find_agent(body, "agent_id", 422, "agent_id is required")?;
+            require(str_of(body, "host_id") == Some(DEMO_HOST_ID), 400, "Unknown host")?;
+            require(str_of(body, "project_id").is_none_or(|id| id == DEMO_PROJECT_ID), 404, "Project not found")?;
+            let title = str_of(body, "title").map(str::trim).filter(|t| !t.is_empty()).unwrap_or(DEFAULT_TITLE);
+            let (id, now, harness) = (fmt! { "demo-session-{}", self.allocate() }, self.now, agent.harness.unwrap_or_default());
+            let mut fields = encoded_fields(Ok(json!({
+                "id": id, "status": "idle", "created_at": now, "updated_at": now, "title": title,
+                "project_id": body.get("project_id"), "workspace": str_of(body, "workspace").unwrap_or("/demo"),
+                "agent_id": agent.id, "agent_name": agent.name, "harness": harness,
+                "labels": {}, "archived": false, "permission_level": 4, "items": [], "pending_elicitations": []
+            })))?;
+            configure_snapshot(&mut fields);
+            set_wrapper(&mut fields, wrapper_for(&harness));
+            if let Some(model) = body.get("model_override") {
+                fields.insert("model_override".into(), model.clone());
+                if !model.is_null() { confirm_model(&mut fields, model.clone()); }
             }
-            (Some("accept"), Some(properties)) => content.is_some_and(|content| {
-                !content.is_empty()
-                    && content.iter().all(|(key, value)| {
-                        properties.get(key).is_some_and(|property| {
-                            property
-                                .get("enum")
-                                .and_then(Value::as_array)
-                                .is_none_or(|options| options.contains(value))
-                        })
-                    })
-            }),
-            _ => false,
-        };
-        require(valid, 422, "Choose a valid response for this request.")?;
-        let now = self.now;
-        let session = self.find_mut(id)?;
-        session
-            .snapshot
-            .pending_elicitations
-            .retain(|request| request.elicitation_id != decision_id);
-        touch(session, now);
-        Ok((202, json!({"queued": false})))
-    }
-
-    fn insert_new(
-        &mut self,
-        fields: Map<String, Value>,
-        err: &'static str,
-    ) -> Result<Value, Reject> {
-        let snapshot =
-            SessionSnapshot::from_value(Value::Object(fields)).map_err(|_| Reject(500, err))?;
-        let session = WorkspaceSession {
-            revision: 1,
-            snapshot,
-        };
-        let response = snapshot_json(&session, false);
-        self.sessions.insert(0, session);
-        Ok(response)
-    }
-
-    fn find_agent(
-        body: &Value,
-        key: &str,
-        missing_status: u16,
-        missing_msg: &'static str,
-    ) -> Result<HarnessChoice, Reject> {
-        let id = str_of(body, key).ok_or(Reject(missing_status, missing_msg))?;
-        demo_agents()
-            .into_iter()
-            .find(|a| a.id == id)
-            .ok_or(Reject(400, "Unknown agent"))
-    }
-
-    fn create(&mut self, body: &Value) -> Routed {
-        let agent = Self::find_agent(body, "agent_id", 422, "agent_id is required")?;
-        require(
-            str_of(body, "host_id") == Some(DEMO_HOST_ID),
-            400,
-            "Unknown host",
-        )?;
-        require(
-            str_of(body, "project_id").is_none_or(|id| id == DEMO_PROJECT_ID),
-            404,
-            "Project not found",
-        )?;
-        let title = str_of(body, "title")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .unwrap_or(DEFAULT_TITLE);
-        let id = format!("demo-session-{}", self.allocate());
-        let now = self.now;
-        let harness = agent.harness.unwrap_or_default();
-        let mut fields = encoded_fields(Ok(json!({
-            "id": id, "status": "idle", "created_at": now, "updated_at": now, "title": title,
-            "project_id": body.get("project_id"), "workspace": str_of(body, "workspace").unwrap_or("/demo"),
-            "agent_id": agent.id, "agent_name": agent.name, "harness": harness,
-            "labels": {}, "archived": false, "permission_level": 4, "items": [], "pending_elicitations": [],
-        })))?;
-        configure_snapshot(&mut fields);
-        set_wrapper(&mut fields, wrapper_for(&harness));
-        if let Some(model) = body.get("model_override") {
-            fields.insert("model_override".into(), model.clone());
-            if !model.is_null() {
-                confirm_model(&mut fields, model.clone());
+            if let Some(args) = body.get("terminal_launch_args") { fields.insert("terminal_launch_args".into(), args.clone()); }
+            Ok((201, self.insert_new(fields, "Could not create the session")?))
+        }
+        fn rewind(&mut self, id: &str, body: &Value) -> Routed {
+            let item_id = str_of(body, "item_id").ok_or(Reject(422, "item_id is required"))?;
+            let session = self.find(id)?;
+            require(permission(session) >= 4, 403, "Only the owner can rewind this session.")?;
+            let harness = session.snapshot.harness.value().cloned().unwrap_or_default();
+            require(matches!(harness.as_str(), "claude-native" | "claude-sdk"), 400, "/rewind is not available for this session type.")?;
+            require(!self.replies.contains_key(id), 400, "Stop the current turn before running /rewind.")?;
+            let not_a_prompt = || Reject(400, "/rewind needs one of this session's prompts.");
+            let items = &session.snapshot.items;
+            let (index, item) = items.iter().enumerate().find(|(_, i)| i.id == item_id).ok_or_else(not_a_prompt)?;
+            let prompt = lut! { &item.data; ItemData::Message(m) if m.role == MessageRole::User && !m.is_meta => m.visible_text(); _ => return Err(not_a_prompt()); };
+            let kept: Vec<Value> = items.iter().take(index).map(|i| serde_json::to_value(i).unwrap_or(Value::Null)).collect();
+            let mut fields = snapshot_fields(&session.snapshot)?;
+            let (rewound_id, now) = (fmt! { "demo-session-{}", self.allocate() }, self.now);
+            for (k, v) in [("id", json!(rewound_id)), ("items", Value::Array(kept)), ("status", json!("idle")), ("created_at", json!(now)), ("updated_at", json!(now)), ("pending_elicitations", json!([]))] {
+                fields.insert(k.into(), v);
             }
+            self.insert_new(fields, "Could not rewind the session")?;
+            Ok((200, json!({"session_id": rewound_id, "prompt": prompt, "attachments": [], "attachments_incomplete": false})))
         }
-        if let Some(args) = body.get("terminal_launch_args") {
-            fields.insert("terminal_launch_args".into(), args.clone());
+        fn switch_agent(&mut self, id: &str, body: &Value) -> Routed {
+            let session = self.require_write(id)?;
+            let target = Self::find_agent(body, "agent_id", 400, "Unknown agent")?;
+            let mut object = snapshot_fields(&session.snapshot)?;
+            let harness = target.harness.clone().unwrap_or_default();
+            for (k, v) in [("agent_id", json!(target.id)), ("agent_name", json!(target.name)), ("harness", json!(harness)), ("model_override", Value::Null), ("reasoning_effort", Value::Null)] {
+                object.insert(k.into(), v);
+            }
+            confirm_model(&mut object, json!(demo_configuration().base_model));
+            set_wrapper(&mut object, wrapper_for(&harness));
+            self.commit_snapshot(id, object, Reject(500, "Could not switch"))
         }
-        Ok((
-            201,
-            self.insert_new(fields, "Could not create the session")?,
-        ))
-    }
-
-    fn rewind(&mut self, id: &str, body: &Value) -> Routed {
-        let item_id = str_of(body, "item_id").ok_or(Reject(422, "item_id is required"))?;
-        let session = self.find(id)?;
-        require(
-            permission(session) >= 4,
-            403,
-            "Only the owner can rewind this session.",
-        )?;
-        let harness = session
-            .snapshot
-            .harness
-            .value()
-            .cloned()
-            .unwrap_or_default();
-        require(
-            matches!(harness.as_str(), "claude-native" | "claude-sdk"),
-            400,
-            "/rewind is not available for this session type.",
-        )?;
-        require(
-            !self.replies.contains_key(id),
-            400,
-            "Stop the current turn before running /rewind.",
-        )?;
-        let not_a_prompt = || Reject(400, "/rewind needs one of this session's prompts.");
-        let items = &session.snapshot.items;
-        let (index, item) = items
-            .iter()
-            .enumerate()
-            .find(|(_, item)| item.id == item_id)
-            .ok_or_else(not_a_prompt)?;
-        let prompt = match &item.data {
-            ItemData::Message(m) if m.role == MessageRole::User && !m.is_meta => m.visible_text(),
-            _ => return Err(not_a_prompt()),
-        };
-        let kept: Vec<Value> = items
-            .iter()
-            .take(index)
-            .map(|i| serde_json::to_value(i).unwrap_or(Value::Null))
-            .collect();
-        let mut fields = snapshot_fields(&session.snapshot)?;
-        let rewound_id = format!("demo-session-{}", self.allocate());
-        let now = self.now;
-        for (k, v) in [
-            ("id", json!(rewound_id)),
-            ("items", Value::Array(kept)),
-            ("status", json!("idle")),
-            ("created_at", json!(now)),
-            ("updated_at", json!(now)),
-            ("pending_elicitations", json!([])),
-        ] {
-            fields.insert(k.into(), v);
-        }
-        self.insert_new(fields, "Could not rewind the session")?;
-        Ok((
-            200,
-            json!({"session_id": rewound_id, "prompt": prompt, "attachments": [], "attachments_incomplete": false}),
-        ))
-    }
-
-    fn switch_agent(&mut self, id: &str, body: &Value) -> Routed {
-        let session = self.require_write(id)?;
-        let target = Self::find_agent(body, "agent_id", 400, "Unknown agent")?;
-        let mut object = snapshot_fields(&session.snapshot)?;
-        let harness = target.harness.clone().unwrap_or_default();
-        for (k, v) in [
-            ("agent_id", json!(target.id)),
-            ("agent_name", json!(target.name)),
-            ("harness", json!(harness)),
-            ("model_override", Value::Null),
-            ("reasoning_effort", Value::Null),
-        ] {
-            object.insert(k.into(), v);
-        }
-        confirm_model(&mut object, json!(demo_configuration().base_model));
-        set_wrapper(&mut object, wrapper_for(&harness));
-        self.commit_snapshot(id, object, Reject(500, "Could not switch"))
     }
 }
-
-/// Ids of every session in `workspace`, in order (for tests and previews).
-#[must_use]
-pub fn session_ids(workspace: &Workspace) -> Vec<String> {
-    workspace
-        .sessions
-        .iter()
-        .map(|session| session.snapshot.id.clone())
-        .collect()
-}
-
-/// Every item id of every session, for collision checks.
-#[must_use]
-pub fn item_ids(workspace: &Workspace) -> BTreeSet<String> {
-    workspace
-        .sessions
-        .iter()
-        .flat_map(|session| session.snapshot.items.iter().map(|item| item.id.clone()))
-        .collect()
+methods! {
+    #[must_use] pub fn session_ids(workspace: &Workspace) -> Vec<String> => "Ids of every session in `workspace`, in order (for tests and previews)." {
+        workspace.sessions.iter().map(|s| s.snapshot.id.clone()).collect()
+    }
+    #[must_use] pub fn item_ids(workspace: &Workspace) -> BTreeSet<String> => "Every item id of every session, for collision checks." {
+        workspace.sessions.iter().flat_map(|s| s.snapshot.items.iter().map(|i| i.id.clone())).collect()
+    }
 }
 
 #[cfg(test)]

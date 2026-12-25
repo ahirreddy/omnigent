@@ -12,11 +12,9 @@ import OmnigentStores
 import OmnigentUIComponents
 import UIKit
 
-@main
-final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
+@main final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
   static let supervision = PhoneSupervision()
   static let theme = ThemePreferences()
-
   func application(
     _ application: UIApplication,
     // swiftlint:disable:next discouraged_optional_collection
@@ -38,51 +36,47 @@ final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
   }
   // Restored sessions can reuse an obsolete delegate and skip configurationForConnecting.
   @objc private func restoreWindow(_ notification: Notification) {
-    guard let scene = notification.object as? UIWindowScene,
-      scene.session.role == .windowApplication, !(scene.delegate is PhoneSceneDelegate),
-      scene.windows.isEmpty
+    guard let scn = notification.object as? UIWindowScene, scn.session.role == .windowApplication,
+      !(scn.delegate is PhoneSceneDelegate), scn.windows.isEmpty
     else { return }
-    let delegate = PhoneSceneDelegate()
-    scene.delegate = delegate
-    delegate.attach(to: scene)
+    let del = PhoneSceneDelegate()
+    scn.delegate = del
+    del.attach(to: scn)
   }
   func application(
     _ application: UIApplication, configurationForConnecting session: UISceneSession,
     options: UIScene.ConnectionOptions
   ) -> UISceneConfiguration {
-    let config = UISceneConfiguration(name: "Workspace", sessionRole: session.role)
-    config.delegateClass = PhoneSceneDelegate.self
-    return config
+    let cfg = UISceneConfiguration(name: "Workspace", sessionRole: session.role)
+    cfg.delegateClass = PhoneSceneDelegate.self
+    return cfg
   }
 }
 
 final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private var root: IOSRootView? { window?.rootViewController as? IOSRootView }
-
   func scene(
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
-  ) {
-    if let windowScene = scene as? UIWindowScene { attach(to: windowScene, options: options) }
-  }
+  ) { if let scn = scene as? UIWindowScene { attach(to: scn, options: options) } }
   func attach(to scene: UIWindowScene, options: UIScene.ConnectionOptions? = nil) {
     guard window == nil else { return }
-    let request =
+    let req =
       options?.userActivities.compactMap(PhoneWindowRequest.init(activity:)).first
       ?? scene.session.stateRestorationActivity.flatMap(PhoneWindowRequest.init(activity:))
-    let (controller, win) = (IOSRootView(request: request), UIWindow(windowScene: scene))
-    (win.rootViewController, window) = (controller, win)
+    let (ctl, win) = (IOSRootView(request: req), UIWindow(windowScene: scene))
+    (win.rootViewController, window) = (ctl, win)
     win.makeKeyAndVisible()
     if let url = options?.urlContexts.first?.url
       ?? options?.userActivities.compactMap(\.webpageURL).first
     {
-      controller.receive(url)
-    } else if request == nil, let launch = IOSWorkspace.launchLink {
-      controller.receive(launch)
+      ctl.receive(url)
+    } else if req == nil, let launch = IOSWorkspace.launchLink {
+      ctl.receive(launch)
     }
   }
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-    for context in contexts { root?.receive(context.url) }
+    for ctx in contexts { root?.receive(ctx.url) }
   }
   func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
     if let url = userActivity.webpageURL { root?.receive(url) }
@@ -110,10 +104,10 @@ final class IOSRootView: OmnigentCommandController {
       }
     }
   }
-  private var (fallback, start, hinge, isConnected):
-    (
-      NativeViewContext, Task<Void, Never>?, HingePosture, Bool
-    ) = (NativeViewContext(), nil, .unavailable, false)
+  private var (fallback, start): (NativeViewContext, Task<Void, Never>?) = (
+    NativeViewContext(), nil
+  )
+  private var (hinge, isConnected): (HingePosture, Bool) = (.unavailable, false)
   private var (hostConstraints, alertTints): ([NSLayoutConstraint], [UIColor]) = ([], [])
   private weak var mountedServer: UIView?
   private var extendsEdges = false { didSet { if oldValue != extendsEdges { pinHost() } } }
@@ -123,14 +117,12 @@ final class IOSRootView: OmnigentCommandController {
   private lazy var links = PhoneDeepLinks(
     selection: workspace.selectionBinding,
     switchServer: { [weak workspace] in workspace?.switchServer(to: $0) })
-
   init(request: PhoneWindowRequest?) {
     workspace = IOSWorkspace(request: request)
     super.init(nibName: nil, bundle: nil)
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   var restorationActivity: NSUserActivity { workspace.restorationActivity }
-
   override func viewDidLoad() {
     super.viewDidLoad()
     (view.backgroundColor, host.translatesAutoresizingMaskIntoConstraints) = (
@@ -148,7 +140,7 @@ final class IOSRootView: OmnigentCommandController {
       UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self, UITraitDisplayScale.self,
       UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self,
       UITraitLegibilityWeight.self,
-    ]) { (controller: Self, _: UITraitCollection) in controller.refresh() }
+    ]) { (ctl: Self, _: UITraitCollection) in ctl.refresh() }
     for name in unsafe [
       UIAccessibility.reduceMotionStatusDidChangeNotification,
       UIAccessibility.reduceTransparencyStatusDidChangeNotification,
@@ -189,7 +181,7 @@ final class IOSRootView: OmnigentCommandController {
   }
   private func render(_ input: NativeViewContext) {
     var ctx = input
-    let (session, theme, active) = (
+    let (ses, theme, active) = (
       workspace.session, PhoneAppDelegate.theme, workspace.phase == .active
     )
     let style: UIUserInterfaceStyle =
@@ -198,21 +190,21 @@ final class IOSRootView: OmnigentCommandController {
     (ctx.windowIsActive, ctx.appearsActive, ctx.windowRestoresTabs) = (active, active, true)
     ctx.apply(theme)
     ctx.appearanceSettings(theme)
-    ctx.serverCommands = session.map(workspace.serverCommands)
+    ctx.serverCommands = ses.map(workspace.serverCommands)
     let tints = [InterfaceScheme.light, .dark].map { scheme in
-      var appearance = ctx
-      appearance.colorScheme = scheme
-      return appearance.controlAccent
+      var app = ctx
+      app.colorScheme = scheme
+      return app.controlAccent
     }
     if tints != alertTints {
       alertTints = tints
-      UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor =
-        .adaptive(light: tints[0], dark: tints[1])
+      UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor = .adaptive(
+        light: tints[0], dark: tints[1])
     }
-    let reconnect = supervision.update(&ctx, session: session)
+    let reconnect = supervision.update(&ctx, session: ses)
     fallback = ctx
     links.update(
-      session: session, restoringServer: workspace.restoringServer,
+      session: ses, restoringServer: workspace.restoringServer,
       knownServers: workspace.knownServers, in: ctx)
     if let issue = workspace.demoLoadError {
       let body = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
@@ -223,13 +215,9 @@ final class IOSRootView: OmnigentCommandController {
       show(body)
     } else if let reconnect {
       show(reconnect)
-    } else if let pair = workspace.pairing,
-      workspace.confirmedPairing?.id != pair.id
-    {
+    } else if let pair = workspace.pairing, workspace.confirmedPairing?.id != pair.id {
       show(LoadingCaptionView(title: "Opening Mac workspace…"))
-    } else if let paired =
-      workspace.pairedSession, !paired.isSignedIn
-    {
+    } else if let paired = workspace.pairedSession, !paired.isSignedIn {
       let status =
         host.content as? MacWorkspaceStatus
         ?? MacWorkspaceStatus(
@@ -237,19 +225,19 @@ final class IOSRootView: OmnigentCommandController {
           disconnect: { [weak workspace] in workspace?.disconnectPairing() })
       status.update(paired.signIn.state.phase, in: ctx)
       show(status)
-    } else if let session,
-      !(workspace.restoringServer != nil && session.signIn.state.phase == .disconnected)
+    } else if let ses,
+      !(workspace.restoringServer != nil && ses.signIn.state.phase == .disconnected)
     {
       let root = ServerRootView(
-        session: session, selection: workspace.selectionBinding, isWindowFocused: active,
-        openInNewWindow: workspace.openInNewWindow(session), tabContext: workspace.tabContext,
-        serverSwitching: session.isDemo ? nil : workspace.serverSwitching(session))
-      extendsEdges = session.showsSessions
+        session: ses, selection: workspace.selectionBinding, isWindowFocused: active,
+        openInNewWindow: workspace.openInNewWindow(ses), tabContext: workspace.tabContext,
+        serverSwitching: ses.isDemo ? nil : workspace.serverSwitching(ses))
+      extendsEdges = ses.showsSessions
       if let mountedServer, mountedServer === host.content {
         root.update(mountedServer, in: ctx)
       } else {
-        let content = root.makeView(in: ctx)
-        (host.content, mountedServer) = (content, content)
+        let body = root.makeView(in: ctx)
+        (host.content, mountedServer) = (body, body)
       }
     } else {
       show(LoadingCaptionView(title: "Connecting…"))
@@ -313,7 +301,6 @@ final class MacWorkspaceStatus: NativeSlot {
     UIActivityIndicatorView(style: .medium), UILabel(), UILabel()
   )
   private let (retry, disconnect): (ContentAction, ContentAction)
-
   init(
     in context: NativeViewContext, retry: @escaping @MainActor () -> Void,
     disconnect: @escaping @MainActor () -> Void
@@ -323,7 +310,7 @@ final class MacWorkspaceStatus: NativeSlot {
       ContentAction("Disconnect", in: context, action: disconnect)
     )
     super.init(frame: .zero)
-    for label in [title, detail] { (label.numberOfLines, label.textAlignment) = (0, .center) }
+    for lbl in [title, detail] { (lbl.numberOfLines, lbl.textAlignment) = (0, .center) }
     (title.accessibilityTraits, detail.textColor) = (.header, .secondaryLabel)
     self.retry.identify("paired-workspace-retry")
     self.disconnect.identify("paired-workspace-disconnect")
@@ -332,35 +319,31 @@ final class MacWorkspaceStatus: NativeSlot {
       "Retry", UIImage(systemName: "arrow.clockwise"), 6, .capsule
     )
     self.retry.configuration = style
-    let column = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
-    for view in [spinner, title, detail] as [UIView] { column.append(view) }
+    let col = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
+    for view in [spinner, title, detail] as [UIView] { col.append(view) }
     for btn in [self.retry, self.disconnect] {
-      column.append(SizedContent(btn, width: 200, height: 48))
+      col.append(SizedContent(btn, width: 200, height: 48))
     }
-    content = NativeScrollPane(content: column, centersShortContent: true)
+    content = NativeScrollPane(content: col, centersShortContent: true)
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func update(_ phase: SignInPhase, in context: NativeViewContext) {
     (title.font, detail.font) = (context.font(.headline), context.font(.body))
     (retry.tintColor, disconnect.tintColor) = (context.controlAccent, context.controlAccent)
-    let (spinning, heading, message): (Bool, String, String) =
+    let (spinning, heading, msg) =
       switch phase {
-      case .failed(_, let error): (false, "Mac workspace unavailable", error.message)
+      case .failed(_, let err): (false, "Mac workspace unavailable", err.message)
       case .signInRequired:
         (
           false, "Mac workspace unavailable",
           "Sign in on your Mac and start sharing the workspace again."
         )
       case .connecting:
-        (
-          true, "Opening Mac workspace…",
-          "Your Mac responded. Checking its workspace connection."
-        )
-      default:
-        (true, "Connecting to your Mac…", "Keep your Mac nearby with Wi-Fi and sharing on.")
+        (true, "Opening Mac workspace…", "Your Mac responded. Checking its workspace connection.")
+      default: (true, "Connecting to your Mac…", "Keep your Mac nearby with Wi-Fi and sharing on.")
       }
     if spinning { spinner.startAnimating() } else { spinner.stopAnimating() }
-    (title.text, detail.text) = (heading, message)
+    (title.text, detail.text) = (heading, msg)
     content?.requestLayout()
   }
 }
@@ -389,7 +372,6 @@ extension UIColor {
       return nil
     }
   }()
-
   let request: PhoneWindowRequest?
   private let windowID: UUID
   private var directSession: ServerSession?
@@ -432,16 +414,15 @@ extension UIColor {
       nil
     #endif
   }
-
   init(request: PhoneWindowRequest?) {
     (self.request, windowID) = (request, request?.window ?? UUID())
     if let id = request?.sessionID { selection = .session(id) }
   }
   func transition(to next: SceneReturn.Phase) {
-    let previous = phase
-    guard previous != next else { return }
+    let prev = phase
+    guard prev != next else { return }
     phase = next
-    if SceneReturn.isReturn(from: previous, to: next, hasBeenActive: hasBeenActive),
+    if SceneReturn.isReturn(from: prev, to: next, hasBeenActive: hasBeenActive),
       session?.showsSessions == true
     {
       session?.reconnect()
@@ -467,8 +448,8 @@ extension UIColor {
     guard session == nil else { return }
     pairingChanges.bind(
       { [weak self] in self?.confirmedPairing?.id },
-      update: { [weak self] current in
-        if let self, pairing?.id != current { selectPairing(confirmedPairing) }
+      update: { [weak self] cur in
+        if let self, pairing?.id != cur { selectPairing(confirmedPairing) }
       })
     if Self.isDemoLaunch {
       do {
@@ -486,22 +467,22 @@ extension UIColor {
       directSession = live
       tabRestoration.start(session: live, context: tabContext)
       let saved = UserDefaults.standard.string(forKey: Self.lastServerKey)
-      let server = request?.serverURL ?? (saved?.isEmpty == false ? saved : nil)
-      if let server, let url = URL(string: server) {
+      let srv = request?.serverURL ?? (saved?.isEmpty == false ? saved : nil)
+      if let srv, let url = URL(string: srv) {
         if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
           selectPairing(confirmed, opening: selection)
         } else if !PhoneRelayRoutes.shared.isPaired(serverURL: url) {
           restoringServer = url
-          await live.signIn.connectNow(server)
+          await live.signIn.connectNow(srv)
           restoringServer = nil
         }
       }
     }
     #if DEBUG
-      if request == nil, let target = directSession,
-        let sessionID = UserDefaults.standard.string(forKey: "OmnigentOpenWindow")
+      if request == nil, let tgt = directSession,
+        let sid = UserDefaults.standard.string(forKey: "OmnigentOpenWindow")
       {
-        openInNewWindow(target)?(sessionID)
+        openInNewWindow(tgt)?(sid)
       }
     #endif
   }
@@ -511,10 +492,10 @@ extension UIColor {
     }
   }
   private func selectPairing(
-    _ next: ConfirmedPhonePairing?, opening destination: SidebarDestination? = nil
+    _ next: ConfirmedPhonePairing?, opening dest: SidebarDestination? = nil
   ) {
     guard pairing?.id != next?.id else { return }
-    (pairing, selection) = (next, destination)
+    (pairing, selection) = (next, dest)
     openPairing(next)
   }
   func retryPairing() {
@@ -544,24 +525,24 @@ extension UIColor {
     selectPairing(nil)
   }
   private func bindRecents(_ session: ServerSession) {
-    let defaults = UserDefaults.standard
-    func update(in target: ServerSession?, cap: Bool = false, _ mutate: (inout [String]) -> Void) {
-      guard let target else { return }
-      var list = defaults.stringArray(forKey: Self.recentServersKey) ?? []
+    let def = UserDefaults.standard
+    func update(in tgt: ServerSession?, cap: Bool = false, _ mutate: (inout [String]) -> Void) {
+      guard let tgt else { return }
+      var list = def.stringArray(forKey: Self.recentServersKey) ?? []
       mutate(&list)
-      defaults.set(cap ? Array(list.prefix(10)) : list, forKey: Self.recentServersKey)
-      target.signIn.directory = ServerDirectory(recentServers: list)
+      def.set(cap ? Array(list.prefix(10)) : list, forKey: Self.recentServersKey)
+      tgt.signIn.directory = ServerDirectory(recentServers: list)
     }
     session.signIn.directory = ServerDirectory(
-      recentServers: defaults.stringArray(forKey: Self.recentServersKey) ?? [])
+      recentServers: def.stringArray(forKey: Self.recentServersKey) ?? [])
     session.signIn.onServerChange = { [weak self, weak session] url in
       guard let self, let session else { return }
       guard let url else {
-        defaults.removeObject(forKey: Self.lastServerKey)
+        def.removeObject(forKey: Self.lastServerKey)
         selection = nil
         return
       }
-      defaults.set(url.absoluteString, forKey: Self.lastServerKey)
+      def.set(url.absoluteString, forKey: Self.lastServerKey)
       update(in: session, cap: true) {
         $0.removeAll { $0 == url.absoluteString }
         $0.insert(url.absoluteString, at: 0)
@@ -597,26 +578,26 @@ extension UIColor {
     UserDefaults.standard.removeObject(forKey: Self.lastServerKey)
   }
   func serverCommands(_ session: ServerSession) -> ServerCommandActions {
-    var actions = ServerCommandActions()
+    var acts = ServerCommandActions()
     let failed: String? =
-      if case .failed(let serverURL, _) = session.connection.phase { serverURL } else { nil }
-    if let server = session.connectedURL?.absoluteString ?? failed {
-      actions.reconnect = { Task { await session.signIn.connectNow(server) } }
+      if case .failed(let url, _) = session.connection.phase { url } else { nil }
+    if let srv = session.connectedURL?.absoluteString ?? failed {
+      acts.reconnect = { Task { await session.signIn.connectNow(srv) } }
     }
     if session.targetURL != nil || failed != nil {
-      actions.changeServer = { [weak self] in self?.changeServer() }
+      acts.changeServer = { [weak self] in self?.changeServer() }
     }
-    if case .connected(let account) = session.signIn.state.phase, account.canSignOut {
-      actions.signOut = { [signIn = session.signIn.actions] in signIn.signOut() }
+    if case .connected(let acct) = session.signIn.state.phase, acct.canSignOut {
+      acts.signOut = { [signIn = session.signIn.actions] in signIn.signOut() }
     }
     if session.isSignedIn {
-      actions.newSession = { [selection = selectionBinding] in selection.value = .newSession }
+      acts.newSession = { [sel = selectionBinding] in sel.value = .newSession }
     }
     if UIApplication.shared.supportsMultipleScenes {
-      let server = session.connectedURL?.absoluteString
-      actions.newWindow = { PhoneWindowRequest(serverURL: server).activate() }
+      let srv = session.connectedURL?.absoluteString
+      acts.newWindow = { PhoneWindowRequest(serverURL: srv).activate() }
     }
-    return actions
+    return acts
   }
   func openInNewWindow(_ session: ServerSession) -> (@MainActor (String) -> Void)? {
     guard UIApplication.shared.supportsMultipleScenes else { return nil }
@@ -629,10 +610,10 @@ extension UIColor {
 @MainActor enum IOSBrowser {
   private static let logger = Logger(subsystem: "ai.omnigent.ios", category: "browser")
   static let tabs: BrowserTabHost = {
-    let provider = DefaultBrowserEngineProvider()
+    let prov = DefaultBrowserEngineProvider()
     let env = BrowserEnvironment(
-      directory: BrowserEnvironment.standardDirectory, provider: provider,
-      preferences: BrowserPreferences(defaults: .standard, provider: provider))
+      directory: BrowserEnvironment.standardDirectory, provider: prov,
+      preferences: BrowserPreferences(defaults: .standard, provider: prov))
     NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { _ in
@@ -651,9 +632,9 @@ extension PhoneWindowRequest {
   @MainActor func activate() {
     UIApplication.shared.activateSceneSession(
       for: UISceneSessionActivationRequest(userActivity: activity())
-    ) { error in
+    ) { err in
       Logger(subsystem: "ai.omnigent.ios", category: "window").error(
-        "Opening a window failed: \(error.localizedDescription, privacy: .private)")
+        "Opening a window failed: \(err.localizedDescription, privacy: .private)")
     }
   }
 }

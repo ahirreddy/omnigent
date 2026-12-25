@@ -7,7 +7,6 @@ import Testing
 @testable import OmnigentUITestSupport
 
 typealias SessionSummary = OmnigentUIComponents.SessionSummary
-
 func sum(
   _ id: String, _ title: String? = nil, updatedAt: Int64 = 0, pinned: Bool = false,
   archived: Bool = false, family: SessionFamilyInfo? = nil
@@ -22,9 +21,8 @@ func proj(_ id: String, _ name: String? = nil, _ ids: [String] = []) -> SessionP
 func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> SidebarViewState {
   SidebarViewState(list: SessionListViewState(sessions: list, phase: phase))
 }
-
-@Suite("Sidebar grouping, sorting, families, selection & paging rules")
-@MainActor struct SidebarRulesAndModelTests {
+@Suite("Sidebar grouping, sorting, families, selection & paging rules") @MainActor
+struct SidebarRulesAndModelTests {
   private typealias Fam = FamilyFixture
   private typealias Sec = SidebarSections
   private typealias Fams = SidebarFamilies
@@ -32,20 +30,17 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
   private typealias GGrp = SessionGroup
   private typealias GSorts = SessionGroupSorts
   private typealias Paging = OmnigentUIComponents.ProjectFolderPaging
-
   @Test func sectionsBucketsPruningAndInlineRename() throws {
     var run = sum("run", "Scheduled run", updatedAt: 1100)
     run.isAutomationRun = true
-    let (archived, draft, pin, oldPin) = (
-      sum("archived", "Archived", updatedAt: 1200, archived: true),
-      sum("draft", "Draft", updatedAt: 850), sum("pin", "Pinned", updatedAt: 800, pinned: true),
-      sum("old-pin", "Older pin", updatedAt: 10, pinned: true)
-    )
+    let archived = sum("archived", "Archived", updatedAt: 1200, archived: true)
+    let draft = sum("draft", "Draft", updatedAt: 850)
+    let pin = sum("pin", "Pinned", updatedAt: 800, pinned: true)
+    let oldPin = sum("old-pin", "Older pin", updatedAt: 10, pinned: true)
     var recentSt = Fam.state([oldPin, pin, archived, run, draft] + Fam.sessions)
-    (recentSt.nestedDrafts[draft.id], recentSt.projects) = (
-      Fam.coordinator.id, [proj("project", "Project", [Fam.solo.id])]
-    )
-    var grouped = PreviewData.sidebar
+    recentSt.nestedDrafts[draft.id] = Fam.coordinator.id
+    recentSt.projects = [proj("project", "Project", [Fam.solo.id])]
+    var grouped = PData.sidebar
     grouped.display.groupBy = .status
     let statusSecs = Sec.sections(grouped)
     let byTitle = Dictionary(
@@ -57,8 +52,8 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     grouped.display.groupBy = .harness
     let harness = Sec.sections(grouped).dropFirst().map(\.title)
     var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
-    let now = try #require(cal.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 9)))
+    cal.timeZone = try req(TimeZone(identifier: "America/Los_Angeles"))
+    let now = try req(cal.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 9)))
     let day = { (ago: Int) in
       cal.date(byAdding: .day, value: -ago, to: cal.startOfDay(for: now)) ?? now
     }
@@ -87,51 +82,46 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
         kept.prune(to: pruneSt(edit), isSearching: false)
         return kept.customOrder == saved.customOrder && kept.chosen == [workKey: .custom]
       }
-    let (rows, decoded) = (
-      ["a", "b", "c"].map { sum($0) },
-      try JSONDecoder().decode(GSorts.self, from: try JSONEncoder().encode(saved))
-    )
-    var (edit, sample) = (SidebarInlineEdit(), PreviewData.sessions[0])
+    let rows = ["a", "b", "c"].map { sum($0) }
+    let decoded = try JSONDecoder().decode(GSorts.self, from: JSONEncoder().encode(saved))
+    var (edit, sample) = (SidebarInlineEdit(), PData.sessions[0])
     sample.title = "Old"
     edit.begin(sample)
     edit.text = "  New  "
     let renamedOK = edit.finish()?.title == "New" && edit.session == nil && edit.finish() == nil
-    let badOK = ["   ", "Old", String(repeating: "x", count: SessionDialogs.maxTitleLength + 1)]
-      .allSatisfy { bad in
-        edit.begin(sample)
-        edit.text = bad
-        return edit.finish() == nil && edit.session == nil
-      }
+    let badOK = ["   ", "Old", rep("x", SessionDialogs.maxTitleLength + 1)].allSatisfy { bad in
+      edit.begin(sample)
+      edit.text = bad
+      return edit.finish() == nil && edit.session == nil
+    }
     edit.begin(sum("first", "First"))
     let firstField = SidebarInlineEdit.field(
       NativeValue(get: { edit }, set: { edit = $0 }), rename: nil)
     edit.begin(sum("second", "Second"))
     firstField.text.wrappedValue = "Late"
-    firstField.commit()
-    firstField.cancel()
-    #expect(
-      Sec.recents(recentSt).map(\.id) == ["pin", "solo", "coord", "old-pin"]
-        && Sec.recents(recentSt, limit: 2).map(\.id) == ["pin", "solo"]
-        && statusSecs.map(\.title) == ["Pinned", "Needs attention", "Unread", "Working", "Done"]
-        && byTitle["Pinned"] == ["sess_p1"] && byTitle["Needs attention"] == ["sess_a2", "sess_a3"]
-        && byTitle["Unread"] == ["sess_y1"] && statusSecs[1].showsDisplayMenu && emptyWork
-        && updatedTitles == [
-          "Pinned", "Updated today", "Updated yesterday", "Updated in the last 7 days",
-          "Updated in the last 30 days", "Updated earlier",
-        ] && harness == harness.sorted { $0.localizedCompare($1) == .orderedAscending }
-        && [
-          (day(0), "today"), (day(0).addingTimeInterval(-1), "yesterday"),
-          (day(7), "in the last 7 days"), (day(8), "in the last 30 days"),
-          (day(30), "in the last 30 days"), (day(30).addingTimeInterval(-1), "earlier"),
-        ].allSatisfy { bucket($0.0) == $0.1 }
-        && pruned == GSorts(chosen: [workKey: .custom], customOrder: [workKey: ["a"]]) && keptPrunes
-        && searching.customOrder == saved.customOrder
-        && rows.moved("c", .upOne).map(\.id) == ["a", "c", "b"]
-        && rows.moved("a", .bottom).map(\.id) == ["b", "c", "a"] && rows.moved("a", .upOne).isEmpty
-        && rows.reordered(moving: "a", onto: "c").map(\.id) == ["b", "c", "a"] && decoded == saved
-        && renamedOK && badOK && edit.session?.id == "second" && edit.text == "Second")
+    _ = (firstField.commit(), firstField.cancel())
+    chk(
+      Sec.recents(recentSt).map(\.id) == ["pin", "solo", "coord", "old-pin"],
+      Sec.recents(recentSt, limit: 2).map(\.id) == ["pin", "solo"],
+      statusSecs.map(\.title) == ["Pinned", "Needs attention", "Unread", "Working", "Done"],
+      byTitle["Pinned"] == ["sess_p1"], byTitle["Needs attention"] == ["sess_a2", "sess_a3"],
+      byTitle["Unread"] == ["sess_y1"], statusSecs[1].showsDisplayMenu, emptyWork,
+      updatedTitles == [
+        "Pinned", "Updated today", "Updated yesterday", "Updated in the last 7 days",
+        "Updated in the last 30 days", "Updated earlier",
+      ], harness == harness.sorted { $0.localizedCompare($1) == .orderedAscending },
+      [
+        (day(0), "today"), (day(0).addingTimeInterval(-1), "yesterday"),
+        (day(7), "in the last 7 days"), (day(8), "in the last 30 days"),
+        (day(30), "in the last 30 days"), (day(30).addingTimeInterval(-1), "earlier"),
+      ].allSatisfy { bucket($0.0) == $0.1 },
+      pruned == GSorts(chosen: [workKey: .custom], customOrder: [workKey: ["a"]]), keptPrunes,
+      searching.customOrder == saved.customOrder,
+      rows.moved("c", .upOne).map(\.id) == ["a", "c", "b"],
+      rows.moved("a", .bottom).map(\.id) == ["b", "c", "a"], rows.moved("a", .upOne).isEmpty,
+      rows.reordered(moving: "a", onto: "c").map(\.id) == ["b", "c", "a"], decoded == saved,
+      renamedOK, badOK, edit.session?.id == "second", edit.text == "Second")
   }
-
   @Test func groupSortingPruningCodableAndInlineRename() throws {
     let (workGrp, homeGrp) = (GGrp.project("work"), GGrp.project("home"))
     let (pinKey, workKey) = (GGrp.pinned.key, workGrp.key)
@@ -166,14 +156,11 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
       (.created, ["p1", "p3", "p2"], ["w1", "w2", "w3"]),
     ] {
       sortSt.groupSorts.chosen = [pinKey: sort, workKey: sort]
-      #expect(
-        ids(.pinned) == wantPin && ids(workGrp) == wantWork && ids(homeGrp) == ["h2", "h1"]
-          && sort.ordered(ties, createdAt: { _ in 1 }, custom: []).map(\.id) == ["b", "a", "c"])
+      chk(ids(.pinned) == wantPin, ids(workGrp) == wantWork, ids(homeGrp) == ["h2", "h1"])
+      chk(sort.ordered(ties, createdAt: { _ in 1 }, custom: []).map(\.id) == ["b", "a", "c"])
     }
-    (sortSt.groupSorts.chosen, sortSt.groupSorts.customOrder) = (
-      [workKey: .custom, pinKey: .custom],
-      [workKey: ["w1", "left", "w3"], pinKey: ["p3", "p2", "p1"]]
-    )
+    sortSt.groupSorts.chosen = [workKey: .custom, pinKey: .custom]
+    sortSt.groupSorts.customOrder = [workKey: ["w1", "left", "w3"], pinKey: ["p3", "p2", "p1"]]
     let customOK = ids(workGrp) == ["w2", "w1", "w3"] && ids(.pinned) == ["p1", "p2", "p3"]
     sortSt.groupSorts.chosen = [pinKey: .name, workKey: .name]
     var sorts = GSorts()
@@ -183,26 +170,22 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     let keptOrder = sorts.customOrder == [workKey: ["b", "a"]]
     sorts.reorder(workGrp, shown: ["b", "c", "a"])
     sorts.reorder(.pinned, shown: ["p2", "p1"])
-    #expect(
-      initOK && createdOK && customOK && keptOrder
-        && Nav.sessionIDs(
-          sortSt, collapsed: [], expandedProjects: ["work"], shownInProject: ["work": 10]) == [
-            "p2", "p3", "p1", "w2", "w1", "w3",
-          ]
-        && SidebarArrangement(sortSt) != SidebarArrangement(SidebarViewState(list: sortSt.list))
-        && GSorts(chosen: [workKey: .name]).followsRows
-        && !GSorts(chosen: [workKey: .recent]).followsRows
-        && GroupSortChoice.choices(sortSt).map(\.id) == [.pinned, workGrp, homeGrp]
-        && sorts.customOrder[workKey] == ["b", "c", "a"] && sorts.customOrder[pinKey] == nil
-        && mrg(["a", "b", "c", "d"], ["c", "a"]) == ["c", "d", "a", "b"]
-        && mrg(["hidden", "a", "b"], ["b", "a"]) == ["hidden", "b", "a"])
+    chk(
+      initOK, createdOK, customOK, keptOrder,
+      Nav.sessionIDs(
+        sortSt, collapsed: [], expandedProjects: ["work"], shownInProject: ["work": 10]) == [
+          "p2", "p3", "p1", "w2", "w1", "w3",
+        ], SidebarArrangement(sortSt) != SidebarArrangement(SidebarViewState(list: sortSt.list)),
+      GSorts(chosen: [workKey: .name]).followsRows, !GSorts(chosen: [workKey: .recent]).followsRows,
+      GroupSortChoice.choices(sortSt).map(\.id) == [.pinned, workGrp, homeGrp],
+      sorts.customOrder[workKey] == ["b", "c", "a"], sorts.customOrder[pinKey] == nil,
+      mrg(["a", "b", "c", "d"], ["c", "a"]) == ["c", "d", "a", "b"],
+      mrg(["hidden", "a", "b"], ["b", "a"]) == ["hidden", "b", "a"])
   }
-
   @Test func selectionDropsNavigationAndMarkers() {
     let order = ["a", "b", "c", "d", "e"]
     var sel = SidebarBulkSelection()
-    sel.begin()
-    sel.toggle("b", extending: false, order: order)
+    _ = (sel.begin(), sel.toggle("b", extending: false, order: order))
     sel.toggle("d", extending: true, order: order)
     let range1 = sel.ids == ["b", "c", "d"]
     sel.toggle("a", extending: true, order: order)
@@ -211,10 +194,8 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     sel.clear()
     let cleared = sel.isActive && sel.ids.isEmpty && sel.anchor == nil
     sel.end()
-    let (alpha, beta) = (
-      SessionProject(id: "p1", name: "Alpha", sessionIds: ["filed"], projectID: "p1"),
-      SessionProject(id: "p2", name: "Beta", sessionIds: [], projectID: "p2")
-    )
+    let alpha = SessionProject(id: "p1", name: "Alpha", sessionIds: ["filed"], projectID: "p1")
+    let beta = SessionProject(id: "p2", name: "Beta", sessionIds: [], projectID: "p2")
     let (loose, pinned, filed) = (
       sum("loose", "Loose"), sum("pin", "Pin", pinned: true), sum("filed", "Filed")
     )
@@ -233,13 +214,12 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
         SidebarDropAction.resolve(session: $0.0, project: $0.1, isShared: $0.2, target: $0.3)
           == $0.4
       }
-    let (projs, allNav, colNav) = (
-      ["a", "b", "c"].map { proj($0) },
-      Nav.sessionIDs(PreviewData.sidebar, collapsed: [], expandedProjects: ["proj_gitspoke"]),
-      Nav.sessionIDs(PreviewData.sidebar, collapsed: ["Pinned", "Shared"], expandedProjects: [])
-    )
+    let projs = ["a", "b", "c"].map { proj($0) }
+    let allNav = Nav.sessionIDs(PData.sidebar, collapsed: [], expandedProjects: ["proj_gitspoke"])
+    let colNav = Nav.sessionIDs(
+      PData.sidebar, collapsed: ["Pinned", "Shared"], expandedProjects: [])
     let live = [sum("p", pinned: true), sum("n"), sum("c"), sum("a"), sum("b")]
-    let mState = SidebarViewState(list: PreviewData.sessionList, rowInfo: PreviewData.rowInfo)
+    let mState = SidebarViewState(list: PData.sessionList, rowInfo: PData.rowInfo)
     let mRows = mState.list.sessions.map(mState.rowContent)
     func drag(_ txt: String) -> SidebarDragItem? { SidebarDragItem(payload: txt) }
     func mov(_ id: String, _ dir: ProjectMove) -> [String] {
@@ -251,23 +231,21 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     func act(_ state: SessionAttentionState) -> SidebarMarker? {
       SidebarMarker.activity(state, backgroundOnly: true, unread: true, requests: 0)
     }
-    #expect(
-      range1 && range2 && cleared && !sel.isActive && dropsOK
-        && drag(SidebarDragItem.session("s1").payload) == .session("s1")
-        && drag(SidebarDragItem.project("p1").payload) == .project("p1") && drag("plain") == nil
-        && SessionProject.reordered(projs, moving: "c", onto: "a").map(\.id) == ["c", "a", "b"]
-        && mov("b", .upOne) == ["b", "a", "c"] && mov("a", .bottom) == ["b", "c", "a"]
-        && mov("a", .upOne).isEmpty && step("e", 1) == "a" && step("a", -1) == "e"
-        && step(nil, 1) == "a" && step("a", 1, ["a"]) == nil && allNav.first == "sess_p1"
-        && allNav.contains("sess_a2") && !allNav.contains("sess_w1") && !colNav.contains("sess_p1")
-        && !colNav.contains("sess_a4")
-        && SidebarBehavior.holding(live, order: ["p": 0, "a": 1, "b": 2, "c": 3]).map(\.id) == [
-          "p", "n", "a", "b", "c",
-        ] && SidebarMarker.strongest(mRows) == .needsYou(requests: 2)
-        && SidebarMarker.strongest(mRows.filter { $0.session.attention != .needsYou }) == .working
-        && act(.working) == .unread && act(.failed) == .failed)
+    chk(
+      range1, range2, cleared, !sel.isActive, dropsOK,
+      drag(SidebarDragItem.session("s1").payload) == .session("s1"),
+      drag(SidebarDragItem.project("p1").payload) == .project("p1"), drag("plain") == nil,
+      SessionProject.reordered(projs, moving: "c", onto: "a").map(\.id) == ["c", "a", "b"],
+      mov("b", .upOne) == ["b", "a", "c"], mov("a", .bottom) == ["b", "c", "a"],
+      mov("a", .upOne).isEmpty, step("e", 1) == "a", step("a", -1) == "e", step(nil, 1) == "a",
+      step("a", 1, ["a"]) == nil, allNav.first == "sess_p1", allNav.contains("sess_a2"),
+      !allNav.contains("sess_w1"), !colNav.contains("sess_p1"), !colNav.contains("sess_a4"),
+      SidebarBehavior.holding(live, order: ["p": 0, "a": 1, "b": 2, "c": 3]).map(\.id) == [
+        "p", "n", "a", "b", "c",
+      ], SidebarMarker.strongest(mRows) == .needsYou(requests: 2),
+      SidebarMarker.strongest(mRows.filter { $0.session.attention != .needsYou }) == .working,
+      act(.working) == .unread, act(.failed) == .failed)
   }
-
   @Test func emptyStatesPagingRepoDraftAndArchiveDecision() throws {
     func emptySt(
       _ sessions: [SessionSummary] = [], _ projects: [SessionProject] = [],
@@ -304,51 +282,42 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
       ArchiveWorktreeDecision.resolve(
         worktreeSessionIDs: wtIDs, cleanupSupported: $0.0, preference: $0.1) == $0.2
     }
-    try withScratchDefaults("show-all") { defs in
-      ProjectShowAll.set("work", true, in: defs)
-      ProjectShowAll.set("home", true, in: defs)
+    try withDefs("show-all") { defs in
+      _ = (ProjectShowAll.set("work", true, in: defs), ProjectShowAll.set("home", true, in: defs))
       ProjectShowAll.set("home", false, in: defs)
-      let (budget, choices) = (
-        SidebarAutoLoads(),
-        [
-          ProjectRunChoice(id: "mac", title: "Mac"),
-          ProjectRunChoice(id: "__sandbox__:modal", title: "Modal", isSandbox: true),
-        ]
-      )
+      let budget = SidebarAutoLoads()
+      let choices = [
+        ProjectRunChoice(id: "mac", title: "Mac"),
+        ProjectRunChoice(id: "__sandbox__:modal", title: "Modal", isSandbox: true),
+      ]
       var draft = ProjectRepositoryDraft()
       draft.targetID = "mac"
       let macOff = !draft.startsFromRepository(choices)
       draft.fromRepository = true
       let repoOn = draft.startsFromRepository(choices)
       (draft.fromRepository, draft.targetID) = (false, "__sandbox__:modal")
-      #expect(
-        emptyOK && pageOK && archOK && ProjectShowAll.shows("work", in: defs)
-          && !ProjectShowAll.shows("home", in: defs)
-          && ProjectShowAll.shown("work", in: defs) == Paging.all
-          && (0..<4).map { _ in budget.take(in: "all") } == [true, true, true, false]
-          && budget.take(in: "mine") && macOff && repoOn && draft.startsFromRepository(choices))
+      chk(emptyOK, pageOK, archOK, ProjectShowAll.shows("work", in: defs))
+      chk(!ProjectShowAll.shows("home", in: defs))
+      chk(ProjectShowAll.shown("work", in: defs) == Paging.all)
+      chk((0..<4).map { _ in budget.take(in: "all") } == [true, true, true, false])
+      chk(budget.take(in: "mine"), macOff, repoOn, draft.startsFromRepository(choices))
     }
   }
-
   @Test func familyOrderingSectionsAndPaging() throws {
     let createdAt: (SessionSummary) -> Int64 = { Fam.created[$0.id] ?? 0 }
     let missingRep = SessionFamilyInfo(id: "src", representativeID: "gone")
-    let (fallback, cMap, ordered) = (
-      ["zed", "src", "alpha", "late"].map { sum($0, family: missingRep) },
-      ["zed": Int64(10), "src": 10, "alpha": 10, "late": 5],
-      Fams.ordered(Fam.sessions, createdAt: createdAt)
-    )
+    let fallback = ["zed", "src", "alpha", "late"].map { sum($0, family: missingRep) }
+    let cMap: [String: Int64] = ["zed": 10, "src": 10, "alpha": 10, "late": 5]
+    let ordered = Fams.ordered(Fam.sessions, createdAt: createdAt)
     var (pinCntSt, pinned, shared) = (Fam.pinnedState, Fam.pinnedState, Fam.state())
     let work = proj("work", "Work", ["impl", "solo", "coord", "review"])
     pinCntSt.list.sessions.append(sum("lone", "Lone", pinned: true))
-    pinned.projects = [proj("work", "Work", ["impl", "review"])]
-    shared.projects = [work]
+    (pinned.projects, shared.projects) = ([proj("work", "Work", ["impl", "review"])], [work])
     shared.rowInfo["other", default: SessionRowInfo()].isShared = true
     shared.list.sessions.append(sum("other", "Theirs", updatedAt: 1))
-    let (loaded, grp, pinSecs) = (
-      { (id: String) in id == "coord" ? "Loaded coordinator" : nil },
-      ["impl": "B", "coord": "C", "review": "A", "solo": "S"], Sec.sections(pinned)
-    )
+    let loaded = { (id: String) in id == "coord" ? "Loaded coordinator" : nil }
+    let grp = ["impl": "B", "coord": "C", "review": "A", "solo": "S"]
+    let pinSecs = Sec.sections(pinned)
     let legacy = Fam.state([
       Fam.coordinator, Fam.member("impl", "Impl", updatedAt: 900, isPinned: true), Fam.solo,
       Fam.review,
@@ -373,64 +342,54 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     func nav(_ shown: [String: Int] = [:]) -> [String] {
       Nav.sessionIDs(paged, collapsed: [], expandedProjects: ["work"], shownInProject: shown)
     }
-    #expect(
+    chk(
       ids(Fams.groups(Fam.sessions, createdAt: createdAt)[Fam.familyID] ?? []) == [
         "coord", "impl", "review",
-      ]
-        && ids(Fams.groups(fallback) { cMap[$0.id] ?? 0 }["src"] ?? []) == [
-          "late", "src", "alpha", "zed",
-        ] && ids(ordered) == ["coord", "impl", "review", "solo"]
-        && ids(
-          Fams.ordered(
-            [Fam.solo, Fam.review, Fam.coordinator, Fam.implementation], createdAt: createdAt)) == [
-            "solo", "coord", "impl", "review",
-          ]
-        && ids(Fams.visible(ordered) { $0 == Fam.familyID }) == ["coord", "solo"]
-        && ids(Fams.visible(ordered) { _ in false }) == ["coord", "impl", "review", "solo"]
-        && Fams.pinnedIDs(Fam.pinnedState.list.sessions) == ["coord", "impl", "review"]
-        && Fams.pinnedIDs([
-          Fam.coordinator, Fam.member("impl", "Impl", updatedAt: 900, isPinned: true), Fam.solo,
-        ]).isEmpty && pinCntSt.pinnedCount == 2
-        && !Fams.canMoveTogether([Fam.implementation, Fam.solo])
-        && Fams.canMoveTogether([Fam.coordinator, Fam.implementation, Fam.solo])
-        && Fam.implementation.nestedUnder == "coord" && Fam.coordinator.nestedUnder == nil
-        && bread(Fam.implementation) == PaletteBreadcrumb(project: "Work", parent: "Coordinator")
-        && bread(Fam.coordinator) == nil && pinSecs.first?.isPinned == true
-        && ids(pinSecs.first?.sessions ?? []) == ["coord", "impl", "review"]
-        && Sec.sessions(of: pinned.projects[0], in: pinned).isEmpty
-        && ids(pinSecs.last?.sessions ?? []) == ["solo"]
-        && !Sec.sections(legacy).contains { $0.isPinned }
-        && ids(Sec.sections(legacy).last?.sessions ?? []) == ["coord", "impl", "review", "solo"]
-        && ids(Sec.sessions(of: work, in: shared)) == ["coord", "impl", "review", "solo"]
-        && ids(Sec.sections(shared).first { $0.title == "Shared" }?.sessions ?? []) == ["other"]
-        && nav() == loose.map(\.id) + ["coord"]
-        && nav(["work": Paging.pageSize * 2]) == loose.map(\.id) + ["coord", "impl", "review"]
-        && rulesOK)
+      ],
+      ids(Fams.groups(fallback) { cMap[$0.id] ?? 0 }["src"] ?? []) == [
+        "late", "src", "alpha", "zed",
+      ], ids(ordered) == ["coord", "impl", "review", "solo"],
+      ids(
+        Fams.ordered(
+          [Fam.solo, Fam.review, Fam.coordinator, Fam.implementation], createdAt: createdAt)) == [
+          "solo", "coord", "impl", "review",
+        ], ids(Fams.visible(ordered) { $0 == Fam.familyID }) == ["coord", "solo"],
+      ids(Fams.visible(ordered) { _ in false }) == ["coord", "impl", "review", "solo"],
+      Fams.pinnedIDs(Fam.pinnedState.list.sessions) == ["coord", "impl", "review"],
+      Fams.pinnedIDs([
+        Fam.coordinator, Fam.member("impl", "Impl", updatedAt: 900, isPinned: true), Fam.solo,
+      ]).isEmpty, pinCntSt.pinnedCount == 2, !Fams.canMoveTogether([Fam.implementation, Fam.solo]),
+      Fams.canMoveTogether([Fam.coordinator, Fam.implementation, Fam.solo]),
+      Fam.implementation.nestedUnder == "coord", Fam.coordinator.nestedUnder == nil,
+      bread(Fam.implementation) == PaletteBreadcrumb(project: "Work", parent: "Coordinator"),
+      bread(Fam.coordinator) == nil, pinSecs.first?.isPinned == true,
+      ids(pinSecs.first?.sessions ?? []) == ["coord", "impl", "review"],
+      Sec.sessions(of: pinned.projects[0], in: pinned).isEmpty,
+      ids(pinSecs.last?.sessions ?? []) == ["solo"], !Sec.sections(legacy).contains { $0.isPinned },
+      ids(Sec.sections(legacy).last?.sessions ?? []) == ["coord", "impl", "review", "solo"],
+      ids(Sec.sessions(of: work, in: shared)) == ["coord", "impl", "review", "solo"],
+      ids(Sec.sections(shared).first { $0.title == "Shared" }?.sessions ?? []) == ["other"],
+      nav() == loose.map(\.id) + ["coord"],
+      nav(["work": Paging.pageSize * 2]) == loose.map(\.id) + ["coord", "impl", "review"], rulesOK)
   }
-
   @Test func familyStatusDatesDropsDisclosureAndNests() throws {
-    let (work, home, day, nowTS) = (
-      proj("work", "Work", ["impl", "solo", "coord", "review"]), proj("home", "Home"),
-      Int64(86_400), Int64(40 * 86_400 + 43_200)
-    )
-    var (status, utc) = (
-      Fam.state([
-        Fam.implementation, Fam.solo, Fam.coordinator,
-        Fam.member("review", "Review", updatedAt: 300, attention: .needsYou),
-      ]), Calendar(identifier: .gregorian)
-    )
-    (status.display.groupBy, utc.timeZone) = (.status, try #require(TimeZone(identifier: "UTC")))
+    let work = proj("work", "Work", ["impl", "solo", "coord", "review"])
+    let (home, day, nowTS) = (proj("home", "Home"), Int64(86_400), Int64(40 * 86_400 + 43_200))
+    var status = Fam.state([
+      Fam.implementation, Fam.solo, Fam.coordinator,
+      Fam.member("review", "Review", updatedAt: 300, attention: .needsYou),
+    ])
+    var utc = Calendar(identifier: .gregorian)
+    (status.display.groupBy, utc.timeZone) = (.status, try req(TimeZone(identifier: "UTC")))
     var timed = Fam.state([
       Fam.member("impl", "Impl", updatedAt: nowTS - 60),
       Fam.member("coord", "Coord", updatedAt: nowTS - 20 * day),
     ])
-    (timed.list.now, timed.rowInfo, timed.display.groupBy) = (
-      Date(timeIntervalSince1970: TimeInterval(nowTS)),
-      [
-        "coord": .init(harness: "claude-code", createdAt: nowTS - 20 * day),
-        "impl": .init(harness: "codex", createdAt: nowTS - 60),
-      ], .created
-    )
+    (timed.list.now, timed.display.groupBy) = (epoch(TimeInterval(nowTS)), .created)
+    timed.rowInfo = [
+      "coord": .init(harness: "claude-code", createdAt: nowTS - 20 * day),
+      "impl": .init(harness: "codex", createdAt: nowTS - 60),
+    ]
     let createdTitle = Sec.sections(timed, calendar: utc).first?.title
     timed.display.groupBy = .updated
     let originFam = SessionFamilyInfo(id: "origin", representativeID: "coord")
@@ -444,26 +403,22 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
         chosen: [GGrp.project("work").key: .custom],
         customOrder: [GGrp.project("work").key: ["solo", "origin"]])
     )
-    var (dropSt, dropCalls, dropActs) = (
-      Fam.pinnedState, [] as [String], SidebarActions(sessions: SessionListActions())
-    )
+    var (dropSt, dropCalls) = (Fam.pinnedState, [] as [String])
+    var dropActs = SidebarActions(sessions: SessionListActions())
     dropSt.projects = [home]
     dropSt.list.sessions.append(sum("lone", "Lone", pinned: true))
-    (dropActs.dropSession, dropActs.reorderGroup) = (
-      { dropCalls.append("drop \($0.id) \($1)") },
-      { dropCalls.append("order \($0.key) \($1.joined(separator: ","))") }
-    )
+    dropActs.dropSession = { dropCalls.append("drop \($0.id) \($1)") }
+    dropActs.reorderGroup = { dropCalls.append("order \($0.key) \($1.joined(separator: ","))") }
     let handler = SidebarDropHandler(state: dropSt, actions: dropActs)
     var (discSt, layouts) = (Fam.state(), SidebarSectionLayouts())
     (discSt.display.groupBy, discSt.list.unreadIds) = (.status, ["impl"])
     func famLayout() throws -> SidebarFamilyLayout {
-      let sec = try #require(Sec.sections(discSt).first { $0.sessions.contains(Fam.coordinator) })
+      let sec = try req(Sec.sections(discSt).first { $0.sessions.contains(Fam.coordinator) })
       layouts.update(discSt) { key, col in
-        if col {
-          discSt.collapsedFamilies.insert(key)
-        } else {
-          discSt.collapsedFamilies.remove(key)
-        }
+        _ =
+          col
+          ? discSt.collapsedFamilies.insert(key).inserted
+          : discSt.collapsedFamilies.remove(key) != nil
       }
       return layouts.layout(sec, state: discSt)
     }
@@ -471,32 +426,25 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
     discSt.list.unreadIds = []
     for grp in [SessionGrouping.status, .updated, .created, .harness, .default] {
       discSt.display.groupBy = grp
-      let (vis, nav) = (
-        try famLayout().visible, Nav.sessionIDs(discSt, collapsed: [], expandedProjects: [])
-      )
-      #expect(
-        !vis.contains(Fam.implementation) && nav.contains("coord") && !nav.contains("impl")
-          && !nav.contains("review"))
+      let vis = try famLayout().visible
+      let nav = Nav.sessionIDs(discSt, collapsed: [], expandedProjects: [])
+      chk(!vis.contains(Fam.implementation), nav.contains("coord"), !nav.contains("impl"))
+      chk(!nav.contains("review"))
     }
     if case .head(_, let expand) = try famLayout().family(of: Fam.coordinator) { expand() }
     (discSt.display.groupBy, discSt.list.unreadIds) = (.status, ["impl"])
     let team = SessionFamilyInfo(
       id: "team", representativeID: "lead", representativeTitle: "Team lead")
-    let (lead, helper) = (
-      Fam.member("lead", "Team lead", updatedAt: 400, family: team),
-      Fam.member("helper", "Helper", updatedAt: 800, family: team)
-    )
-    let (arch, theirs, far) = (
-      sum("old", "Old", archived: true, family: .init(id: "old", representativeID: "old")),
-      sum("theirs", "Theirs", family: .init(id: "theirs")),
-      sum(
-        "far", "Lead review",
-        family: .init(id: "far", representativeID: "far", representativeTitle: "Far"))
-    )
-    let (all, results, visAfter) = (
-      [helper, Fam.implementation, Fam.solo, lead, Fam.coordinator, arch, theirs],
-      NestSearchResults(found: [far, helper], query: "LEAD"), try famLayout().visible
-    )
+    let lead = Fam.member("lead", "Team lead", updatedAt: 400, family: team)
+    let helper = Fam.member("helper", "Helper", updatedAt: 800, family: team)
+    let arch = sum("old", "Old", archived: true, family: .init(id: "old", representativeID: "old"))
+    let theirs = sum("theirs", "Theirs", family: .init(id: "theirs"))
+    let far = sum(
+      "far", "Lead review",
+      family: .init(id: "far", representativeID: "far", representativeTitle: "Far"))
+    let all = [helper, Fam.implementation, Fam.solo, lead, Fam.coordinator, arch, theirs]
+    let results = NestSearchResults(found: [far, helper], query: "LEAD")
+    let visAfter = try famLayout().visible
     func nest(_ item: SessionSummary) -> [String] {
       Fams.nestDestinations(for: item, among: all, isShared: { $0 == "theirs" }).map(\.id)
     }
@@ -506,19 +454,18 @@ func side(_ list: [SessionSummary] = [], phase: SessionListPhase = .loaded) -> S
         isShared: { _ in false }
       ).map(\.id)
     }
-    #expect(
+    chk(
       Fam.ids(Sec.sections(status).first { $0.title == "Needs attention" }?.sessions ?? []) == [
         "coord", "impl", "review",
-      ] && createdTitle == "Created in the last 30 days"
-        && Sec.sections(timed, calendar: utc).first?.title == "Updated today"
-        && Fam.ids(Sec.sessions(of: work, in: custom)) == ["solo", "coord", "impl"]
-        && !handler.drop(.session("impl"), on: .project(home))
-        && handler.drop(.session("lone"), on: .pinSlot("coord"))
-        && handler.drop(.session("coord"), on: .project(home))
-        && dropCalls == [
-          "order pinned lone,coord", "drop coord \(SidebarDropAction.move(to: home, unpin: true))",
-        ] && visAfter.contains(Fam.implementation) && nest(Fam.solo) == ["lead", "coord"]
-        && nest(Fam.review) == ["lead"] && pick(" LEAD ") == ["lead", "far"]
-        && pick("lea") == ["lead"])
+      ], createdTitle == "Created in the last 30 days",
+      Sec.sections(timed, calendar: utc).first?.title == "Updated today",
+      Fam.ids(Sec.sessions(of: work, in: custom)) == ["solo", "coord", "impl"],
+      !handler.drop(.session("impl"), on: .project(home)),
+      handler.drop(.session("lone"), on: .pinSlot("coord")),
+      handler.drop(.session("coord"), on: .project(home)),
+      dropCalls == [
+        "order pinned lone,coord", "drop coord \(SidebarDropAction.move(to: home, unpin: true))",
+      ], visAfter.contains(Fam.implementation), nest(Fam.solo) == ["lead", "coord"],
+      nest(Fam.review) == ["lead"], pick(" LEAD ") == ["lead", "far"], pick("lea") == ["lead"])
   }
 }

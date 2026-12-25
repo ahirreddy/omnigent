@@ -111,7 +111,7 @@ public import OmnigentUIComponents
   public func goBack() { if let target = history.goBack(from: page) { present(target) } }
   /// Goes forward to the page Back left (Command-]).
   public func goForward() { if let target = history.goForward(from: page) { present(target) } }
-  private func present(_ destination: SidebarDestination?) {
+  private func present(_ destination: NavTarget?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     if destination != page, let id = current?.selectedID { previews.capture(id) }
     (quickViewSessionID, page) = (nil, destination)
@@ -123,7 +123,7 @@ public import OmnigentUIComponents
   /// Leaves the shown session for the most recently shown other one, keeping its tabs.
   @discardableResult public func showAway(from sessionIDs: Set<String>) -> Bool {
     guard let shown = currentSessionID, sessionIDs.contains(shown) else { return false }
-    show(recentSessions.first { !sessionIDs.contains($0) }.map(SidebarDestination.session))
+    show(recentSessions.first { !sessionIDs.contains($0) }.map(NavTarget.session))
     return true
   }
   /// Shows a session with its primary chat selected, as links to its conversation do.
@@ -191,7 +191,7 @@ public import OmnigentUIComponents
     viewChoices = viewChoices.filter { !sessionIDs.contains($0.key) }
     chromes = chromes.filter { !sessionIDs.contains($0.key) }
     if let shown = currentSessionID, sessionIDs.contains(shown) {
-      page = recentSessions.first.map(SidebarDestination.session)
+      page = recentSessions.first.map(NavTarget.session)
       onChange?(nil)
     }
   }
@@ -427,14 +427,10 @@ struct SessionTabsLifecycle {
 }
 struct SessionAnswer: Equatable {
   var id: String
-  var isClosed: Bool
-  var answeredNotFound: Bool
+  var isClosed, answeredNotFound: Bool
 }
 struct SessionPresence: Equatable {
-  struct Account: Equatable {
-    var server: String
-    var viewer: String
-  }
+  struct Account: Equatable { var server, viewer: String }
   var account: Account?
   var live = false
   var isLoaded = false
@@ -584,7 +580,7 @@ extension SessionTabGroups {
     let remaining = ids.reduce(Optional(grid.layout)) { $0?.removing($1) }
     let shown = page == .grid(grid.id)
     guard let remaining, remaining.keys.count >= 2 else {
-      if shown { show(remaining?.keys.first.map(SidebarDestination.session)) }
+      if shown { show(remaining?.keys.first.map(NavTarget.session)) }
       forgetGrid(grid.id, from: account)
       return
     }
@@ -600,7 +596,7 @@ extension SessionTabGroups {
   }
   func deleteGrid(_ id: String) {
     guard let account = gridAccount else { return }
-    if currentGrid?.id == id { show(currentSessionID.map(SidebarDestination.session)) }
+    if currentGrid?.id == id { show(currentSessionID.map(NavTarget.session)) }
     forgetGrid(id, from: account)
   }
   func renameGrid(_ id: String, to name: String) {

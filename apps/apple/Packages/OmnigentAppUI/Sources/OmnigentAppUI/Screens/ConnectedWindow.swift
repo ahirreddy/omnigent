@@ -16,21 +16,16 @@ final class ConnectedWindow: NativeLayoutView {
   private let copy: CopyConfirmationHost
   private let workspace: NativeView
   private let palette: PaletteAdapter
-  private let effects = WindowTabEffects()
-  private let sidebar = ConnectedSidebarEffects()
   private let recent: RecentSessionsSwitching
   private let gadgets: GadgetsPresentation
-  private let optionsWatch = NativeObservation()
+  private let (effects, sidebar, defaults) = (
+    WindowTabEffects(), ConnectedSidebarEffects(), SettingsDefaultsMonitor()
+  )
+  private let (fork, optionsWatch, account) = (PageAdapterSheet(), Watch(), Watch())
+  private let (offers, edits, forms) = (Watch(), Watch(), Watch())
   private var optionsTask: Task<Void, Never>?
-  private let defaults = SettingsDefaultsMonitor()
-  private let account = NativeObservation()
-  private let offers = NativeObservation()
-  private let edits = NativeObservation()
-  private let forms = NativeObservation()
-  private let fork = PageAdapterSheet()
-  private var attached = false
-  private var showingError = false
-  init(_ window: ConnectedServerView, in context: NativeViewContext) {
+  private var (attached, showingError) = (false, false)
+  init(_ window: ConnectedServerView, in context: ViewContext) {
     (input, session, recent) = (window, window.session, window.recentSessionsSwitching)
     gadgets = GadgetsPresentation(connection: window.connection)
     palette = PaletteAdapter(
@@ -52,11 +47,11 @@ final class ConnectedWindow: NativeLayoutView {
     workspace.place(in: rect)
     recent.arrange(in: rect)
   }
-  func apply(_ window: ConnectedServerView, in context: NativeViewContext) {
+  func apply(_ window: ConnectedServerView, in context: ViewContext) {
     var next = window
-    (next.sidebar, next.sidebarMemo, next.failure, next.tabEffects, next.context) = (
-      input.sidebar, input.sidebarMemo, input.failure, effects, context
-    )
+    (next.sidebar, next.sidebarMemo) = (input.sidebar, input.sidebarMemo)
+    next.failure = input.failure
+    (next.tabEffects, next.context) = (effects, context)
     next.context.presentationAnchor = self
     input = next
     defaults.watch(context.settingsDefaults) { [weak self] in self?.readSettings() }
@@ -64,8 +59,8 @@ final class ConnectedWindow: NativeLayoutView {
     if attached { refresh() }
   }
   private func readSettings() {
-    session.tabs.setTilingEnabled(
-      input.context.settingsDefaults.bool(forKey: InterfacePreferences.tabTilingKey))
+    let key = InterfacePreferences.tabTilingKey
+    session.tabs.setTilingEnabled(input.context.settingsDefaults.bool(forKey: key))
   }
   private func mounted(_ visible: Bool) {
     guard visible != attached else { return }
@@ -91,7 +86,7 @@ final class ConnectedWindow: NativeLayoutView {
     } else {
       optionsTask?.cancel()
       optionsTask = nil
-      for observation in [optionsWatch, account, offers, forms, edits] { observation.cancel() }
+      cancelAll(optionsWatch, account, offers, forms, edits)
       fork.dismiss()
       recent.stop()
       sidebar.stop()
@@ -100,19 +95,17 @@ final class ConnectedWindow: NativeLayoutView {
     }
   }
   private func refresh() {
-    let (window, connection) = (input, input.connection)
+    let (window, conn) = (input, input.connection)
     offers.start { [weak self] in
-      var context = window.context
-      (context.tabStatusDetails, context.transcriptFocus) = (
-        TabAdapter.statusDetails(window.session), window.session.transcriptFocus
-      )
-      let offered = connection.pages?.offered
-      context.offersSessionOverview = offered?.sessionOverview == true
-      let gridAccount = offered?.sessionGrids == true ? connection.connectedServer?.accountId : nil
-      self?.gadgets.update(in: &context)
-      return (
-        context, gridAccount, window.savedViewAccount.map(window.sidebar.savedViews.views) ?? []
-      )
+      var ctx = window.context
+      ctx.tabStatusDetails = TabAdapter.statusDetails(window.session)
+      ctx.transcriptFocus = window.session.transcriptFocus
+      let offered = conn.pages?.offered
+      ctx.offersSessionOverview = offered?.sessionOverview == true
+      let gridAccount = offered?.sessionGrids == true ? conn.connectedServer?.accountId : nil
+      self?.gadgets.update(in: &ctx)
+      let views = window.savedViewAccount.map(window.sidebar.savedViews.views) ?? []
+      return (ctx, gridAccount, views)
     } deliver: { [weak self] context, gridAccount, views in
       guard let self else { return }
       if AppPlatform.isMac { session.tabs.useGrids(account: gridAccount) }
@@ -121,7 +114,7 @@ final class ConnectedWindow: NativeLayoutView {
       bind(window, in: copy.context)
     }
   }
-  private func bind(_ window: ConnectedServerView, in values: NativeViewContext) {
+  private func bind(_ window: ConnectedServerView, in values: ViewContext) {
     #if DEBUG
       FrameMonitor.count("window")
     #endif
@@ -160,11 +153,11 @@ final class ConnectedWindow: NativeLayoutView {
     }
     edits.observe { [weak self] in self?.presentError(in: context) }
   }
-  private func presentError(in context: NativeViewContext) {
+  private func presentError(in context: ViewContext) {
     let list = session.connection.sessionList
     guard let message = list.editError?.message, !showingError else { return }
     let retry = list.editRetry
-    let finish: @MainActor () -> Void = { [weak self] in
+    let finish: VoidAction = { [weak self] in
       self?.showingError = false
       if list.editError?.message == message {
         list.dismissEditError()
@@ -185,44 +178,35 @@ extension NewTabPage: PageContent {}
 struct WaitingPage: PageContent {
   var title: String
   var identifier: String?
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let view = LoadingCaptionView(title: title)
     view.identify(identifier)
     return view
   }
 }
 struct UnavailablePage: PageContent {
-  let title: String
-  let symbol: String
-  let message: String
-  var showSessions: (@MainActor () -> Void)?
-  func makeView(in context: NativeViewContext) -> NativeView {
+  let title, symbol, message: String
+  var showSessions: VoidAction?
+  func makeView(in context: ViewContext) -> NativeView {
     NativeStack.centered(
       spacing: 8, insets: .init(16),
-      views: [
-        contentCaption(title, symbol: symbol, in: context), context.formDetail(message),
-      ] + (showSessions.map { [ContentAction("Show Sessions", in: context, action: $0)] } ?? []))
+      views: [contentCaption(title, symbol: symbol, in: context), context.formDetail(message)]
+        + (showSessions.map { [ContentAction("Show Sessions", in: context, action: $0)] } ?? []))
   }
 }
 final class WindowPage: NativeSlot {
-  private let body = NativeSlot(content: nil)
-  private let banner = NativeSlot(content: nil)
-  private let changes = NativeObservation()
-  private let notices = NativeObservation()
+  private let (body, banner, changes, notices) = (Slot(), Slot(), Watch(), Watch())
   private var screen: (any PageContent)?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let column = NativeStack(views: [banner])
-    column.append(body, share: 1)
-    content = column
+    content = NativeStack.filling(head: [banner], fill: body)
   }
   func apply(
-    in context: NativeViewContext, notice: @escaping @MainActor () -> NativeView? = { nil },
+    in context: ViewContext, notice: @escaping @MainActor () -> NativeView? = { nil },
     page: @escaping @MainActor () -> any PageContent
   ) {
     if context.isTabContentHidden {
-      changes.cancel()
-      notices.cancel()
+      cancelAll(changes, notices)
       if let view = body.content { screen?.update(view, in: context) }
       return
     }
@@ -241,29 +225,25 @@ final class WindowPage: NativeSlot {
 @MainActor final class RecentSessionsSwitching {
   let connection: ConnectionStore
   let active: @MainActor () -> String?
-  let visited: @MainActor () -> [String]
-  let sidebarOrder: @MainActor () -> [String]
-  let open: @MainActor (String) -> Void
+  let visited, sidebarOrder: @MainActor () -> [String]
+  let open: IDAction
   fileprivate struct PendingSwitch {
     let first: Int
     var additional = 0
     var released = false
   }
-  fileprivate var pending: PendingSwitch?
-  fileprivate var direction = 1
-  fileprivate var holding = true
-  fileprivate var state: RecentSessionsSwitcherState?
+  fileprivate var (pending, state): (PendingSwitch?, RecentSessionsSwitcherState?) = (nil, nil)
+  fileprivate var (direction, holding) = (1, true)
   fileprivate let platform = RecentSessionsPlatform()
   init(
     connection: ConnectionStore, active: @escaping @MainActor () -> String?,
     visited: @escaping @MainActor () -> [String], sidebarOrder: @escaping @MainActor () -> [String],
-    open: @escaping @MainActor (String) -> Void
+    open: @escaping IDAction
   ) {
-    (self.connection, self.active, self.visited, self.sidebarOrder, self.open) = (
-      connection, active, visited, sidebarOrder, open
-    )
+    (self.connection, self.active, self.open) = (connection, active, open)
+    (self.visited, self.sidebarOrder) = (visited, sidebarOrder)
   }
-  @MainActor static func rows(_ list: SessionListStore, visited: [String], sidebar: [String])
+  @MainActor static func rows(_ list: ListStore, visited: [String], sidebar: [String])
     -> [RecentSessionRow]
   {
     var seen: Set<String> = []
@@ -278,14 +258,10 @@ final class WindowPage: NativeSlot {
 }
 #if os(macOS)
   @MainActor private final class RecentSessionsPlatform {
-    var keyToken: Any?
-    let keys = SidebarSessionKeyView()
-    var context = NativeViewContext()
-    let visits = NativeObservation()
-    let availability = NativeObservation()
-    var account: String?
-    var lastVisit: String?
-    var overlay: NSView?
+    let (keys, visits, availability) = (SidebarSessionKeyView(), Watch(), Watch())
+    var context = ViewContext()
+    var (keyToken, overlay): (Any?, NSView?) = (nil, nil)
+    var (account, lastVisit): (String?, String?) = (nil, nil)
     isolated deinit { stopMonitor() }
     func startMonitor(_ handle: @escaping @MainActor (NSEvent) -> Bool) {
       stopMonitor()
@@ -300,34 +276,32 @@ final class WindowPage: NativeSlot {
   }
   extension RecentSessionsSwitching {
     private var isQuickPickEnabled: Bool { connection.pages?.quickPickEnabled == true }
-    func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
-      platform.context = context
-      (platform.keys.openNumbered, platform.keys.resign, platform.keys.step) = (
-        window.openNumberedSession, { [weak self] in self?.cancel() },
-        { [weak self] offset in
-          guard let self, isQuickPickEnabled else { return false }
-          begin(offset, holding: true)
-          return true
-        }
-      )
+    func update(_ context: inout ViewContext, window: ConnectedServerView) {
+      (platform.context, platform.keys.openNumbered) = (context, window.openNumberedSession)
+      platform.keys.resign = { [weak self] in self?.cancel() }
+      platform.keys.step = { [weak self] offset in
+        guard let self, isQuickPickEnabled else { return false }
+        begin(offset, holding: true)
+        return true
+      }
       if let anchor = context.presentationAnchor, platform.keys.parentView !== anchor {
         anchor.addSubview(platform.keys)
       }
-      var actions = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
-      (actions.choose, actions.canChoose, actions.canStepSidebar, actions.stepSidebar) = (
-        { [weak self] in self?.begin(1, holding: false) },
-        { [weak self] in self?.sessionRows().contains { $0.id != self?.active() } == true },
-        { [weak self, active, sidebarOrder] in
-          self?.isQuickPickEnabled == true
-            && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
-        },
-        { [active, sidebarOrder, open] offset in
-          if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
-            open(id)
-          }
+      var acts = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
+      acts.choose = { [weak self] in self?.begin(1, holding: false) }
+      acts.canChoose = { [weak self] in
+        self?.sessionRows().contains { $0.id != self?.active() } == true
+      }
+      acts.canStepSidebar = { [weak self, active, sidebarOrder] in
+        self?.isQuickPickEnabled == true
+          && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
+      }
+      acts.stepSidebar = { [active, sidebarOrder, open] offset in
+        if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
+          open(id)
         }
-      )
-      (context.paletteRecentSessions, context.recentSessions) = (actions, actions)
+      }
+      (context.paletteRecentSessions, context.recentSessions) = (acts, acts)
       platform.visits.observe { [weak self] in
         guard let self else { return }
         let account = connection.connectedServer?.accountId
@@ -492,7 +466,7 @@ final class WindowPage: NativeSlot {
 #else
   @MainActor private struct RecentSessionsPlatform {}
   extension RecentSessionsSwitching {
-    func update(_ context: inout NativeViewContext, window: ConnectedServerView) {}
+    func update(_ context: inout ViewContext, window: ConnectedServerView) {}
     func arrange(in rect: CGRect) {}
     func stop() {}
   }
@@ -511,12 +485,9 @@ final class WindowPage: NativeSlot {
   }
 }
 private struct PaneHeaderState: Equatable {
-  let id: String
+  let id, title, symbol: String
   let number: Int
-  let title: String
-  let symbol: String
-  let focused: Bool
-  let canClose: Bool
+  let focused, canClose: Bool
   var closeLabel: String {
     canClose ? String(localized: "Close \(title)") : String(localized: "Close pane \(number)")
   }
@@ -532,9 +503,7 @@ private enum PaneHeaderAction: Int {
   var symbol: String {
     ["rectangle.split.2x1", "rectangle.split.1x2", "minus.square", "xmark"][rawValue]
   }
-  @MainActor func button() -> NativeButton {
-    NativeButton(title, symbol: symbol, iconOnly: true)
-  }
+  @MainActor func button() -> NativeButton { NativeButton(title, symbol: symbol, iconOnly: true) }
 }
 @MainActor private struct PaneHeaderControls {
   let state: PaneHeaderState
@@ -553,11 +522,11 @@ struct WorkspacePane: PageContent {
   let tab: AppTab
   let store: TabStore?
   let session: ServerSession
-  let browser: (any BrowserTabHosting)?
-  var updateContent: @MainActor (NativeView, NativeViewContext) -> Void = { _, _ in }
-  let content: @MainActor (NativeViewContext) -> NativeView
-  func makeView(in context: NativeViewContext) -> NativeView { PaneSurface(self, in: context) }
-  func update(_ view: NativeView, in context: NativeViewContext) {
+  let browser: BrowserHost?
+  var updateContent: @MainActor (NativeView, ViewContext) -> Void = { _, _ in }
+  let content: @MainActor (ViewContext) -> NativeView
+  func makeView(in context: ViewContext) -> NativeView { PaneSurface(self, in: context) }
+  func update(_ view: NativeView, in context: ViewContext) {
     (view as? PaneSurface)?.apply(self, in: context)
   }
   fileprivate func header() -> PaneHeaderControls? {
@@ -566,7 +535,7 @@ struct WorkspacePane: PageContent {
       if case .sideChatSession = tab.content { SideChatNumbers(store.tabs) } else { nil }
     let item = TabAdapter.item(tab, session: session, browser: browser, sideChats: numbers)
     let state = PaneHeaderState(
-      id: tab.id, number: number, title: item.displayTitle, symbol: item.kind.systemImage,
+      id: tab.id, title: item.displayTitle, symbol: item.kind.systemImage, number: number,
       focused: store.selectedID == tab.id, canClose: store.canClose(tab.id))
     return PaneHeaderControls(state: state, store: store) { [session, browser] candidate, numbers in
       TabAdapter.item(candidate, session: session, browser: browser, sideChats: numbers)
@@ -574,12 +543,12 @@ struct WorkspacePane: PageContent {
   }
 }
 private final class PaneSurface: NativeLayoutView {
-  private let observation = NativeObservation()
+  private let observation = Watch()
   fileprivate var pane: WorkspacePane
-  fileprivate var context: NativeViewContext
+  fileprivate var context: ViewContext
   fileprivate var body: NativeView
   private var header: PaneHeaderBar?
-  init(_ pane: WorkspacePane, in context: NativeViewContext) {
+  init(_ pane: WorkspacePane, in context: ViewContext) {
     (self.pane, self.context) = (pane, context)
     body = pane.content(context).countsRenders("tab")
     super.init(frame: .zero)
@@ -591,7 +560,7 @@ private final class PaneSurface: NativeLayoutView {
     }
     refreshHeader()
   }
-  func apply(_ next: WorkspacePane, in context: NativeViewContext) {
+  func apply(_ next: WorkspacePane, in context: ViewContext) {
     let replace =
       next.tab.id != pane.tab.id || next.tab.content != pane.tab.content
       || next.session !== pane.session
@@ -640,18 +609,16 @@ private final class PaneSurface: NativeLayoutView {
   }
 }
 private final class PaneHeaderBar: NativeLayoutView {
-  private var controls: PaneHeaderControls?
-  fileprivate let platform = PaneHeaderPlatform()
-  fileprivate let badge = NativeLabel("", lines: 1)
-  fileprivate let picker = PaneMenuTrigger(frame: .zero)
-  fileprivate let more = PaneMenuTrigger(frame: .zero)
-  fileprivate let right = PaneHeaderAction.splitRight.button()
-  fileprivate let down = PaneHeaderAction.splitDown.button()
-  fileprivate let hide = PaneHeaderAction.hide.button()
-  fileprivate let close = PaneHeaderAction.close.button()
-  fileprivate let rule = NativeView(frame: .zero)
+  private var (controls, visibleButtons): (PaneHeaderControls?, [NativeView]) = (nil, [])
+  fileprivate let (platform, badge, rule) = (
+    PaneHeaderPlatform(), NativeLabel("", lines: 1), NativeView()
+  )
+  fileprivate let (picker, more) = (PaneMenuTrigger(frame: .zero), PaneMenuTrigger(frame: .zero))
+  fileprivate let (right, down) = (
+    PaneHeaderAction.splitRight.button(), PaneHeaderAction.splitDown.button()
+  )
+  fileprivate let (hide, close) = (PaneHeaderAction.hide.button(), PaneHeaderAction.close.button())
   fileprivate var mirrored = false
-  private var visibleButtons: [NativeView] = []
   override init(frame: CGRect) {
     super.init(frame: frame)
     rule.setInteractionEnabled(false)
@@ -717,25 +684,26 @@ private final class PaneHeaderBar: NativeLayoutView {
       picker.configureAccessibility(selected: state.focused)
       updateAppearance()
     }
-    badge.value = String(state.number)
-    badge.configureAccessibility(label: String(localized: "Pane \(state.number)"))
+    let (paneID, num) = (state.id, state.number)
+    badge.value = String(num)
+    badge.configureAccessibility(label: String(localized: "Pane \(num)"))
     updatePicker(state, previous: previous)
-    let tabHelp = String(localized: "Choose a tab for pane \(state.number)")
+    let tabHelp = String(localized: "Choose a tab for pane \(num)")
     picker.configureAccessibility(
-      id: "workspace-pane-tab-\(state.id)",
-      label: String(localized: "Pane \(state.number), \(state.title)"), help: tabHelp)
+      id: "workspace-pane-tab-\(paneID)", label: String(localized: "Pane \(num), \(state.title)"),
+      help: tabHelp)
     picker.setToolTip(tabHelp)
-    let moreHelp = String(localized: "Actions for pane \(state.number)")
-    more.configureAccessibility(id: "workspace-pane-actions-\(state.id)", help: moreHelp)
+    let moreHelp = String(localized: "Actions for pane \(num)")
+    more.configureAccessibility(id: "workspace-pane-actions-\(paneID)", help: moreHelp)
     more.setToolTip(moreHelp)
-    let hideHelp = String(localized: "Hide pane \(state.number) and keep its tab open")
-    hide.configureAccessibility(id: "workspace-pane-hide-\(state.id)", help: hideHelp)
+    let hideHelp = String(localized: "Hide pane \(num) and keep its tab open")
+    hide.configureAccessibility(id: "workspace-pane-hide-\(paneID)", help: hideHelp)
     hide.setHelp(hideHelp)
     let closeHelp =
       state.canClose
       ? state.closeLabel : String(localized: "Close this pane and keep the session tab open")
     close.configureAccessibility(
-      id: "workspace-pane-close-\(state.id)", label: state.closeLabel, help: closeHelp)
+      id: "workspace-pane-close-\(paneID)", label: state.closeLabel, help: closeHelp)
     close.setHelp(closeHelp)
     requestLayout()
   }
@@ -758,24 +726,18 @@ private final class PaneHeaderBar: NativeLayoutView {
       }
       setAccessibleElements([badge, picker] + buttons)
     }
-    let width = max(0, rect.width - 16)
+    let (width, badgeSize) = (max(0, rect.width - 16), badge.intrinsicContentSize)
     let actionWidth = min(max(27, rect.height), width / CGFloat(buttons.count + 1))
     let actionStart = 8 + width - CGFloat(buttons.count) * actionWidth
-    let badgeSize = badge.intrinsicContentSize
-    let (badgeW, badgeH) = (
-      min(max(14, badgeSize.width + 6), width / 5), min(rect.height, max(15, badgeSize.height))
-    )
-    let pickerStart = 8 + badgeW + 4
-    func place(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
-      CGRect(
-        x: layout.rtl ? rect.width - leading - width : leading, y: top, width: width, height: height
-      )
+    let badgeW = min(max(14, badgeSize.width + 6), width / 5)
+    let badgeH = min(rect.height, max(15, badgeSize.height))
+    func place(_ lead: CGFloat, _ top: CGFloat, _ wide: CGFloat, _ tall: CGFloat) -> CGRect {
+      CGRect(x: layout.rtl ? rect.width - lead - wide : lead, y: top, width: wide, height: tall)
     }
     badge.place(in: place(8, (rect.height - badgeH) / 2, badgeW, badgeH))
-    picker.place(in: place(pickerStart, 0, max(0, actionStart - pickerStart), rect.height))
-    for (index, button) in buttons.enumerated() {
-      button.place(
-        in: place(actionStart + CGFloat(index) * actionWidth, 0, actionWidth, rect.height))
+    picker.place(in: place(12 + badgeW, 0, max(0, actionStart - 12 - badgeW), rect.height))
+    for (idx, button) in buttons.enumerated() {
+      button.place(in: place(actionStart + CGFloat(idx) * actionWidth, 0, actionWidth, rect.height))
     }
     rule.place(in: CGRect(x: 0, y: rect.height - 1, width: rect.width, height: 1))
   }
@@ -791,9 +753,8 @@ private final class PaneHeaderBar: NativeLayoutView {
     override init(frame: NSRect) {
       super.init(frame: frame)
       (title, isBordered, controlSize) = ("", false, .small)
-      (imagePosition, imageScaling, target, action) = (
-        .imageOnly, .scaleProportionallyDown, self, #selector(openMenu)
-      )
+      (target, action) = (self, #selector(openMenu))
+      (imagePosition, imageScaling) = (.imageOnly, .scaleProportionallyDown)
       setAccessibilityRole(.popUpButton)
       setAccessibilityElement(true)
     }
@@ -816,9 +777,8 @@ private final class PaneHeaderBar: NativeLayoutView {
   @MainActor private struct PaneHeaderPlatform { let backdrop = NativeBlurSurface(style: .popover) }
   extension PaneHeaderBar {
     fileprivate func configurePlatformChrome(actionsLabel: String) {
-      (platform.backdrop.effectView.material, platform.backdrop.effectView.blendingMode) = (
-        .headerView, .withinWindow
-      )
+      let fx = platform.backdrop.effectView
+      (fx.material, fx.blendingMode) = (.headerView, .withinWindow)
       addSubview(platform.backdrop)
       picker.cell?.lineBreakMode = .byTruncatingTail
       more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
@@ -831,9 +791,8 @@ private final class PaneHeaderBar: NativeLayoutView {
         picker.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
       }
       if previous?.title != state.title { picker.title = state.title }
-      (picker.alignment, picker.imagePosition) = (
-        mirrored ? .right : .left, mirrored ? .imageRight : .imageLeft
-      )
+      picker.alignment = mirrored ? .right : .left
+      picker.imagePosition = mirrored ? .imageRight : .imageLeft
     }
     fileprivate func arrangePlatform(in rect: CGRect) -> (collapsed: Bool, rtl: Bool) {
       platform.backdrop.place(in: rect)
@@ -886,14 +845,13 @@ private final class PaneHeaderBar: NativeLayoutView {
     private func updateTouchFonts() {
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
       badge.font = .monospacedDigit(size: caption.pointSize, weight: .semibold)
-      let pickerFont = UIFont.preferredFont(
-        forTextStyle: .subheadline, compatibleWith: traitCollection)
+      let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
       let symbols = UIImage.SymbolConfiguration(font: caption)
       picker.configuration?.titleTextAttributesTransformer =
         UIConfigurationTextAttributesTransformer {
-          var attributes = $0
-          attributes.font = pickerFont
-          return attributes
+          var attrs = $0
+          attrs.font = font
+          return attrs
         }
       for button in [picker, right, down, hide, more, close] as [UIButton] {
         button.configuration?.preferredSymbolConfigurationForImage = symbols

@@ -2,7 +2,9 @@ import UIKit
 import XCTest
 
 @MainActor struct TouchAppSession {
-  let (app, server, test): (XCUIApplication, String, XCTestCase)
+  let app: XCUIApplication
+  let server: String
+  let test: XCTestCase
   var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
   nonisolated static var env: [String: String] { ProcessInfo.processInfo.environment }
   nonisolated static func sessionLink(server: String, sessionID: String) -> URL? {
@@ -42,7 +44,6 @@ import XCTest
       UIDevice.current.userInterfaceIdiom == .phone ? .portrait : .landscapeLeft
     return TouchAppSession(app: app, server: target, test: test)
   }
-
   func match(_ fmt: String, _ args: Any...) -> XCUIElementQuery {
     app.descendants(matching: .any).matching(NSPredicate(format: fmt, argumentArray: args))
   }
@@ -50,9 +51,8 @@ import XCTest
     app.buttons.matching(NSPredicate(format: fmt))
   }
   func elem(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-  func tap(_ el: XCUIElement, _ name: String = "", _ timeout: TimeInterval = 10) {
-    XCTAssertTrue(el.shown(timeout), "\(name) missing")
-    el.tap()
+  func tap(_ elem: XCUIElement, _ name: String = "", _ timeout: TimeInterval = 10) {
+    _ = (XCTAssertTrue(elem.shown(timeout), "\(name) missing"), elem.tap())
   }
   func type(_ text: String, into field: XCUIElement) {
     let focused = { (field.value(forKey: "hasKeyboardFocus") as? Bool) == true }
@@ -105,8 +105,8 @@ import XCTest
   static func btn(_ name: String, _ sec: TimeInterval = 10) -> Self {
     Self { $0.tap($0.app.buttons[name], name, sec) }
   }
-  static func clk(_ el: XCUIElement, _ name: String = "", _ sec: TimeInterval = 10) -> Self {
-    Self { $0.tap(el, name, sec) }
+  static func clk(_ elem: XCUIElement, _ name: String = "", _ sec: TimeInterval = 10) -> Self {
+    Self { $0.tap(elem, name, sec) }
   }
   static func see(_ id: String, _ sec: TimeInterval = 10) -> Self {
     Self { XCTAssertTrue($0.elem(id).shown(sec), id) }
@@ -115,11 +115,8 @@ import XCTest
     Self { XCTAssertTrue($0.elem(id).gone(sec), id) }
   }
   static func type(_ text: String) -> Self { Self { $0.app.typeText(text) } }
-  static func fill(_ el: XCUIElement, _ text: String, _ name: String = "") -> Self {
-    Self {
-      $0.tap(el, name)
-      $0.type(text, into: el)
-    }
+  static func fill(_ elem: XCUIElement, _ text: String, _ name: String = "") -> Self {
+    Self { _ = ($0.tap(elem, name), $0.type(text, into: elem)) }
   }
   static func url(_ link: String) -> Self {
     Self { _ in
@@ -175,18 +172,14 @@ final class OmnigentUITests: XCTestCase {
     app.launch()
     XCTAssertTrue(app.buttons["auth.connect"].shown() && app.textFields["auth.server-url"].exists)
   }
-
   @MainActor func testOfflineDemoSessionsComposerProjectBoardAndTabs() throws {
     let ios = TouchAppSession.launch(
       self, demo: true, extra: ["-omnigent.lastServer", "http://127.0.0.1:6767"])
-    let (newSession, input, stop, browser) = (
-      ios.elem("sidebar-new-session"), ios.app.textViews["composer-input"].firstMatch,
-      ios.app.buttons["composer-stop"], ios.elem("browser.tab")
-    )
-    let (cards, closes) = (
-      ios.btnMatch("identifier BEGINSWITH 'tab-overview-row-'"),
-      ios.btnMatch("identifier BEGINSWITH 'tab-overview-close-'")
-    )
+    let newSession = ios.elem("sidebar-new-session")
+    let input = ios.app.textViews["composer-input"].firstMatch
+    let (stop, browser) = (ios.app.buttons["composer-stop"], ios.elem("browser.tab"))
+    let cards = ios.btnMatch("identifier BEGINSWITH 'tab-overview-row-'")
+    let closes = ios.btnMatch("identifier BEGINSWITH 'tab-overview-close-'")
     func otherTabs() -> Int {
       guard ios.isPhone else { return ios.match("identifier BEGINSWITH 'tab-browser-'").count }
       ios.openPhoneTabOverview()
@@ -215,9 +208,8 @@ final class OmnigentUITests: XCTestCase {
           if stop.exists { XCTAssertTrue(app.app.buttons["composer-send"].exists) }
           XCTAssertTrue(stop.gone(60))
         }
-        let (dir, proj) = (
-          app.elem("phone-sidebar-projects"), app.elem("sidebar-project-demo-mobile")
-        )
+        let dir = app.elem("phone-sidebar-projects")
+        let proj = app.elem("sidebar-project-demo-mobile")
         if !dir.shown(3), !proj.exists { app.showSidebar(until: proj) }
         if dir.exists { dir.tap() }
         XCTAssertTrue(proj.shown())
@@ -228,8 +220,7 @@ final class OmnigentUITests: XCTestCase {
       .browser, .exp(browser.shown() && otherTabs() == 1))
     for (sid, expectBrowser, wantTabs) in [("demo-question", false, 0), ("demo-design", true, 1)] {
       let row = ios.elem("session-row-\(sid)")
-      ios.showSidebar(until: row)
-      XCTAssertTrue(row.exists, "no row for \(sid)")
+      _ = (ios.showSidebar(until: row), XCTAssertTrue(row.exists, "no row for \(sid)"))
       row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).tap()
       XCTAssertTrue(
         (expectBrowser ? browser.shown() : !browser.shown(2)) && otherTabs() == wantTabs)
@@ -250,7 +241,6 @@ final class TouchLiveServerUITests: XCTestCase {
       "account", "harnesses", "customAgents", "mcp", "integrations", "git", "importSessions",
       "members", "policies", "sharing", "archived",
     ].map { "server-settings-pane-\($0)" }
-
   @MainActor func testPadServerSwitcherNewSessionAndDeepLinks() throws {
     let sid = try TouchAppSession.env["OMNIGENT_SESSION"] ?? TouchAppSession.fixtureSession()
     let ios = TouchAppSession.launch(self)
@@ -258,12 +248,11 @@ final class TouchLiveServerUITests: XCTestCase {
       ios.match("identifier == 'server-switcher' OR identifier BEGINSWITH 'transcript-'").firstMatch
         .shown(30))
     if !ios.isPhone {
-      let (switcher, approval, readOnly, agentMenu, harness, folder, browse, choose) = (
-        ios.elem("server-switcher"), ios.elem("composer-approval-mode"),
-        ios.app.buttons["Read only"], ios.elem("composer-configuration"),
-        ios.app.buttons["codex-native-ui"], ios.elem("new-session-folder"),
-        ios.app.buttons["Browse Folders\u{2026}"], ios.app.buttons["folder-browser-choose"]
-      )
+      let (switcher, approval) = (ios.elem("server-switcher"), ios.elem("composer-approval-mode"))
+      let (readOnly, agentMenu) = (ios.app.buttons["Read only"], ios.elem("composer-configuration"))
+      let (harness, folder) = (ios.app.buttons["codex-native-ui"], ios.elem("new-session-folder"))
+      let browse = ios.app.buttons["Browse Folders\u{2026}"]
+      let choose = ios.app.buttons["folder-browser-choose"]
       var before = ""
       try ios.run(
         .clk(switcher, "server switcher", 30), .btn("Connect to New Server\u{2026}", 5),
@@ -287,8 +276,8 @@ final class TouchLiveServerUITests: XCTestCase {
             _ = browse.shown(5)
           }
         }, .clk(browse, "Browse Folders"),
-        .exp(choose.shown() && ios.waitUntil { choose.isEnabled }),
-        .act { _ in choose.tap() }, .exp(choose.gone(5) && !folder.label.hasSuffix("none")),
+        .exp(choose.shown() && ios.waitUntil { choose.isEnabled }), .act { _ in choose.tap() },
+        .exp(choose.gone(5) && !folder.label.hasSuffix("none")),
         .fill(
           ios.app.textViews["composer-input"], "UI test: start a session from the iPad page",
           "composer"), .btn("composer-send"),
@@ -300,10 +289,8 @@ final class TouchLiveServerUITests: XCTestCase {
       ios.server.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
     try ios.run(
       .url(link.absoluteString), .see("transcript-\(sid)", 20),
-      .url("omnigent:pair?v=1&server=\(encoded)"), .see("pairing.host"), .shot("deep-link-pairing")
-    )
+      .url("omnigent:pair?v=1&server=\(encoded)"), .see("pairing.host"), .shot("deep-link-pairing"))
   }
-
   @MainActor func testSettingsPagesAndPaletteSearchShowMore() throws {
     guard let server = TouchAppSession.env["OMNIGENT_E2E_SERVER_URL"] else {
       throw XCTSkip("Set TEST_RUNNER_OMNIGENT_E2E_SERVER_URL to run.")
@@ -312,8 +299,8 @@ final class TouchLiveServerUITests: XCTestCase {
     XCUIDevice.shared.orientation = .portrait
     let settings = ios.elem("settings-screen")
     try ios.run(
-      .list, .btn("server-switcher", 15), .btn("sidebar-settings-screen", 5),
-      .exp(settings.shown()))
+      .list, .btn("server-switcher", 15), .btn("sidebar-settings-screen", 5), .exp(settings.shown())
+    )
     var opened: [String] = []
     let settingsList = settings.collectionViews.firstMatch
     for row in Self.settingsRows {
@@ -322,8 +309,7 @@ final class TouchLiveServerUITests: XCTestCase {
       guard cell.exists && cell.isHittable else { continue }
       cell.tap()
       let back = ios.app.navigationBars.buttons.element(boundBy: 0)
-      XCTAssertTrue(back.shown(), "\(row) did not push")
-      back.tap()
+      _ = (XCTAssertTrue(back.shown(), "\(row) did not push"), back.tap())
       opened.append(row.components(separatedBy: "-").last ?? row)
     }
     try ios.run(
@@ -333,10 +319,8 @@ final class TouchLiveServerUITests: XCTestCase {
       .exp(settings.shown()), .shot("settings-palette"), .btn("settings-done"),
       .exp(settings.gone()))
     if TouchAppSession.env["OMNIGENT_UITEST_SESSION"] != nil {
-      let (showMore, searching, list) = (
-        ios.elem("palette-show-more"), ios.elem("palette-searching"),
-        ios.elem("command-palette").collectionViews.firstMatch
-      )
+      let (showMore, searching) = (ios.elem("palette-show-more"), ios.elem("palette-searching"))
+      let list = ios.elem("command-palette").collectionViews.firstMatch
       let scrollDown = {
         list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).press(
           forDuration: 0.05,
@@ -366,7 +350,6 @@ final class TouchLiveServerUITests: XCTestCase {
           } && !ios.elem("palette-search-retry").exists))
     }
   }
-
   @MainActor func testBrowserTabsAndTranscriptLinks() throws {
     guard let server = TouchAppSession.env["OMNIGENT_E2E_SERVER_URL"],
       let sid = TouchAppSession.env["OMNIGENT_LINK_SESSION_ID"]
@@ -376,10 +359,10 @@ final class TouchLiveServerUITests: XCTestCase {
     }
     let ios = TouchAppSession.launch(
       self, server: server, opening: sid, extra: ["-omnigent:open-links-in-app", "YES"])
-    let (example, omnibox) = (
-      ios.app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'example'"))
-        .firstMatch, ios.app.textFields["browser.omnibox"]
-    )
+    let example = ios.app.webViews.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS[c] 'example'")
+    ).firstMatch
+    let omnibox = ios.app.textFields["browser.omnibox"]
     try ios.run(
       .see("transcript-\(sid)", 30),
       .clk(ios.app.links["Example Domain"].firstMatch, "transcript link", 20),
@@ -393,13 +376,11 @@ final class TouchLiveServerUITests: XCTestCase {
         ios.app.otherElements["ActivityListView"].shown()
           || ios.app.navigationBars["UIActivityContentView"].shown(5)), .shot("browser-example"))
   }
-
   @MainActor func testWorkspaceMentionsFileEditAndPhoneTitleMenu() throws {
     let sid = try TouchAppSession.fixtureSession()
     let ios = TouchAppSession.launch(self, opening: sid)
-    let (header, save) = (
-      ios.elem("composer-completion-folder"), ios.app.buttons["workspace.editor.save"]
-    )
+    let header = ios.elem("composer-completion-folder")
+    let save = ios.app.buttons["workspace.editor.save"]
     try ios.run(
       .see("transcript-\(sid)", 30), .fill(ios.app.textViews["composer-input"], "@", "composer"),
       .exp(header.shown()), .tap("composer-completion-@src/"),
@@ -407,8 +388,9 @@ final class TouchLiveServerUITests: XCTestCase {
       .tap("composer-completion-attach-@src/model/"),
       .exp(ios.elem("composer-mention-src/model/").shown(5) && !header.exists))
     if ios.isPhone {
-      let title = ios.app.navigationBars.firstMatch.descendants(matching: .any)
-        .matching(NSPredicate(format: "label == 'UI test fixture'")).firstMatch
+      let title = ios.app.navigationBars.firstMatch.descendants(matching: .any).matching(
+        NSPredicate(format: "label == 'UI test fixture'")
+      ).firstMatch
       let filesItem = ios.btnMatch("label BEGINSWITH 'Files'").firstMatch
       try ios.run(.clk(title, "title", 20), .exp(filesItem.shown(5)))
       if ios.app.buttons["Terminal"].exists {

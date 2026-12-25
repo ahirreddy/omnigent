@@ -8,7 +8,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct WorkedFold {
   let items: [TranscriptItem]
   let isLive: Bool
@@ -17,41 +16,34 @@ struct WorkedFold {
   static func disclosureKey(items: [TranscriptItem]) -> String { "worked-\(items.first?.id ?? "")" }
   static func title(items: [TranscriptItem]) -> String {
     let count = items.reduce(0) { total, item in
-      if case .tools(_, let entries) = item { return total + max(entries.count, 1) }
-      return total + 1
+      if case .tools(_, let entries) = item { total + max(entries.count, 1) } else { total + 1 }
     }
     return count == 1 ? "1 step" : "\(count) steps"
   }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let disclosure = RowDisclosure(context)
-    let key = Self.disclosureKey(items: items)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let (disc, key) = (RowDisclosure(ctx), Self.disclosureKey(items: items))
     return ObservedContent {
-      let expanded = disclosure.isExpanded(key, default: isLive)
-      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
-      let button = ContentAction(
-        Self.title(items: items), symbol: expanded ? "chevron.down" : "chevron.right", in: context
-      ) { disclosure.choose(!expanded, for: key) }
-      button.configureAccessibility(
-        id: "worked-fold-\(items.first?.id ?? "empty")", value: expanded ? "Expanded" : "Collapsed")
-      button.explain(duration.map(TurnElapsed.worked))
+      let open = disc.isExpanded(key, default: isLive)
+      let btn = ctx.button(
+        Self.title(items: items), symbol: open ? "chevron.down" : "chevron.right",
+        help: duration.map(TurnElapsed.worked), id: "worked-fold-\(items.first?.id ?? "empty")"
+      ) { disc.choose(!open, for: key) }
+      btn.a11y(value: open ? "Expanded" : "Collapsed")
       let height: CGFloat
       #if os(macOS)
-        let font = NSFont.systemFont(ofSize: context.typeRamp.body)
-        (button.font, button.imagePosition, button.contentTintColor) = (
-          font, .imageTrailing, .secondaryText
-        )
+        let font = NSFont.systemFont(ofSize: ctx.typeRamp.body)
+        (btn.font, btn.imagePosition, btn.contentTintColor) = (font, .imageTrailing, .secondaryText)
         height = TranscriptTableFoldButton.controlHeight(font: font)
       #else
         height = Theme.Control.target
-        button.configuration?.imagePlacement = .trailing
-        button.tintColor = .secondaryText
+        (btn.configuration?.imagePlacement, btn.tintColor) = (.trailing, .secondaryText)
       #endif
-      let header = NativeStack(.horizontal, alignment: .center, views: [button])
-      header.appendSpace()
-      stack.append(header, fixed: height)
+      let stack = vCol()
+      stack.append(hRow(0, [btn]).tabWith { $0.appendSpace() }, fixed: height)
       stack.append(contentDivider(), fixed: 1)
-      if expanded {
-        stack.append(WorkedFoldItems(items: items, decorations: decorations).makeView(in: context))
+      if open {
+        let view = WorkedFoldItems(items: items, decorations: decorations).makeView(in: ctx)
+        stack.append(view)
       }
       return stack
     }
@@ -60,29 +52,26 @@ struct WorkedFold {
 struct WorkedFoldItems {
   let items: [TranscriptItem]
   let decorations: [String: MessageDecoration]
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium,
-      views: items.map {
-        TranscriptItemView(item: $0, decorations: decorations).makeView(in: context)
-      })
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium - 1)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let row = hRow(Gap.medium - 1, alignment: .fill)
     row.append(contentDivider(vertical: true), fixed: 1)
-    row.append(stack, share: 1)
+    let views = items.map {
+      TranscriptItemView(item: $0, decorations: decorations).makeView(in: ctx)
+    }
+    row.append(vCol(Gap.medium, views), share: 1)
     return row
   }
 }
 struct TranscriptItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in ctx: TabCtx) -> NativeView {
     switch item {
     case .message(let row):
-      MessageRowView(row: row, decoration: decorations[row.id] ?? MessageDecoration()).makeView(
-        in: context)
-    case .toolFragment(let fragment): ToolRunFragmentView(fragment: fragment).makeView(in: context)
-    case .tools(_, let entries): ToolGroupView(entries: entries).makeView(in: context)
-    case .activity(let row): ActivityRowView(row: row).makeView(in: context)
+      MessageRowView(row: row, decoration: decorations[row.id] ?? .init()).makeView(in: ctx)
+    case .toolFragment(let frag): frag.makeView(in: ctx)
+    case .tools(_, let entries): ToolGroupView(entries: entries).makeView(in: ctx)
+    case .activity(let row): ActivityRowView(row: row).makeView(in: ctx)
     }
   }
 }
@@ -90,100 +79,94 @@ struct WorkingIndicator {
   static let identifier = "transcript-working"
   let isBlocked: Bool
   var startedAt: Date?
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let row: NativeView
-    if isBlocked {
-      row = TurnStatusRow.make(
-        glyph: contentIcon("hand.raised.fill", color: Theme.attention.resolve(in: context)),
-        label: contentLabel(
-          "Waiting for your response to the request below.", font: context.font(.callout),
-          color: .secondaryText))
-    } else {
-      let timer = ElapsedTimeline(start: startedAt, font: context.font(.callout)) { now in
-        TurnElapsed.label(since: startedAt, now: now)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let glyph =
+      isBlocked
+      ? contentIcon("hand.raised.fill", color: ctx.tint(Theme.attention))
+      : TypingIndicator.makeView(in: ctx)
+    let label: NativeView =
+      isBlocked
+      ? ctx.muted("Waiting for your response to the request below.")
+      : ElapsedTimeline(start: startedAt, font: ctx.font(.callout)) {
+        TurnElapsed.label(since: startedAt, now: $0)
       }
-      row = TurnStatusRow.make(glyph: TypingIndicator.makeView(in: context), label: timer)
-    }
-    return row.named(Self.identifier)
+    return TurnStatusRow.make(glyph: glyph, label: label).named(Self.identifier)
   }
 }
 struct PlanCard {
   let section: EventSection
   static func disclosureKey(_ section: EventSection) -> String { "plan-\(section.id)" }
-  private var disclosureKey: String { Self.disclosureKey(section) }
   private final class PinnedCard: NativeSlot {
-    let observation = NativeObservation()
-    let fallback = TranscriptDisclosures()
-  }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let card = PinnedCard(frame: .zero)
-    update(card, in: context)
-    return card
-  }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let card = view as? PinnedCard else { return }
-    let store = context.transcriptDisclosures ?? card.fallback
-    let disclosure = RowDisclosure(context.setting(\.transcriptDisclosures, store))
-    card.observation.bind {
-      disclosure.isExpanded(disclosureKey)
-    } update: { [weak card] expanded in
-      let model = NativePlanCard(section: section, expanded: expanded) {
-        disclosure.choose($0, for: disclosureKey)
-      }
-      card?.mount(model, in: context)
+    let obs = NativeObservation()
+    let (fallback, cardView) = (TranscriptDisclosures(), NativePlanCardView())
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      content = cardView
     }
+  }
+  func makeView(in ctx: TabCtx) -> NativeView { PinnedCard().tabWith { update($0, in: ctx) } }
+  func update(_ view: NativeView, in ctx: TabCtx) {
+    guard let card = view as? PinnedCard else { return }
+    let (key, store) = (Self.disclosureKey(section), ctx.transcriptDisclosures ?? card.fallback)
+    let disc = RowDisclosure(ctx.setting(\.transcriptDisclosures, store))
+    card.obs.bind(
+      { disc.isExpanded(key) },
+      update: { [weak card] open in
+        let plan = card?.cardView
+        plan?.update(section, expanded: open, environment: ctx) { disc.choose($0, for: key) }
+        card?.invalidateMeasurement()
+      })
   }
 }
 struct InlineDecisions {
-  let state: ConversationViewState
+  let state: ConvState
   let actions: ConversationActions
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(.vertical, spacing: Theme.Spacing.row)
-    let drafts = context.decisionDrafts ?? DecisionDrafts()
-    for card in state.decisions where !card.answered {
-      let view = DecisionCardView(
-        card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
-        respond: actions.respond.map { respond in { respond(card, $0) } },
-        validate: actions.validateForm.map { validate in { validate(card, $0) } },
-        draft: drafts.binding(card.id)
-      ).makeView(in: context)
-      stack.append(
-        InlineDecisionReporter(view, id: card.id, showsApprove: true, in: context).named(
-          "inline-\(card.id)"))
-    }
-    return stack
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let drafts = ctx.decisionDrafts ?? DecisionDrafts()
+    return vCol(
+      Gap.row,
+      state.decisions.filter { !$0.answered }.map { card in
+        InlineDecisionReporter(
+          DecisionCardView(
+            card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
+            respond: actions.respond.map { run in { run(card, $0) } },
+            validate: actions.validateForm.map { check in { check(card, $0) } },
+            draft: drafts.binding(card.id)
+          ).makeView(in: ctx), id: card.id, showsApprove: true, in: ctx
+        ).named("inline-\(card.id)")
+      })
   }
 }
 extension NativeViewContext {
-  private enum DraftsKey: NativeContextKey { static let defaultValue: DecisionDrafts? = nil }
+  private enum RevealedKey: NativeContextKey { static let defaultValue = true }
   var decisionDrafts: DecisionDrafts? {
-    get { self[DraftsKey.self] }
-    set { self[DraftsKey.self] = newValue }
+    get { self[TypeKey<DecisionDrafts>.self] }
+    set { self[TypeKey<DecisionDrafts>.self] = newValue }
+  }
+  var messageActionsRevealed: Bool {
+    get { self[RevealedKey.self] }
+    set { self[RevealedKey.self] = newValue }
   }
 }
 @Observable final class DecisionDrafts {
   var drafts: [String: FormDraft] = [:]
   func binding(_ id: String) -> NativeValue<FormDraft> {
-    NativeValue(get: { self.drafts[id, default: FormDraft()] }, set: { self.drafts[id] = $0 })
+    NativeValue({ self.drafts[id, default: FormDraft()] }, { self.drafts[id] = $0 })
   }
 }
 nonisolated enum TurnElapsed {
-  static func start(in state: ConversationViewState) -> Date? {
+  static func start(in state: ConvState) -> Date? {
     guard state.header.status == .running else { return nil }
-    if let started = state.turnStartedAt { return started }
-    guard let prompt = state.rows.last(where: { $0.role == .user }) else { return nil }
-    return state.timestamps[prompt.id] ?? prompt.createdAt
+    return state.turnStartedAt
+      ?? state.rows.last { $0.role == .user }.flatMap { state.timestamps[$0.id] ?? $0.createdAt }
   }
   static func elapsed(since start: Date, now: Date) -> String {
     TurnLayout.duration(max(0, now.timeIntervalSince(start)).rounded(.down))
   }
   static func label(since start: Date?, now: Date) -> String {
-    guard let start else { return "Working" }
-    return "Working \u{00B7} \(elapsed(since: start, now: now))"
+    start.map { "Working \u{00B7} \(elapsed(since: $0, now: now))" } ?? "Working"
   }
-  static func worked(_ duration: TimeInterval) -> String {
-    "Worked for \(TurnLayout.duration(duration))"
-  }
+  static func worked(_ dur: TimeInterval) -> String { "Worked for \(TurnLayout.duration(dur))" }
 }
 final class ElapsedTimeline: NativeSlot {
   private var ticking: Task<Void, Never>?
@@ -193,51 +176,44 @@ final class ElapsedTimeline: NativeSlot {
     start: Date?, font: NativeFont, color: NativeColor = .secondaryText,
     render: @escaping @MainActor (Date) -> String
   ) {
-    self.render = render
-    label = contentLabel(render(Date()), font: font, color: color)
+    (self.render, label) = (render, contentLabel(render(Date()), font: font, color: color))
     super.init(frame: .zero)
     content = label
     guard start != nil else { return }
-    attachmentDidChange = { [weak self] attached in self?.schedule(attached) }
-  }
-  required init?(coder: NSCoder) { nil }
-  isolated deinit { ticking?.cancel() }
-  private func schedule(_ attached: Bool) {
-    ticking?.cancel()
-    guard attached else { return }
-    ticking = Task { [weak self] in
-      while !Task.isCancelled {
-        self?.refresh()
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      ticking?.cancel()
+      guard attached else { return }
+      ticking = Task { [weak self] in
+        while !Task.isCancelled {
+          self?.label.setContent(self?.render(Date()) ?? "")
+          self?.contentParent?.requestLayout()
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
       }
     }
   }
-  private func refresh() {
-    label.setContent(render(Date()))
-    contentParent?.requestLayout()
-  }
+  required init?(coder: NSCoder) { nil }
+  isolated deinit { ticking?.cancel() }
 }
 extension TypingIndicator {
-  static func makeView(in context: NativeViewContext) -> NativeView {
-    SizedContent(
-      LoopingIndicator(shape: shape, motion: motion).makeView(in: context), width: size.width,
-      height: size.height)
+  static func makeView(in ctx: TabCtx) -> NativeView {
+    let view = LoopingIndicator(shape: shape, motion: motion).makeView(in: ctx)
+    return SizedContent(view, width: size.width, height: size.height)
   }
 }
 extension LiveIndicator {
-  static func makeView(in context: NativeViewContext, color: ThemeColor = .running) -> NativeView {
-    SizedContent(
-      LoopingIndicator(shape: shape, motion: motion, color: color).makeView(in: context),
-      width: size.width, height: size.height)
+  static func makeView(in ctx: TabCtx, color: ThemeColor = .running) -> NativeView {
+    let view = LoopingIndicator(shape: shape, motion: motion, color: color).makeView(in: ctx)
+    return SizedContent(view, width: size.width, height: size.height)
   }
 }
 enum TurnStatusRow {
   static let glyphWidth: CGFloat = 26
   static func make(glyph: NativeView, label: NativeView) -> NativeView {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    row.append(NativeStack(.vertical, alignment: .start, views: [glyph]), fixed: glyphWidth)
-    row.append(label, share: 1)
-    return row
+    let col = vCol(0, alignment: .start, [glyph])
+    return NativeStack.iconRow(
+      col, fixed: glyphWidth, label, spacing: Gap.small, alignment: .center)
   }
 }
 struct StartupDeliveryLabel {
@@ -248,158 +224,113 @@ struct StartupDeliveryLabel {
   }
   static let symbol = "exclamationmark.circle"
   var identifier: String { "message-undelivered-\(rowID)" }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    MessageAccessoryHost.view(.startupDelivery(outcome), rowID: rowID, in: context)
-      ?? NativeStack(
-        .horizontal, spacing: Theme.Spacing.small, alignment: .center,
-        views: [
-          contentIcon(Self.symbol),
-          contentLabel(
-            String(localized: title), font: context.font(.caption1), color: .secondaryText),
-        ]
-      ).named(identifier)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    macAccessory(.startupDelivery(outcome), rowID: rowID, in: ctx)
+      ?? hRow([contentIcon(Self.symbol), ctx.muted(String(localized: title), style: .caption1)])
+      .named(identifier)
   }
 }
 struct RespondingLabel {
   static let title: LocalizedStringResource = "Responding"
   static let preparingTitle: LocalizedStringResource = "Preparing a reply"
   var preparing = false
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in ctx: TabCtx) -> NativeView {
     TurnStatusRow.make(
-      glyph: preparing
-        ? TypingIndicator.makeView(in: context) : LiveIndicator.makeView(in: context),
-      label: contentLabel(
-        String(localized: preparing ? Self.preparingTitle : Self.title),
-        font: context.font(.callout), color: .secondaryText))
+      glyph: preparing ? TypingIndicator.makeView(in: ctx) : LiveIndicator.makeView(in: ctx),
+      label: ctx.muted(String(localized: preparing ? Self.preparingTitle : Self.title)))
   }
-}
-struct NativePlanCard: NativeControlConfiguration {
-  let section: EventSection
-  let expanded: Bool
-  let choose: (Bool) -> Void
-  typealias Coordinator = Void
-  typealias Control = NativePlanCardView
-  func makeControl(context: Context) -> NativePlanCardView { NativePlanCardView(frame: .zero) }
-  func refresh(_ view: NativePlanCardView, context: Context) {
-    view.update(section, expanded: expanded, environment: context.environment, choose: choose)
-  }
-  func measure(_ proposal: ControlSizeLimit, control view: NativePlanCardView, context: Context)
-    -> CGSize?
-  { view.size(at: proposal.width) }
 }
 final class NativePlanCardView: NativeLayoutView {
   private struct Style: Equatable {
     let rows: PlanChecklistStyle
-    let surface: NativeColor
-    let border: NativeColor
+    let surface, border, accent: NativeColor
     let borderWidth: CGFloat
-    let accent: NativeColor
     let locale: Locale
     let enabled: Bool
-    init(_ environment: NativeViewContext) {
-      (rows, surface, border, borderWidth, accent, locale, enabled) = (
-        PlanChecklistStyle(environment), ThemeColor.surface.resolve(in: environment),
-        ThemeColor.border.resolve(in: environment),
-        environment.colorSchemeContrast == .increased ? 1.5 : 0.5, environment.controlAccent,
-        environment.locale, environment.isEnabled
-      )
+    init(_ env: TabCtx) {
+      (rows, surface, border) = (PlanChecklistStyle(env), env.tint(.surface), env.tint(.border))
+      borderWidth = env.colorSchemeContrast == .increased ? 1.5 : 0.5
+      (accent, locale, enabled) = (env.controlAccent, env.locale, env.isEnabled)
     }
   }
-  private var scroll: PlanChecklistScroll?
-  private var section: EventSection?
-  private var todos: [SectionReading.Todo] = []
+  private var (scroll, section) = (nil as PlanChecklistScroll?, nil as EventSection?)
   private var style: Style?
-  private var choose: ((Bool) -> Void)?
+  private var (todos, choose) = ([] as [SectionReading.Todo], nil as ((Bool) -> Void)?)
   private(set) var expanded = false
-  private let horizontal = Theme.Spacing.medium
-  private let vertical = Theme.Spacing.small
+  private let (padX, padY, indicator) = (Gap.medium, Gap.small, NativeIcon())
   override init(frame: CGRect) {
     super.init(frame: frame)
     setupHeader()
   }
   func update(
-    _ next: EventSection, expanded: Bool, environment: NativeViewContext,
-    choose: @escaping (Bool) -> Void
+    _ next: EventSection, expanded: Bool, environment: TabCtx, choose: @escaping (Bool) -> Void
   ) {
     self.choose = choose
-    let appearance = Style(environment)
-    let sectionChanged = section != next
-    let styleChanged = style != appearance
-    guard styleChanged || sectionChanged || self.expanded != expanded else { return }
-    if sectionChanged {
+    let app = Style(environment)
+    let (secChanged, styleChanged) = (section != next, style != app)
+    guard styleChanged || secChanged || self.expanded != expanded else { return }
+    if secChanged {
       if section?.id != next.id { resetScrollOffset() }
-      section = next
-      todos = SectionReading.todos(next)
+      (section, todos) = (next, SectionReading.todos(next))
     }
-    (self.expanded, style) = (expanded, appearance)
+    (self.expanded, style) = (expanded, app)
     setSurface(
-      background: appearance.surface, border: appearance.border,
-      borderWidth: appearance.borderWidth, cornerRadius: Theme.Radius.large)
-    let done = todos.count { $0.state == .completed }
-    let titleText = String(localized: "Plan (\(done)/\(todos.count))", locale: appearance.locale)
-    applyHeader(titleText: titleText, appearance: appearance, styleChanged: styleChanged)
+      background: app.surface, border: app.border, borderWidth: app.borderWidth,
+      cornerRadius: Theme.Radius.large)
+    let text = app.locale.loc("Plan (\(todos.count { $0.state == .completed })/\(todos.count))")
+    button.a11y(label: text)
+    button.isEnabled = app.enabled
+    applyHeader(text, app: app, styleChanged: styleChanged)
     if expanded {
       let list = scroll ?? PlanChecklistScroll(frame: .zero)
-      list.update(
-        PlanChecklist(todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: vertical),
-        style: appearance.rows)
+      let model = PlanChecklist(
+        todos: todos, maxHeight: 150, horizontalInset: 0, verticalInset: padY)
+      list.update(model, style: app.rows)
       display(list, when: true)
       scroll = list
-      updateCardAccessibilityChildren(list)
+      setAccessibleElements([button, list])
     } else {
       resetScrollOffset()
       scroll?.removeFromSuperview()
-      updateCardAccessibilityChildren(nil)
+      setAccessibleElements([button])
     }
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
   func size(at proposedWidth: CGFloat?) -> CGSize {
+    let bodyW = expanded ? (scroll?.size(at: nil).width ?? 0) + 2 * padX : 0
     let width =
-      proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
-      ?? max(naturalHeaderWidth, expanded ? (scroll?.size(at: nil).width ?? 0) + 2 * horizontal : 0)
-    let inner = max(0, width - 2 * horizontal)
-    let bodyHeight = expanded ? (scroll?.size(at: inner).height ?? 0) + expandedBodyExtra : 0
-    return CGSize(width: width, height: headerHeight(at: width) + bodyHeight)
+      proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? max(naturalHeaderWidth, bodyW)
+    let inner = max(0, width - 2 * padX)
+    let bodyH =
+      expanded ? (scroll?.size(at: inner).height ?? 0) + platformValue(mac: 0, ios: padY) : 0
+    return cgSize(width, headerHeight(at: width) + bodyH)
   }
-  private func updateCardAccessibilityChildren(_ list: PlanChecklistScroll?) {
-    setAccessibleElements(list.map { [button, $0] } ?? [button])
-  }
-  @objc private func toggle() {
-    guard button.isEnabled else { return }
-    choose?(!expanded)
-  }
+  @objc private func toggle() { if button.isEnabled { choose?(!expanded) } }
   #if os(macOS)
     private let button = MacPressButton(frame: .zero)
-    private let title = NativeLabel(lines: 1)
-    private let symbol = NativeIcon()
-    private let indicator = NativeIcon()
+    private let (title, symbol) = (NativeLabel(lines: 1), NativeIcon())
     private var rtl = false
     private func setupHeader() {
       configureAccessibility(id: "plan-card", role: .group, isElement: true)
       (button.cell, button.isBordered) = (MacPressButton.AccessibleCell(textCell: ""), false)
       button.setPrimaryAction(target: self, action: #selector(toggle))
       button.configureAccessibility(id: "plan-card-toggle", isElement: true)
-      button.setAccessibilityRole(.disclosureTriangle)
       button.cell?.setAccessibilityRole(.disclosureTriangle)
       button.cell?.setAccessibilityIdentifier("plan-card-toggle")
-      for view in [title, symbol, indicator] as [NativeView] {
-        view.configureAccessibility(isElement: false)
-      }
-      addSubviews([title, symbol, indicator, button])
+      addPassive([title, symbol, indicator])
+      addSubview(button)
     }
-    private func applyHeader(titleText: String, appearance: Style, styleChanged: Bool) {
-      title.value = titleText
-      button.configureAccessibility(label: titleText)
-      let rows = appearance.rows
-      rtl = rows.rtl
+    private func applyHeader(_ text: String, app: Style, styleChanged: Bool) {
+      let rows = app.rows
+      (title.value, rtl) = (text, rows.rtl)
       if styleChanged {
         (title.font, title.textColor) = (rows.activeFont, rows.primary)
+        indicator.contentTintColor = rows.secondary
         symbol.show(symbol: "checklist", tintColor: rows.primary)
-        (indicator.contentTintColor, button.isEnabled) = (rows.secondary, appearance.enabled)
       }
-      indicator.showSymbol(
-        TranscriptChevron.symbol(expanded: expanded, rtl: rtl), pointSize: 9, weight: .bold)
+      let sym = TranscriptChevron.symbol(expanded: expanded, rtl: rtl)
+      indicator.showSymbol(sym, pointSize: 9, weight: .bold)
       button.setAccessibilityExpanded(expanded)
       button.cell?.setAccessibilityExpanded(expanded)
     }
@@ -409,35 +340,28 @@ final class NativePlanCardView: NativeLayoutView {
       scroll.reflectScrolledClipView(scroll.contentView)
     }
     private var labelHeight: CGFloat { ceil(title.intrinsicContentSize.height) }
-    private var headerHeight: CGFloat { labelHeight + 2 * Theme.Spacing.extraSmall }
-    private var indent: CGFloat { Theme.Spacing.large }
+    private var headerH: CGFloat { labelHeight + 2 * Gap.extraSmall }
     private var naturalHeaderWidth: CGFloat {
-      horizontal * 2 + indent + Theme.Spacing.large + Theme.Spacing.extraSmall
-        + ceil(title.intrinsicContentSize.width)
+      padX * 2 + 2 * Gap.large + Gap.extraSmall + ceil(title.intrinsicContentSize.width)
     }
-    private var expandedBodyExtra: CGFloat { 0 }
-    private func headerHeight(at _: CGFloat) -> CGFloat { 2 * vertical + headerHeight }
+    private func headerHeight(at _: CGFloat) -> CGFloat { 2 * padY + headerH }
     override func arrange(in rect: CGRect) {
-      let remaining = max(0, rect.width - 2 * horizontal)
-      func rowFrame(_ offset: CGFloat, _ width: CGFloat) -> CGRect {
-        let taken = min(max(0, remaining - offset), width)
-        return CGRect(
-          x: rtl ? rect.width - horizontal - offset - taken : horizontal + offset,
-          y: vertical + Theme.Spacing.extraSmall, width: taken, height: labelHeight)
+      let rem = max(0, rect.width - 2 * padX)
+      func box(_ offset: CGFloat, _ width: CGFloat) -> CGRect {
+        .rtl(
+          leading: padX + offset, top: padY + Gap.extraSmall,
+          width: min(max(0, rem - offset), width), height: labelHeight, in: rect.width, rtl: rtl)
       }
-      indicator.place(in: rowFrame(0, 12))
-      symbol.place(in: rowFrame(indent, Theme.Spacing.large))
-      title.place(in: rowFrame(indent + Theme.Spacing.large + Theme.Spacing.extraSmall, remaining))
-      button.place(x: horizontal, y: vertical, width: remaining, height: headerHeight)
+      indicator.place(in: box(0, 12))
+      symbol.place(in: box(Gap.large, Gap.large))
+      title.place(in: box(2 * Gap.large + Gap.extraSmall, rem))
+      button.place(x: padX, y: padY, width: rem, height: headerH)
       if expanded, let scroll {
-        scroll.place(
-          x: horizontal, y: vertical + headerHeight, width: remaining,
-          height: scroll.size(at: remaining).height)
+        scroll.place(x: padX, y: padY + headerH, width: rem, height: scroll.size(at: rem).height)
       }
     }
   #else
     private let button = TouchPrimaryActionButton(type: .system)
-    private let indicator = NativeIcon()
     private var measuredHeader: (width: CGFloat, height: CGFloat)?
     private func setupHeader() {
       configureAccessibility(id: "plan-card")
@@ -448,132 +372,109 @@ final class NativePlanCardView: NativeLayoutView {
       button.setPrimaryAction(target: self, action: #selector(toggle))
       addSubviews([button, indicator])
     }
-    private func applyHeader(titleText: String, appearance: Style, styleChanged: Bool) {
-      let rtl = appearance.rows.rtl
-      let font = appearance.rows.activeFont
+    private func applyHeader(_ text: String, app: Style, styleChanged: Bool) {
+      let (rtl, font) = (app.rows.rtl, app.rows.activeFont)
       indicator.image = UIImage(
         systemName: TranscriptChevron.symbol(expanded: expanded, rtl: rtl),
         withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
-      indicator.tintColor = appearance.enabled ? appearance.accent : appearance.rows.tertiary
-      var text = AttributedString(titleText)
-      text.font = font
-      var configuration = UIButton.Configuration.plain()
-      (configuration.attributedTitle, configuration.titleLineBreakMode) = (text, .byWordWrapping)
-      (configuration.image, configuration.imagePadding, configuration.baseForegroundColor) = (
-        NativeImage.symbol("checklist"), Theme.Spacing.small, appearance.rows.primary
-      )
-      configuration.preferredSymbolConfigurationForImage = .init(font: font)
-      configuration.contentInsets = NSDirectionalEdgeInsets(
-        top: vertical, leading: horizontal, bottom: vertical,
-        trailing: horizontal + indicatorSize + Theme.Spacing.small)
+      indicator.tintColor = app.enabled ? app.accent : app.rows.tertiary
+      var attr = AttributedString(text)
+      attr.font = font
+      var cfg = UIButton.Configuration.plain()
+      (cfg.attributedTitle, cfg.titleLineBreakMode) = (attr, .byWordWrapping)
+      (cfg.image, cfg.imagePadding) = (.sym("checklist"), Gap.small)
+      cfg.baseForegroundColor = app.rows.primary
+      cfg.preferredSymbolConfigurationForImage = .init(font: font)
+      cfg.contentInsets = NSDirectionalEdgeInsets(
+        top: padY, leading: padX, bottom: padY, trailing: padX + indicatorSize + Gap.small)
       button.applyLayoutDirection(rtl)
-      button.configuration = configuration
-      button.titleLabel?.numberOfLines = 0
-      measuredHeader = nil
-      button.configureAccessibility(label: titleText)
-      (button.accessibilityExpandedStatus, button.isEnabled) = (
-        expanded ? .expanded : .collapsed, appearance.enabled
-      )
+      (button.configuration, button.titleLabel?.numberOfLines, measuredHeader) = (cfg, 0, nil)
+      button.accessibilityExpandedStatus = expanded ? .expanded : .collapsed
     }
     private func resetScrollOffset() { scroll?.contentOffset = .zero }
     private var indicatorSize: CGFloat { ceil(style?.rows.activeFont.pointSize ?? 0) }
     private var naturalHeaderWidth: CGFloat { ceil(button.intrinsicContentSize.width) }
-    private var expandedBodyExtra: CGFloat { vertical }
     private func headerHeight(at width: CGFloat) -> CGFloat {
-      if let measuredHeader, measuredHeader.width == width { return measuredHeader.height }
-      let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-      let height = max(Theme.Control.target, ceil(size.height))
-      measuredHeader = (width, height)
-      return height
+      if let measured = measuredHeader, measured.width == width { return measured.height }
+      let fit = button.sizeThatFits(cgSize(width, .greatestFiniteMagnitude)).height
+      let hgt = max(Theme.Control.target, ceil(fit))
+      measuredHeader = (width, hgt)
+      return hgt
     }
     override func arrange(in rect: CGRect) {
-      let height = headerHeight(at: rect.width)
-      button.place(x: 0, y: 0, width: rect.width, height: height)
-      let width = max(0, rect.width - 2 * horizontal)
+      let (hgt, width) = (headerHeight(at: rect.width), max(0, rect.width - 2 * padX))
+      button.place(x: 0, y: 0, width: rect.width, height: hgt)
       let side = min(indicatorSize, width)
-      let left = style?.rows.rtl == true ? horizontal : rect.width - horizontal - side
-      indicator.place(x: left, y: floor((height - side) / 2), width: side, height: side)
+      indicator.place(
+        x: style?.rows.rtl == true ? padX : rect.width - padX - side, y: floor((hgt - side) / 2),
+        width: side, height: side)
       if expanded, let scroll {
-        scroll.place(x: horizontal, y: height, width: width, height: scroll.size(at: width).height)
+        scroll.place(x: padX, y: hgt, width: width, height: scroll.size(at: width).height)
       }
     }
   #endif
 }
-extension NativeViewContext {
-  private enum MessageActionsRevealedOption: NativeContextKey { static let defaultValue = true }
-  var messageActionsRevealed: Bool {
-    get { self[MessageActionsRevealedOption.self] }
-    set { self[MessageActionsRevealedOption.self] = newValue }
-  }
-}
 struct MessageActionItem: Identifiable {
   enum Kind: String { case copy, edit, fork, link, reply, askSideChat }
   let kind: Kind
-  let title: String
-  let menuTitle: String
-  let systemImage: String
-  let identifier: String
+  let title, menuTitle, systemImage, identifier: String
   var unavailableReason: String?
   let perform: @MainActor () -> Void
   var id: Kind { kind }
+  private static func make(
+    _ kind: Kind, _ title: String, _ menu: String, _ sym: String, _ suffix: String, _ rowID: String,
+    reason: String? = nil, _ run: @escaping @MainActor () -> Void
+  ) -> Self {
+    Self(
+      kind: kind, title: title, menuTitle: menu, systemImage: sym,
+      identifier: "message-\(suffix)-\(rowID)", unavailableReason: reason, perform: run)
+  }
   static func items(
     for row: Row, actions: ConversationActions, copy: CopyAction = CopyAction(presenter: nil)
   ) -> [Self] {
-    var items: [Self] = []
-    if !row.text.isEmpty {
-      let text = row.text
-      items.append(
-        Self(
-          kind: .copy, title: "Copy", menuTitle: "Copy", systemImage: "doc.on.doc",
-          identifier: "message-copy-\(row.id)", perform: { Pasteboard.copy(text) }))
-    }
-    guard row.startupDelivery == nil else { return items }
-    if let edit = actions.editSentMessage, isEditable(row, viewerID: actions.viewerID) {
-      items.append(
-        Self(
-          kind: .edit, title: "Edit and resend", menuTitle: "Edit and Resend",
-          systemImage: "pencil", identifier: "message-edit-\(row.id)", perform: { edit(row) }))
-    }
+    let (id, text) = (row.id, row.text)
+    let copyItem =
+      text.isEmpty
+      ? nil : make(.copy, "Copy", "Copy", "doc.on.doc", "copy", id) { Pasteboard.copy(text) }
+    guard row.startupDelivery == nil else { return [copyItem].compactMap(\.self) }
     let reason = actions.forkFrom == nil ? actions.forkUnavailableReason : nil
-    if actions.forkFrom != nil || reason != nil, isForkPoint(row) {
-      let fork = actions.forkFrom
-      items.append(
-        Self(
-          kind: .fork, title: "Fork from here", menuTitle: "Fork from Here\u{2026}",
-          systemImage: "arrow.triangle.branch", identifier: "message-fork-\(row.id)",
-          unavailableReason: reason, perform: { fork?(row) }))
-    }
-    if let url = actions.messageURL?(row) {
-      items.append(
-        Self(
-          kind: .link, title: "Copy link", menuTitle: "Copy Link", systemImage: "link",
-          identifier: "message-link-\(row.id)",
-          perform: { copy(url.absoluteString, confirmation: "Link copied") }))
-    }
-    return items
+    let fork = actions.forkFrom
+    return [
+      copyItem,
+      isEditable(row, viewerID: actions.viewerID)
+        ? actions.editSentMessage.map { edit in
+          make(.edit, "Edit and resend", "Edit and Resend", "pencil", "edit", id) { edit(row) }
+        } : nil,
+      (fork != nil || reason != nil) && isForkPoint(row)
+        ? make(
+          .fork, "Fork from here", "Fork from Here\u{2026}", "arrow.triangle.branch", "fork", id,
+          reason: reason
+        ) { fork?(row) } : nil,
+      actions.messageURL?(row).map { url in
+        make(.link, "Copy link", "Copy Link", "link", "link", id) {
+          copy(url.absoluteString, confirmation: "Link copied")
+        }
+      },
+    ].compactMap(\.self)
   }
   static func quoteItems(for row: Row, actions: ConversationActions) -> [Self] {
-    let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = row.text.trimmed
     guard !text.isEmpty, !row.isStreaming else { return [] }
-    var items: [Self] = []
-    if let reply = actions.replyWithSelection {
-      items.append(
-        Self(
-          kind: .reply, title: "Reply", menuTitle: "Reply", systemImage: "arrowshape.turn.up.left",
-          identifier: "message-reply-\(row.id)", perform: { reply(text) }))
-    }
-    if let ask = actions.askInSideChat {
-      items.append(
-        Self(
-          kind: .askSideChat, title: "Ask in side chat", menuTitle: "Ask in Side Chat",
-          systemImage: "bubble.left.and.bubble.right", identifier: "message-side-chat-\(row.id)",
-          perform: { ask(text) }))
-    }
-    return items
+    return [
+      actions.replyWithSelection.map { reply in
+        make(.reply, "Reply", "Reply", "arrowshape.turn.up.left", "reply", row.id) { reply(text) }
+      },
+      actions.askInSideChat.map { ask in
+        make(
+          .askSideChat, "Ask in side chat", "Ask in Side Chat", "bubble.left.and.bubble.right",
+          "side-chat", row.id
+        ) { ask(text) }
+      },
+    ].compactMap(\.self)
   }
   static func isEditable(_ row: Row, viewerID: String?) -> Bool {
     row.role == .user && row.startupDelivery == nil && !row.isEphemeral && !row.isStreaming
-      && row.activity == nil && !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && row.activity == nil && !row.text.trimmed.isEmpty
       && (row.author == nil || row.author == viewerID)
   }
   static func isForkPoint(_ row: Row) -> Bool {
@@ -586,32 +487,22 @@ struct MessageActionRow {
     return reason.map { "\(base) \u{00B7} \($0)" } ?? base
   }
   static func awaitingAttributed(
-    state: PromptRunState, reason: String?, font: NativeFont, locale: Locale,
-    in context: NativeViewContext
-  ) -> NSAttributedString {
-    let tint = state.color.resolve(in: context)
-    let medium = NativeFont.systemFont(ofSize: font.pointSize, weight: .medium)
-    let result = NSMutableAttributedString()
-    if let image = NativeImage.symbol(
+    state: PromptRunState, reason: String?, font: NativeFont, locale: Locale, in ctx: TabCtx
+  ) -> AttrStr {
+    let tint = ctx.tint(state.color)
+    let med = NativeFont.systemFont(ofSize: font.pointSize, weight: .medium)
+    let result = MutAttrStr()
+    if let img = NativeImage.symbol(
       state.symbol, pointSize: font.pointSize * 0.9, weight: .medium, tint: tint)
     {
-      let attachment = NSTextAttachment()
-      attachment.image = image
-      let offset = (medium.capHeight - image.size.height) / 2
-      attachment.bounds = CGRect(
-        x: 0, y: offset, width: image.size.width, height: image.size.height)
-      result.append(NSAttributedString(attachment: attachment))
-      result.append(NSAttributedString(string: " ", attributes: [.font: medium]))
+      let att = NSTextAttachment()
+      att.image = img
+      att.bounds = CGRect(origin: cgPoint(0, (med.capHeight - img.size.height) / 2), size: img.size)
+      result.append(AttrStr(attachment: att))
+      result.add(" ", font: med)
     }
-    result.append(
-      NSAttributedString(
-        string: state.title(locale: locale), attributes: [.font: medium, .foregroundColor: tint]))
-    if let reason {
-      result.append(
-        NSAttributedString(
-          string: " \u{00B7} \(reason)",
-          attributes: [.font: font, .foregroundColor: NativeColor.secondaryText]))
-    }
+    result.add(state.title(locale: locale), font: med, color: tint)
+    if let reason { result.add(" \u{00B7} \(reason)", font: font, color: .secondaryText) }
     return result
   }
   let row: Row
@@ -619,131 +510,149 @@ struct MessageActionRow {
   var timestamp: Date?
   var promptState: PromptRunState?
   var focus: NativeValue<Bool>
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let area = NativeStack(.vertical, spacing: Theme.Spacing.tiny, alignment: .end)
-    let items = MessageActionItem.items(
-      for: row, actions: actions, copy: context.copyWithConfirmation)
-    let sent = row.awaitingAgentSince
-    if sent != nil { area.append(pendingNote(in: context)) }
-    return appendControls(to: area, items: items, sent: sent, in: context)
-  }
-  private func pendingNote(in context: NativeViewContext) -> NativeView {
-    let state = promptState ?? (row.isQueuedPending ? .queued : .submitted)
-    let submission = actions.pendingSubmission?(row.id)
-    let note = NativeLabel("", lines: 0)
-    note.attributedText = Self.awaitingAttributed(
-      state: state, reason: submission?.unavailableReason, font: context.font(.caption1),
-      locale: context.locale, in: context)
-    note.identify("awaiting-agent-\(row.id)")
-    guard let resolve = actions.pendingSubmission, let submission else { return note }
-    let status = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    let button = ContentAction(submission.title(locale: context.locale), in: context) {
-      guard let current = resolve(row.id), current.isEnabled else { return }
-      current.submit()
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let (area, sent) = (vCol(Gap.tiny, alignment: .end), row.awaitingAgentSince)
+    let items = MessageActionItem.items(for: row, actions: actions, copy: ctx.copyWithConfirmation)
+    if sent != nil {
+      let state = promptState ?? (row.isQueuedPending ? .queued : .submitted)
+      let sub = actions.pendingSubmission?(row.id)
+      let note = NativeLabel("", lines: 0)
+      note.attributedText = Self.awaitingAttributed(
+        state: state, reason: sub?.unavailableReason, font: ctx.font(.caption1), locale: ctx.locale,
+        in: ctx)
+      note.identify("awaiting-agent-\(row.id)")
+      if let resolve = actions.pendingSubmission, let sub {
+        let btn = ctx.button(
+          sub.title(locale: ctx.locale), id: "message-submit-now-\(row.id)", enabled: sub.isEnabled
+        ) { if let cur = resolve(row.id), cur.isEnabled { cur.submit() } }
+        #if os(macOS)
+          TranscriptAwaitingPrompt.configure(btn)
+        #endif
+        let status = hRow([note])
+        status.append(
+          SizedContent(btn, height: Theme.Control.target),
+          fixed: ceil(btn.intrinsicContentSize.width))
+        area.append(status)
+      } else {
+        area.append(note)
+      }
     }
-    button.isEnabled = submission.isEnabled && context.isEnabled
-    Self.configurePendingButton(button)
-    status.append(note)
-    status.append(
-      SizedContent(button.named("message-submit-now-\(row.id)"), height: Theme.Control.target),
-      fixed: ceil(button.intrinsicContentSize.width))
-    return status
+    #if os(macOS)
+      let controls = TranscriptMessageActionsView()
+      controls.show(items, timestamp: timestamp ?? sent, hover: ctx.tint(.hover))
+      controls.focusChanged = { [weak controls] in
+        guard let controls else { return }
+        focus.value =
+          ((unsafe controls.window)?.firstResponder as? NSView)?.isDescendant(of: controls) == true
+        ctx.messageActionVisibility?.refresh()
+      }
+      controls.setShown(true, animated: false)
+      let box = controls.frame
+      area.append(SizedContent(controls, width: box.width, height: box.height))
+      if let vis = ctx.messageActionVisibility {
+        vis.controls = area
+        vis.refresh()
+      } else {
+        area.fade(ctx.messageActionsRevealed || sent != nil ? 1 : 0)
+      }
+      return area
+    #else
+      guard ctx.messageActionsRevealed || sent != nil else { return NativeSlot() }
+      let line = hRow()
+      for item in items {
+        let btn = ContentAction(
+          item.title, symbol: item.systemImage, iconOnly: true, in: ctx, action: item.perform)
+        btn.isEnabled = item.unavailableReason == nil
+        btn.explain(item.unavailableReason ?? item.title)
+        line.append(btn.named(item.identifier), fixed: Theme.Control.target)
+      }
+      if let date = timestamp ?? sent {
+        line.append(ctx.muted(MessageTimestamp.format(date, now: Date()), style: .caption1))
+      }
+      area.append(line)
+      return area
+    #endif
   }
 }
 final class MessageActionsHost: ContentMenuHost {
   init(
-    row: Row, pinned: Bool, showsOnTouch: Bool, in context: NativeViewContext,
-    build: (NativeViewContext, NativeValue<Bool>) -> NativeView
+    row: Row, pinned: Bool, showsOnTouch: Bool, in ctx: TabCtx,
+    build: (TabCtx, NativeValue<Bool>) -> NativeView
   ) {
     super.init(nil) { host in
-      MessageContextMenu(row: row, actions: context.conversationActions).entries(
-        in: context, anchor: host)
+      let (actions, copy) = (ctx.conversationActions, ctx.copyWithConfirmation)
+      var result: [TabMenuEntry] = []
+      #if os(iOS)
+        if let select = ctx.selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
+          result.append(
+            .item(TranscriptQuotePicker.actionTitle, symbol: "text.cursor") { select(row.id, nil) })
+        }
+        result += MessageActionItem.quoteItems(for: row, actions: actions).map {
+          .item($0.menuTitle, symbol: $0.systemImage, run: $0.perform)
+        }
+        if !result.isEmpty { result.append(.divider) }
+      #endif
+      return result
+        + MessageActionItem.items(for: row, actions: actions, copy: copy).map {
+          .item(
+            $0.menuTitle, symbol: $0.systemImage, id: $0.identifier, help: $0.unavailableReason,
+            enabled: $0.unavailableReason == nil, run: $0.perform)
+        } + [
+          .item("Share", symbol: "square.and.arrow.up", enabled: !row.text.isEmpty) { [weak host] in
+            host?.shareContent(row.text)
+          },
+          .divider,
+          .item("Copy Message ID", symbol: "number") {
+            copy(row.id, confirmation: "Message ID copied")
+          },
+        ]
     }
-    var local = context
-    let focus = configureVisibility(
-      row: row, pinned: pinned, showsOnTouch: showsOnTouch, in: &local)
+    var local = ctx
+    #if os(macOS)
+      visibility.pinned =
+        pinned || row.awaitingAgentSince != nil || local.accessibilityVoiceOverEnabled
+      local.messageActionVisibility = visibility
+      let focus = NativeValue<Bool>(
+        { [weak visibility] in visibility?.focused ?? false },
+        { [weak visibility] in
+          visibility?.focused = $0
+          visibility?.refresh()
+        })
+    #else
+      local.messageActionsRevealed = showsOnTouch || local.accessibilityVoiceOverEnabled
+      let focus = NativeValue<Bool>.constant(false)
+    #endif
     content = build(local, focus)
   }
   required init?(coder: NSCoder) { nil }
   #if os(macOS)
     private let visibility = MessageActionVisibility()
     private var hover: NSTrackingArea?
-    private func configureVisibility(
-      row: Row, pinned: Bool, showsOnTouch: Bool, in local: inout NativeViewContext
-    ) -> NativeValue<Bool> {
-      visibility.pinned =
-        pinned || row.awaitingAgentSince != nil || local.accessibilityVoiceOverEnabled
-      local.messageActionVisibility = visibility
-      return NativeValue<Bool>(
-        get: { [weak visibility] in visibility?.focused ?? false },
-        set: { [weak visibility] in
-          visibility?.focused = $0
-          visibility?.refresh()
-        })
-    }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       ensureHoverTracking(&hover)
     }
     override var acceptsFirstResponder: Bool { true }
-    private func setVisibility(focused: Bool? = nil, hovered: Bool? = nil) {
-      if let focused { visibility.focused = focused }
-      if let hovered { visibility.hovered = hovered }
+    private func mark(_ path: ReferenceWritableKeyPath<MessageActionVisibility, Bool>, _ val: Bool) {
+      visibility[keyPath: path] = val
       visibility.refresh()
     }
     override func becomeFirstResponder() -> Bool {
-      setVisibility(focused: true)
+      mark(\.focused, true)
       return true
     }
     override func resignFirstResponder() -> Bool {
-      setVisibility(focused: false)
+      mark(\.focused, false)
       return true
     }
-    override func mouseEntered(with event: NSEvent) { setVisibility(hovered: true) }
-    override func mouseExited(with event: NSEvent) { setVisibility(hovered: false) }
-  #else
-    private func configureVisibility(
-      row: Row, pinned: Bool, showsOnTouch: Bool, in local: inout NativeViewContext
-    ) -> NativeValue<Bool> {
-      local.messageActionsRevealed = showsOnTouch || local.accessibilityVoiceOverEnabled
-      return .constant(false)
-    }
+    override func mouseEntered(with event: NSEvent) { mark(\.hovered, true) }
+    override func mouseExited(with event: NSEvent) { mark(\.hovered, false) }
   #endif
-}
-struct MessageContextMenu {
-  let row: Row
-  let actions: ConversationActions
-  func entries(in context: NativeViewContext, anchor: NativeView) -> [TabMenuEntry] {
-    let copy = context.copyWithConfirmation
-    var result = leadingEntries(in: context)
-    for item in MessageActionItem.items(for: row, actions: actions, copy: copy) {
-      result.append(
-        .action(
-          .init(
-            title: item.menuTitle, symbol: item.systemImage, identifier: item.identifier,
-            help: item.unavailableReason, enabled: item.unavailableReason == nil, run: item.perform)
-        ))
-    }
-    let share: @MainActor () -> Void = { [weak anchor] in anchor?.shareContent(row.text) }
-    result.append(
-      .action(
-        .init(title: "Share", symbol: "square.and.arrow.up", enabled: !row.text.isEmpty, run: share)
-      ))
-    result.append(.divider)
-    result.append(
-      .action(
-        .init(title: "Copy Message ID", symbol: "number") {
-          copy(row.id, confirmation: "Message ID copied")
-        }))
-    return result
-  }
 }
 #if os(macOS)
   final class MessageActionVisibility {
     weak var controls: NativeView?
-    var pinned = false
-    var hovered = false
-    var focused = false
+    var (pinned, hovered, focused) = (false, false, false)
     func refresh() {
       let shown = pinned || hovered || focused
       controls?.fade(shown ? 1 : 0)
@@ -751,87 +660,9 @@ struct MessageContextMenu {
     }
   }
   extension NativeViewContext {
-    private enum VisibilityKey: NativeContextKey {
-      static let defaultValue: MessageActionVisibility? = nil
-    }
     var messageActionVisibility: MessageActionVisibility? {
-      get { self[VisibilityKey.self] }
-      set { self[VisibilityKey.self] = newValue }
-    }
-  }
-  extension MessageActionRow {
-    fileprivate static func configurePendingButton(_ button: ContentAction) {
-      TranscriptAwaitingPrompt.configure(button)
-    }
-    fileprivate func appendControls(
-      to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
-    ) -> NativeView {
-      let controls = TranscriptMessageActionsView()
-      controls.show(
-        items, timestamp: timestamp ?? sent, hover: ThemeColor.hover.resolve(in: context))
-      controls.focusChanged = { [weak controls] in
-        guard let controls else { return }
-        let window = unsafe controls.window
-        let responder = window?.firstResponder as? NSView
-        focus.value = responder?.isDescendant(of: controls) == true
-        context.messageActionVisibility?.refresh()
-      }
-      controls.setShown(true, animated: false)
-      area.append(
-        SizedContent(controls, width: controls.frame.width, height: controls.frame.height))
-      if let visibility = context.messageActionVisibility {
-        visibility.controls = area
-        visibility.refresh()
-      } else {
-        area.fade(context.messageActionsRevealed || sent != nil ? 1 : 0)
-      }
-      return area
-    }
-  }
-  extension MessageContextMenu {
-    fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] { [] }
-  }
-#else
-  extension MessageActionRow {
-    fileprivate static func configurePendingButton(_ button: ContentAction) {}
-    fileprivate func appendControls(
-      to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
-    ) -> NativeView {
-      guard context.messageActionsRevealed || sent != nil else { return NativeSlot(frame: .zero) }
-      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-      for item in items {
-        let button = ContentAction(
-          item.title, symbol: item.systemImage, iconOnly: true, in: context, action: item.perform)
-        button.isEnabled = item.unavailableReason == nil
-        button.explain(item.unavailableReason ?? item.title)
-        line.append(button.named(item.identifier), fixed: Theme.Control.target)
-      }
-      if let date = timestamp ?? sent {
-        line.append(
-          contentLabel(
-            MessageTimestamp.format(date, now: Date()), font: context.font(.caption1),
-            color: .secondaryText))
-      }
-      area.append(line)
-      return area
-    }
-  }
-  extension MessageContextMenu {
-    fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] {
-      var result: [TabMenuEntry] = []
-      if let select = context.selectAcrossMessages, !row.text.isEmpty, !row.isStreaming {
-        result.append(
-          .action(
-            .init(title: TranscriptQuotePicker.actionTitle, symbol: "text.cursor") {
-              select(row.id, nil)
-            }))
-      }
-      for item in MessageActionItem.quoteItems(for: row, actions: actions) {
-        result.append(
-          .action(.init(title: item.menuTitle, symbol: item.systemImage, run: item.perform)))
-      }
-      if !result.isEmpty { result.append(.divider) }
-      return result
+      get { self[TypeKey<MessageActionVisibility>.self] }
+      set { self[TypeKey<MessageActionVisibility>.self] = newValue }
     }
   }
 #endif

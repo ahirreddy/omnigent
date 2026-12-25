@@ -1,9 +1,8 @@
-//! Remote-browser protocol fixture round-trips: host/client JSON messages, v1.1 features,
-//! runner-host framing, binary media frames, Unix-socket framing, and H.264 tables.
-
+//! Remote-browser protocol fixture round-trips.
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::test_support::{chk, fixture, fixture_text};
+use crate::wire_enum::table;
 use serde_json::Value;
 const ROOT: &str = "remote_browser";
 fn bytes(path: &str) -> Vec<u8> {
@@ -52,13 +51,16 @@ fn normalize(value: Value) -> Value {
         other => other,
     }
 }
-
 #[test]
 fn every_host_and_client_message_fixture_round_trips() {
-    let host_names = names("messages/host_to_client");
-    assert!(host_names.len() >= 25);
-    for name in host_names {
-        let val = json(&format!("messages/host_to_client/{name}.json"));
+    let check_dir = |dir: &str, check_one: &dyn Fn(&str, Value)| {
+        let list = names(dir);
+        assert!(list.len() >= 25);
+        for name in list {
+            check_one(&name, json(&format!("{dir}/{name}.json")));
+        }
+    };
+    check_dir("messages/host_to_client", &|name, val| {
         let msg = HostMessage::decode(&val.to_string()).unwrap();
         assert_eq!(
             matches!(msg, HostMessage::Unknown { .. }),
@@ -73,11 +75,8 @@ fn every_host_and_client_message_fixture_round_trips() {
                 "{name}"
             );
         }
-    }
-    let client_names = names("messages/client_to_host");
-    assert!(client_names.len() >= 25);
-    for name in client_names {
-        let val = json(&format!("messages/client_to_host/{name}.json"));
+    });
+    check_dir("messages/client_to_host", &|name, val| {
         let msg = ClientMessage::decode(&val.to_string()).unwrap();
         assert!(!matches!(msg, ClientMessage::Unknown { .. }), "{name}");
         let enc = msg.encode().unwrap();
@@ -87,16 +86,14 @@ fn every_host_and_client_message_fixture_round_trips() {
             normalize(val),
             "{name}"
         );
-    }
+    });
     let h_err = |s| HostMessage::decode(s).unwrap_err();
     assert_eq!(h_err("[1]"), MessageError::NoType);
     chk! { h_err("not json") => MessageError::Syntax { .. }; h_err(r#"{"type":"nav","url":"x"}"#) => MessageError::Invalid { .. }; ClientMessage::decode(r#"{"type":"ack","seq":-1}"#) => Err(MessageError::Invalid { .. }); }
 }
-
 #[test]
 fn v1_v1_1_and_unknown_message_fields_match_spec() {
-    use ClientMessage as C;
-    use HostMessage as H;
+    use {ClientMessage as C, HostMessage as H};
     let raw = r#"{"type":"brand_new","x":1}"#;
     let rt = ClientMessage::decode(raw).unwrap().encode().unwrap();
     assert_eq!(
@@ -106,14 +103,14 @@ fn v1_v1_1_and_unknown_message_fields_match_spec() {
     let H::Hello(v1_1) = host_msg("hello_v1_1") else {
         panic!()
     };
-    let req = [
+    let req = table!(
         features::VIEWPORT_SCOPE,
         features::MOBILE_EMULATION,
         features::EDIT,
         features::SELECTION,
         features::SCROLL_METRICS,
-        features::TOUCH,
-    ];
+        features::TOUCH
+    );
     assert!(
         req.iter()
             .all(|feat| v1_1.features.iter().any(|f| f == feat))
@@ -133,7 +130,6 @@ fn v1_v1_1_and_unknown_message_fields_match_spec() {
         client_msg("touch_start_v1_1") => C::Touch(t) if t.kind == TouchKind::Start && t.id == 1;
     }
 }
-
 #[test]
 fn runner_host_binary_unix_socket_and_h264_fixtures() {
     for name in names("runner_host") {
@@ -202,8 +198,7 @@ fn runner_host_binary_unix_socket_and_h264_fixtures() {
             assert!(ok, "{file}: {err:?}");
             continue;
         }
-        let frame = decode_frame(&data).unwrap();
-        let h = &entry["header"];
+        let (frame, h) = (decode_frame(&data).unwrap(), &entry["header"]);
         let u = |k: &str| h[k].as_u64().unwrap();
         let want = MediaHeader {
             kind: MediaKind::from_wire(u8::try_from(u("kind")).unwrap()),
@@ -236,8 +231,10 @@ fn runner_host_binary_unix_socket_and_h264_fixtures() {
     }
     assert_eq!(reassembled, expected);
     for name in ["testsrc_1280x800", "testsrc_640x400"] {
-        let table = json(&format!("h264/{name}.frames.json"));
-        let data = bytes(&format!("h264/{name}.annexb"));
+        let (table, data) = (
+            json(&format!("h264/{name}.frames.json")),
+            bytes(&format!("h264/{name}.annexb")),
+        );
         let mut off = 0;
         for (idx, frame) in table["frames"].as_array().unwrap().iter().enumerate() {
             assert_eq!(

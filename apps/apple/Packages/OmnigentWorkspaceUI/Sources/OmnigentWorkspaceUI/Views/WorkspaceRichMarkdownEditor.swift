@@ -188,29 +188,29 @@ private final class MarkdownBlockView: WorkspaceMeasuredSurface, PreviewSectionV
   }
   func show(_ model: MarkdownBlockDisplay) {
     begin = model.begin
-    if model.editing { edit(model) } else { installChild(&source, nil) }
+    if model.editing { edit(model) } else { installChild(\.source, nil) }
     if model.sourceMarks {
       let text = model.block.source
       let label = WorkspaceLabel(inline: WorkspaceMarkdownFind.marking(AttributedString(text), source: text, ranges: model.marks, current: model.current))
       label.font = WorkspaceTextStyle.code.font
       label.identify("workspace.markdown.find-source.\(model.block.id)")
-      installChild(&marked, label)
-    } else { installChild(&marked, nil) }
+      installChild(\.marked, label)
+    } else { installChild(\.marked, nil) }
     if !model.editing && model.block.isTable {
       WorkspaceMarkdownTable(document: model.document, block: model.block, editor: model.editor, renderer: model.renderer,
         findQuery: model.marks.isEmpty ? nil : model.query, onSelection: model.onSelection, onRemove: model.finish)
-        .update(reuseChild(&table) { MarkdownGrid(frame: .zero) }, context: context)
-    } else { installChild(&table, nil) }
+        .update(reuseChild(\.table) { MarkdownGrid(frame: .zero) }, context: context)
+    } else { installChild(\.table, nil) }
     if table == nil && (!model.editing || model.block.isDiagram) { render(model) }
     else {
-      installChild(&preview, nil)
+      installChild(\.preview, nil)
       cache = nil
     }
     updateAction(model)
     invalidateMeasurement()
   }
   private func edit(_ model: MarkdownBlockDisplay) {
-    let editor = reuseChild(&source) { CodeEditorPane(frame: .zero) }
+    let editor = reuseChild(\.source) { CodeEditorPane(frame: .zero) }
     CodeEditorTextView(editor: model.editor, language: .markdown, controller: model.controller, copiesMarkdown: true,
       markdownDocument: model.document, markdownBlock: model.block, requestedSelection: model.selection,
       focusOnAttach: !model.finding, findRanges: model.marks, activeFindRange: model.current, onSelection: model.onSelection)
@@ -224,7 +224,7 @@ private final class MarkdownBlockView: WorkspaceMeasuredSurface, PreviewSectionV
     guard cache != next else { return }
     cache = next
     let view = query.flatMap { model.renderer.renderMatches?(next.text, $0, context) } ?? model.renderer.render(next.text, context)
-    installChild(&preview, view)
+    installChild(\.preview, view)
     view.addDoubleTap(target: self, action: #selector(doubleClick))
   }
   @objc private func doubleClick() { if context.isEnabled && source == nil { begin?() } }

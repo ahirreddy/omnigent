@@ -215,11 +215,9 @@ public import OmnigentUIComponents
     if let split, let pane = pane(of: id), pane != split.focused {
       self.split?.otherSelectedID = selectedID
       self.split?.focused = pane
-      selectedID = id
-      changed()
+    } else if selectedID == id {
       return
     }
-    guard selectedID != id else { return }
     selectedID = id
     changed()
   }
@@ -549,11 +547,12 @@ extension TabStore {
       return
     }
     guard let selectedID else { return }
-    if let partner = neighbour(of: selectedID, among: tabs.map(\.id).filter { $0 != selectedID }) {
+    let selected = selectedID
+    if let partner = neighbour(of: selected, among: tabs.map(\.id).filter { $0 != selected }) {
       show(partner, in: .trailing)
       focus(.leading)
     } else {
-      show(selectedID, in: .leading)
+      show(selected, in: .leading)
       focus(.trailing)
     }
   }
@@ -756,9 +755,8 @@ nonisolated public struct TabSplitSnapshot: Hashable, Sendable, Codable {
   public var fraction: Double
   /// Creates a layout.
   public init(trailingIDs: [String], focused: TabPane, otherSelectedID: String?, fraction: Double) {
-    (version, self.trailingIDs, self.focused, self.otherSelectedID, self.fraction) = (
-      Self.version, trailingIDs, focused, otherSelectedID, fraction
-    )
+    (version, self.trailingIDs, self.focused) = (Self.version, trailingIDs, focused)
+    (self.otherSelectedID, self.fraction) = (otherSelectedID, fraction)
   }
 }
 nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
@@ -766,10 +764,8 @@ nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
   var selectedID: String?
   var split: TabSplitSnapshot?
   var layout: PaneLayout<String>?
-  init(_ snapshot: TabWindowSnapshot, tiling: Bool) {
-    (self.tiling, selectedID, split, layout) = (
-      tiling, snapshot.selectedID, snapshot.split, snapshot.layout
-    )
+  init(_ snap: TabWindowSnapshot, tiling: Bool) {
+    (self.tiling, selectedID, split, layout) = (tiling, snap.selectedID, snap.split, snap.layout)
   }
   func forMode(_ enabled: Bool) -> Self {
     var next = self

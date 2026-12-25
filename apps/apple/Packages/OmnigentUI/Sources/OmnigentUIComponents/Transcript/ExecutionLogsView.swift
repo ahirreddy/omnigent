@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// One raw item in a session's execution log.
 nonisolated public struct ExecutionLogItem: Hashable, Sendable {
   /// Its id, when it has one.
@@ -22,7 +21,6 @@ nonisolated public struct ExecutionLogItem: Hashable, Sendable {
     (self.id, self.compact, self.pretty) = (id, compact, pretty)
   }
 }
-
 /// A page of execution log items with its continuation cursor.
 nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   /// The items.
@@ -32,7 +30,6 @@ nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   /// Creates a page of execution log items.
   public init(items: [ExecutionLogItem], next: String?) { (self.items, self.next) = (items, next) }
 }
-
 /// Where the execution logs come from: the session and its sub-agents, read a page at a time.
 public struct ExecutionLogSource {
   /// A session whose items can be read.
@@ -66,7 +63,6 @@ public struct ExecutionLogSource {
     (self.sessions, self.read, self.isRunning, self.stream) = (sessions, read, isRunning, stream)
   }
 }
-
 /// Failure returned when reading session logs or cost metadata.
 nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   /// What to show.
@@ -74,7 +70,6 @@ nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   /// Creates a log read failure.
   public init(message: String) { self.message = message }
 }
-
 /// Session execution logs panel displaying stored raw JSON items and optional live SSE events.
 public struct ExecutionLogsView {
   private let source: ExecutionLogSource
@@ -84,169 +79,132 @@ public struct ExecutionLogsView {
     (self.source, self.close) = (source, close)
   }
   /// Builds the session selector, mode switch and log rows.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let column = NativeStack(.vertical, spacing: Theme.Spacing.small)
-    let line = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(10), alignment: .center)
+  public func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
     let sessionID = NativeValue.local(source.sessions.first?.id ?? "")
     let mode = NativeValue.local(0)
+    let line = hRow(Gap.small, insets: .init(10))
     if source.sessions.count > 1 {
-      line.append(
-        ObservedContent {
-          sessionID.value
-        } render: { selected in
+      let picker = observing(
+        { sessionID.value },
+        { selected in
           let title = source.sessions.first { $0.id == selected }?.title ?? "Session"
-          return contentMenu(title, symbol: "chevron.down", iconOnly: false, in: context) {
-            source.sessions.map { option in
-              .action(
-                .init(
-                  title: option.title,
-                  symbol: option.id == sessionID.value
-                    ? "checkmark" : option.isMain ? "bubble.left" : "cpu"
-                ) { sessionID.value = option.id })
+          return contentMenu(title, symbol: "chevron.down", iconOnly: false, in: ctx) {
+            source.sessions.map { opt in
+              let sym = opt.id == sessionID.value ? "checkmark" : opt.isMain ? "bubble.left" : "cpu"
+              return .item(opt.title, symbol: sym) { sessionID.value = opt.id }
             }
           }.named("execution-logs-session")
-        }, share: 1)
+        })
+      line.append(picker, share: 1)
     } else {
       line.appendSpace()
     }
     if source.stream != nil {
-      line.append(
-        ContentSegments("View", labels: ["Items", "SSE"], selection: mode, in: context).named(
-          "execution-logs-mode"))
+      let segs = ContentSegments("View", labels: ["Items", "SSE"], selection: mode, in: ctx)
+      line.append(segs.named("execution-logs-mode"))
     }
-    line.append(ContentAction("Done", in: context, action: close))
-    column.append(line)
-    column.append(
-      ObservedContent {
-        let session = sessionID.value
-        if mode.value == 1, let stream = source.stream {
-          return ExecutionStreamLogView(sessionID: session, read: stream).makeView(in: context)
-        }
-        let reader = LogPageReader(source: source, sessionID: session)
-        let table = ExecutionLogList(stream: false, in: context)
-        table.identify("execution-logs")
-        reader.table = table
-        table.more = { reader.loadMore() }
-        table.follow { await reader.follow() }
-        return table
-      }, share: 1)
-    return column
+    line.append(ContentAction("Done", in: ctx, action: close))
+    let body = ObservedContent {
+      let session = sessionID.value
+      if mode.value == 1, let stream = source.stream {
+        return ExecutionStreamLogView(sessionID: session, read: stream).makeView(in: ctx)
+      }
+      let reader = LogPageReader(source: source, sessionID: session)
+      let table = ExecutionLogList(stream: false, in: ctx)
+      table.identify("execution-logs")
+      (reader.table, table.more) = (table, { reader.loadMore() })
+      table.follow { await reader.follow() }
+      return table
+    }
+    return NativeStack.columnFilling([line], fill: body)
   }
 }
 private final class LogPageReader {
-  let source: ExecutionLogSource
-  let sessionID: String
+  let (source, sessionID): (ExecutionLogSource, String)
   weak var table: ExecutionLogList?
-  private var items: [ExecutionLogItem] = []
-  private var cursor: String?
-  private var pages = 0
-  private var loading = false
-  private var pageRead: Task<Void, Never>?
+  private var (items, cursor) = ([] as [ExecutionLogItem], nil as String?)
+  private var (pages, loading, pageRead) = (0, false, nil as Task<Void, Never>?)
   init(source: ExecutionLogSource, sessionID: String) {
     (self.source, self.sessionID) = (source, sessionID)
   }
   func follow() async {
-    guard let context = table?.context else { return }
+    guard let ctx = table?.context else { return }
     table?.empty = LoadingCaptionView(title: "Loading…")
     defer { pageRead?.cancel() }
     while !Task.isCancelled {
-      if !loading { await read(in: context, append: false) }
+      if !loading { await read(in: ctx, append: false) }
       repeat {
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       } while !source.isRunning()
     }
   }
   func loadMore() {
-    guard let context = table?.context, !loading, cursor != nil else { return }
+    guard let ctx = table?.context, !loading, cursor != nil else { return }
     pageRead?.cancel()
-    pageRead = Task { [weak self] in await self?.read(in: context, append: true) }
+    pageRead = Task { [weak self] in await self?.read(in: ctx, append: true) }
   }
-  private func read(in context: NativeViewContext, append: Bool) async {
+  private func read(in ctx: TabCtx, append: Bool) async {
     guard !Task.isCancelled, !loading else { return }
     loading = true
     defer { loading = false }
-    var partial: [ExecutionLogItem] = []
-    var position = append ? cursor : nil
-    var count = 0
+    var (partial, position, count) = ([] as [ExecutionLogItem], append ? cursor : nil, 0)
     repeat {
       let response = await source.read(sessionID, position)
       guard !Task.isCancelled else { return }
       switch response {
       case .success(let page):
-        partial += page.items
+        (partial, count) = (partial + page.items, count + 1)
         position = page.next != position ? page.next : nil
-        count += 1
-      case .failure(let error):
-        table?.showFailure(error.message) { [weak self] in
+      case .failure(let err):
+        table?.showFailure(err.message) { [weak self] in
           guard let self else { return }
-          self.pageRead = Task { await self.read(in: context, append: append) }
+          self.pageRead = Task { await self.read(in: ctx, append: append) }
         }
         return
       }
     } while !append && count < pages && position != nil
-    cursor = position
-    pages = append ? pages + count : count
+    (cursor, pages) = (position, append ? pages + count : count)
     if append { partial = items + partial }
-    table?.empty = contentCaption("No Items", symbol: "doc.text", in: context)
+    table?.empty = ctx.note("No Items", "doc.text")
     table?.clearFailure()
     guard partial != items || (cursor != nil) != table?.hasMore else { return }
     items = partial
     table?.hasMore = cursor != nil
-    table?.replace(
-      items.enumerated().map { index, item in
-        .init(number: UInt64(index + 1), timestamp: nil, compact: item.compact, pretty: item.pretty)
-      })
+    let rows = items.enumerated().map {
+      ExecutionLogList.Entry(
+        number: UInt64($0 + 1), timestamp: nil, compact: $1.compact, pretty: $1.pretty)
+    }
+    table?.replace(rows)
   }
 }
-final class ExecutionLogList: NativeSlot {
+private final class ExecutionLogList: NativeSlot {
   struct Entry {
     let number: UInt64
     let timestamp: String?
-    let compact: String
-    let pretty: String
+    let compact, pretty: String
   }
-  let context: NativeViewContext
-  private let stream: Bool
-  private let message = NativeSlot(frame: .zero)
+  let context: TabCtx
+  private let (stream, message): (Bool, NativeSlot)
   private let list: NativeListView<Int, UInt64>
-  private var entries = [Entry]()
-  private var entriesByNumber = [UInt64: Entry]()
-  private var opened = Set<UInt64>()
-  private var heights = [UInt64: CGFloat]()
-  private var lastWidth: CGFloat = 0
-  private var watcher: Task<Void, Never>?
-  private var storedEmpty: NativeView?
-  private var hasFailure = false
-  var empty: NativeView? {
-    get { storedEmpty }
-    set {
-      storedEmpty = newValue
-      list.emptyView = hasFailure && entries.isEmpty ? nil : newValue
-    }
-  }
+  private var (entries, entriesByNumber) = ([] as [Entry], [:] as [UInt64: Entry])
+  private var (opened, heights, lastWidth) = (Set<UInt64>(), [:] as [UInt64: CGFloat], CGFloat(0))
+  private var (watcher, hasFailure) = (nil as Task<Void, Never>?, false)
+  var empty: NativeView? { didSet { list.emptyView = hasFailure && entries.isEmpty ? nil : empty } }
   var more: (() -> Void)?
   var hasMore = false
-  #if os(macOS)
-    private static let collapsedHeight: CGFloat = 30
-    private func configurePlatformList() {}
-  #else
-    private static let collapsedHeight: CGFloat = 44
-    private func configurePlatformList() { list.showsSeparators = true }
-  #endif
-  init(stream: Bool, in context: NativeViewContext) {
-    (self.stream, self.context) = (stream, context)
+  private static let collapsedHeight: CGFloat = platformValue(mac: 30, ios: 44)
+  init(stream: Bool, in ctx: TabCtx) {
+    (self.stream, self.context, message) = (stream, ctx, NativeSlot())
     list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(Self.collapsedHeight))
     super.init(frame: .zero)
-    (list.selectionMode, list.highlightStyle, list.allowsInnerControlFocus) = (.none, .none, true)
-    configurePlatformList()
+    list.configureNonSelectable(separators: platformValue(mac: false, ios: true))
+    list.allowsInnerControlFocus = true
     list.rowHeight = .measured(estimated: Self.collapsedHeight) { [weak self] number, width in
       self?.height(for: number, width: width) ?? Self.collapsedHeight
     }
-    list.makeRow = { _ in NativeSlot(frame: .zero) }
+    list.makeRow = { _ in NativeSlot() }
     list.configureRow = { [weak self] view, number, _ in
-      guard let self, let slot = view as? NativeSlot else { return }
-      slot.content = cell(for: number)
+      if let self, let slot = view as? NativeSlot { slot.content = cell(for: number) }
     }
     list.onRowDisplayed = { [weak self] number in
       guard let self, hasMore, number == entries.last?.number else { return }
@@ -257,10 +215,7 @@ final class ExecutionLogList: NativeSlot {
       lastWidth = width
       heights.removeAll(keepingCapacity: true)
     }
-    let columnView = NativeStack(.vertical)
-    columnView.append(message)
-    columnView.append(list, share: 1)
-    content = columnView
+    content = NativeStack.columnFilling([message], fill: list)
   }
   required init?(coder: NSCoder) { nil }
   func follow(_ read: @escaping @MainActor () async -> Void) {
@@ -271,23 +226,18 @@ final class ExecutionLogList: NativeSlot {
   }
   func showFailure(_ failure: String, retry: @escaping @MainActor () -> Void) {
     hasFailure = true
-    let line = NativeStack(.horizontal, spacing: 8, insets: .init(10), alignment: .center)
-    line.append(
-      contentCaption(
-        "Failed to Load Items\n\(failure)", symbol: "exclamationmark.triangle", in: context,
-        color: Theme.failure.resolve(in: context)), share: 1)
-    line.append(ContentAction("Retry", in: context, action: retry))
-    message.content = line
+    let text = "Failed to Load Items\n\(failure)"
+    let caption = context.note(text, "exclamationmark.triangle", color: context.tint(Theme.failure))
+    message.content = NativeStack.spread(
+      caption, [ContentAction("Retry", in: context, action: retry)], spacing: 8, insets: .init(10))
     if entries.isEmpty { list.emptyView = nil }
   }
-  func clearFailure() { (hasFailure, message.content, list.emptyView) = (false, nil, storedEmpty) }
+  func clearFailure() { (hasFailure, message.content, list.emptyView) = (false, nil, empty) }
   func replace(_ rows: [Entry]) {
-    entries = rows
-    entriesByNumber = Dictionary(
-      rows.map { ($0.number, $0) }, uniquingKeysWith: { _, latest in latest })
+    (entries, entriesByNumber) = (rows, rows.keyed(by: \.number))
     heights.removeAll(keepingCapacity: true)
     if !opened.isEmpty { opened.formIntersection(rows.map(\.number)) }
-    list.emptyView = hasFailure && rows.isEmpty ? nil : storedEmpty
+    list.emptyView = hasFailure && rows.isEmpty ? nil : empty
     list.apply(rows: rows.map(\.number))
     if stream && !rows.isEmpty { Task { [weak self] in self?.list.scrollToBottom() } }
   }
@@ -302,38 +252,30 @@ final class ExecutionLogList: NativeSlot {
   private func cell(for number: UInt64) -> NativeView? {
     guard let entry = entriesByNumber[number] else { return nil }
     let expanded = opened.contains(entry.number)
-    let line = NativeStack(
-      .horizontal, spacing: 6, insets: .init(horizontal: 12, vertical: 0), alignment: .center)
-    let font = NativeFont.monospacedSystemFont(
-      ofSize: context.font(.callout).pointSize, weight: .regular)
-    line.append(contentIcon(expanded ? "chevron.down" : "chevron.right", size: 12))
+    let font = monoFont(context.font(.callout).pointSize)
     let title = "#\(entry.number)" + (entry.timestamp.map { " \($0)" } ?? "")
-    line.append(contentLabel(title, font: font, color: .secondaryText, lines: 1))
+    let icon = contentIcon(expanded ? "chevron.down" : "chevron.right", size: 12)
+    let lbl = contentLabel(title, font: font, color: .secondaryText, lines: 1)
+    let line = hRow(6, insets: .edges(12, 0), [icon, lbl])
     if !expanded { line.append(contentLabel(entry.compact, font: font, lines: 1), share: 1) }
     let action = PressableContent(line, label: title, in: context) { [weak self] in
-      self?.toggle(entry.number)
+      guard let self, entriesByNumber[entry.number] != nil else { return }
+      opened.toggle(entry.number)
+      heights[entry.number] = nil
+      if let slot = list.visibleRowView(for: entry.number) as? NativeSlot {
+        slot.content = cell(for: entry.number)
+      }
+      list.invalidateRowHeights([entry.number])
     }
     action.button.identify(stream ? "execution-log-event" : "execution-log-entry")
-    let column = NativeStack(.vertical)
-    column.append(action, fixed: Self.collapsedHeight)
+    let col = vCol(0)
+    col.append(action, fixed: Self.collapsedHeight)
     if expanded {
-      let detail = NativeSelectableText(entry.pretty, font: font)
-      column.append(
-        NativeStack(.vertical, insets: .init(horizontal: 18, vertical: 4), views: [detail]))
+      col.append(vCol(0, insets: .edges(18, 4), [NativeSelectableText(entry.pretty, font: font)]))
     }
-    return column
-  }
-  private func toggle(_ number: UInt64) {
-    guard entriesByNumber[number] != nil else { return }
-    if !opened.insert(number).inserted { opened.remove(number) }
-    heights[number] = nil
-    if let slot = list.visibleRowView(for: number) as? NativeSlot {
-      slot.content = cell(for: number)
-    }
-    list.invalidateRowHeights([number])
+    return col
   }
 }
-
 /// Live execution stream entry emitted for a session.
 nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable {
   /// Its place in the session's log, from 0.
@@ -355,24 +297,23 @@ struct ExecutionStreamLogView {
   let sessionID: String
   let read: @MainActor (String, UInt64?) -> [ExecutionStreamEvent]
   static let limit = 500
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let table = ExecutionLogList(stream: true, in: context)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let table = ExecutionLogList(stream: true, in: ctx)
     table.identify("execution-logs-stream")
-    table.empty = contentCaption(
-      "No SSE Events Yet\nEvents are captured while the agent runs.",
-      symbol: "dot.radiowaves.left.and.right", in: context)
+    let note = "No SSE Events Yet\nEvents are captured while the agent runs."
+    table.empty = ctx.note(note, "dot.radiowaves.left.and.right")
     table.follow { [weak table] in
-      var events = [ExecutionStreamEvent]()
+      var events: [ExecutionStreamEvent] = []
       while !Task.isCancelled {
         let incoming = read(sessionID, events.last?.index)
         if !incoming.isEmpty {
           events = Self.merged(events, incoming)
-          table?.replace(
-            events.map { event in
-              .init(
-                number: event.index &+ 1, timestamp: Self.time(event.receivedAt),
-                compact: event.compact, pretty: event.pretty)
-            })
+          let rows = events.map {
+            ExecutionLogList.Entry(
+              number: $0.index &+ 1, timestamp: Self.time($0.receivedAt), compact: $0.compact,
+              pretty: $0.pretty)
+          }
+          table?.replace(rows)
         }
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
       }
@@ -388,108 +329,39 @@ struct ExecutionStreamLogView {
   }
   static func time(_ date: Date) -> String { timeFormatter.string(from: date) }
   private static let timeFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "HH:mm:ss.SSS"
-    return formatter
+    let fmt = DateFormatter()
+    (fmt.locale, fmt.dateFormat) = (Locale(identifier: "en_US_POSIX"), "HH:mm:ss.SSS")
+    return fmt
   }()
 }
-struct TerminalPane {
-  let status: TerminalStatus
-  var keepsPanes = false
-  let resume: (@MainActor () -> Void)?
-  var showsPanes: Bool { status == .ready || status == .none || keepsPanes }
-  func stateView(in context: NativeViewContext) -> NativeView? {
-    let column = NativeStack(.vertical, spacing: Theme.Spacing.medium, alignment: .center)
-    column.appendSpace()
-    switch status {
-    case .ready, .none: return nil
-    case .startingUp(let stage):
-      column.append(LoadingCaptionView(title: stage.map { "\($0)…" } ?? "Starting up…"))
-      column.append(context.formDetail("The terminal will connect automatically."))
-      column.identify("terminal-starting")
-    case .sandboxOffline, .harnessNotRunning, .resuming:
-      let sandbox = status != .harnessNotRunning
-      for view in [
-        contentIcon("powersleep", size: 32), contentLabel(message, font: context.font(.headline)),
-        context.formDetail(
-          sandbox
-            ? "Resume it to reconnect the terminal."
-            : "Resume the session to reconnect the terminal."),
-      ] { column.append(view) }
-      if let resume {
-        let button = ContentAction(
-          status == .resuming ? "Resuming…" : resumeTitle, in: context, action: resume)
-        button.isEnabled = status != .resuming
-        column.append(button)
-      }
-      column.identify("terminal-offline")
+extension AgentInfo {
+  func popoverView(in ctx: TabCtx) -> NativeView {
+    let col = vCol(Gap.medium, insets: .large, [ctx.text(name, style: .headline)])
+    if !tools.isEmpty {
+      col.append(ctx.formHeading("Tools"))
+      let chips = tools.map { ctx.note($0, "wrench.and.screwdriver") }
+      col.append(FlowLayout(spacing: Gap.extraSmall, views: chips))
     }
-    column.appendSpace()
-    return column
-  }
-  func band(in context: NativeViewContext) -> NativeView? {
-    guard showsPanes, status != .ready, status != .none else { return nil }
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: 0, vertical: Theme.Spacing.small), alignment: .center)
-    row.appendSpace()
-    if status == .sandboxOffline || status == .harnessNotRunning {
-      row.append(contentCaption(message, symbol: "powersleep", in: context))
-      if let resume { row.append(ContentAction(resumeTitle, in: context, action: resume)) }
-    } else {
-      row.append(LoadingCaptionView(title: status == .resuming ? "Resuming…" : "Starting up…"))
+    if !policies.isEmpty {
+      col.append(ctx.formHeading("Policies"))
+      for pol in policies { col.append(ctx.note(pol, "hand.raised")) }
     }
-    row.appendSpace()
-    return NativeStack(.vertical, views: [row, contentDivider()]).named("terminal-state-band")
-  }
-  private var message: String {
-    status == .harnessNotRunning ? "The harness is not running." : "The sandbox is offline."
-  }
-  private var resumeTitle: String {
-    status == .sandboxOffline ? "Resume sandbox" : "Resume session"
+    return NativeScrollPane(content: SizedContent(col, width: 300))
   }
 }
-struct AgentInfoPopover {
-  let info: AgentInfo
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let column = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large),
-      views: [contentLabel(info.name, font: context.font(.headline))])
-    if !info.tools.isEmpty {
-      column.append(context.formHeading("Tools"))
-      column.append(
-        FlowLayout(
-          spacing: Theme.Spacing.extraSmall,
-          views: info.tools.map {
-            contentCaption($0, symbol: "wrench.and.screwdriver", in: context)
-          }))
-    }
-    if !info.policies.isEmpty {
-      column.append(context.formHeading("Policies"))
-      for policy in info.policies {
-        column.append(contentCaption(policy, symbol: "hand.raised", in: context))
-      }
-    }
-    return NativeScrollPane(content: SizedContent(column, width: 300))
-  }
-}
-
 /// Sample session console for the demo workspace.
 public struct TerminalPlaceholderView {
   private let harness: String?
   /// Creates the placeholder for `harness`.
   public init(harness: String?) { self.harness = harness }
   /// The mock terminal.
-  public func makeView(in context: NativeViewContext) -> NativeView {
+  public func makeView(in ctx: NativeViewContext) -> NativeView {
     let name = HarnessAppearance(harness: harness).label
     let lines: [(String, NativeColor)] = [
       ("\u{256D}\u{2500} \(name) \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}", .cyan),
       ("\u{2502} cwd: /workspace/omnigent", .gray),
-      (
-        "\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-        .cyan
-      ), ("", .white), ("> refactor the token refresh and add tests", .white), ("", .white),
+      ("\u{2570}\(String(repeating: "\u{2500}", count: 10))", .cyan), ("", .white),
+      ("> refactor the token refresh and add tests", .white), ("", .white),
       ("\u{25CF} Read(client-core/crates/omnigent-core/src/auth/refresh.rs)", .green),
       ("  \u{23BF} Read 182 lines", .gray),
       ("\u{25CF} Bash(cargo test -p omnigent-core auth)", .green),
@@ -498,13 +370,11 @@ public struct TerminalPlaceholderView {
       ("\u{2733} Re-running the expiry test\u{2026} (esc to interrupt)", .orange), ("", .white),
       ("Terminal surface placeholder. The app supplies the real terminal view.", .gray),
     ]
-    let font = NativeFont.monospaced(size: context.font(.callout).pointSize)
-    let column = NativeStack(
-      .vertical, spacing: Theme.Spacing.tiny, insets: .init(Theme.Spacing.large),
-      views: lines.map {
-        contentLabel($0.0.isEmpty ? " " : $0.0, font: font, color: $0.1, selectable: true)
-      })
-    let body = NativeScrollPane(content: column)
+    let font = NativeFont.monospaced(size: ctx.font(.callout).pointSize)
+    let labels = lines.map {
+      contentLabel($0.0.isEmpty ? " " : $0.0, font: font, color: $0.1, selectable: true)
+    }
+    let body = NativeScrollPane(content: vCol(Gap.tiny, insets: .large, labels))
     body.setSurface(background: NativeColor(hex: 0x141419))
     body.describeContent("Terminal placeholder for \(name)")
     return body

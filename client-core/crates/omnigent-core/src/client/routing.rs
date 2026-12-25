@@ -6,9 +6,7 @@ use serde_json::Value;
 use super::session_tools::SIDE_CHAT_SOURCE_LABEL;
 use super::session_tools::side_chat_source_id;
 
-/// The header that carries the host id on REST and event-stream requests.
 pub const SLICE_KEY_HEADER: &str = "X-Databricks-Omnigent-Slice-Key";
-/// The query parameter that carries the host id on WebSocket URLs.
 pub const SLICE_KEY_QUERY: &str = "omnigent_slice_key";
 const REQUESTED_HOST_LABEL: &str = "omnigent.sandbox.requested_host_id";
 const WRONG_REPLICA: &str = "wrong_replica";
@@ -21,253 +19,126 @@ pub(crate) struct ReplicaRouting {
     hostless: BTreeSet<String>,
     modal: Modal,
 }
-
 #[derive(Debug, Default)]
 enum Modal {
     #[default]
     Unresolved,
     Frozen(Option<String>),
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reported<'a> {
     Unsaid,
     Cleared,
     Value(&'a str),
 }
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Addressing {
     pub(crate) host: Option<String>,
     pub(crate) keyed: bool,
     pub(crate) unresolved_session: Option<String>,
 }
-
-impl ReplicaRouting {
-    pub(crate) fn record(
-        &mut self,
-        session_id: &str,
-        host: Reported<'_>,
-        parent: Reported<'_>,
-        labels: Option<&BTreeMap<String, String>>,
-    ) {
-        let requested = labels
-            .and_then(|labels| labels.get(REQUESTED_HOST_LABEL))
-            .map(String::as_str)
-            .filter(|id| !id.is_empty());
-        match (host, requested) {
-            (Reported::Value(host), _) if !host.is_empty() => {
-                self.hosts.insert(session_id.to_owned(), host.to_owned());
+impl_fns! {
+    ReplicaRouting {
+        pub(crate) fn record(&mut self, session_id: &str, host: Reported<'_>, parent: Reported<'_>, labels: Option<&BTreeMap<String, String>>) => {
+            let requested = labels.and_then(|l| l.get(REQUESTED_HOST_LABEL)).map(String::as_str).filter(|id| !id.is_empty());
+            match (host, requested) {
+                (Reported::Value(h), _) if !h.is_empty() => { self.hosts.insert(session_id.to_owned(), h.to_owned()); }
+                (_, Some(r)) => { self.hosts.insert(session_id.to_owned(), r.to_owned()); }
+                (Reported::Cleared | Reported::Value(_), None) => { self.hosts.remove(session_id); }
+                (Reported::Unsaid, None) => {}
             }
-            (_, Some(requested)) => {
-                self.hosts
-                    .insert(session_id.to_owned(), requested.to_owned());
-            }
-            (Reported::Cleared | Reported::Value(_), None) => {
-                self.hosts.remove(session_id);
-            }
-            (Reported::Unsaid, None) => {}
-        }
-        let label_parent = labels.and_then(side_chat_source_id).map(str::to_owned);
-        let parent = match parent {
-            Reported::Value(parent) if !parent.is_empty() => Some(parent.to_owned()),
-            Reported::Unsaid if label_parent.is_none() => return,
-            Reported::Unsaid | Reported::Cleared | Reported::Value(_) => label_parent,
-        };
-        match parent {
-            Some(parent) if parent != session_id => {
-                self.parents.insert(session_id.to_owned(), parent);
-            }
-            Some(_) | None => {
-                self.parents.remove(session_id);
-            }
-        }
-    }
-
-    pub(crate) fn session_host(&self, session_id: &str) -> Option<&str> {
-        let mut visited = BTreeSet::new();
-        let mut id = Some(session_id);
-        while let Some(current) = id {
-            if !visited.insert(current) {
-                return None;
-            }
-            if let Some(host) = self.hosts.get(current) {
-                return Some(host);
-            }
-            id = self.parents.get(current).map(String::as_str);
-        }
-        None
-    }
-
-    pub(super) fn has_session_host(&self, host: &str) -> bool {
-        self.hosts.values().any(|known| known == host)
-    }
-
-    pub(crate) fn parent(&self, session_id: &str) -> Option<&str> {
-        self.parents.get(session_id).map(String::as_str)
-    }
-
-    pub(crate) fn record_parent(&mut self, child: &str, parent: &str) {
-        if child.is_empty() || parent.is_empty() || child == parent {
-            return;
-        }
-        self.parents.insert(child.to_owned(), parent.to_owned());
-        self.hostless.remove(child);
-    }
-
-    pub(crate) fn record_ancestor(&mut self, child: &str, ancestor: &str) {
-        if !self.parents.contains_key(child) {
-            self.record_parent(child, ancestor);
-        }
-    }
-
-    pub(crate) fn mark_hostless(&mut self, session_id: &str) {
-        self.hostless.insert(session_id.to_owned());
-    }
-
-    pub(crate) fn needs_lookup(&self, session_id: &str) -> bool {
-        self.session_host(session_id).is_none() && !self.hostless.contains(session_id)
-    }
-
-    pub(crate) fn addressed_to(&self, host: &str) -> Addressing {
-        Addressing {
-            host: Some(host.to_owned()),
-            keyed: !self.keyless.contains(host),
-            unresolved_session: None,
-        }
-    }
-
-    pub(crate) fn resolve_modal(&mut self) {
-        if matches!(self.modal, Modal::Frozen(_)) {
-            return;
-        }
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut best: Option<(&str, usize)> = None;
-        for host in self.hosts.values() {
-            let count = counts.entry(host.as_str()).or_default();
-            *count += 1;
-            if best.is_none_or(|(_, top)| *count > top) {
-                best = Some((host.as_str(), *count));
-            }
-        }
-        self.modal = Modal::Frozen(best.map(|(host, _)| host.to_owned()));
-    }
-
-    pub(crate) fn modal(&self) -> Option<&str> {
-        match &self.modal {
-            Modal::Frozen(host) => host.as_deref(),
-            Modal::Unresolved => None,
-        }
-    }
-
-    pub(crate) fn address(
-        &self,
-        method: &str,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Value>,
-    ) -> Addressing {
-        let mut unresolved_session = None;
-        let host = if path == "/v1/skills" {
-            let param = |name: &str| {
-                query
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.as_str())
-                    .filter(|value| !value.is_empty())
+            let label_parent = labels.and_then(side_chat_source_id).map(str::to_owned);
+            let parent = match parent {
+                Reported::Value(p) if !p.is_empty() => Some(p.to_owned()),
+                Reported::Unsaid if label_parent.is_none() => return,
+                Reported::Unsaid | Reported::Cleared | Reported::Value(_) => label_parent,
             };
-            param("session_id").map_or_else(
-                || param("host_id").map(str::to_owned),
-                |session| {
+            match parent {
+                Some(p) if p != session_id => { self.parents.insert(session_id.to_owned(), p); }
+                Some(_) | None => { self.parents.remove(session_id); }
+            }
+        };
+        pub(crate) fn session_host(&self, session_id: &str) -> Option<&str> => {
+            let (mut visited, mut id) = (BTreeSet::new(), Some(session_id));
+            while let Some(current) = id {
+                if !visited.insert(current) { return None; }
+                if let Some(host) = self.hosts.get(current) { return Some(host); }
+                id = self.parents.get(current).map(String::as_str);
+            }
+            None
+        };
+        pub(super) fn has_session_host(&self, host: &str) -> bool => self.hosts.values().any(|k| k == host);
+        pub(crate) fn parent(&self, session_id: &str) -> Option<&str> => self.parents.get(session_id).map(String::as_str);
+        pub(crate) fn record_parent(&mut self, child: &str, parent: &str) => {
+            if child.is_empty() || parent.is_empty() || child == parent { return; }
+            self.parents.insert(child.to_owned(), parent.to_owned());
+            self.hostless.remove(child);
+        };
+        pub(crate) fn record_ancestor(&mut self, child: &str, ancestor: &str) => {
+            if !self.parents.contains_key(child) { self.record_parent(child, ancestor); }
+        };
+        pub(crate) fn mark_hostless(&mut self, session_id: &str) => { self.hostless.insert(session_id.to_owned()); };
+        pub(crate) fn needs_lookup(&self, session_id: &str) -> bool => self.session_host(session_id).is_none() && !self.hostless.contains(session_id);
+        pub(crate) fn addressed_to(&self, host: &str) -> Addressing =>
+            Addressing { host: Some(host.to_owned()), keyed: !self.keyless.contains(host), unresolved_session: None };
+        pub(crate) fn resolve_modal(&mut self) => {
+            if matches!(self.modal, Modal::Frozen(_)) { return; }
+            let (mut counts, mut best): (BTreeMap<&str, usize>, Option<(&str, usize)>) = (BTreeMap::new(), None);
+            for host in self.hosts.values() {
+                let count = counts.entry(host.as_str()).or_default();
+                *count += 1;
+                if best.is_none_or(|(_, top)| *count > top) { best = Some((host.as_str(), *count)); }
+            }
+            self.modal = Modal::Frozen(best.map(|(h, _)| h.to_owned()));
+        };
+        pub(crate) fn modal(&self) -> Option<&str> => match &self.modal { Modal::Frozen(h) => h.as_deref(), Modal::Unresolved => None };
+        pub(crate) fn address(&self, method: &str, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Addressing => {
+            let mut unresolved_session = None;
+            let host = if path == "/v1/skills" {
+                let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+                param("session_id").map_or_else(
+                    || param("host_id").map(str::to_owned),
+                    |session| {
+                        let host = self.session_host(session).map(str::to_owned);
+                        if host.is_none() { unresolved_session = Some(session.to_owned()); }
+                        host
+                    },
+                )
+            } else if let Some(host) = segment_after(path, "/v1/hosts/") { Some(host.to_owned()) }
+            else if let Some(session) = segment_after(path, "/v1/sessions/") {
+                if (is_fork(path) && body_str(body, "host_type") == Some("managed")) || is_managed_host(path) {
+                    body_str(body, "host_id").map(str::to_owned)
+                } else {
                     let host = self.session_host(session).map(str::to_owned);
-                    if host.is_none() {
+                    if host.is_none() && path.len() > "/v1/sessions/".len() + session.len() {
                         unresolved_session = Some(session.to_owned());
                     }
                     host
-                },
-            )
-        } else if let Some(host) = segment_after(path, "/v1/hosts/") {
-            Some(host.to_owned())
-        } else if let Some(session) = segment_after(path, "/v1/sessions/") {
-            // A managed fork or a move into a sandbox goes where the new sandbox will live.
-            if (is_fork(path) && body_str(body, "host_type") == Some("managed"))
-                || is_managed_host(path)
-            {
-                body_str(body, "host_id").map(str::to_owned)
-            } else {
-                let host = self.session_host(session).map(str::to_owned);
-                if host.is_none() && path.len() > "/v1/sessions/".len() + session.len() {
-                    unresolved_session = Some(session.to_owned());
                 }
-                host
-            }
-        } else if is_body_host_keyed(method, path) {
-            body_str(body, "host_id").map(str::to_owned)
-        } else {
-            self.modal().map(str::to_owned)
+            } else if is_body_host_keyed(method, path) { body_str(body, "host_id").map(str::to_owned) }
+            else { self.modal().map(str::to_owned) };
+            let keyed = host.as_ref().is_some_and(|h| !self.keyless.contains(h));
+            Addressing { host, keyed, unresolved_session }
         };
-        let keyed = host
-            .as_ref()
-            .is_some_and(|host| !self.keyless.contains(host));
-        Addressing {
-            host,
-            keyed,
-            unresolved_session,
-        }
-    }
-
-    pub(crate) fn mark_keyless(&mut self, host: &str) {
-        self.keyless.insert(host.to_owned());
-    }
-
-    pub(crate) fn clear_keyless(&mut self, host: &str) {
-        self.keyless.remove(host);
+        pub(crate) fn mark_keyless(&mut self, host: &str) => { self.keyless.insert(host.to_owned()); };
+        pub(crate) fn clear_keyless(&mut self, host: &str) => { self.keyless.remove(host); };
     }
 }
-
-pub(crate) fn is_wrong_replica(status: u16, body: &[u8]) -> bool {
-    if status != 400 {
-        return false;
-    }
-    serde_json::from_slice::<Value>(body).is_ok_and(|value| {
-        value
-            .get("error")
-            .and_then(|error| error.get("code"))
-            .or_else(|| value.get("code"))
-            .and_then(Value::as_str)
-            == Some(WRONG_REPLICA)
-    })
-}
-
-fn segment_after<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix(prefix)?;
-    let segment = rest.split('/').next().unwrap_or_default();
-    (!segment.is_empty()).then_some(segment)
-}
-
-fn is_fork(path: &str) -> bool {
-    session_tail(path) == Some("fork")
-}
-
-fn is_managed_host(path: &str) -> bool {
-    session_tail(path) == Some("managed-host")
-}
-
-fn session_tail(path: &str) -> Option<&str> {
-    path.strip_prefix("/v1/sessions/")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(_, tail)| tail)
-}
-
-fn is_body_host_keyed(method: &str, path: &str) -> bool {
-    method == "POST"
-        && (path == "/v1/sessions"
-            || path == "/v1/imports/local"
-            || path.starts_with("/v1/imports/local/"))
-}
-
-fn body_str<'a>(body: Option<&'a Value>, key: &str) -> Option<&'a str> {
-    body?.get(key)?.as_str().filter(|value| !value.is_empty())
+fns! {
+    pub(crate) fn is_wrong_replica(status: u16, body: &[u8]) -> bool =>
+        status == 400 && serde_json::from_slice::<Value>(body).is_ok_and(|v| {
+            v.get("error").and_then(|e| e.get("code")).or_else(|| v.get("code")).and_then(Value::as_str) == Some(WRONG_REPLICA)
+        });
+    fn segment_after<'a>(path: &'a str, prefix: &str) -> Option<&'a str> =>
+        path.strip_prefix(prefix)?.split('/').next().filter(|s| !s.is_empty());
+    fn is_fork(path: &str) -> bool => session_tail(path) == Some("fork");
+    fn is_managed_host(path: &str) -> bool => session_tail(path) == Some("managed-host");
+    fn session_tail(path: &str) -> Option<&str> =>
+        path.strip_prefix("/v1/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
+    fn is_body_host_keyed(method: &str, path: &str) -> bool =>
+        method == "POST" && (path == "/v1/sessions" || path == "/v1/imports/local" || path.starts_with("/v1/imports/local/"));
+    fn body_str<'a>(body: Option<&'a Value>, key: &str) -> Option<&'a str> =>
+        body?.get(key)?.as_str().filter(|v| !v.is_empty());
 }
 
 #[cfg(test)]
@@ -281,7 +152,6 @@ mod tests {
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect()
     }
-
     #[test]
     fn host_ancestors_skills_and_managed_host() {
         use Reported as R;
@@ -319,7 +189,6 @@ mod tests {
             (rt.address("POST", mh, &[], Some(&body)).host.as_deref(), rt.address("POST", mh, &[], Some(&json!({}))).host) => (Some("host_new"), None);
         }
     }
-
     #[test]
     fn modal_routing_and_wrong_replica() {
         use Reported as R;

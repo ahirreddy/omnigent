@@ -16,9 +16,18 @@ import Testing
 
 typealias ExternalURLOpener = OmnigentAppUI.ExternalURLOpener
 typealias Screen = OffscreenWindow<NSView>
+typealias Dest = SidebarDestination
+typealias Disp = SessionDisplayOptions
+typealias Groups = SessionTabGroups
+typealias UIRow = OmnigentUIComponents.Row
+typealias UISummary = OmnigentUIComponents.SessionSummary
+typealias CoreSummary = OmnigentCoreFFI.SessionSummary
 
 nonisolated let localBase = "http://127.0.0.1:6767"
-nonisolated func testURL(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
+nonisolated func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws
+  -> Val
+{ try #require(val, sourceLocation: sourceLocation) }
+nonisolated func testURL(_ raw: String) throws -> URL { try req(URL(string: raw)) }
 func chat(_ sid: String = "s1") -> AppTabContent { .chat(sessionID: sid) }
 func term(_ sid: String = "s1", _ tid: String = "t1") -> AppTabContent {
   .terminal(sessionID: sid, terminalID: tid)
@@ -27,7 +36,9 @@ func side(_ sid: String = "s1", _ row: String = "r") -> AppTabContent {
   .sideChat(sessionID: sid, rowID: row)
 }
 func web() -> AppTabContent { .browser(browserID: UUID()) }
-func chk(_ flags: Bool...) { for ok in flags { #expect(ok) } }
+func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
+  for ok in flags { #expect(ok, sourceLocation: sourceLocation) }
+}
 @discardableResult func run<Val>(_ val: Val, _ act: (Val) throws -> Void) rethrows -> Val {
   try act(val)
   return val
@@ -39,11 +50,8 @@ func mod<Val>(_ val: Val, _ edit: (inout Val) throws -> Void) rethrows -> Val {
 }
 
 final class Opened {
-  var urls: [URL] = []
-  var sessions: [String] = []
-  var files: [String] = []
-  var reports: [String] = []
-  var succeeds = true
+  var (urls, sessions) = ([] as [URL], [] as [String])
+  var (files, reports, succeeds) = ([] as [String], [] as [String], true)
   var opener: ExternalURLOpener {
     ExternalURLOpener { [self] url in
       urls.append(url)
@@ -53,11 +61,9 @@ final class Opened {
 }
 
 @Observable final class WindowSelection {
-  var page: SidebarDestination?
-  init(_ page: SidebarDestination? = nil) { self.page = page }
-  var binding: NativeValue<SidebarDestination?> {
-    .init(get: { self.page }, set: { self.page = $0 })
-  }
+  var page: Dest?
+  init(_ page: Dest? = nil) { self.page = page }
+  var binding: NativeValue<Dest?> { .init(get: { self.page }, set: { self.page = $0 }) }
 }
 
 func connectedDemo() async throws -> ServerSession {
@@ -146,8 +152,15 @@ nonisolated final class AppServer: Sendable {
   }
   func routeGet(_ map: [String: String]) { for (url, raw) in map { json(url, raw) } }
   func routePost(_ map: [String: String]) { for (url, raw) in map { post(url, raw) } }
-  func routeAll(_ entries: [(String, String?, String)]) {
-    for (url, verb, raw) in entries { json(url, verb, raw) }
+  func routeAll(_ map: [String: String]) {
+    for (spec, raw) in map {
+      let parts = spec.split(separator: " ", maxSplits: 1)
+      if parts.count == 2 {
+        json(String(parts[1]), String(parts[0]), raw)
+      } else {
+        json(spec, nil, raw)
+      }
+    }
   }
   func hold(_ path: String, method: String? = nil) -> RouteGate {
     let gate = RouteGate()
@@ -161,14 +174,13 @@ nonisolated final class AppServer: Sendable {
   func count(_ verb: String, _ path: String) -> Int { requests(verb, path).count }
   private func bodies(_ verb: String, _ path: String) throws -> [[String: Any]] {
     try requests(verb, path).map {
-      let body = try #require($0.body)
-      return try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+      try req(try JSONSerialization.jsonObject(with: try req($0.body)) as? [String: Any])
     }
   }
   func patched(_ path: String) throws -> [[String: Any]] { try bodies("PATCH", path) }
   func posted(_ path: String) throws -> [[String: Any]] { try bodies("POST", path) }
-  func lastPost(_ path: String) throws -> [String: Any] { try #require(try posted(path).last) }
-  func lastPatch(_ path: String) throws -> [String: Any] { try #require(try patched(path).last) }
+  func lastPost(_ path: String) throws -> [String: Any] { try req(try posted(path).last) }
+  func lastPatch(_ path: String) throws -> [String: Any] { try req(try patched(path).last) }
 }
 
 func makeClientCore(
@@ -211,7 +223,7 @@ func menuTitles(_ menu: NSMenu) -> [String] {
 private func findAXCenter<Content>(
   in screen: OffscreenWindow<Content>, matchID: String? = nil, matchAny: String? = nil
 ) throws -> CGPoint {
-  let (win, root) = (screen.activeWindow, try #require(screen.activeWindow.contentView))
+  let (win, root) = (screen.activeWindow, try req(screen.activeWindow.contentView))
   var pending: [Any] = matchID != nil ? [root] : Array(screen.allViews.reversed())
   var seen = Set<ObjectIdentifier>()
   while let next = pending.popLast() {
@@ -252,8 +264,7 @@ extension OffscreenWindow {
     async throws -> Self
   {
     for text in texts {
-      if try await !waitUntil(
-        timeout: timeout, idleRecheck: .milliseconds(50), { try shows(text) })
+      if try await !waitUntil(timeout: timeout, idleRecheck: .milliseconds(50), { try shows(text) })
       {
         Issue.record("missing \(text) in \(try shownText().prefix(60))")
       }
@@ -261,9 +272,7 @@ extension OffscreenWindow {
     return self
   }
   @discardableResult func waitHidden(_ text: String, timeout: Duration = .seconds(5)) async -> Self
-  {
-    await wait("hide \(text)", timeout: timeout) { (try? shows(text)) == false }
-  }
+  { await wait("hide \(text)", timeout: timeout) { (try? shows(text)) == false } }
   @discardableResult func pause(_ time: Duration = .milliseconds(60)) async -> Self {
     await settleTasks(limit: time)
     return self
@@ -332,7 +341,7 @@ extension OffscreenWindow {
     try OmnigentAppUITests.run(self) { try $0.click(try findAXCenter(in: $0, matchAny: name)) }
   }
   func lastControl() throws -> CGPoint {
-    let box = try #require(controlFrames.last)
+    let box = try req(controlFrames.last)
     return CGPoint(x: box.midX, y: box.midY)
   }
 }
@@ -353,7 +362,7 @@ extension TabStore {
 }
 
 extension SessionTabGroups {
-  func visit(_ dest: SidebarDestination) -> Self { run(self) { $0.show(dest) } }
+  func visit(_ dest: Dest) -> Self { run(self) { $0.show(dest) } }
   func back() -> Self { run(self) { $0.goBack() } }
   func fwd() -> Self { run(self) { $0.goForward() } }
   func drop(_ ids: Set<String>) -> Self { run(self) { $0.removeSessions(ids) } }
@@ -369,22 +378,17 @@ extension SessionTabGroups {
 
 extension ConversationStore {
   @discardableResult func setHeader(_ hdr: SessionHeader, rev: UInt64? = nil) -> Self {
-    run(self) {
-      $0.apply(
-        revision: rev ?? $0.revision + 1, change: .init(rows: [], header: hdr, sections: nil))
-    }
+    apply(revision: rev ?? revision + 1, change: .init(rows: [], header: hdr, sections: nil))
+    return self
   }
   @discardableResult func setSections(_ secs: [EventSection], rev: UInt64? = nil) -> Self {
-    run(self) {
-      $0.apply(
-        revision: rev ?? $0.revision + 1, change: .init(rows: [], header: nil, sections: secs))
-    }
+    apply(revision: rev ?? revision + 1, change: .init(rows: [], header: nil, sections: secs))
+    return self
   }
   @discardableResult func patch(_ ops: RowOp...) -> Self { patch(ops) }
   @discardableResult func patch(_ ops: [RowOp]) -> Self {
-    run(self) {
-      $0.apply(revision: $0.revision + 1, change: .init(rows: ops, header: nil, sections: nil))
-    }
+    apply(revision: revision + 1, change: .init(rows: ops, header: nil, sections: nil))
+    return self
   }
 }
 
@@ -393,7 +397,7 @@ enum Fix {
     -> ConversationStore
   {
     let conn = try await signedInStore(AppServer())
-    let store = ConversationStore(sessionID: "conv", core: try #require(conn.core))
+    let store = ConversationStore(sessionID: "conv", core: try req(conn.core))
     let ops = rows.enumerated().map { RowOp.insert(index: UInt32($0.offset), row: $0.element) }
     store.apply(revision: 1, change: .init(rows: ops, header: header, sections: []))
     store.hydrated()
@@ -450,7 +454,7 @@ enum Fix {
     agentName: String = "", permission: Int64? = nil, editable: Bool = false,
     configuration: SessionConfiguration? = nil, createdAt: Int64? = nil, owner: String? = nil,
     projectID: String? = nil
-  ) -> OmnigentCoreFFI.SessionSummary {
+  ) -> CoreSummary {
     .init(
       id: id, title: title, preview: "", status: .idle, pendingRequests: 0, isReadOnly: false,
       updatedAt: updatedAt, workspace: workspace, agentName: agentName, isPinned: false,
@@ -513,7 +517,7 @@ nonisolated func scratchDefaults() throws -> UserDefaults {
   _ = scratchCleanup
   let name = "omnigent-tests-\(UUID().uuidString)"
   scratchSuites.withLock { $0.append(name) }
-  return try #require(UserDefaults(suiteName: name))
+  return try req(UserDefaults(suiteName: name))
 }
 nonisolated private func tempDir(_ prefix: String) -> URL {
   FileManager.default.temporaryDirectory.appending(

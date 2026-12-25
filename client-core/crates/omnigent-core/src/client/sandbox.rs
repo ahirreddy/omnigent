@@ -1,131 +1,64 @@
 use omnigent_protocol::Field;
 use serde_json::Value;
 
+use super::SessionError;
 use super::requests::{invalid_identifier, malformed, session_path};
-use super::{ClientCore, SessionError};
-use crate::http::HttpTransport;
 use crate::sandbox::{
     ForkSandboxDefaults, ForkSandboxRepos, GithubRepoList, SANDBOX_PROFILE_LIMIT,
     SANDBOX_REPO_LABEL, SandboxProfile, SandboxProfilePage, fork_sandbox_repos, github_branches,
     repository_branches, split_sandbox_workspace,
 };
 
-fn github_full_name(full_name: &str) -> Result<(&str, &str), SessionError> {
-    let part = |text: &str| {
-        !text.is_empty()
-            && text != "."
-            && text != ".."
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+fns! {
+    fn github_full_name(full_name: &str) -> Result<(&str, &str), SessionError> => {
+        let part = |t: &str| !t.is_empty() && t != "." && t != ".." && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        full_name.split_once('/').filter(|(o, n)| part(o) && part(n)).ok_or_else(|| invalid_identifier(full_name))
     };
-    full_name
-        .split_once('/')
-        .filter(|(owner, name)| part(owner) && part(name))
-        .ok_or_else(|| invalid_identifier(full_name))
+    fn decode_profile(value: &Value) -> Option<SandboxProfile> => {
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+        Some(SandboxProfile {
+            id: text("id")?, name: text("name").unwrap_or_default(),
+            description: text("description").unwrap_or_default(),
+            provider: text("provider")?, revision: text("revision")?,
+        })
+    };
 }
 
-impl<T: HttpTransport> ClientCore<T> {
-    /// The profiles of `provider` matching `search` (all when blank), or only `profile_id`.
-    pub async fn sandbox_profiles(
-        &self,
-        provider: &str,
-        search: &str,
-        profile_id: Option<&str>,
-    ) -> Result<SandboxProfilePage, SessionError> {
-        let mut query = vec![
-            ("limit", SANDBOX_PROFILE_LIMIT.to_string()),
-            ("provider", provider.to_owned()),
-        ];
+client_methods! {
+    pub async fn sandbox_profiles(&self, provider: &str, search: &str, profile_id: Option<&str>) -> SandboxProfilePage => {
+        let mut query = vec![("limit", SANDBOX_PROFILE_LIMIT.to_string()), ("provider", provider.to_owned())];
         let search = search.trim();
-        if !search.is_empty() {
-            query.push(("search", search.chars().take(200).collect()));
-        }
-        if let Some(id) = profile_id {
-            query.push(("profile_id", id.to_owned()));
-        }
-        self.get_decoded("/v1/sandbox-profiles", &query, |value| {
-            SandboxProfilePage::from_value(value, provider)
-        })
-        .await
-    }
-
-    /// The repositories the caller's GitHub connection sees, newest push first.
-    pub async fn github_repos(&self) -> Result<GithubRepoList, SessionError> {
-        self.get_decoded(
-            "/v1/connections/github/repos",
-            &[],
-            GithubRepoList::from_value,
-        )
-        .await
-    }
-
-    /// The branch names of the GitHub repository `full_name` (`owner/name`).
-    pub async fn github_branches(&self, full_name: &str) -> Result<Vec<String>, SessionError> {
+        if !search.is_empty() { query.push(("search", search.chars().take(200).collect())); }
+        if let Some(id) = profile_id { query.push(("profile_id", id.to_owned())); }
+        self.get_decoded("/v1/sandbox-profiles", &query, |v| SandboxProfilePage::from_value(v, provider)).await
+    };
+    pub get github_repos(&self) -> GithubRepoList => ("/v1/connections/github/repos", &[], GithubRepoList::from_value);
+    pub async fn github_branches(&self, full_name: &str) -> Vec<String> => {
         let (owner, name) = github_full_name(full_name)?;
-        let path = format!("/v1/connections/github/repos/{owner}/{name}/branches");
-        self.get_decoded(&path, &[], github_branches).await
-    }
-
-    /// The repositories and profile a fork of `source_id` onto a new sandbox starts from.
-    pub async fn fork_sandbox_defaults(
-        &self,
-        source_id: &str,
-    ) -> Result<ForkSandboxDefaults, SessionError> {
-        dispatched!(self, {
-            let path = session_path(source_id, "/resources/repository-branches")?;
-            let (decoded, _) = self.fetch_snapshot(source_id).await?;
-            let snapshot = &decoded.snapshot;
-            let original: Vec<_> = match &snapshot.labels {
-                Field::Present(labels) => labels
-                    .get(SANDBOX_REPO_LABEL)
-                    .map(|joined| {
-                        joined
-                            .split_whitespace()
-                            .map(split_sandbox_workspace)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            let profile = match &snapshot.sandbox_profile {
-                Field::Present(value) => decode_profile(value),
-                _ => None,
-            };
-            let mut defaults = ForkSandboxDefaults {
-                repos: ForkSandboxRepos {
-                    repos: original.clone(),
-                    notes: Vec::new(),
-                },
-                profile,
-                branch_check_error: None,
-            };
-            let discoverable = !original.is_empty()
-                && (original.len() == 1 || self.creation_capabilities().await?.fork_workspaces);
-            if discoverable {
-                match self
-                    .get_json(&path, &[])
-                    .await
-                    .and_then(|value| repository_branches(&value).map_err(malformed(&path)))
-                {
-                    Ok(live) => defaults.repos = fork_sandbox_repos(&original, &live),
-                    Err(error) => defaults.branch_check_error = Some(error.to_string()),
-                }
+        self.get_decoded(&format!("/v1/connections/github/repos/{owner}/{name}/branches"), &[], github_branches).await
+    };
+    pub dispatched fork_sandbox_defaults(&self, source_id: &str) -> ForkSandboxDefaults => {
+        let path = session_path(source_id, "/resources/repository-branches")?;
+        let (decoded, _) = self.fetch_snapshot(source_id).await?;
+        let snapshot = &decoded.snapshot;
+        let original: Vec<_> = match &snapshot.labels {
+            Field::Present(labels) => labels.get(SANDBOX_REPO_LABEL)
+                .map(|j| j.split_whitespace().map(split_sandbox_workspace).collect()).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let profile = match &snapshot.sandbox_profile { Field::Present(v) => decode_profile(v), _ => None };
+        let mut defaults = ForkSandboxDefaults {
+            repos: ForkSandboxRepos { repos: original.clone(), notes: Vec::new() },
+            profile, branch_check_error: None,
+        };
+        if !original.is_empty() && (original.len() == 1 || self.creation_capabilities().await?.fork_workspaces) {
+            match self.get_json(&path, &[]).await.and_then(|v| repository_branches(&v).map_err(malformed(&path))) {
+                Ok(live) => defaults.repos = fork_sandbox_repos(&original, &live),
+                Err(error) => defaults.branch_check_error = Some(error.to_string()),
             }
-            Ok(defaults)
-        })
-    }
-}
-
-fn decode_profile(value: &Value) -> Option<SandboxProfile> {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(SandboxProfile {
-        id: text("id")?,
-        name: text("name").unwrap_or_default(),
-        description: text("description").unwrap_or_default(),
-        provider: text("provider")?,
-        revision: text("revision")?,
-    })
+        }
+        Ok(defaults)
+    };
 }
 
 #[cfg(test)]

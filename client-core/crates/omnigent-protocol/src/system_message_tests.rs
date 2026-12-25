@@ -1,6 +1,4 @@
-//! System notice parsing, peer/agent envelope filtering, task notifications,
-//! automation context stripping, and session-origin splitting tests.
-
+//! System notice parsing, peer/agent envelope filtering, task notifications, and automation context tests.
 use super::*;
 use crate::content::AttachmentPart;
 use crate::test_support::{eqs, for_cases};
@@ -26,7 +24,6 @@ const MSG: &str =
 const HANDBACK: &str = r#"<agent-message from="researcher">Report</agent-message>"#;
 const RESULT: &str =
     "<task-notification><task-id>agent-1</task-id><result>Report</result></task-notification>";
-
 #[test]
 fn system_notices_and_attached_markers() {
     use SystemMessageKind as K;
@@ -50,7 +47,6 @@ fn system_notices_and_attached_markers() {
         without_attached_markers("[Attached file: /tmp/a.png]\n\nhello [Attachedness]") => "hello [Attachedness]";
     }
 }
-
 #[test]
 fn peer_envelopes_task_notifications_automation_and_origins() {
     for hidden in [
@@ -73,11 +69,11 @@ fn peer_envelopes_task_notifications_automation_and_origins() {
     assert!(!is_agent_message_content(&with_img));
     let notif = "<task-notification>\n<task-id>b3f9a2c1d</task-id>\n<status>completed</status>\n<summary>Build done</summary>\n</task-notification>";
     let want = "[System: background task b3f9a2c1d completed]\nBuild done";
-    let sent = |prompt: &str, note: &str, rt: Option<&str>| {
+    let sent = |p: &str, n: &str, rt: Option<&str>| {
         format!(
-            "{prompt}\n\n{AUTOMATION_CONTEXT_OPEN}{}{}",
+            "{p}\n\n{AUTOMATION_CONTEXT_OPEN}{}{}",
             rt.map_or(String::new(), |l| format!("{l}\n")),
-            note.strip_prefix(AUTOMATION_CONTEXT_OPEN).unwrap()
+            n.strip_prefix(AUTOMATION_CONTEXT_OPEN).unwrap()
         )
     };
     let rt = Some("Run time: 2026-11-18T09:30:00Z (Unix time 1795080600).");

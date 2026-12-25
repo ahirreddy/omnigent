@@ -6,228 +6,221 @@ import Synchronization
 
 #if os(macOS)
   import AppKit
+  private typealias FontDesc = NSFontDescriptor
+  typealias MTContent = MessageTextContentView
+  typealias TTStyle = TranscriptTableTextStyle
 #else
   import UIKit
+  private typealias FontDesc = UIFontDescriptor
+  typealias MTSelView = MessageTextSelectionView
 #endif
-
 typealias PlatformFont = NativeFont
 typealias PlatformColor = NativeColor
+typealias AStr = AttributedString
+typealias MDBlock = MarkdownBlock
+typealias MDTable = MarkdownTable
+typealias MDAlign = MarkdownAlignment
+typealias MTStyle = MessageTextStyle
+typealias MTPalette = MessageTextPalette
+typealias MTMetrics = MessageTextMetrics
+typealias MsgDoc = MessageTextDocument
+typealias MsgDocKey = MessageTextDocumentKey
+typealias MTRaster = MessageTextRaster
+typealias MTRasterKey = MessageTextRasterKey
+typealias MTRasterStyle = MessageTextRasterStyle
+typealias MTRun = MessageTextRun
+typealias MTKit2 = MessageTextKit2
+typealias MTCols = MessageTableColumns
+typealias MTColors = MessageTableColors
+typealias MTShape = MessageTextShape
+typealias MTChrome = MessageTextChrome
+typealias MTStamp = MessageTextChromeStamp
+typealias MTPiece = MessageTextPiece
+typealias MTSplit = MessageTextSplit
+typealias MTMark = MessageBlockMark
+typealias CtrlLimit = ControlSizeLimit
+typealias RichReq = RichBlockRequest
+typealias RichImg = RenderedRichBlock
+typealias LayoutMgr = NSTextLayoutManager
+typealias LayoutFrag = NSTextLayoutFragment
+typealias MTCollector = MessageTextLayerCollector
+typealias MTSpan = MessageTextBlockSpan
+typealias CodeHdr = MessageCodeHeaderView
+typealias TableCtrls = MessageTableControlsView
+typealias MutPara = NSMutableParagraphStyle
+nonisolated let cgMax = CGFloat.greatestFiniteMagnitude
+nonisolated func zeroRect(_ size: CGSize) -> CGRect { CGRect(origin: .zero, size: size) }
+nonisolated extension NSAttributedString {
+  var fullRange: NSRange { nsRange(0, length) }
+  func collect<Value>(_ key: Key, _ map: (Any) -> Value?) -> [(NSRange, Value)] {
+    var found: [(NSRange, Value)] = []
+    unsafe enumerateAttribute(key, in: fullRange) { val, rng, _ in
+      if let val, let hit = map(val) { found.append((rng, hit)) }
+    }
+    return found
+  }
+}
 nonisolated enum MessageTextPlatform {
   static var captionSize: CGFloat { PlatformFont.preferredFont(forTextStyle: .caption1).pointSize }
-  struct LabelColors {
-    var text: PlatformColor
-    var secondary: PlatformColor
-    var tertiary: PlatformColor
-    var separator: PlatformColor
+  struct LabelColors { var text, secondary, tertiary, separator: PlatformColor }
+  static func italic(_ base: PlatformFont, serif: Bool = false) -> PlatformFont {
+    let raw = base.fontDescriptor
+    let desc = serif ? raw.withDesign(.serif) ?? raw : raw
+    #if os(macOS)
+      return NSFont(
+        descriptor: desc.withSymbolicTraits(desc.symbolicTraits.union(.italic)),
+        size: base.pointSize) ?? base
+    #else
+      return desc.withSymbolicTraits(desc.symbolicTraits.union(.traitItalic))
+        .map { UIFont(descriptor: $0, size: base.pointSize) } ?? base
+    #endif
   }
-  static func italic(_ base: PlatformFont) -> PlatformFont {
-    italicFont(base.fontDescriptor, size: base.pointSize, fallback: base)
-  }
-  static func serifItalic(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
-    let base = PlatformFont.systemFont(ofSize: size, weight: weight)
-    return italicFont(
-      base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: size, fallback: base)
+  static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
+    let desc = FontDesc(fontAttributes: [.family: family])
+      .addingAttributes([.traits: [FontDesc.TraitKey.weight: weight.rawValue]])
+    #if os(macOS)
+      return NSFont(descriptor: desc, size: size)
+    #else
+      let font = UIFont(descriptor: desc, size: size)
+      return font.familyName == family ? font : nil
+    #endif
   }
   static func tinted(_ image: CGImage, color: PlatformColor) -> CGImage? {
-    let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    let rect = cgRect(0, 0, CGFloat(image.width), CGFloat(image.height))
     guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-      let context = unsafe CGContext(
-        data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-        bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      let ctx = unsafe CGContext(
+        data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
-    context.draw(image, in: rect)
-    context.setBlendMode(.sourceIn)
-    context.setFillColor(color.cgColor)
-    context.fill(rect)
-    return context.makeImage()
+    ctx.draw(image, in: rect)
+    ctx.setBlendMode(.sourceIn)
+    ctx.setFillColor(color.cgColor)
+    ctx.fill(rect)
+    return ctx.makeImage()
   }
-  #if os(macOS)
-    private static func italicFont(
-      _ descriptor: NSFontDescriptor, size: CGFloat, fallback: NSFont
-    ) -> NSFont {
-      NSFont(
-        descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.italic)),
-        size: size) ?? fallback
-    }
-    static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
-      let descriptor = NSFontDescriptor(fontAttributes: [.family: family])
-        .addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
-      return NSFont(descriptor: descriptor, size: size)
-    }
-    @MainActor static func labelColors(isDark: Bool) -> LabelColors {
-      let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-      func resolved(_ color: NSColor) -> NSColor {
-        var resolved = color
-        appearance?.performAsCurrentDrawingAppearance {
-          resolved = color.usingColorSpace(.sRGB) ?? color
-        }
-        return resolved
+  @MainActor static func labelColors(isDark: Bool) -> LabelColors {
+    #if os(macOS)
+      var cols: [NSColor] = [
+        .labelColor, .secondaryLabelColor, .tertiaryLabelColor, .separatorColor,
+      ]
+      NSAppearance.aqua(dark: isDark)?.performAsCurrentDrawingAppearance {
+        cols = cols.map { $0.usingColorSpace(.sRGB) ?? $0 }
       }
-      return LabelColors(
-        text: resolved(.labelColor), secondary: resolved(.secondaryLabelColor),
-        tertiary: resolved(.tertiaryLabelColor), separator: resolved(.separatorColor))
-    }
-    static func clear(_ size: CGSize) -> PlatformImage {
+      return .init(text: cols[0], secondary: cols[1], tertiary: cols[2], separator: cols[3])
+    #else
+      let trait = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+      func pick(_ col: UIColor) -> UIColor { col.resolvedColor(with: trait) }
+      return .init(
+        text: pick(.label), secondary: pick(.secondaryLabel), tertiary: pick(.tertiaryLabel),
+        separator: pick(.separator))
+    #endif
+  }
+  static func clear(_ size: CGSize) -> PlatformImage {
+    #if os(macOS)
       NSImage(size: size, flipped: false) { _ in true }
-    }
-    static func symbol(_ name: String, size: CGFloat, color: PlatformColor, description: String)
-      -> PlatformImage?
-    {
-      let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+    #else
+      UIGraphicsImageRenderer(size: size).image { _ in }
+    #endif
+  }
+  static func symbol(
+    _ name: String, size: CGFloat, color: PlatformColor, description: String
+  ) -> PlatformImage? {
+    #if os(macOS)
+      let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
       guard
-        let symbol = NSImage(systemSymbolName: name, accessibilityDescription: description)?
-          .withSymbolConfiguration(config)
+        let sym = NSImage(systemSymbolName: name, accessibilityDescription: description)?
+          .withSymbolConfiguration(cfg)
       else { return nil }
-      let image = NSImage(size: symbol.size, flipped: false) { rect in
-        symbol.draw(in: rect)
+      let img = NSImage(size: sym.size, flipped: false) { rect in
+        sym.draw(in: rect)
         color.set()
         rect.fill(using: .sourceAtop)
         return true
       }
-      image.accessibilityDescription = description
-      return image
-    }
-    static func markHeading(_ content: NSMutableAttributedString, level: Int) {}
-  #else
-    private static func italicFont(
-      _ descriptor: UIFontDescriptor, size: CGFloat, fallback: UIFont
-    ) -> UIFont {
-      descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic))
-        .map { UIFont(descriptor: $0, size: size) } ?? fallback
-    }
-    static func font(family: String, size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
-      let descriptor = UIFontDescriptor(fontAttributes: [.family: family])
-        .addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue]])
-      let font = UIFont(descriptor: descriptor, size: size)
-      return font.familyName == family ? font : nil
-    }
-    @MainActor static func labelColors(isDark: Bool) -> LabelColors {
-      let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
-      return LabelColors(
-        text: .label.resolvedColor(with: traits),
-        secondary: .secondaryLabel.resolvedColor(with: traits),
-        tertiary: .tertiaryLabel.resolvedColor(with: traits),
-        separator: .separator.resolvedColor(with: traits))
-    }
-    static func clear(_ size: CGSize) -> PlatformImage {
-      UIGraphicsImageRenderer(size: size).image { _ in }
-    }
-    static func symbol(_ name: String, size: CGFloat, color: PlatformColor, description: String)
-      -> PlatformImage?
-    {
-      let config = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
-      guard let symbol = UIImage(systemName: name, withConfiguration: config) else { return nil }
-      let image = symbol.withTintColor(color, renderingMode: .alwaysOriginal)
-      if Thread.isMainThread { MainActor.assumeIsolated { image.accessibilityLabel = description } }
-      return image
-    }
-    static func markHeading(_ content: NSMutableAttributedString, level: Int) {
-      content.addAttribute(
-        .accessibilityTextHeadingLevel, value: level,
-        range: NSRange(location: 0, length: content.length))
-    }
-  #endif
+      img.accessibilityDescription = description
+      return img
+    #else
+      let cfg = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
+      guard let sym = UIImage(systemName: name, withConfiguration: cfg) else { return nil }
+      let img = sym.withTintColor(color, renderingMode: .alwaysOriginal)
+      if Thread.isMainThread { MainActor.assumeIsolated { img.accessibilityLabel = description } }
+      return img
+    #endif
+  }
 }
 nonisolated struct MessageCodeFont: Hashable, Sendable {
-  var size: Double
+  var size, scale: Double
   var family: String
   var isHeavier: Bool
-  var scale: Double
-  @MainActor init(_ typography: CodeTypography = .shared) {
-    (size, family, isHeavier, scale) = (
-      typography.size, typography.family, typography.isHeavier, typography.scale
-    )
+  @MainActor init(_ typ: CodeTypography = .shared) {
+    (size, family, isHeavier, scale) = (typ.size, typ.family, typ.isHeavier, typ.scale)
   }
   func font(size base: CGFloat, weight: PlatformFont.Weight) -> PlatformFont {
-    let points = (base * scale).rounded()
-    guard !family.isEmpty else { return .monospacedSystemFont(ofSize: points, weight: weight) }
-    return MessageTextPlatform.font(family: family, size: points, weight: weight)
-      ?? .monospacedSystemFont(ofSize: points, weight: weight)
+    let pts = (base * scale).rounded()
+    return
+      (family.isEmpty ? nil : MessageTextPlatform.font(family: family, size: pts, weight: weight))
+      ?? .monospacedSystemFont(ofSize: pts, weight: weight)
   }
 }
 nonisolated struct MessageTextStyle: Hashable, Sendable {
   var ramp: TypeRamp
   var code: MessageCodeFont
-  var isDark: Bool
-  var isRightToLeft: Bool
-  var link: NativeColor
-  var accent: NativeColor
-  var codeSurface: NativeColor
-  var tableColors: MessageTableColors
-  var hover: NativeColor
-  var border: NativeColor
+  var isDark, isRightToLeft: Bool
+  var link, accent, codeSurface, hover, border: NativeColor
+  var tableColors: MTColors
   var scale: CGFloat
   func hasSameLook(as other: Self) -> Bool {
-    var other = other
-    other.scale = scale
-    return self == other
+    var copy = other
+    copy.scale = scale
+    return self == copy
   }
-  @MainActor init(environment: NativeViewContext, code: MessageCodeFont) {
-    var ramp = environment.typeRamp
-    ramp.usesBoldText = environment.legibilityWeight == .bold
-    (
-      self.ramp, self.code, scale, isDark, isRightToLeft, link, accent, codeSurface,
-      tableColors, hover, border
-    ) = (
-      ramp, code, environment.displayScale, environment.colorScheme == .dark,
-      environment.layoutDirection == .rightToLeft, ThemeColor.link.resolve(in: environment),
-      ThemeColor.controlTint.resolve(in: environment),
-      ThemeColor.codeSurface.resolve(in: environment),
-      MessageTableColors(environment: environment), ThemeColor.hover.resolve(in: environment),
-      ThemeColor.border.resolve(in: environment)
+  @MainActor init(environment env: TabCtx, code: MessageCodeFont) {
+    var ramp = env.typeRamp
+    ramp.usesBoldText = env.legibilityWeight == .bold
+    (self.ramp, self.code, scale) = (ramp, code, env.displayScale)
+    (isDark, isRightToLeft, tableColors) = (
+      env.isDark, env.isRightToLeft, MTColors(environment: env)
     )
+    (link, accent, codeSurface) = (env.tint(.link), env.tint(.controlTint), env.tint(.codeSurface))
+    (hover, border) = (env.tint(.hover), env.tint(.border))
   }
 }
 nonisolated extension TypeRamp {
   func weight(_ base: PlatformFont.Weight) -> PlatformFont.Weight {
     guard usesBoldText else { return base }
-    switch base {
-    case .regular: return .semibold
-    case .medium, .semibold: return .bold
-    case .bold: return .heavy
-    default: return base
-    }
+    return base == .regular
+      ? .semibold : (base == .medium || base == .semibold) ? .bold : base == .bold ? .heavy : base
   }
 }
 nonisolated struct MessageTextPalette: @unchecked Sendable {
-  let style: MessageTextStyle
+  let style: MTStyle
   private(set) var text: PlatformColor
-  let secondary: PlatformColor
-  let tertiary: PlatformColor
-  let separator: PlatformColor
-  let link: PlatformColor
-  let accent: PlatformColor
-  let codeSurface: PlatformColor
-  let hover: PlatformColor
-  let border: PlatformColor
-  let inlineCodeBackground: PlatformColor
-  let sectionFont: PlatformFont
-  let codeFont: PlatformFont
+  let secondary, tertiary, separator, link, accent, codeSurface, hover, border,
+    inlineCodeBackground: PlatformColor
+  let sectionFont, codeFont: PlatformFont
   private let tokenColors: [CodeToken: PlatformColor]
   var secondaryProse: Self {
-    var palette = self
-    palette.text = secondary
-    return palette
+    var copy = self
+    copy.text = secondary
+    return copy
   }
-  @MainActor init(_ style: MessageTextStyle) {
+  @MainActor init(_ style: MTStyle) {
     self.style = style
-    let labels = MessageTextPlatform.labelColors(isDark: style.isDark)
-    (text, secondary, tertiary, separator, link, accent, codeSurface, hover, border) = (
-      labels.text, labels.secondary, labels.tertiary, labels.separator, style.link, style.accent,
-      style.codeSurface, style.hover, style.border
-    )
-    inlineCodeBackground = labels.secondary.withAlphaComponent(
-      labels.secondary.cgColor.alpha * 0.14)
+    let lbl = MessageTextPlatform.labelColors(isDark: style.isDark)
+    (text, secondary, tertiary, separator) = (lbl.text, lbl.secondary, lbl.tertiary, lbl.separator)
+    (link, accent, codeSurface, hover) = (style.link, style.accent, style.codeSurface, style.hover)
+    border = style.border
+    inlineCodeBackground = lbl.secondary.withAlphaComponent(lbl.secondary.cgColor.alpha * 0.14)
     sectionFont = .systemFont(
       ofSize: MessageTextPlatform.captionSize, weight: style.ramp.weight(.medium))
     codeFont = style.code.font(
       size: style.ramp.code, weight: style.ramp.weight(style.code.isHeavier ? .medium : .regular))
-    let tokens: [CodeToken] =
+    let toks: [CodeToken] =
       [.inserted, .deleted, .header]
       + [SyntaxToken.keyword, .string, .comment, .number, .type].map(CodeToken.syntax)
     let scheme: InterfaceScheme = style.isDark ? .dark : .light
     tokenColors = Dictionary(
-      uniqueKeysWithValues: tokens.map { ($0, CodeHighlighting.color($0, scheme: scheme)) })
+      uniqueKeysWithValues: toks.map { ($0, CodeHighlighting.color($0, scheme: scheme)) })
   }
   func font(size: CGFloat, weight: PlatformFont.Weight = .regular, italic: Bool = false)
     -> PlatformFont
@@ -239,7 +232,8 @@ nonisolated struct MessageTextPalette: @unchecked Sendable {
     .monospacedSystemFont(ofSize: size, weight: style.ramp.weight(strong ? .semibold : .regular))
   }
   func math(size: CGFloat) -> PlatformFont {
-    MessageTextPlatform.serifItalic(size: size, weight: style.ramp.weight(.regular))
+    MessageTextPlatform.italic(
+      PlatformFont.systemFont(ofSize: size, weight: style.ramp.weight(.regular)), serif: true)
   }
   func color(_ token: CodeToken) -> PlatformColor { tokenColors[token] ?? text }
 }
@@ -272,18 +266,16 @@ nonisolated final class MessageMathMark: NSObject, @unchecked Sendable {
 nonisolated final class MessageCopyText: NSObject {
   let text: String
   init(_ text: String) { self.text = text }
-  static var omitted: MessageCopyText { MessageCopyText("") }
+  static var omitted: MessageCopyText { .init("") }
 }
 nonisolated extension NSAttributedString {
   func messageCopyText(in range: NSRange) -> String {
-    let range = NSIntersectionRange(range, NSRange(location: 0, length: length))
     var copied = ""
-    unsafe enumerateAttribute(.messageCopy, in: range) { value, run, _ in
-      if let replacement = value as? MessageCopyText {
-        copied += replacement.text
-      } else {
-        copied += attributedSubstring(from: run).string.replacing("\u{FFFC}", with: "")
-      }
+    unsafe enumerateAttribute(.messageCopy, in: NSIntersectionRange(range, fullRange)) {
+      val, run, _ in
+      copied +=
+        (val as? MessageCopyText)?.text
+        ?? attributedSubstring(from: run).string.replacing("\u{FFFC}", with: "")
     }
     return copied
   }
@@ -292,15 +284,15 @@ nonisolated final class MessageBlockMark: NSObject {
   enum Role {
     case codeHeader
     case codeLine(isLast: Bool)
-    case tableToolbar(MessageTableColors, rightToLeft: Bool)
+    case tableToolbar(MTColors, rightToLeft: Bool)
     case tableRow(isHeader: Bool, isLast: Bool, width: CGFloat)
     case rule
   }
   let block: Int
   let role: Role
   let indent: CGFloat
-  let tableColumns: MessageTableColumns?
-  init(block: Int, role: Role, indent: CGFloat, tableColumns: MessageTableColumns? = nil) {
+  let tableColumns: MTCols?
+  init(block: Int, role: Role, indent: CGFloat, tableColumns: MTCols? = nil) {
     (self.tableColumns, self.block, self.role, self.indent) = (tableColumns, block, role, indent)
   }
 }
@@ -314,17 +306,17 @@ nonisolated struct MessageQuoteBar: Hashable, Sendable {
 }
 nonisolated enum MessageTextChrome: Sendable {
   case code(code: String, language: String?)
-  case table(MarkdownTable)
+  case table(MDTable)
   #if os(macOS)
     @MainActor func makeView(
-      palette: MessageTextPalette, wraps: Bool = true, wrapChanged: @escaping (Bool) -> Void
+      palette: MTPalette, wraps: Bool = true, wrapChanged: @escaping (Bool) -> Void
     ) -> NSView {
       switch self {
-      case .code(let code, let language):
-        let header = MessageCodeHeaderView(language: language, code: code, palette: palette)
-        (header.wrapsLines, header.wrapChanged) = (wraps, wrapChanged)
-        return header
-      case .table(let table): return MessageTableControlsView(table: table, palette: palette)
+      case .code(let code, let lang):
+        CodeHdr(language: lang, code: code, palette: palette).tabWith {
+          ($0.wrapsLines, $0.wrapChanged) = (wraps, wrapChanged)
+        }
+      case .table(let table): TableCtrls(table: table, palette: palette)
       }
     }
   #endif
@@ -332,31 +324,29 @@ nonisolated enum MessageTextChrome: Sendable {
 nonisolated extension NSTextContainer {
   func configureForMessageText(width: CGFloat? = nil) {
     (lineFragmentPadding, widthTracksTextView, heightTracksTextView) = (0, false, false)
-    if let width { size = CGSize(width: width, height: MessageTextKit2.unlimitedHeight) }
+    if let width { size = cgSize(width, MTKit2.unlimitedHeight) }
   }
 }
 nonisolated extension NSTextStorage {
-  func replaceTail(from start: Int, with text: NSAttributedString) {
-    let tail = NSRange(location: start, length: text.length - start)
+  func replaceTail(from start: Int, with text: AttrStr) {
     beginEditing()
     replaceCharacters(
-      in: NSRange(location: start, length: length - start),
-      with: text.attributedSubstring(from: tail))
+      in: nsRange(start, length - start),
+      with: text.attributedSubstring(from: nsRange(start, text.length - start)))
     endEditing()
   }
 }
 nonisolated final class MessageTextDocument: @unchecked Sendable {
   let serial: UInt64
-  let text: NSAttributedString
-  let palette: MessageTextPalette
-  let chrome: [Int: MessageTextChrome]
+  let text: AttrStr
+  let palette: MTPalette
+  let chrome: [Int: MTChrome]
   let links: [(range: NSRange, url: URL)]
   let fileCitations: [(range: NSRange, path: String)]
-  let hasWideBlocks: Bool
+  let hasWideBlocks, endsOpen: Bool
   let topInset: CGFloat
   var tailStart: Int { closedPrefix.length }
   let closedPrefix: MessageTextClosedPrefix
-  let endsOpen: Bool
   #if os(macOS)
     private let prepared = Mutex<MessageTextPreparedLayout?>(nil)
     func offer(_ layout: MessageTextPreparedLayout) { prepared.withLock { $0 = layout } }
@@ -369,40 +359,27 @@ nonisolated final class MessageTextDocument: @unchecked Sendable {
   #endif
   private static let serials = Atomic<UInt64>(0)
   init(
-    text: NSAttributedString, palette: MessageTextPalette, chrome: [Int: MessageTextChrome],
-    hasWideBlocks: Bool, topInset: CGFloat = 0, tailStart: Int = 0,
-    endsOpen: Bool = false, prefixOrigin: MessageTextClosedPrefix.Origin? = nil
+    text: AttrStr, palette: MTPalette, chrome: [Int: MTChrome], hasWideBlocks: Bool,
+    topInset: CGFloat = 0, tailStart: Int = 0, endsOpen: Bool = false,
+    prefixOrigin: MessageTextClosedPrefix.Origin? = nil
   ) {
     serial = Self.serials.add(1, ordering: .relaxed).newValue
-    (self.text, self.palette, self.chrome, self.hasWideBlocks, self.topInset, self.endsOpen) = (
-      text, palette, chrome, hasWideBlocks, topInset, endsOpen
-    )
-    closedPrefix = MessageTextClosedPrefix(
-      length: max(0, min(tailStart, text.length)), origin: prefixOrigin)
+    (self.text, self.palette, self.chrome) = (text, palette, chrome)
+    (self.hasWideBlocks, self.topInset, self.endsOpen) = (hasWideBlocks, topInset, endsOpen)
+    closedPrefix = .init(length: max(0, min(tailStart, text.length)), origin: prefixOrigin)
     (links, fileCitations) = (Self.links(in: text), Self.citations(in: text))
   }
-  static func citations(in text: NSAttributedString) -> [(range: NSRange, path: String)] {
-    var cited: [(NSRange, String)] = []
-    unsafe text.enumerateAttribute(
-      .messageFileCitation, in: NSRange(location: 0, length: text.length)
-    ) { value, range, _ in if let path = value as? String { cited.append((range, path)) } }
-    return cited
+  static func citations(in text: AttrStr) -> [(range: NSRange, path: String)] {
+    text.collect(.messageFileCitation) { $0 as? String }
   }
-  static func links(in text: NSAttributedString) -> [(range: NSRange, url: URL)] {
-    var links: [(range: NSRange, url: URL)] = []
-    unsafe text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) {
-      value, range, _ in
-      if let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)) {
-        links.append((range, url))
-      }
-    }
-    return links
+  static func links(in text: AttrStr) -> [(range: NSRange, url: URL)] {
+    text.collect(.link) { ($0 as? URL) ?? ($0 as? String).flatMap(URL.init(string:)) }
   }
 }
 nonisolated struct MessageTextDocumentKey: Hashable, Sendable {
   var text: String
   var piece: Int
-  var style: MessageTextStyle
+  var style: MTStyle
   var linked: [URL?]
   var math: [String] = []
   var separatesControls = false
@@ -415,125 +392,114 @@ nonisolated struct MessageTextSource: Hashable, Sendable {
 }
 final class MessageTextDocuments {
   nonisolated static let shared = MessageTextDocuments(limit: 512)
-  private nonisolated let entries: Mutex<BoundedCache<MessageTextDocumentKey, MessageTextDocument>>
-  private var style: MessageTextStyle?
-  nonisolated init(limit: Int) { entries = Mutex(BoundedCache(limit: limit)) }
-  func document(for key: MessageTextDocumentKey, make: () -> MessageTextDocument)
-    -> MessageTextDocument
-  {
+  private nonisolated let entries: Mutex<BoundedCache<MsgDocKey, MsgDoc>>
+  private var style: MTStyle?
+  nonisolated init(limit: Int) { entries = Mutex(.init(limit: limit)) }
+  func document(for key: MsgDocKey, make: () -> MsgDoc) -> MsgDoc {
     if let style, !style.hasSameLook(as: key.style) {
       entries.withLock { $0.removeAll { kept, _ in !kept.style.hasSameLook(as: key.style) } }
     }
     style = key.style
     return prepare(for: key, make: make)
   }
-  nonisolated func prepare(
-    for key: MessageTextDocumentKey, forDisplay: Bool = false, make: () -> MessageTextDocument
-  ) -> MessageTextDocument {
-    if let existing = entries.withLock({ forDisplay ? $0.renew(key) : $0.cached(key) }) {
-      return existing
-    }
+  nonisolated func prepare(for key: MsgDocKey, forDisplay: Bool = false, make: () -> MsgDoc)
+    -> MsgDoc
+  {
+    if let hit = entries.withLock({ forDisplay ? $0.renew(key) : $0.cached(key) }) { return hit }
     let built = make()
     return entries.withLock { $0.value(for: key) { built } }
   }
-  nonisolated func cached(_ key: MessageTextDocumentKey) -> MessageTextDocument? {
-    entries.withLock { $0.cached(key) }
-  }
+  nonisolated func cached(_ key: MsgDocKey) -> MsgDoc? { entries.withLock { $0.cached(key) } }
   var count: Int { entries.withLock { $0.count } }
 }
 nonisolated struct MessageTextSplit {
-  var pieces: [MessageTextPiece]
+  var pieces: [MTPiece]
   let separatesControls: Bool
   let inlineTable: (index: Int, width: CGFloat)?
   private(set) var separatesTable = false
   var cited: [CitedPath]
-  init(_ blocks: [MarkdownBlock], ramp: TypeRamp, separatesControls: Bool = false) {
-    var pieces: [MessageTextPiece] = []
-    var run: [MarkdownBlock] = []
-    var runGap: CGFloat = 0
+  init(_ blocks: [MDBlock], ramp: TypeRamp, separatesControls: Bool = false) {
+    var (pieces, run, runGap) = ([] as [MTPiece], [] as [MDBlock], CGFloat(0))
     var inlineTable: (index: Int, width: CGFloat)?
     func flush() {
       guard !run.isEmpty else { return }
       pieces.append(
-        MessageTextPiece(
+        .init(
           id: pieces.count, gapAbove: runGap, content: .text(run),
-          inlineMath: MarkdownBlock.inlineMath(in: run)))
+          inlineMath: MDBlock.inlineMath(in: run)))
       run = []
     }
-    for (index, block) in blocks.enumerated() {
-      let gap = ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
-      let inline = Self.drawsAsText(block, ramp: ramp, separatesControls: separatesControls) {
-        if index > 0, inlineTable == nil { inlineTable = (index, $0) }
+    for (idx, blk) in blocks.enumerated() {
+      let gap = ramp.spacing(above: blk, after: idx > 0 ? blocks[idx - 1] : nil)
+      let inline = Self.drawsAsText(blk, ramp: ramp, separatesControls: separatesControls) {
+        if idx > 0, inlineTable == nil { inlineTable = (idx, $0) }
       }
       if inline {
         if run.isEmpty { runGap = gap }
-        run.append(block)
+        run.append(blk)
       } else {
         flush()
-        pieces.append(MessageTextPiece(id: pieces.count, gapAbove: gap, content: .block(block)))
+        pieces.append(.init(id: pieces.count, gapAbove: gap, content: .block(blk)))
       }
     }
     flush()
-    (self.pieces, self.inlineTable, self.separatesControls, cited) = (
-      pieces, pieces.count == 1 ? inlineTable : nil, separatesControls,
-      MarkdownBlock.citedPaths(in: blocks)
+    (self.pieces, self.separatesControls) = (pieces, separatesControls)
+    (self.inlineTable, cited) = (
+      pieces.count == 1 ? inlineTable : nil, MDBlock.citedPaths(in: blocks)
     )
   }
   static func drawsAsText(
-    _ block: MarkdownBlock, ramp: TypeRamp, separatesControls: Bool = false,
+    _ block: MDBlock, ramp: TypeRamp, separatesControls: Bool = false,
     tableWidth: (CGFloat) -> Void = { _ in }
   ) -> Bool {
     #if os(iOS)
-      if case .table(let table) = block {
-        return !separatesControls
-          && MessageTableColumns.fits(table, ramp: ramp, reportWidth: tableWidth)
+      if case .table(let tbl) = block {
+        return !separatesControls && MTCols.fits(tbl, ramp: ramp, reportWidth: tableWidth)
       }
     #endif
     return switch block {
     case .paragraph, .heading, .rule, .html: true
-    case .quote(let blocks):
-      blocks.allSatisfy { drawsAsText($0, ramp: ramp, separatesControls: separatesControls) }
+    case .quote(let inner):
+      inner.allSatisfy { drawsAsText($0, ramp: ramp, separatesControls: separatesControls) }
     case .list(_, _, let items):
       items.allSatisfy {
         $0.blocks.allSatisfy { drawsAsText($0, ramp: ramp, separatesControls: separatesControls) }
       }
-    case .code(let language, _):
-      !separatesControls && CodeHighlighting.fenceName(language) != "mermaid"
+    case .code(let lang, _): !separatesControls && CodeHighlighting.fenceName(lang) != "mermaid"
     case .table, .image, .math, .videos: false
     }
   }
   #if os(iOS)
     func separatingTable(ramp: TypeRamp) -> Self? {
-      guard let index = inlineTable?.index, let first = pieces.first,
-        case .text(let blocks) = first.content, !separatesTable,
-        blocks.indices.contains(index), case .table = blocks[index]
+      guard let idx = inlineTable?.index, let first = pieces.first,
+        case .text(let blocks) = first.content, !separatesTable, blocks.indices.contains(idx),
+        case .table = blocks[idx]
       else { return nil }
-      let (prefix, table) = (Array(blocks.prefix(index)), blocks[index])
-      var result = self
-      result.separatesTable = true
-      result.pieces = [
-        MessageTextPiece(
-          id: first.id, gapAbove: first.gapAbove, content: .text(prefix),
-          inlineMath: MarkdownBlock.inlineMath(in: prefix)),
-        MessageTextPiece(
-          id: first.id + 1, gapAbove: ramp.spacing(above: table, after: prefix.last),
-          content: .block(table)),
-      ]
-      let suffix = Array(blocks.dropFirst(index + 1))
-      if let next = suffix.first {
-        result.pieces.append(
-          MessageTextPiece(
-            id: first.id + 2, gapAbove: ramp.spacing(above: next, after: table),
-            content: .text(suffix), inlineMath: MarkdownBlock.inlineMath(in: suffix)))
+      let (pre, tbl, suf) = (
+        Array(blocks.prefix(idx)), blocks[idx], Array(blocks.dropFirst(idx + 1))
+      )
+      func textPiece(_ id: Int, _ gap: CGFloat, _ blks: [MDBlock]) -> MTPiece {
+        .init(id: id, gapAbove: gap, content: .text(blks), inlineMath: MDBlock.inlineMath(in: blks))
       }
-      return result
+      var res = self
+      res.separatesTable = true
+      res.pieces = [
+        textPiece(first.id, first.gapAbove, pre),
+        .init(
+          id: first.id + 1, gapAbove: ramp.spacing(above: tbl, after: pre.last),
+          content: .block(tbl)),
+      ]
+      if let next = suf.first {
+        res.pieces.append(textPiece(first.id + 2, ramp.spacing(above: next, after: tbl), suf))
+      }
+      return res
     }
   #endif
 }
 nonisolated struct MessageTextPiece: Identifiable, Sendable {
   enum Content: Sendable {
-    case text([MarkdownBlock])
-    case block(MarkdownBlock)
+    case text([MDBlock])
+    case block(MDBlock)
   }
   let id: Int
   let gapAbove: CGFloat
@@ -542,33 +508,28 @@ nonisolated struct MessageTextPiece: Identifiable, Sendable {
 }
 final class MessageTextSplits {
   static let shared = MessageTextSplits(limit: 1024)
-  private struct Key: Hashable {
-    var text: String
-    var ramp: TypeRamp
-    var separatesControls: Bool
-  }
-  private var entries: BoundedCache<Key, MessageTextSplit>
-  init(limit: Int) { entries = BoundedCache(limit: limit) }
-  func split(_ text: String, ramp: TypeRamp, separatesControls: Bool = false) -> MessageTextSplit {
-    entries.value(for: Key(text: text, ramp: ramp, separatesControls: separatesControls)) {
-      MessageTextSplit(
+  private var entries: BoundedCache<KeyTriple<String, TypeRamp, Bool>, MTSplit>
+  init(limit: Int) { entries = .init(limit: limit) }
+  func split(_ text: String, ramp: TypeRamp, separatesControls: Bool = false) -> MTSplit {
+    entries.value(for: .init(first: text, second: ramp, third: separatesControls)) {
+      MTSplit(
         MarkdownCache.shared.blocks(for: text), ramp: ramp, separatesControls: separatesControls)
     }
   }
 }
 nonisolated extension MarkdownBlock {
-  static func inlineMath(in blocks: [MarkdownBlock]) -> [String] {
+  static func inlineMath(in blocks: [Self]) -> [String] {
     var found: [String] = []
-    func visit(_ blocks: [MarkdownBlock]) {
-      for block in blocks {
-        switch block {
+    func visit(_ blocks: [Self]) {
+      for blk in blocks {
+        switch blk {
         case .paragraph(let text):
           for run in text.runs {
             if let tex = run[MathSpanAttribute.self], !found.contains(tex) { found.append(tex) }
           }
         case .quote(let inner): visit(inner)
         case .list(_, _, let items): for item in items { visit(item.blocks) }
-        case .heading, .code, .table, .rule, .html, .image, .math, .videos: break
+        default: break
         }
       }
     }
@@ -577,32 +538,29 @@ nonisolated extension MarkdownBlock {
   }
 }
 extension MarkdownBlock {
-  func mapInlineText(includingTables: Bool, _ transform: (AttributedString) -> AttributedString)
-    -> Self
-  {
+  func mapInlineText(includingTables: Bool, _ transform: (AStr) -> AStr) -> Self {
     switch self {
     case .paragraph(let text): .paragraph(transform(text))
     case .heading(let level, let text): .heading(level: level, text: transform(text))
-    case .quote(let blocks):
-      .quote(blocks.map { $0.mapInlineText(includingTables: includingTables, transform) })
-    case .list(let ordered, let start, let items):
+    case .quote(let blks):
+      .quote(blks.map { $0.mapInlineText(includingTables: includingTables, transform) })
+    case .list(let ord, let start, let items):
       .list(
-        ordered: ordered, start: start,
+        ordered: ord, start: start,
         items: items.map {
-          MarkdownListItem(
+          .init(
             blocks: $0.blocks.map { $0.mapInlineText(includingTables: includingTables, transform) },
             task: $0.task)
         })
-    case .table(var table) where includingTables:
-      {
-        table.header = table.header.map(transform)
-        table.rows = table.rows.map { $0.map(transform) }
-        return .table(table)
-      }()
+    case .table(let tbl) where includingTables:
+      .table(
+        .init(
+          header: tbl.header.map(transform), rows: tbl.rows.map { $0.map(transform) },
+          alignments: tbl.alignments))
     case .table, .code, .rule, .html, .image, .math, .videos: self
     }
   }
-  func linking(with links: WorkspaceFileLinks) -> MarkdownBlock {
+  func linking(with links: WorkspaceFileLinks) -> Self {
     mapInlineText(includingTables: true, links.linking)
   }
 }

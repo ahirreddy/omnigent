@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -7,61 +8,92 @@ import Testing
 
 typealias DecisionCard = OmnigentUIComponents.DecisionCard
 typealias SessionSummary = OmnigentUIComponents.SessionSummary
-
+typealias Row = OmnigentUIComponents.Row
+typealias Attachment = OmnigentCoreFFI.Attachment
+typealias Ctx = NativeViewContext
+typealias PData = PreviewData
+typealias Loc = SourceLocation
+nonisolated var stdDefs: UserDefaults { .standard }
+func nval<T>(_ val: T) -> NativeValue<T> { .local(val) }
 #if os(macOS)
   import AppKit
   import Observation
   import OmnigentViewTesting
 #endif
-
 // swiftlint:disable discouraged_optional_boolean discouraged_optional_collection function_parameter_count
-
-nonisolated func reqURL(_ text: String) throws -> URL { try #require(URL(string: text)) }
+nonisolated func chk(_ conds: Bool..., loc: Loc = #_sourceLocation) {
+  for cond in conds { #expect(cond, sourceLocation: loc) }
+}
+nonisolated func req<T>(_ val: T?, _ msg: Comment? = nil, loc: Loc = #_sourceLocation) throws -> T {
+  try #require(val, msg, sourceLocation: loc)
+}
+nonisolated func also<T>(_ act: () throws -> Void, _ val: @autoclosure () throws -> T) rethrows -> T
+{
+  try act()
+  return try val()
+}
+nonisolated func reqURL(_ text: String) throws -> URL { try req(URL(string: text)) }
+nonisolated func exURL(_ path: String) throws -> URL { try reqURL("https://example.com/\(path)") }
 nonisolated func tempURL(_ name: String = UUID().uuidString) -> URL {
   FileManager.default.temporaryDirectory.appending(path: name)
 }
-
+nonisolated func rep(_ str: String, _ cnt: Int) -> String { String(repeating: str, count: cnt) }
+nonisolated func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
+nonisolated func pos(_ xPos: CGFloat, _ yPos: CGFloat) -> CGPoint { CGPoint(x: xPos, y: yPos) }
+nonisolated func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
+nonisolated func box(_ xPos: CGFloat, _ yPos: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) -> CGRect {
+  CGRect(x: xPos, y: yPos, width: wid, height: hgt)
+}
+nonisolated func epoch(_ sec: TimeInterval) -> Date { Date(timeIntervalSince1970: sec) }
+nonisolated func attr(_ str: String) -> AttributedString { AttributedString(str) }
+nonisolated func evtSec(
+  _ id: String, _ title: String = "", _ sum: String = "", _ rows: (String, String, String)...
+) -> EventSection {
+  .init(
+    id: id, title: title, summary: sum,
+    details: rows.map { DetailSection(id: $0.0, title: $0.1, text: $0.2) })
+}
+@MainActor func ctx<T>(_ path: WritableKeyPath<Ctx, T>, _ val: T) -> Ctx {
+  Ctx().setting(path, val)
+}
 nonisolated private func scratchSuite(_ prefix: String) throws -> (UserDefaults, String) {
   let suite = "omnigent.test.\(prefix).\(UUID().uuidString)"
-  let defs = try #require(UserDefaults(suiteName: suite))
-  defs.removePersistentDomain(forName: suite)
-  return (defs, suite)
+  let defs = try req(UserDefaults(suiteName: suite))
+  return also({ defs.removePersistentDomain(forName: suite) }, (defs, suite))
 }
-nonisolated func makeScratchDefaults(_ prefix: String = "test") throws -> UserDefaults {
+nonisolated func makeDefs(_ prefix: String = "test") throws -> UserDefaults {
   try scratchSuite(prefix).0
 }
-nonisolated func withScratchDefaults<Result>(
-  _ prefix: String = "test", _ body: (UserDefaults) throws -> Result
-) throws -> Result {
+nonisolated func withDefs<Res>(_ prefix: String = "test", _ body: (UserDefaults) throws -> Res)
+  throws -> Res
+{
   let (defs, suite) = try scratchSuite(prefix)
   defer { defs.removePersistentDomain(forName: suite) }
   return try body(defs)
 }
-@MainActor func withScratchDefaults<Result>(
-  _ prefix: String = "test", _ body: (UserDefaults) async throws -> Result
-) async throws -> Result {
+@MainActor func withDefs<Res>(_ prefix: String = "test", _ body: (UserDefaults) async throws -> Res)
+  async throws -> Res
+{
   let (defs, suite) = try scratchSuite(prefix)
   defer { defs.removePersistentDomain(forName: suite) }
   return try await body(defs)
 }
-
 enum PreviewData {
-  private static let sessionID = "sess_7Hq2"
-  static let now = Date(timeIntervalSince1970: 1_793_520_000)
+  private static let sid = "sess_7Hq2"
+  static let now = epoch(1_793_520_000)
   static let models = [
     ModelOption(
       id: "gpt-5.2-codex", model: "gpt-5.2-codex", displayName: "GPT-5.2 Codex",
       defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high"],
       isDefault: true),
-    ModelOption(
+    .init(
       id: "gpt-5.2", model: "gpt-5.2", displayName: "GPT-5.2",
       supportedReasoningEfforts: ["minimal", "low", "medium", "high"]),
-    ModelOption(id: "o4-mini", displayName: "o4-mini", hidden: true),
+    .init(id: "o4-mini", displayName: "o4-mini", hidden: true),
   ]
   static let header = SessionHeader(
-    id: sessionID, title: "Refactor token refresh and add tests", status: .running,
-    permissionLevel: 3,
-    settings: SessionSettings(
+    id: sid, title: "Refactor token refresh and add tests", status: .running, permissionLevel: 3,
+    settings: .init(
       agentId: "agent_codex", harness: "codex-native", wrapper: "codex-native-ui",
       modelOverride: .value(value: "gpt-5.2-codex"), baseModel: "gpt-5.2",
       reasoningEffort: .value(value: "high"), modelOptions: models, hostId: "host_mbp",
@@ -69,14 +101,14 @@ enum PreviewData {
   static let patch = "--- a\n+++ b\n@@ -1,3 +1,4 @@\n-a\n-b\n-c\n+w\n+x\n+y\n+z"
   static func card(
     _ id: String, title: String = "Approval requested", detail: String,
-    kind: DecisionKind = .approval, permissions: PermissionOptions = PermissionOptions(),
-    phase: String? = nil, policyName: String? = nil, acceptsFeedback: Bool = false,
-    answered: Bool = false, mirrored: Bool = false
+    kind: DecisionKind = .approval, permissions: PermissionOptions = .init(), phase: String? = nil,
+    policyName: String? = nil, acceptsFeedback: Bool = false, answered: Bool = false,
+    mirrored: Bool = false
   ) -> DecisionCard {
-    DecisionCard(
-      id: id, carryingSessionId: sessionID, targetSessionId: mirrored ? "sess_c1" : sessionID,
-      title: title, detail: detail, kind: kind, permissions: permissions, phase: phase,
-      policyName: policyName, acceptsFeedback: acceptsFeedback, answered: answered)
+    .init(
+      id: id, carryingSessionId: sid, targetSessionId: mirrored ? "sess_c1" : sid, title: title,
+      detail: detail, kind: kind, permissions: permissions, phase: phase, policyName: policyName,
+      acceptsFeedback: acceptsFeedback, answered: answered)
   }
   static let approval = card(
     "elic_approve", detail: "Edit 3 files in auth.",
@@ -103,8 +135,8 @@ enum PreviewData {
     "elic_form", title: "Response requested", detail: "PR details.",
     kind: .form(fields: [.init(key: "title", title: "PR title", kind: .text, maxLength: 72)]))
   static let claudeBash = card(
-    "elic_bash", detail: "Claude wants to call **Bash**",
-    permissions: .init(rememberLabel: "Bash"), acceptsFeedback: true)
+    "elic_bash", detail: "Claude wants to call **Bash**", permissions: .init(rememberLabel: "Bash"),
+    acceptsFeedback: true)
   static let decisions = [
     approval, codexCommand,
     card(
@@ -121,54 +153,39 @@ enum PreviewData {
     card("elic_done", detail: "Delete report.md?", answered: true),
   ]
   static let dockDecisions = [codexCommand, approval, claudeBash, choice, planReview, form]
-  private static func section(
-    _ id: String, _ title: String, _ summary: String, _ rows: [(String, String, String)]
-  ) -> EventSection {
-    EventSection(
-      id: id, title: title, summary: summary,
-      details: rows.map { DetailSection(id: $0.0, title: $0.1, text: $0.2) })
-  }
   static let conversation = ConversationViewState(
     revision: 42, header: header, rows: [], decisions: [codexCommand, choice],
     sections: [
-      section(
-        "usage", "Usage", "84200 context tokens",
-        [
-          ("context_tokens", "Context tokens", "84200"),
-          ("context_window", "Context window", "128000"),
-          ("total_cost_usd", "Total cost (USD)", "0.42"),
-        ]),
-      section(
+      evtSec(
+        "usage", "Usage", "84200 context tokens", ("context_tokens", "Context tokens", "84200"),
+        ("context_window", "Context window", "128000"),
+        ("total_cost_usd", "Total cost (USD)", "0.42")),
+      evtSec(
         "todos", "Tasks", "2 of 4 complete",
-        [
-          ("todo-0", "Completed: Read refresh.rs", "Read refresh.rs"),
-          ("todo-1", "Completed: Coalesce", "Coalesce"),
-          ("todo-2", "In Progress: Fix test", "Fix test"),
-          ("todo-3", "Pending: Update web", "Update web"),
-        ]),
+        ("todo-0", "Completed: Read refresh.rs", "Read refresh.rs"),
+        ("todo-1", "Completed: Coalesce", "Coalesce"),
+        ("todo-2", "In Progress: Fix test", "Fix test"),
+        ("todo-3", "Pending: Update web", "Update web")),
     ], hasMoreHistory: true, connectionStatus: "Connected")
-  private static func summary(
-    _ id: String, _ title: String, status: SessionListStatus = .idle, hoursAgo: Double,
-    agent: String = "Codex", pinned: Bool = false, readOnly: Bool = false, failure: String? = nil,
-    attention: SessionAttentionState? = nil
+  private static func sum(
+    _ id: String, _ title: String, status: SessionListStatus = .idle, ago: Double,
+    agt: String = "Codex", pin: Bool = false, readOnly: Bool = false, fail: String? = nil,
+    attn: SessionAttentionState? = nil
   ) -> SessionSummary {
-    SessionSummary(
+    .init(
       id: id, title: title, preview: "", status: status, isReadOnly: readOnly,
-      updatedAt: Int64(now.timeIntervalSince1970 - hoursAgo * 3600),
-      workspace: "/workspace/omnigent", agentName: agent, isPinned: pinned, isArchived: false,
-      failureMessage: failure, attention: attention)
+      updatedAt: Int64(now.timeIntervalSince1970 - ago * 3600), workspace: "/workspace/omnigent",
+      agentName: agt, isPinned: pin, isArchived: false, failureMessage: fail, attention: attn)
   }
   static let sessions: [SessionSummary] = [
-    summary("sess_p1", "Release checklist", status: .needsResponse, hoursAgo: 1.5, pinned: true),
-    summary(sessionID, "Refactor token refresh", status: .running, hoursAgo: 0.1),
-    summary(
-      "sess_a2", "Fix flaky SSE", status: .needsResponse, hoursAgo: 0.6, agent: "Claude Code"),
-    summary("sess_a3", "Nightly bump", hoursAgo: 2, failure: "Invalid API key"),
-    summary("sess_a4", "Design review", hoursAgo: 5, agent: "Pi", readOnly: true),
-    summary("sess_y1", "Port query", hoursAgo: 27, attention: .unread),
-    summary("sess_w1", "Memory growth", hoursAgo: 80, agent: "Antigravity"),
-    summary("sess_m1", "Onboarding doc", hoursAgo: 24 * 12),
-    summary("sess_o1", "WASM spike", hoursAgo: 24 * 60),
+    sum("sess_p1", "Release checklist", status: .needsResponse, ago: 1.5, pin: true),
+    sum(sid, "Refactor token refresh", status: .running, ago: 0.1),
+    sum("sess_a2", "Fix flaky SSE", status: .needsResponse, ago: 0.6, agt: "Claude Code"),
+    sum("sess_a3", "Nightly bump", ago: 2, fail: "Invalid API key"),
+    sum("sess_a4", "Design review", ago: 5, agt: "Pi", readOnly: true),
+    sum("sess_y1", "Port query", ago: 27, attn: .unread),
+    sum("sess_w1", "Memory growth", ago: 80, agt: "Antigravity"),
+    sum("sess_m1", "Onboarding doc", ago: 24 * 12), sum("sess_o1", "WASM spike", ago: 24 * 60),
   ]
   static let sessionList = SessionListViewState(
     sessions: sessions, filter: .all, unreadIds: ["sess_a2", "sess_y1"],
@@ -176,10 +193,10 @@ enum PreviewData {
     filterCounts: [.all: 9, .running: 1, .needsResponse: 2, .archived: 4], now: now)
   private static let projects = [
     SessionProject(id: "proj_gitspoke", name: "Gitspoke", sessionIds: ["sess_a2", "sess_y1"]),
-    SessionProject(id: "proj_omni", name: "Omni", sessionIds: ["sess_w1"]),
+    .init(id: "proj_omni", name: "Omni", sessionIds: ["sess_w1"]),
   ]
   static let rowInfo: [String: SessionRowInfo] = [
-    sessionID: .init(harness: "codex-native", repo: "omnigent", branch: "auth-refresh"),
+    sid: .init(harness: "codex-native", repo: "omnigent", branch: "auth-refresh"),
     "sess_a2": .init(harness: "claude-native"), "sess_a3": .init(harness: "codex-native"),
     "sess_a4": .init(harness: "pi", isShared: true),
     "sess_y1": .init(harness: "codex-native", hasDraft: true),
@@ -200,7 +217,7 @@ enum PreviewData {
     ], selectedID: "host_mbp")
   static let slashCommands = [
     SlashCommand(name: "review", description: "Review changes", isSkill: true),
-    SlashCommand(name: "compact", description: "Summarize"),
+    .init(name: "compact", description: "Summarize"),
   ]
   static func childSection(
     _ id: String, title: String, state: AgentTreeActivity, agent: String? = nil,
@@ -211,36 +228,37 @@ enum PreviewData {
         ("started", "Started", "\(Int(now.timeIntervalSince1970) - startedAgo)"),
         ("id", "Session ID", id),
       ]
-    return EventSection(
+    return .init(
       id: "child-\(id)", title: title, summary: state.title,
       details: rows.map { DetailSection(id: $0.0, title: $0.1, text: $0.2) }, sessionId: id)
   }
   static let subagentCommand = DecisionCard(
-    id: "elic_child_cmd", carryingSessionId: sessionID, targetSessionId: "sess_c3",
+    id: "elic_child_cmd", carryingSessionId: sid, targetSessionId: "sess_c3",
     title: "Approval requested", detail: "Run migration check.", kind: .approval,
     permissions: .init(
       command: .init(
         command: "cargo run -p omnigent-cli -- migrate --check", cwd: "/workspace/omnigent",
         reason: "Confirm schema"), persistModes: [.session]))
   static var subagentConversation: ConversationViewState {
-    var state = conversation
-    state.sections += [
+    var cur = conversation
+    cur.sections += [
       childSection("sess_c1", title: "Write auth tests", state: .working, agent: "tester"),
       childSection("sess_c3", title: "Check migrations", state: .working, agent: "Codex"),
       childSection("sess_c2", title: "Review patch", state: .done, agent: "reviewer"),
     ]
-    (state.decisions, state.header.status) = ([subagentCommand], .running)
-    state.revision += 1
-    return state
+    (cur.decisions, cur.header.status, cur.revision) = (
+      [subagentCommand], .running, cur.revision + 1
+    )
+    return cur
   }
   private static func boardCard(
     _ id: String, _ title: String, _ lane: ProjectBoardLane, _ attn: SessionAttentionState = .idle,
     _ ago: Double, members: [String] = [], unread: Bool = false, reqs: Int = 0, fail: String? = nil
   ) -> ProjectBoardCard {
-    ProjectBoardCard(
-      session: summary(id, title, hoursAgo: ago, failure: fail, attention: attn),
-      info: SessionRowInfo(harness: "codex-native"), memberIDs: members, lane: lane,
-      isUnread: unread, requests: reqs, preview: title)
+    .init(
+      session: sum(id, title, ago: ago, fail: fail, attn: attn),
+      info: .init(harness: "codex-native"), memberIDs: members, lane: lane, isUnread: unread,
+      requests: reqs, preview: title)
   }
   static var boardState: ProjectBoardViewState {
     let proj = SessionProject(
@@ -258,37 +276,31 @@ enum PreviewData {
       boardCard("board_unread", "Port session query", .unread, .unread, 1, unread: true),
       boardCard("board_done", "Add screenshots", .done, .idle, 26),
     ]
-    var state = ProjectBoardViewState(
-      project: proj,
-      columns: ProjectBoardLane.allCases.map { lane in
-        .init(lane: lane, cards: cards.filter { $0.lane == lane })
-      })
-    (state.details, state.projects, state.now) = (
-      [.updated, .environment, .repo, .branch], [proj] + projects, now
-    )
-    return state
+    let cols = ProjectBoardLane.allCases.map { lane in
+      ProjectBoardColumn(lane: lane, cards: cards.filter { $0.lane == lane })
+    }
+    var cur = ProjectBoardViewState(project: proj, columns: cols)
+    cur.details = [.updated, .environment, .repo, .branch]
+    (cur.projects, cur.now) = ([proj] + projects, now)
+    return cur
   }
   static var workflows: WorkflowsViewState {
-    var (draft, theirs, yours, shared) = (
-      WorkflowRowState(id: "wf_release", name: "Draft release notes", description: "D."),
-      WorkflowRowState(id: "wf_oncall", name: "On-call handoff", description: "Handoff."),
-      WorkflowListState(), WorkflowListState()
-    )
-    (draft.isDraft, theirs.sharedBy, yours.hasAny, shared.hasAny, shared.rows) = (
-      true, "Ada Lovelace", true, true, [theirs]
-    )
+    var draft = WorkflowRowState(id: "wf_release", name: "Draft release notes", description: "D.")
+    var theirs = WorkflowRowState(id: "wf_oncall", name: "On-call handoff", description: "Handoff.")
+    var (yours, shared) = (WorkflowListState(), WorkflowListState())
+    (draft.isDraft, theirs.sharedBy, yours.hasAny) = (true, "Ada Lovelace", true)
+    (shared.hasAny, shared.rows) = (true, [theirs])
     yours.rows = [
       .init(id: "wf_triage", name: "Triage flaky tests", description: "Rerun."), draft,
       .init(id: "wf_review", name: "Review a pull request", description: "Read."),
     ]
-    var state = WorkflowsViewState(yours: yours, shared: shared)
-    state.offersAutomations = true
-    return state
+    var cur = WorkflowsViewState(yours: yours, shared: shared)
+    return also({ cur.offersAutomations = true }, cur)
   }
   static var workflowDetail: WorkflowDetailState {
     let steps = [
       WorkflowStepState(id: "explore", number: 1, name: "Explore", row: 0, halfColumn: 0),
-      WorkflowStepState(id: "file", number: 2, name: "Fix", row: 1, halfColumn: 0),
+      .init(id: "file", number: 2, name: "Fix", row: 1, halfColumn: 0),
     ]
     let graph = WorkflowGraphState(
       steps: steps, edges: [.init(from: "explore", to: "file")], rows: 2, columns: 1)
@@ -299,33 +311,28 @@ enum PreviewData {
       var item = WorkflowRunRowState(
         id: id, sessionID: sid, title: title, startedAt: now.addingTimeInterval(-ago), glyph: glyph,
         stateLabel: label)
-      item.control = stop ? .stop : nil
-      (item.steps, item.graph, item.isArchived) = (steps, graph, archived)
-      return item
+      (item.control, item.steps, item.graph) = (stop ? .stop : nil, steps, graph)
+      return also({ item.isArchived = archived }, item)
     }
-    var state = WorkflowDetailState(
+    var cur = WorkflowDetailState(
       id: "wf_triage", name: "Triage flaky tests", description: "Rerun.")
-    (state.canRun, state.share, state.offersAutomations, state.graph, state.hasMoreRuns) = (
-      true, .enabled, true, graph, true
-    )
-    state.runs = .loaded([
-      run("run_1", sessionID, "Triage upload", 1_800, .running, "1 of 2 done", stop: true),
+    (cur.canRun, cur.share, cur.offersAutomations) = (true, .enabled, true)
+    (cur.graph, cur.hasMoreRuns) = (graph, true)
+    cur.runs = .loaded([
+      run("run_1", sid, "Triage upload", 1_800, .running, "1 of 2 done", stop: true),
       run("run_3", "s_done", "Triage login", 90_000, .done, "Done", archived: true),
     ])
-    return state
+    return cur
   }
 }
-
 enum ComposerSamples {
   private static func modes(
     _ title: String, _ rows: [(String, String, String, String, ApprovalRisk)], selected: String?
   ) -> ApprovalModes {
-    ApprovalModes(
-      title: title,
-      options: rows.map {
-        .init(id: $0.0, label: $0.1, detail: $0.2, harnessLabel: $0.3, risk: $0.4)
-      },
-      selectedID: selected)
+    let opts = rows.map {
+      ApprovalModeOption(id: $0.0, label: $0.1, detail: $0.2, harnessLabel: $0.3, risk: $0.4)
+    }
+    return .init(title: title, options: opts, selectedID: selected)
   }
   static func codexModes(selected: String? = "approve-for-me") -> ApprovalModes {
     modes(
@@ -360,77 +367,70 @@ enum ComposerSamples {
       .init(
         id: "agent_pi", name: "Pi", harness: "pi-native",
         unavailableReason: "Authentication required."),
-    ], selectedAgentId: "agent_codex", modelOptions: PreviewData.models, selectedModelId: nil,
+    ], selectedAgentId: "agent_codex", modelOptions: PData.models, selectedModelId: nil,
     selectedEffort: "high")
   static let context = ExecutionContext(
     agent: "Codex", harness: "codex-native", host: "Mac Studio", isHostOnline: true,
     server: "Omnigent (team)", directory: "/Users/example/src/omnigent", branch: "auth-refresh",
     sandbox: "None (runs on the host)")
   static var idle: ComposerViewState {
-    ComposerViewState(
+    .init(
       configuration: codexConfiguration,
-      hosts: ComposerHosts(hosts: PreviewData.hosts.hosts, selectedID: "host_mbp", isLocked: true),
-      approvalModes: codexModes(), tray: ComposerTray(pullRequest: "#2041", contextFraction: 0.38),
-      slashCommands: PreviewData.slashCommands, context: context, canSteer: true)
+      hosts: ComposerHosts(hosts: PData.hosts.hosts, selectedID: "host_mbp", isLocked: true),
+      approvalModes: codexModes(), tray: .init(pullRequest: "#2041", contextFraction: 0.38),
+      slashCommands: PData.slashCommands, context: context, canSteer: true)
   }
   static var running: ComposerViewState {
-    var state = idle
-    state.isRunning = true
-    state.tray?.contextFraction = 0.66
-    state.queue = [
+    var cur = idle
+    cur.isRunning = true
+    cur.tray?.contextFraction = 0.66
+    cur.queue = [
       .init(id: "q1", text: "Update the changelog"),
       .init(id: "q2", text: "Run auth tests", state: .failed(message: "The host is offline.")),
     ]
-    return state
+    return cur
   }
 }
-
 @MainActor final class TabSpy {
   private let log = ActionLog()
   var calls: [String] {
     get { log.entries }
-    set {
-      log.clear()
-      for item in newValue { log.record(item) }
-    }
+    set { log.entries = newValue }
   }
   init() {
     #if os(macOS)
-      SystemSideEffects.reset()
+      Side.reset()
     #endif
   }
   func take() -> [String] { log.take() }
+  #if os(macOS)
+    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
+      .exp(self.take() == want, loc)
+    }
+  #endif
   var actions: TabActions {
     var acts = basicActions
-    (
-      acts.reopenClosed, acts.reopenTab, acts.moveToNewWindow, acts.setSplitFraction,
-      acts.renameSession
-    ) = (
-      log.tap("reopen"), log.tap("reopen"), log.tap("new window"), log.tap("fraction"),
-      log.tap("rename")
-    )
-    (acts.showInPane, acts.focusPane, acts.setViewMode) = (
-      { [log] in log.record("show \($0) \($1.rawValue)") },
-      { [log] in log.record("focus \($0.rawValue)") },
-      { [log] in log.record("view \($0) \($1.rawValue)") }
-    )
+    (acts.reopenClosed, acts.reopenTab) = (log.tap("reopen"), log.tap("reopen"))
+    (acts.moveToNewWindow, acts.setSplitFraction) = (log.tap("new window"), log.tap("fraction"))
+    acts.renameSession = log.tap("rename")
+    acts.showInPane = { [log] in log.add("show \($0) \($1.rawValue)") }
+    acts.focusPane = { [log] in log.add("focus \($0.rawValue)") }
+    acts.setViewMode = { [log] in log.add("view \($0) \($1.rawValue)") }
     return acts
   }
   var newTabActions: NewTabPageActions {
     .init(
-      newSideChat: log.tap("side chat"),
-      newTerminal: { [log] in log.record("terminal \($0 ?? "-")") },
+      newSideChat: log.tap("side chat"), newTerminal: { [log] in log.add("terminal \($0 ?? "-")") },
       openBrowser: log.tap("browser"), openRemoteBrowser: log.tap("remote"))
   }
   var basicActions: TabActions {
     .init(
       select: log.tap("select"), close: log.tap("close"), newTab: log.tap("new tab"),
-      move: { [log] in log.record("move \($0) \($1)") },
-      setPinned: { [log] in log.record("pin \($0) \($1)") }, duplicate: log.tap("duplicate"),
+      move: { [log] in log.add("move \($0) \($1)") },
+      setPinned: { [log] in log.add("pin \($0) \($1)") }, duplicate: log.tap("duplicate"),
       closeOthers: log.tap("close others"), closeToRight: log.tap("close right"))
   }
 }
-
 enum TabFixture {
   static func tab(
     _ id: String, _ kind: TabKind = .chat, status: TabStatus = .none, isPinned: Bool = false,
@@ -441,21 +441,20 @@ enum TabFixture {
     (tab.isClosable, tab.pane) = (isClosable, pane)
     return tab
   }
-  static var pair: TabsState { TabsState(tabs: [tab("one"), tab("two")], selectedID: "one") }
+  static var pair: TabsState { .init(tabs: [tab("one"), tab("two")], selectedID: "one") }
 }
-
 enum FamilyFixture {
   static let familyID = "coord"
-  private static let family = SessionFamilyInfo(
+  private static let fam = SessionFamilyInfo(
     id: familyID, representativeID: "coord", representativeTitle: "Coordinator")
   static func member(
-    _ id: String, _ title: String, updatedAt: Int64, family: SessionFamilyInfo = family,
+    _ id: String, _ title: String, updatedAt: Int64, family: SessionFamilyInfo = fam,
     isPinned: Bool = false, attention: SessionAttentionState? = nil
   ) -> SessionSummary {
-    let isNested = family.representativeID.map { $0 != id } ?? false
-    return SessionSummary(
-      id: id, title: title, updatedAt: updatedAt, isPinned: isPinned, canPin: !isNested,
-      attention: attention, isNestedMember: isNested, family: family)
+    let nested = family.representativeID.map { $0 != id } ?? false
+    return .init(
+      id: id, title: title, updatedAt: updatedAt, isPinned: isPinned, canPin: !nested,
+      attention: attention, isNestedMember: nested, family: family)
   }
   static var coordinator: SessionSummary { member("coord", "Coordinator", updatedAt: 500) }
   static var implementation: SessionSummary { member("impl", "Implementation", updatedAt: 900) }
@@ -464,52 +463,45 @@ enum FamilyFixture {
   static let created: [String: Int64] = ["coord": 100, "impl": 200, "review": 300, "solo": 50]
   static var sessions: [SessionSummary] { [implementation, solo, coordinator, review] }
   static func state(_ sessions: [SessionSummary] = sessions) -> SidebarViewState {
-    var state = SidebarViewState(list: SessionListViewState(sessions: sessions))
-    state.rowInfo = created.mapValues { SessionRowInfo(createdAt: $0) }
-    return state
+    var cur = SidebarViewState(list: SessionListViewState(sessions: sessions))
+    return also({ cur.rowInfo = created.mapValues { SessionRowInfo(createdAt: $0) } }, cur)
   }
   static var pinnedState: SidebarViewState {
-    let pinned = SessionFamilyInfo(
+    let pin = SessionFamilyInfo(
       id: familyID, representativeID: "coord", representativeTitle: "Coordinator", isPinned: true,
       pinnedAt: "1700000000000")
     return state([
-      member("coord", "Coordinator", updatedAt: 500, family: pinned, isPinned: true),
-      member("impl", "Implementation", updatedAt: 900, family: pinned), solo,
-      member("review", "Review", updatedAt: 300, family: pinned),
+      member("coord", "Coordinator", updatedAt: 500, family: pin, isPinned: true),
+      member("impl", "Implementation", updatedAt: 900, family: pin), solo,
+      member("review", "Review", updatedAt: 300, family: pin),
     ])
   }
   static func ids(_ sessions: [SessionSummary]) -> [String] { sessions.map(\.id) }
 }
-
 #if os(macOS)
   @MainActor final class SidebarHarness: NativeSlot {
-    private let observation = NativeObservation()
-    init(in context: NativeViewContext = .init(), build: @escaping @MainActor () -> SidebarView) {
+    private let obs = NativeObservation()
+    init(in context: Ctx = .init(), build: @escaping @MainActor () -> SidebarView) {
       super.init(frame: .zero)
-      observation.observe { [weak self] in
+      obs.observe { [weak self] in
         guard let self else { return }
         let next = build()
-        if let content {
-          next.update(content, in: context)
-        } else {
-          content = next.makeView(in: context)
-        }
+        if let content { next.update(content, in: context) }
+        if content == nil { content = next.makeView(in: context) }
       }
     }
     convenience init(
-      spy: SidebarSpy, actions: SidebarActions? = nil, isPeek: Bool = false,
-      in context: NativeViewContext = .init()
+      spy: SidebarSpy, actions: SidebarActions? = nil, isPeek: Bool = false, in env: Ctx = .init()
     ) {
       let sel = NativeValue(get: { spy.selection }, set: { spy.selection = $0 })
-      let search = NativeValue(get: { spy.search }, set: { spy.search = $0 })
-      self.init(in: context.setting(\.isSidebarPeek, isPeek)) {
-        SidebarView(
-          state: spy.state, selection: sel, searchText: search, actions: actions ?? spy.actions)
+      let srch = NativeValue(get: { spy.search }, set: { spy.search = $0 })
+      let acts = actions ?? spy.actions
+      self.init(in: env.setting(\.isSidebarPeek, isPeek)) {
+        SidebarView(state: spy.state, selection: sel, searchText: srch, actions: acts)
       }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
   }
-
   @MainActor @Observable final class SidebarSpy {
     var calls: [String] = []
     var selection: SidebarDestination?
@@ -519,15 +511,17 @@ enum FamilyFixture {
     var mutedUnseen: Set<String> = []
     init(_ state: SidebarViewState) {
       self.state = state
-      for key in [
-        SidebarNavigationOrder.collapsedSectionsKey, SidebarNavigationOrder.expandedProjectsKey,
-      ] { UserDefaults.standard.removeObject(forKey: key) }
-      SystemSideEffects.reset()
+      typealias Ord = SidebarNavigationOrder
+      for key in [Ord.collapsedSectionsKey, Ord.expandedProjectsKey] {
+        stdDefs.removeObject(forKey: key)
+      }
+      Side.reset()
     }
-    func take() -> [String] {
-      defer { calls.removeAll() }
-      return calls
+    func take() -> [String] { also({ calls.removeAll() }, calls) }
+    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
+      .exp(self.take() == want, loc)
     }
+    func none(loc: Loc = #_sourceLocation) -> UIStep { .exp(self.calls.isEmpty, loc) }
     private func rec(_ name: String) -> @MainActor () -> Void { { [self] in calls.append(name) } }
     private func recID(_ name: String) -> @MainActor (SessionSummary) -> Void {
       { [self] in calls.append("\(name) \($0.id)") }
@@ -545,8 +539,8 @@ enum FamilyFixture {
         moveToProject: { [self] in calls.append("move \($0.id) \($1?.id ?? "none")") },
         stop: recID("stop"), delete: recID("delete"), leave: recID("leave"),
         openInNewWindow: recID("window"),
-        webURL: { URL(string: "https://example.test/s/\($0.id)") },
-        newSession: rec("new session"), retry: rec("retry"))
+        webURL: { URL(string: "https://example.test/s/\($0.id)") }, newSession: rec("new session"),
+        retry: rec("retry"))
       (acts.openInSplit, acts.deletesSourceAutomations) = (recID("split"), deletesSourceAutomations)
       if offersMute {
         acts.setMuted = { [self] in calls.append("mute \($0.id) \($1)") }
@@ -562,123 +556,97 @@ enum FamilyFixture {
         openServerSettings: rec("server settings"),
         undo: { [self] in calls.append("undo \($0.id)") }, dismissUndo: rec("dismiss undo"),
         viewArchived: rec("view archived"))
-      (
-        acts.deleteProject, acts.newSessionInProject, acts.openProjectSettings,
-        acts.loadProjectPage, acts.signOut, acts.loadMoreSessions
-      ) = (
-        recProj("delete project"), recProj("new in"), recProj("project settings"),
-        recProj("load project"), rec("sign out"), rec("load more")
-      )
+      acts.deleteProject = recProj("delete project")
+      acts.newSessionInProject = recProj("new in")
+      acts.openProjectSettings = recProj("project settings")
+      acts.loadProjectPage = recProj("load project")
+      (acts.signOut, acts.loadMoreSessions) = (rec("sign out"), rec("load more"))
       acts.createProject = { [self] in calls.append("create \($0) \($1 ?? "-") \($2?.id ?? "-")") }
       acts.renameProject = { [self] in calls.append("rename project \($0.id) \($1) \($2 ?? "-")") }
       acts.dropSession = { [self] in calls.append("drop \($0.id) \($1)") }
       acts.setProjectSort = { [self] in calls.append("project sort \($0)") }
       acts.setGroupSort = { [self] in calls.append("sort \($0.key) \($1)") }
-      acts.setArchivedMany = { [self] in
-        calls.append("archive many \($0.map(\.id).joined(separator: ",")) \($1)")
+      func ids(_ list: [String]) -> String { list.joined(separator: ",") }
+      acts.reorderGroup = { [self] in calls.append("order \($0.key) \(ids($1))") }
+      acts.setArchivedMany = { [self] in calls.append("archive many \(ids($0.map(\.id))) \($1)") }
+      acts.moveMany = { [self] in calls.append("move many \(ids($0.map(\.id))) \($1?.id ?? "none")")
       }
-      acts.moveMany = { [self] in
-        calls.append("move many \($0.map(\.id).joined(separator: ",")) \($1?.id ?? "none")")
-      }
-      acts.reorderProjects = { [self] in
-        calls.append("reorder \($0.map(\.id).joined(separator: ","))")
-      }
-      acts.reorderGroup = { [self] in calls.append("order \($0.key) \($1.joined(separator: ","))") }
-      acts.setFamilyCollapsed = { [self] key, collapsed in
-        if collapsed {
-          state.collapsedFamilies.insert(key)
-        } else {
-          state.collapsedFamilies.remove(key)
-        }
+      acts.reorderProjects = { [self] in calls.append("reorder \(ids($0.map(\.id)))") }
+      acts.setFamilyCollapsed = { [self] key, col in
+        if col { state.collapsedFamilies.insert(key) } else { state.collapsedFamilies.remove(key) }
       }
       return acts
     }
   }
-
   enum SidebarFixture {
-    static let (beta, gamma) = (
-      SessionSummary(id: "beta", title: "Beta"), SessionSummary(id: "gamma", title: "Gamma")
-    )
+    static let beta = SessionSummary(id: "beta", title: "Beta")
+    static let gamma = SessionSummary(id: "gamma", title: "Gamma")
     static var state: SidebarViewState {
-      SidebarViewState(
-        list: SessionListViewState(sessions: [
-          SessionSummary(id: "pinned", title: "Pinned one", isPinned: true), beta, gamma,
-        ]))
+      let pin = SessionSummary(id: "pinned", title: "Pinned one", isPinned: true)
+      return .init(list: .init(sessions: [pin, beta, gamma]))
     }
     static let (pinnedRow, betaRow, gammaRow) = (6, 10, 11)
   }
-
   @MainActor final class PullRequestSpy {
     private let log = ActionLog()
     var calls: [String] {
       get { log.entries }
-      set {
-        log.clear()
-        for item in newValue { log.record(item) }
-      }
+      set { log.entries = newValue }
     }
     var opened: [URL] = []
     var (linkFinished, commentFinished):
       ((@MainActor (Bool) -> Void)?, (@MainActor (Bool) -> Void)?) = (nil, nil)
     var open: @MainActor (URL) -> Void { { [self] in opened.append($0) } }
     func take() -> [String] { log.take() }
+    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
+      .exp(self.take() == want, loc)
+    }
     var actions: PullRequestPanelActions {
       var acts = PullRequestPanelActions()
-      (
-        acts.select, acts.showList, acts.unlink, acts.refresh, acts.loadLabels, acts.loadReviewers,
-        acts.loadMergeMethods, acts.merge, acts.disableAutoMerge, acts.dismissError
-      ) = (
-        log.tap("select"), log.tap("show list"), log.tap("unlink"), log.tap("refresh"),
-        log.tap("load labels"), log.tap("load reviewers"), log.tap("load methods"),
-        log.tap("merge"), log.tap("disable auto-merge"), log.tap("dismiss error")
+      (acts.select, acts.showList, acts.unlink, acts.refresh) = (
+        log.tap("select"), log.tap("show list"), log.tap("unlink"), log.tap("refresh")
       )
-      acts.link = { [self] address, done in
-        log.record("link \(address)")
-        linkFinished = done
-      }
-      acts.setLabel = { [log] in log.record("label \($0) \($1)") }
-      acts.setReviewer = { [log] in log.record("reviewer \($0) \($1)") }
-      acts.comment = { [self] text, done in
-        log.record("comment \(text)")
-        commentFinished = done
-      }
+      (acts.loadLabels, acts.loadReviewers, acts.loadMergeMethods, acts.merge) = (
+        log.tap("load labels"), log.tap("load reviewers"), log.tap("load methods"), log.tap("merge")
+      )
+      acts.disableAutoMerge = log.tap("disable auto-merge")
+      acts.dismissError = log.tap("dismiss error")
+      acts.setLabel = { [log] in log.add("label \($0) \($1)") }
+      acts.setReviewer = { [log] in log.add("reviewer \($0) \($1)") }
+      acts.link = { [self] in (linkFinished, _) = ($1, log.add("link \($0)")) }
+      acts.comment = { [self] in (commentFinished, _) = ($1, log.add("comment \($0)")) }
       return acts
     }
     var extras: PullRequestPanelExtras {
-      var extras = PullRequestPanelExtras()
-      extras.actions = actions
-      return extras
+      var ext = PullRequestPanelExtras()
+      return also({ ext.actions = actions }, ext)
     }
   }
-
   enum PullRequestFixture {
-    static let (url, otherURL) = (
-      "https://example.test/acme/app/pull/7", "https://example.test/acme/app/pull/8"
-    )
-    static var two: [PullRequestSummary] {
-      [summary(), summary(id: "8", number: 8, url: otherURL)]
-    }
+    typealias Sum = PullRequestSummary
+    static let url = "https://example.test/acme/app/pull/7"
+    static let otherURL = "https://example.test/acme/app/pull/8"
+    static var two: [Sum] { [summary(), summary(id: "8", number: 8, url: otherURL)] }
     static func summary(
       id: String = "7", number: Int = 7, status: PullRequestSummary.Status = .open,
       url: String = Self.url, detail: String? = nil
     ) -> PullRequestSummary {
-      PullRequestSummary(
+      .init(
         id: id, number: number, title: "Add the sidebar", repo: "acme/app", url: url,
         status: status, detail: detail)
     }
     static var detail: PullRequestDetailViewState {
-      PullRequestDetailViewState(
+      .init(
         detail: PullRequestDetail(
-          number: 7, title: "Add the sidebar", url: url, status: .open,
-          condition: PullRequestCondition(.ready), author: nil, baseRef: nil, headRef: nil,
-          headSha: nil, baseSha: nil, body: nil,
-          checks: PullRequestChecks(
+          number: 7, title: "Add the sidebar", url: url, status: .open, condition: .init(.ready),
+          author: nil, baseRef: nil, headRef: nil, headSha: nil, baseSha: nil, body: nil,
+          checks: .init(
             passing: 0, failing: 0, pending: 0, cancelled: 0, skipped: 0, total: 0, partial: false,
             runs: []), checksSupported: true, comments: [], commentsPartial: false,
           timelineEvents: [], timelinePartial: false, reviewers: nil, labels: nil,
           mergeStateStatus: nil, reportsMergeState: false, autoMergeMethod: nil,
           headRepositoryUrl: nil),
-        capabilities: PullRequestCapabilities(
+        capabilities: .init(
           labelEditing: false, merging: false, commentPosting: false, reviewerEditing: false,
           detailsEditing: false, attachmentUploads: false, reviewThreads: false,
           reviewThreadReplies: false, reviewThreadCreation: false, commitHistory: false,
@@ -687,11 +655,10 @@ enum FamilyFixture {
         context: "acme/app: sidebar to main", providerName: "GitHub")
     }
   }
-
   @MainActor enum SandboxFixture {
     private static let ops = [
       SandboxStatusState.Operation(id: "wake", title: "Wake", help: "Brings the sandbox back."),
-      SandboxStatusState.Operation(
+      .init(
         id: "stop", title: "Stop Agent", help: "Ends the agent\u{2019}s process.",
         isDestructive: true),
     ]
@@ -699,23 +666,17 @@ enum FamilyFixture {
       _ mark: SandboxStatusState.Mark, _ summary: String,
       operations: [SandboxStatusState.Operation] = ops
     ) -> SandboxStatusState {
-      SandboxStatusState(
-        mark: mark, title: "Modal Sandbox", summary: summary, operations: operations)
+      .init(mark: mark, title: "Modal Sandbox", summary: summary, operations: operations)
     }
     static var running: SandboxStatusState {
-      var state = state(.running, "Running")
-      (state.host, state.runner) = (.online, .online)
-      return state
+      var cur = state(.running, "Running")
+      return also({ (cur.host, cur.runner) = (.online, .online) }, cur)
     }
     static func actions(_ log: HostLog, refusal: String? = nil) -> SandboxStatusActions {
-      SandboxStatusActions { id in
-        log.add(id)
-        return refusal
-      }
+      .init { val in also({ log.add(val) }, refusal) }
     }
   }
 #endif
-
 nonisolated extension OmnigentCoreFFI.DetailSection {
   init(id: String, title: String, text: String) {
     self.init(id: id, title: title, text: text, isCode: false)
@@ -753,7 +714,7 @@ nonisolated extension PermissionOptions {
 nonisolated extension OmnigentUIComponents.DecisionCard {
   init(
     id: String, carryingSessionId: String, targetSessionId: String? = nil, title: String,
-    detail: String, kind: DecisionKind, permissions: PermissionOptions = PermissionOptions(),
+    detail: String, kind: DecisionKind, permissions: PermissionOptions = .init(),
     phase: String? = nil, policyName: String? = nil, acceptsFeedback: Bool = false,
     answered: Bool = false, message: String? = nil, toolInput: String? = nil
   ) {
@@ -872,8 +833,8 @@ nonisolated extension InboxSuggestion {
         id: "", sourceSessionId: "", agentId: "", kind: "", kindLabel: kindLabel, title: title,
         bodyMd: body, preview: "", links: links,
         actions: actions.map { InboxActionRecord(label: $0, prompt: "") }, charts: [],
-        isUnread: true, isOpen: true, createdAt: 0),
-      sourceTitle: sourceTitle, dismissChoices: dismissChoices, isAdvisor: isAdvisor)
+        isUnread: true, isOpen: true, createdAt: 0), sourceTitle: sourceTitle,
+      dismissChoices: dismissChoices, isAdvisor: isAdvisor)
     self.record.kindLabel = kindLabel
   }
 }
@@ -1011,5 +972,4 @@ nonisolated extension ForkHost {
     self.init(hostId: id, name: name, unavailableReason: unavailableReason)
   }
 }
-
 // swiftlint:enable discouraged_optional_boolean discouraged_optional_collection function_parameter_count

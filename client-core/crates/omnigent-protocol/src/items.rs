@@ -1,93 +1,64 @@
 //! Persistent conversation item models (`ItemData` union).
-
-use serde::ser::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
-
 use crate::content::{self, AttachmentPart, ContentPart};
 use crate::display;
 use crate::error::{DecodeError, FromWire, decode_as, serialized_object};
 use crate::native_tools::{NativeToolItem, NativeToolKind};
-use crate::wire_enum::{eq_structs, pub_structs, wire_enum};
-
-pub const CONTEXT_FREE_ITEM_TYPES: &[&str] = &[
+use crate::wire_enum::{de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum};
+use serde::ser::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+pub const CONTEXT_FREE_ITEM_TYPES: &[&str] = &table!(
     "compaction",
     "error",
     "resource_event",
     "routing_decision",
     "slash_command",
-    "terminal_command",
-];
-
-pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &[
+    "terminal_command"
+);
+pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &table!(
     "web_search_call",
     "file_search_call",
     "code_interpreter_call",
     "computer_call",
     "image_generation_call",
     "mcp_call",
-    "mcp_list_tools",
-];
-
+    "mcp_list_tools"
+);
 wire_enum! {
-    pub enum ItemStatus {
-        Completed = "completed", InProgress = "in_progress",
-        Incomplete = "incomplete", Failed = "failed",
-    }
+    pub enum ItemStatus { Completed = "completed", InProgress = "in_progress", Incomplete = "incomplete", Failed = "failed" }
     pub enum MessageRole { User = "user", Assistant = "assistant" }
     pub enum ErrorSource { Llm = "llm", Execution = "execution", Tool = "tool", Harness = "harness" }
     pub enum ErrorLevel { Error = "error", Info = "info" }
-    pub enum RoutingScope {
-        Session = "session", Turn = "turn",
-        ChildSession = "child_session", NativeSubagent = "native_subagent",
-    }
+    pub enum RoutingScope { Session = "session", Turn = "turn", ChildSession = "child_session", NativeSubagent = "native_subagent" }
     pub enum SlashCommandKind { Skill = "skill", Command = "command" }
     pub enum TerminalCommandKind { Input = "input", Output = "output" }
 }
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ConversationItem {
         id: String, status: Option<ItemStatus>, response_id: Option<String>,
         created_at: Option<i64>, created_by: Option<String>, data: ItemData,
     }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct NativeToolData { item: NativeToolItem }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ToolOutput {
     Text(String),
     Structured(Value),
 }
-
-impl ToolOutput {
-    #[must_use]
-    pub fn safe_text(&self) -> String {
-        match self {
-            Self::Text(text) => display::safe_display_str(text),
-            Self::Structured(value) => display::safe_display_text(value),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReasoningSummaryPart {
     SummaryText { text: String },
     Other { part_type: String },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CompactionWindowId {
     Number(i64),
     Text(String),
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NativeToolData {
-    pub item: NativeToolItem,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceAction {
@@ -95,11 +66,9 @@ pub enum ResourceAction {
     Deleted,
     Updated,
 }
-
 const fn default_slash_kind() -> SlashCommandKind {
     SlashCommandKind::Skill
 }
-
 eq_structs! {
     pub struct MessageData {
         opt input_stable_id: String, req role: MessageRole,
@@ -112,9 +81,7 @@ eq_structs! {
         #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")] agent: Option<String>,
         req { name: String, arguments: String }, opt { call_id: String, namespace: String },
     }
-    pub struct FunctionCallOutputData {
-        opt call_id: String, req output: ToolOutput, opt subagent_return_id: String,
-    }
+    pub struct FunctionCallOutputData { opt call_id: String, req output: ToolOutput, opt subagent_return_id: String }
     pub struct ErrorData {
         opt source: ErrorSource, req { code: String, message: String },
         opt { level: ErrorLevel, title: String, cause: String, remediation: String },
@@ -135,8 +102,7 @@ eq_structs! {
         req { model: String, applied: bool }, def rationale: String,
         opt {
             agent: String, harness: String, scope: RoutingScope, decision_id: String,
-            raw_model: String, attempted_override: String, router_source: String,
-            task_description: String,
+            raw_model: String, attempted_override: String, router_source: String, task_description: String,
         },
     }
     pub struct SlashCommandData {
@@ -151,47 +117,30 @@ eq_structs! {
         opt { input: String, stdout: String, stderr: String },
     }
 }
-
 macro_rules! item_variants {
     ($( $v:ident($ty:ty) = $wire:literal $(=> $dec:expr)? ),+ $(,)?) => {
         #[derive(Debug, Clone, PartialEq, Eq)]
-        pub enum ItemData {
-            $( $v($ty), )+
-            Unknown { item_type: String, raw: Value },
-        }
-
+        pub enum ItemData { $( $v($ty), )+ Unknown { item_type: String, raw: Value } }
         impl ItemData {
             #[must_use]
             pub fn wire_type(&self) -> &str {
-                match self {
-                    $( Self::$v(_) => $wire, )+
-                    Self::Unknown { item_type, .. } => item_type,
-                }
+                match self { $( Self::$v(_) => $wire, )+ Self::Unknown { item_type, .. } => item_type }
             }
-
             fn decode(item_type: &str, payload: Map<String, Value>) -> Result<Self, DecodeError> {
-                let context = || format!("item `{item_type}`");
-                let val = Value::Object(payload);
+                let (context, val) = (|| format!("item `{item_type}`"), Value::Object(payload));
                 Ok(match item_type {
                     $( $wire => Self::$v(item_variants!(@dec val, context $(, $dec)?)), )+
                     bare => {
-                        let Value::Object(mut fields) = val else {
-                            return Err(DecodeError::NotAnObject { context: context() });
-                        };
+                        let Value::Object(mut fields) = val else { return Err(DecodeError::NotAnObject { context: context() }); };
                         fields.entry("type").or_insert_with(|| Value::String(bare.to_owned()));
                         Self::NativeTool(NativeToolData { item: NativeToolItem::from_fields(fields)? })
                     }
                 })
             }
-
             fn to_value(&self) -> Result<Value, serde_json::Error> {
-                match self {
-                    $( Self::$v(data) => serde_json::to_value(data), )+
-                    Self::Unknown { raw, .. } => Ok(raw.clone()),
-                }
+                match self { $( Self::$v(data) => serde_json::to_value(data), )+ Self::Unknown { raw, .. } => Ok(raw.clone()) }
             }
         }
-
         fn is_known_item_type(item_type: &str) -> bool {
             matches!(item_type, $( $wire )|+) || BARE_NATIVE_TOOL_TYPES.contains(&item_type)
         }
@@ -199,21 +148,15 @@ macro_rules! item_variants {
     (@dec $val:ident, $ctx:ident) => { decode_as($val, $ctx)? };
     (@dec $val:ident, $ctx:ident, $dec:expr) => { ($dec)($val, $ctx)? };
 }
-
 item_variants! {
-    Message(MessageData) = "message",
-    FunctionCall(FunctionCallData) = "function_call",
+    Message(MessageData) = "message", FunctionCall(FunctionCallData) = "function_call",
     FunctionCallOutput(FunctionCallOutputData) = "function_call_output",
     Error(ErrorData) = "error" => |v, c| validated_error(decode_as(v, c)?),
-    Reasoning(ReasoningData) = "reasoning",
-    Compaction(CompactionData) = "compaction",
+    Reasoning(ReasoningData) = "reasoning", Compaction(CompactionData) = "compaction",
     NativeTool(NativeToolData) = "native_tool" => |v, _| native_tool_wrapper(v),
-    ResourceEvent(ResourceEventData) = "resource_event",
-    RoutingDecision(RoutingDecisionData) = "routing_decision",
-    SlashCommand(SlashCommandData) = "slash_command",
-    TerminalCommand(TerminalCommandData) = "terminal_command",
+    ResourceEvent(ResourceEventData) = "resource_event", RoutingDecision(RoutingDecisionData) = "routing_decision",
+    SlashCommand(SlashCommandData) = "slash_command", TerminalCommand(TerminalCommandData) = "terminal_command",
 }
-
 const CONTINUED_SESSION_PREFIX: &str =
     "This session is being continued from a previous conversation";
 const RUNNER_INTERRUPT_HEADER: &str = "[System: interrupted]";
@@ -221,50 +164,80 @@ const NATIVE_INTERRUPT_RECORDS: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
 ];
-
-impl MessageData {
-    #[must_use]
-    pub fn visible_text(&self) -> String {
-        content::visible_text(&self.content)
+impl_fns! {
+    ToolOutput {
+        #[must_use] pub fn safe_text(&self) -> String => match self {
+            Self::Text(text) => display::safe_display_str(text),
+            Self::Structured(value) => display::safe_display_text(value),
+        };
     }
-
-    pub fn attachments(&self) -> impl Iterator<Item = &AttachmentPart> {
-        self.content.iter().filter_map(|part| match part {
-            ContentPart::Attachment(attachment) => Some(attachment),
+    MessageData {
+        #[must_use] pub fn visible_text(&self) -> String => content::visible_text(&self.content);
+        pub fn attachments(&self) -> impl Iterator<Item = &AttachmentPart> => self.content.iter().filter_map(|p| match p { ContentPart::Attachment(a) => Some(a), _ => None });
+        fn texts(&self) -> impl Iterator<Item = &str> => self.content.iter().filter_map(ContentPart::text);
+        #[must_use] pub fn is_hidden_context(&self) -> bool => self.is_meta || (self.role == MessageRole::User && self.texts().any(is_legacy_context)) || self.is_interrupt_marker();
+        #[must_use] pub fn is_continuation_summary(&self) -> bool => self.role == MessageRole::User && self.texts().any(|t| t.starts_with(CONTINUED_SESSION_PREFIX));
+        #[must_use] pub fn is_interrupt_marker(&self) -> bool => {
+            if self.role != MessageRole::User || self.attachments().next().is_some() { return false; }
+            let text: String = self.texts().collect();
+            let first = text.split('\n').next().unwrap_or_default();
+            first == RUNNER_INTERRUPT_HEADER || NATIVE_INTERRUPT_RECORDS.contains(&first)
+        };
+    }
+    FunctionCallData { #[must_use] pub fn safe_arguments(&self) -> String => display::safe_display_str(&self.arguments); }
+    ReasoningData {
+        #[must_use] pub fn public_summary(&self) -> String => {
+            let parts: Vec<String> = self.summary.iter().take(display::MAX_ENTRIES).filter_map(|p| match p {
+                ReasoningSummaryPart::SummaryText { text } => Some(display::bounded(text, display::MAX_STRING_CHARS)),
+                ReasoningSummaryPart::Other { .. } => None,
+            }).collect();
+            display::bounded(&parts.join("\n\n"), display::MAX_DISPLAY_CHARS)
+        };
+    }
+    ResourceEventData {
+        #[must_use] pub fn action(&self) -> ResourceAction => if self.event_type.ends_with(".deleted") {
+            ResourceAction::Deleted
+        } else if self.event_type.ends_with(".created") {
+            ResourceAction::Created
+        } else {
+            ResourceAction::Updated
+        };
+        #[must_use] pub fn resource_name(&self) -> Option<&str> => {
+            let r = self.resource.as_ref()?;
+            ["name", "path", "title"].iter().find_map(|k| r.get(*k).and_then(Value::as_str))
+        };
+    }
+    SlashCommandData {
+        #[must_use] pub fn invocation(&self) -> String => {
+            let (name, args) = (self.name.trim_matches('/'), display::safe_display_str(&self.arguments));
+            if args.is_empty() { format!("/{name}") } else { format!("/{name} {args}") }
+        };
+    }
+    ItemData {
+        #[must_use] pub fn is_context_free(&self) -> bool => CONTEXT_FREE_ITEM_TYPES.contains(&self.wire_type());
+        #[must_use] pub fn call_id(&self) -> Option<&str> => match self {
+            Self::FunctionCall(d) => d.call_id.as_deref(),
+            Self::FunctionCallOutput(d) => d.call_id.as_deref(),
+            Self::NativeTool(d) => d.item.call_id(),
             _ => None,
-        })
+        };
     }
-
-    fn texts(&self) -> impl Iterator<Item = &str> {
-        self.content.iter().filter_map(ContentPart::text)
-    }
-
-    #[must_use]
-    pub fn is_hidden_context(&self) -> bool {
-        self.is_meta
-            || (self.role == MessageRole::User && self.texts().any(is_legacy_context))
-            || self.is_interrupt_marker()
-    }
-
-    #[must_use]
-    pub fn is_continuation_summary(&self) -> bool {
-        self.role == MessageRole::User
-            && self
-                .texts()
-                .any(|text| text.starts_with(CONTINUED_SESSION_PREFIX))
-    }
-
-    #[must_use]
-    pub fn is_interrupt_marker(&self) -> bool {
-        if self.role != MessageRole::User || self.attachments().next().is_some() {
-            return false;
-        }
-        let text: String = self.texts().collect();
-        let first_line = text.split('\n').next().unwrap_or_default();
-        first_line == RUNNER_INTERRUPT_HEADER || NATIVE_INTERRUPT_RECORDS.contains(&first_line)
+    ConversationItem {
+        #[must_use] pub fn item_type(&self) -> &str => self.data.wire_type();
+        #[must_use] pub fn is_hidden_context(&self) -> bool => matches!(&self.data, ItemData::Message(m) if m.is_hidden_context());
+        #[must_use] pub fn is_interrupt_marker(&self) -> bool => matches!(&self.data, ItemData::Message(m) if m.is_interrupt_marker());
+        #[must_use] pub const fn native_tool_kind(&self) -> Option<&NativeToolKind> => match &self.data { ItemData::NativeTool(d) => Some(&d.item.kind), _ => None };
+        pub fn from_parts(id: &str, item_type: &str, data: Map<String, Value>, created_by: Option<&str>) -> Result<Self, DecodeError> => {
+            let mut fields = Map::from_iter([
+                ("id".to_owned(), Value::String(id.to_owned())),
+                ("type".to_owned(), Value::String(item_type.to_owned())),
+                ("data".to_owned(), Value::Object(data)),
+            ]);
+            if let Some(created_by) = created_by { fields.insert("created_by".to_owned(), Value::String(created_by.to_owned())); }
+            Self::from_value(Value::Object(fields))
+        };
     }
 }
-
 fn is_legacy_context(text: &str) -> bool {
     if text.starts_with(CONTINUED_SESSION_PREFIX) {
         return true;
@@ -274,85 +247,6 @@ fn is_legacy_context(text: &str) -> bool {
         && text.contains("<task-id>")
         && text.contains("</task-notification>")
 }
-
-impl FunctionCallData {
-    #[must_use]
-    pub fn safe_arguments(&self) -> String {
-        display::safe_display_str(&self.arguments)
-    }
-}
-
-impl ReasoningData {
-    #[must_use]
-    pub fn public_summary(&self) -> String {
-        let parts: Vec<String> = self
-            .summary
-            .iter()
-            .take(display::MAX_ENTRIES)
-            .filter_map(|part| match part {
-                ReasoningSummaryPart::SummaryText { text } => {
-                    Some(display::bounded(text, display::MAX_STRING_CHARS))
-                }
-                ReasoningSummaryPart::Other { .. } => None,
-            })
-            .collect();
-        display::bounded(&parts.join("\n\n"), display::MAX_DISPLAY_CHARS)
-    }
-}
-
-impl ResourceEventData {
-    #[must_use]
-    pub fn action(&self) -> ResourceAction {
-        if self.event_type.ends_with(".deleted") {
-            ResourceAction::Deleted
-        } else if self.event_type.ends_with(".created") {
-            ResourceAction::Created
-        } else {
-            ResourceAction::Updated
-        }
-    }
-
-    #[must_use]
-    pub fn resource_name(&self) -> Option<&str> {
-        let resource = self.resource.as_ref()?;
-        ["name", "path", "title"]
-            .iter()
-            .find_map(|key| resource.get(*key).and_then(Value::as_str))
-    }
-}
-
-impl SlashCommandData {
-    #[must_use]
-    pub fn invocation(&self) -> String {
-        let (name, args) = (
-            self.name.trim_matches('/'),
-            display::safe_display_str(&self.arguments),
-        );
-        if args.is_empty() {
-            format!("/{name}")
-        } else {
-            format!("/{name} {args}")
-        }
-    }
-}
-
-impl ItemData {
-    #[must_use]
-    pub fn is_context_free(&self) -> bool {
-        CONTEXT_FREE_ITEM_TYPES.contains(&self.wire_type())
-    }
-
-    #[must_use]
-    pub fn call_id(&self) -> Option<&str> {
-        match self {
-            Self::FunctionCall(d) => d.call_id.as_deref(),
-            Self::FunctionCallOutput(d) => d.call_id.as_deref(),
-            Self::NativeTool(d) => d.item.call_id(),
-            _ => None,
-        }
-    }
-}
-
 fn validated_error(data: ErrorData) -> Result<ErrorData, DecodeError> {
     for (field, value) in [("code", &data.code), ("message", &data.message)] {
         if value.trim().is_empty() {
@@ -361,7 +255,6 @@ fn validated_error(data: ErrorData) -> Result<ErrorData, DecodeError> {
     }
     Ok(data)
 }
-
 fn native_tool_wrapper(value: Value) -> Result<NativeToolData, DecodeError> {
     match value {
         Value::Object(mut fields) => match fields.remove("item") {
@@ -375,52 +268,6 @@ fn native_tool_wrapper(value: Value) -> Result<NativeToolData, DecodeError> {
         }),
     }
 }
-
-impl ConversationItem {
-    #[must_use]
-    pub fn item_type(&self) -> &str {
-        self.data.wire_type()
-    }
-
-    #[must_use]
-    pub fn is_hidden_context(&self) -> bool {
-        matches!(&self.data, ItemData::Message(m) if m.is_hidden_context())
-    }
-
-    #[must_use]
-    pub fn is_interrupt_marker(&self) -> bool {
-        matches!(&self.data, ItemData::Message(m) if m.is_interrupt_marker())
-    }
-
-    #[must_use]
-    pub const fn native_tool_kind(&self) -> Option<&NativeToolKind> {
-        match &self.data {
-            ItemData::NativeTool(d) => Some(&d.item.kind),
-            _ => None,
-        }
-    }
-
-    pub fn from_parts(
-        id: &str,
-        item_type: &str,
-        data: Map<String, Value>,
-        created_by: Option<&str>,
-    ) -> Result<Self, DecodeError> {
-        let mut fields = Map::from_iter([
-            ("id".to_owned(), Value::String(id.to_owned())),
-            ("type".to_owned(), Value::String(item_type.to_owned())),
-            ("data".to_owned(), Value::Object(data)),
-        ]);
-        if let Some(created_by) = created_by {
-            fields.insert(
-                "created_by".to_owned(),
-                Value::String(created_by.to_owned()),
-            );
-        }
-        Self::from_value(Value::Object(fields))
-    }
-}
-
 pub(crate) fn required_string(
     fields: &Map<String, Value>,
     key: &str,
@@ -431,7 +278,6 @@ pub(crate) fn required_string(
         _ => Err(DecodeError::missing(context, key)),
     }
 }
-
 fn optional<T: serde::de::DeserializeOwned>(
     fields: &Map<String, Value>,
     key: &str,
@@ -447,7 +293,6 @@ fn optional<T: serde::de::DeserializeOwned>(
             }),
     }
 }
-
 impl FromWire for ConversationItem {
     fn from_value(value: Value) -> Result<Self, DecodeError> {
         let Value::Object(mut fields) = value else {
@@ -455,13 +300,17 @@ impl FromWire for ConversationItem {
                 context: "item".to_owned(),
             });
         };
-        let id = required_string(&fields, "id", "item")?;
-        let item_type = required_string(&fields, "type", "item")?;
-        let context = format!("item `{item_type}`");
-        let status = optional(&fields, "status", &context)?;
-        let response_id = optional(&fields, "response_id", &context)?;
-        let created_at = optional(&fields, "created_at", &context)?;
-        let created_by = optional(&fields, "created_by", &context)?;
+        let (id, item_type) = (
+            required_string(&fields, "id", "item")?,
+            required_string(&fields, "type", "item")?,
+        );
+        let ctx = format!("item `{item_type}`");
+        let (status, response_id, created_at, created_by) = (
+            optional(&fields, "status", &ctx)?,
+            optional(&fields, "response_id", &ctx)?,
+            optional(&fields, "created_at", &ctx)?,
+            optional(&fields, "created_by", &ctx)?,
+        );
         let data = if is_known_item_type(&item_type) {
             let payload = match fields.remove("data") {
                 Some(Value::Object(nested)) => nested,
@@ -488,13 +337,7 @@ impl FromWire for ConversationItem {
         })
     }
 }
-
-impl<'de> Deserialize<'de> for ConversationItem {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
+de_from_wire!(ConversationItem);
 impl Serialize for ConversationItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let ItemData::Unknown { raw, .. } = &self.data {
@@ -527,7 +370,6 @@ impl Serialize for ConversationItem {
         fields.serialize(serializer)
     }
 }
-
 impl Serialize for ReasoningSummaryPart {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -540,7 +382,6 @@ impl Serialize for ReasoningSummaryPart {
         }
     }
 }
-
 impl<'de> Deserialize<'de> for ReasoningSummaryPart {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
@@ -561,7 +402,6 @@ impl<'de> Deserialize<'de> for ReasoningSummaryPart {
         }
     }
 }
-
 #[cfg(test)]
 #[path = "items_tests.rs"]
 mod tests;

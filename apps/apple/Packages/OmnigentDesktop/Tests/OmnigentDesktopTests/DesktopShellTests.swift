@@ -41,7 +41,7 @@
       arch.finishEncoding()
       let coder = try NSKeyedUnarchiver(forReadingFrom: arch.encodedData)
       coder.requiresSecureCoding = false
-      return try #require(Obj(coder: coder))
+      return try req(Obj(coder: coder))
     }
     static func resp(_ act: String, _ note: UNNotification, _ txt: String? = nil) throws
       -> UNNotificationResponse
@@ -67,12 +67,9 @@
   @MainActor private final class RouterHarness {
     let reg: ServerWindowRegistry
     let rtr: DesktopRouter
-    var issues: [DesktopIssue] = []
-    var opened: [ServerWindowID] = []
-    var consents: [ServerOrigin] = []
-    var consentAnswer = true
-    var remembered: [URL] = []
-    var winReqs = 0
+    var (issues, opened) = ([] as [DesktopIssue], [] as [ServerWindowID])
+    var (consents, remembered) = ([] as [ServerOrigin], [] as [URL])
+    var (consentAnswer, winReqs) = (true, 0)
     init(
       ack: Result<Bool, DeepLinkAcknowledgmentError> = .success(true), known: [URL] = [],
       attached: Bool = true
@@ -103,8 +100,7 @@
     }
   }
   @MainActor private final class FakeHotKeys {
-    var released: [HotKeyChord] = []
-    var occupied: Set<HotKeyChord> = []
+    var (released, occupied) = ([] as [HotKeyChord], Set<HotKeyChord>())
     var actions: [@MainActor () -> Void] = []
     final class Reg: HotKeyRegistration {
       let release: () -> Void
@@ -136,10 +132,7 @@
           preferences: prefs)
       }
       func del(_ item: NotificationDecision) throws -> NotificationDelivery {
-        try #require({ if case .deliver(let val) = item { val } else { nil } }())
-      }
-      for kind in [DesktopNotificationEvent.Kind.turnFinished, .turnFailed, .elicitation] {
-        #expect(dec(kind, active: true) == .suppress(.viewingSession))
+        try req({ if case .deliver(let val) = item { val } else { nil } }())
       }
       let offPrefs = NotificationPreferences(
         turnEnded: false, elicitations: false, runnerOffline: false)
@@ -151,11 +144,6 @@
       let played = [("a", 0.0), ("a", 2.9), ("b", 2.9), ("a", 3.0)].map {
         throt.shouldPlay(key: $0.0, now: base.addingTimeInterval($0.1))
       }
-      #expect(bgItem.identifier == "https://ws.example/c/c1" && bgItem.requestsAttention)
-      #expect(!bgItem.wantsSound && offItem.identifier == "https://ws.example/runner/mac")
-      #expect(
-        multi.title == "[ws.example] Fix" && dec(prefs: offPrefs) == .suppress(.disabledByUser))
-      #expect(multi.wantsSound && played == [true, false, true, true])
       let noteEvt = DesktopNotificationEvent(
         kind: .elicitation, origin: srv, serverURL: srvURL, sessionID: "c1", title: "Fix",
         body: "Done",
@@ -165,19 +153,14 @@
       let actOf = { (raw: [String: Any]) in
         DesktopNotificationCenter.activation(from: [key: raw])?.route
       }
-      #expect(pay["actionContext"] as? [String: String] == ["d": "1"])
-      #expect(actOf(pay) == .conversation(sessionID: "c1"))
-      #expect(actOf(["version": 2, "serverURL": "https://a"]) == nil)
-      #expect(actOf(["version": 1, "serverURL": "https://a", "sessionID": "a/b"]) == nil)
       var issues: [DesktopIssue] = []
       let ctr = DesktopNotificationCenter(reportIssue: { issues.append($0) })
       let defAct = UNNotificationDefaultActionIdentifier
       await ctr.respond(actionIdentifier: defAct, identifier: "bad", userInfo: ["x": 1], text: nil)
-      #expect(issues.count == 1 && !DesktopNotificationCenter.isAvailable)
-      #expect(throws: DesktopNotificationError.self) { try ctr.installAsDelegate() }
+      let noDelErr = bad(DesktopNotificationError.self, try ctr.installAsDelegate())
       await #expect(throws: DesktopNotificationError.self) { try await ctr.post(noteEvt) }
       ctr.preferencesProvider = { offPrefs }
-      #expect(try await ctr.post(noteEvt) == .suppress(.disabledByUser))
+      let supDisabled = try await ctr.post(noteEvt) == .suppress(.disabledByUser)
       DesktopSideEffects.reset()
       let sys = FakeNotificationSystem()
       ctr.systemCenter = { sys }
@@ -186,32 +169,44 @@
       )
       _ = try await ctr.post(noteEvt)
       _ = try await ctr.post(noteEvt)
-      #expect(sys.requests.first?.content.categoryIdentifier == "app")
-      #expect(DesktopSideEffects.state.sounds == ["Basso"] && DesktopSideEffects.state.attn == 2)
+      let postOK =
+        sys.requests.first?.content.categoryIdentifier == "app"
+        && DesktopSideEffects.state.sounds == ["Basso"] && DesktopSideEffects.state.attn == 2
       DesktopSideEffects.reset()
       sys.addFailure = Refused()
       await #expect(throws: DesktopNotificationError.self) { try await ctr.post(noteEvt) }
-      #expect(DesktopSideEffects.state.sounds.isEmpty && DesktopSideEffects.state.attn == 0)
+      let failClean = DesktopSideEffects.state.sounds.isEmpty && DesktopSideEffects.state.attn == 0
       (sys.addFailure, sys.status) = (nil, .authorized)
       let auth = try await ctr.requestAuthorization()
       try ctr.installAsDelegate()
-      var opened: [NotificationActivation] = []
-      var replied: [NotificationActionResponse] = []
+      var (opened, replied) = ([] as [NotificationActivation], [] as [NotificationActionResponse])
       (ctr.onActivate, ctr.onAction) = ({ opened.append($0) }, { replied.append($0) })
       ctr.contextProvider = { .init(appIsActive: true, viewing: view, activeServerCount: 1) }
       let content = UNMutableNotificationContent()
       content.userInfo = [key: pay]
       let note = try SysNote.make(UNNotification.self)
-      let req = UNNotificationRequest(identifier: "n1", content: content, trigger: nil)
-      note.setValue(req, forKey: "request")
-      let ign = try #require(
+      note.setValue(
+        UNNotificationRequest(identifier: "n1", content: content, trigger: nil), forKey: "request")
+      let ign = try req(
         class_createInstance(UNUserNotificationCenter.self, 0) as? UNUserNotificationCenter)
       let opts = await ctr.userNotificationCenter(ign, willPresent: note)
       await ctr.userNotificationCenter(ign, didReceive: try SysNote.resp(defAct, note))
       await ctr.userNotificationCenter(ign, didReceive: try SysNote.resp("reply", note, "ship"))
-      #expect(auth && ctr.authorization == .authorized && sys.delegate === ctr && opts.isEmpty)
-      #expect(opened.map(\.route) == [.conversation(sessionID: "c1")])
-      #expect(replied.first?.text == "ship" && replied.first?.context == ["d": "1"])
+      chk(
+        [DesktopNotificationEvent.Kind.turnFinished, .turnFailed, .elicitation].allSatisfy {
+          dec($0, active: true) == .suppress(.viewingSession)
+        }, bgItem.identifier == "https://ws.example/c/c1", bgItem.requestsAttention,
+        !bgItem.wantsSound, offItem.identifier == "https://ws.example/runner/mac",
+        multi.title == "[ws.example] Fix", dec(prefs: offPrefs) == .suppress(.disabledByUser),
+        multi.wantsSound, played == [true, false, true, true],
+        pay["actionContext"] as? [String: String] == ["d": "1"],
+        actOf(pay) == .conversation(sessionID: "c1"),
+        actOf(["version": 2, "serverURL": "https://a"]) == nil,
+        actOf(["version": 1, "serverURL": "https://a", "sessionID": "a/b"]) == nil,
+        issues.count == 1, !DesktopNotificationCenter.isAvailable, noDelErr, supDisabled, postOK,
+        failClean, auth, ctr.authorization == .authorized, sys.delegate === ctr, opts.isEmpty,
+        opened.map(\.route) == [.conversation(sessionID: "c1")], replied.first?.text == "ship",
+        replied.first?.context == ["d": "1"])
     }
     @Test func preferencesWakeAndDeferred() async throws {
       typealias Prefs = ManagedPreferences
@@ -226,14 +221,7 @@
         [mac: [key: ["https://m.example"]], dsk: [key: ["https://d.example"]]],
         forced: ["\(mac):\(key)"]
       ).servers()
-      #expect(fSnap.servers.map(\.url.absoluteString) == ["https://m.example/"])
-      #expect(fSnap.serversAreForced)
-      #expect(throws: PrefErr.notAnArray(domain: mac)) {
-        try reader([mac: [key: "https://m.example"]]).servers()
-      }
       let doms = Prefs.domains(forBundleIdentifier:ownDomainOnly:)
-      #expect(doms("ai.omnigent.mac.lab", false) == ["ai.omnigent.mac.lab", mac, dsk])
-      #expect(doms("ai.omnigent.mac.appstore", true) == ["ai.omnigent.mac.appstore"])
       let parse = Prefs.parseServers(_:domain:)
       let named = try parse(
         [
@@ -242,18 +230,6 @@
         ], "d")
       let kept = try Prefs.excludingManaged(
         [url("https://a.example/old"), url("https://p.example/")], managed: named)
-      #expect(named.map(\.displayName) == ["T", "b.example"])
-      #expect(kept.map(\.absoluteString) == ["https://p.example/"])
-      #expect(throws: PrefErr.invalidServer(domain: "d", index: 1, reason: "must use https://")) {
-        try parse(["https://ok.example", "http://bad.example"], "d")
-      }
-      #expect(throws: PrefErr.tooManyServers(domain: "d", count: 11)) {
-        try parse((0...Prefs.maximumServerCount).map { "h\($0).example" }, "d")
-      }
-      for bad in [
-        "https://u:p@a.example", "https://a b.example", "https://a.example:99999",
-        "ftp://a.example",
-      ] { #expect(throws: ManagedServerEntryError.self) { try Prefs.parseServer(bad) } }
       let locDefs = try freshDefaults()
       let loc = LocalServerPreferences(defaults: locDefs)
       let writes = Mutex(0)
@@ -264,13 +240,9 @@
       (loc.showsMenuBarExtra, loc.port) = (true, nil)
       let before = writes.withLock { $0 }
       (loc.showsMenuBarExtra, loc.port) = (false, 7000)
-      #expect(before == 0 && writes.withLock { $0 } == 2)
-      #expect(LocalServerPreferences(defaults: locDefs).port == 7000)
       let (ctr, wake) = (NotificationCenter(), Notification.Name("test.wake"))
       let mon = SystemWakeMonitor(sources: [.init(center: ctr, name: wake, trigger: .systemWake)])
-      ctr.post(name: wake, object: nil)
-      mon.stop()
-      ctr.post(name: wake, object: nil)
+      _ = (ctr.post(name: wake, object: nil), mon.stop(), ctr.post(name: wake, object: nil))
       var seen: [ReconnectTrigger] = []
       for await item in mon.triggers { seen.append(item) }
       let src = FakeMenuBarSessionSource(unreadCount: 0)
@@ -278,9 +250,32 @@
       src.unreadCount = 3
       let syncVal = def.value
       for _ in 0..<100 where def.value != 3 { await Task.yield() }
-      #expect(seen == [.systemWake] && syncVal == 0 && def.value == 3)
-      let sysTrigs = Set(SystemWakeMonitor.Source.system.map(\.trigger))
-      #expect(sysTrigs == [.systemWake, .screenUnlock, .sessionActivated])
+      let badURLs = [
+        "https://u:p@a.example", "https://a b.example", "https://a.example:99999",
+        "ftp://a.example",
+      ]
+      chk(
+        fSnap.servers.map(\.url.absoluteString) == ["https://m.example/"], fSnap.serversAreForced,
+        doms("ai.omnigent.mac.lab", false) == ["ai.omnigent.mac.lab", mac, dsk],
+        doms("ai.omnigent.mac.appstore", true) == ["ai.omnigent.mac.appstore"],
+        named.map(\.displayName) == ["T", "b.example"],
+        kept.map(\.absoluteString) == ["https://p.example/"],
+        try badURLs.allSatisfy { bad(ManagedServerEntryError.self, try Prefs.parseServer($0)) },
+        before == 0, writes.withLock { $0 } == 2,
+        LocalServerPreferences(defaults: locDefs).port == 7000, seen == [.systemWake], syncVal == 0,
+        def.value == 3,
+        Set(SystemWakeMonitor.Source.system.map(\.trigger)) == [
+          .systemWake, .screenUnlock, .sessionActivated,
+        ])
+      #expect(throws: PrefErr.notAnArray(domain: mac)) {
+        try reader([mac: [key: "https://m.example"]]).servers()
+      }
+      #expect(throws: PrefErr.invalidServer(domain: "d", index: 1, reason: "must use https://")) {
+        try parse(["https://ok.example", "http://bad.example"], "d")
+      }
+      #expect(throws: PrefErr.tooManyServers(domain: "d", count: 11)) {
+        try parse((0...Prefs.maximumServerCount).map { "h\($0).example" }, "d")
+      }
     }
   }
   @Suite @MainActor struct DesktopRouterAndWindowTests {
@@ -296,35 +291,30 @@
       }
       await cold.rtr.windowRequest?.value
       let coldWin = ServerWindowID.newWindow(serverURL: loc)
-      cold.put(coldWin, ready: false)
-      cold.attach()
+      _ = (cold.put(coldWin, ready: false), cold.attach())
       await cold.drain()
-      #expect(awaited && reqs == [loc] && cold.rtr.requestedServerURL == nil)
-      #expect(
-        cold.opened == [coldWin] && cold.reg.pendingRoute(for: coldWin.instance) == conv("c1"))
       let known = try url("https://team.example/ws")
       let res = RouterHarness(known: [known], attached: false)
       res.rtr.beginRestoringWindows { [weak res] in res?.opened.append($0) }
       try await res.open("omnigent://team.example/c/c1")
       let restWin = ServerWindowID(serverURL: known)
-      res.put(restWin, ready: false)
-      res.rtr.finishRestoringWindows()
+      _ = (res.put(restWin, ready: false), res.rtr.finishRestoringWindows())
       await res.drain()
-      #expect(res.opened == [restWin] && res.winReqs == 0 && res.issues.isEmpty)
-      #expect(res.reg.pendingRoute(for: restWin.instance) == conv("c1"))
       let srv = try url("https://ws.example/app")
       let cur = RouterHarness(known: [srv, try url("https://ws.example/other")])
       let win = ServerWindowID.newWindow(serverURL: srv)
-      cur.put(win)
-      cur.reg.setKey(win.instance, isKey: true)
+      _ = (cur.put(win), cur.reg.setKey(win.instance, isKey: true))
       try await cur.open("omnigent://ws.example/c/c9")
       let taken = cur.reg.takePendingRoute(for: win.instance)
-      cur.rtr.openInNewWindow(conv("c10"), onServer: srv)
-      await cur.drain()
-      let side = try #require(cur.opened.last)
-      #expect(cur.opened == [win, side] && cur.consents.isEmpty && taken == conv("c9"))
-      #expect(side.instance != win.instance && side.serverURL == srv)
-      #expect(cur.reg.pendingRoute(for: side.instance) == conv("c10"))
+      _ = await (cur.rtr.openInNewWindow(conv("c10"), onServer: srv), cur.drain())
+      let side = try req(cur.opened.last)
+      chk(
+        awaited, reqs == [loc], cold.rtr.requestedServerURL == nil, cold.opened == [coldWin],
+        cold.reg.pendingRoute(for: coldWin.instance) == conv("c1"), res.opened == [restWin],
+        res.winReqs == 0, res.issues.isEmpty,
+        res.reg.pendingRoute(for: restWin.instance) == conv("c1"), cur.opened == [win, side],
+        cur.consents.isEmpty, taken == conv("c9"), side.instance != win.instance,
+        side.serverURL == srv, cur.reg.pendingRoute(for: side.instance) == conv("c10"))
     }
     @Test func consentAckErrorsAndSettings() async throws {
       let newOrig = try ServerOrigin(serialized: "https://new.example")
@@ -334,11 +324,12 @@
         har.consentAnswer = allow
         try await har.open("omnigent://new.example/c/c1")
         if allow {
-          #expect(har.consents == [newOrig] && har.remembered == [newURL])
-          #expect(har.opened.map(\.serverURL) == [newURL])
+          chk(
+            har.consents == [newOrig], har.remembered == [newURL],
+            har.opened.map(\.serverURL) == [newURL])
         } else {
           let dec = har.issues.contains { if case .consentDeclined = $0 { true } else { false } }
-          #expect(dec && har.opened.isEmpty && har.remembered.isEmpty)
+          chk(dec, har.opened.isEmpty, har.remembered.isEmpty)
         }
       }
       let ackSrv = try url("http://localhost:6767")
@@ -349,7 +340,7 @@
       ] {
         let har = RouterHarness(ack: ans, known: [ackSrv])
         try await har.open(ackLink)
-        #expect((har.opened.count == 1) == opens && (opens || !har.issues.isEmpty))
+        chk((har.opened.count == 1) == opens, opens || !har.issues.isEmpty)
       }
       let known = try [
         url("mailto:x@a.example"), url("https://a.example"), url("https://b.example"),
@@ -359,46 +350,40 @@
       let links = try ["new.example/", "a.example/", "b.example/", "localhost/members"].map {
         try url("omnigent://" + $0)
       }
-      batch.rtr.open(links)
-      batch.rtr.open(.home, onServer: try url("mailto:x@example.com"))
+      _ = (batch.rtr.open(links), batch.rtr.open(.home, onServer: try url("mailto:x@example.com")))
       await batch.drain()
       let hasRej = batch.issues.contains {
         if case .deepLinkRejected(_, .unsupportedPath("/members")) = $0 { true } else { false }
       }
       let hasBad = batch.issues.contains { if case .invalidServerURL = $0 { true } else { false } }
-      let hosts = batch.opened.compactMap(\.serverURL?.host)
-      #expect(hosts == ["ws.example", "new.example", "a.example", "b.example"] && hasRej && hasBad)
-    }
-    @Test func settingsPageTogglingAndWaiting() throws {
       let set = RouterHarness()
       var shown = [false, false]
       func addPage(_ idx: Int, _ raw: String) throws -> ServerWindowID {
         let id = ServerWindowID.newWindow(serverURL: try url(raw))
         set.put(id)
-        let page = WindowSettingsPage(isShown: { shown[idx] }, setShown: { shown[idx] = $0 })
-        set.reg.setSettingsPage(for: id.instance, page)
+        set.reg.setSettingsPage(
+          for: id.instance,
+          WindowSettingsPage(isShown: { shown[idx] }, setShown: { shown[idx] = $0 }))
         return id
       }
       set.rtr.showSettings(toggling: true)
       let waited = set.winReqs == 1 && set.reg.settingsPages.awaitsWindow
-      let first = try addPage(0, "https://a.test")
-      let second = try addPage(1, "https://b.test")
+      let (first, second) = (try addPage(0, "https://a.test"), try addPage(1, "https://b.test"))
       let autoOpened = shown == [true, false] && !set.reg.settingsPages.awaitsWindow
-      set.reg.setKey(first.instance, isKey: true)
-      set.rtr.showSettings(toggling: true)
+      _ = (set.reg.setKey(first.instance, isKey: true), set.rtr.showSettings(toggling: true))
       let toggledOff = !shown[0]
-      set.reg.remove(first.instance)
-      set.rtr.showSettings()
-      #expect(waited && autoOpened && toggledOff && shown[1] && set.opened.last == second)
+      _ = (set.reg.remove(first.instance), set.rtr.showSettings())
+      chk(
+        batch.opened.compactMap(\.serverURL?.host) == [
+          "ws.example", "new.example", "a.example", "b.example",
+        ], hasRej, hasBad, waited, autoOpened, toggledOff, shown[1], set.opened.last == second)
     }
     @Test func registryAndModalLoop() async throws {
       let wsWin = try ServerWindowID.newWindow(serverURL: url("https://ws.example/app"))
       let twin = try ServerWindowID.newWindow(serverURL: url("https://WS.example:443/other"))
       let loc = try ServerWindowID.newWindow(serverURL: url("http://localhost:8000"))
       let blank = ServerWindowID.newWindow(serverURL: nil)
-      var issues: [String] = []
-      var totals: [Int] = []
-      var shown: [DeepLinkRoute] = []
+      var (issues, totals, shown) = ([] as [String], [] as [Int], [] as [DeepLinkRoute])
       let reg = ServerWindowRegistry { issues.append("\($0)") }
       reg.onUnreadTotalChange = { totals.append($0) }
       func put(
@@ -406,36 +391,24 @@
       ) { reg.update(win, isReady: ready, viewedSessionID: sess, unreadCount: unread) }
       reg.deliver(.register(invite: "t1"), to: loc.instance)
       let preReg = reg.takePendingRoute(for: loc.instance)
-      put(wsWin, false)
-      put(loc, false)
+      _ = (put(wsWin, false), put(loc, false))
       let postReg = reg.takePendingRoute(for: loc.instance)
       reg.deliver(.conversation(sessionID: "c1"), to: wsWin.instance)
       reg.setRouteHandler(for: wsWin.instance) { shown.append($0) }
-      put(wsWin, true, "c1", 3)
-      reg.deliver(.home, to: wsWin.instance)
-      put(twin, true, nil, 4)
-      put(loc, true, "c2", 2)
+      _ = (put(wsWin, true, "c1", 3), reg.deliver(.home, to: wsWin.instance))
+      _ = (put(twin, true, nil, 4), put(loc, true, "c2", 2))
       let midUnread = reg.unreadTotal
-      reg.remove(twin.instance)
-      put(wsWin, true, "c1", -1)
+      _ = (reg.remove(twin.instance), put(wsWin, true, "c1", -1))
       let bound = try blank.rebound(to: url("http://localhost:8000"))
-      put(bound)
       let ftp = try ServerWindowID.newWindow(serverURL: url("ftp://files.example"))
-      put(ftp, true, nil, 1)
+      _ = (put(bound), put(ftp, true, nil, 1))
       let dec = try JSONDecoder().decode(
         [ServerWindowID].self, from: JSONEncoder().encode([wsWin, blank]))
-      reg.setKey(wsWin.instance, isKey: true)
-      reg.setKey(loc.instance, isKey: true)
+      _ = (reg.setKey(wsWin.instance, isKey: true), reg.setKey(loc.instance, isKey: true))
       reg.setKey(wsWin.instance, isKey: false)
       let ctx = reg.notificationContext(appIsActive: true)
       let locOrig = try ServerOrigin(serialized: "http://localhost:8000")
       reg.remove(loc.instance)
-      #expect(preReg == nil && postReg == .register(invite: "t1") && midUnread == 6)
-      #expect(shown == [.conversation(sessionID: "c1"), .home] && reg.unreadTotal == 2)
-      #expect(totals == [3, 4, 6, 5, 2] && dec == [wsWin, blank] && issues.count == 1)
-      #expect(reg.entry(blank.instance)?.id == bound && reg.entry(ftp.instance)?.isReady == false)
-      #expect(reg.keyWindow == nil && ctx.activeServerCount == 2)
-      #expect(ctx.viewing == ViewedSession(origin: locOrig, sessionID: "c2"))
       final class Flag { var isSet = false }
       func runsTask() -> Bool {
         let flag = Flag()
@@ -448,7 +421,13 @@
       }
       let loop = runsTask
       let ranInModal = await ModalLoop.run { loop() }
-      #expect(!runsTask() && ranInModal)
+      chk(
+        preReg == nil, postReg == .register(invite: "t1"), midUnread == 6,
+        shown == [.conversation(sessionID: "c1"), .home], reg.unreadTotal == 2,
+        totals == [3, 4, 6, 5, 2], dec == [wsWin, blank], issues.count == 1,
+        reg.entry(blank.instance)?.id == bound, reg.entry(ftp.instance)?.isReady == false,
+        reg.keyWindow == nil, ctx.activeServerCount == 2,
+        ctx.viewing == ViewedSession(origin: locOrig, sessionID: "c2"), !runsTask(), ranInModal)
     }
   }
   @MainActor @Suite(.serialized) struct DesktopShellTests {
@@ -460,8 +439,7 @@
     }
     @Test func controllerAndWiring() async throws {
       let (fix, app) = (try DesktopFixture(), NSApplication.shared)
-      var asked: [URL] = []
-      var opened: [ServerWindowID] = []
+      var (asked, opened) = ([] as [URL], [] as [ServerWindowID])
       fix.desktop.confirmOpenLocalServer = {
         asked.append($0.url)
         return true
@@ -471,31 +449,23 @@
       let srv = try await fix.local.startReady(6767, trigger: .user)
       await waitUntil(.seconds(2)) { !opened.isEmpty }
       let offeredUser = asked == [srv] && opened.map(\.serverURL) == [srv]
-      await fix.mgr.stopOwnedProcesses()
-      asked.removeAll()
-      fix.local.run.script(announces(6767))
-      await fix.mgr.startServer(trigger: .launch)
-      await Task.yield()
-      await fix.mgr.stopOwnedProcesses()
-      var bad = try #require(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil))
-      bad.url = try url("file:///tmp/server")
-      await fix.desktop.offerWindow(on: bad)
+      _ = await (fix.mgr.stopOwnedProcesses(), asked.removeAll())
+      _ = await (fix.local.run.script(announces(6767)), fix.mgr.startServer(trigger: .launch))
+      _ = await (Task.yield(), fix.mgr.stopOwnedProcesses())
+      var badEnd = try req(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil))
+      badEnd.url = try url("file:///tmp/server")
+      await fix.desktop.offerWindow(on: badEnd)
       let badURL = fix.issues.contains { if case .invalidServerURL = $0 { true } else { false } }
-      #expect(offeredUser && asked.isEmpty && badURL)
       let tgt = try url("https://a.test")
       let win = ServerWindowID.newWindow(serverURL: tgt)
       fix.desktop.registry.update(win, isReady: true, viewedSessionID: nil, unreadCount: 4)
       let badge = app.dockTile.badgeLabel
-      fix.desktop.registry.remove(win.instance)
-      opened.removeAll()
+      _ = (fix.desktop.registry.remove(win.instance), opened.removeAll())
       fix.desktop.notifications.onActivate(
         .init(serverURL: tgt, route: .conversation(sessionID: "s1")))
       await fix.desktop.router.drainTask?.value
       (fix.desktop.preferences.notifyTurnEnded, fix.desktop.preferences.soundName) = (false, "Tink")
-      #expect(badge == "4" && app.dockTile.badgeLabel == nil && opened.map(\.serverURL) == [tgt])
-      #expect(!fix.desktop.notifications.preferencesProvider().turnEnded)
-      #expect(fix.desktop.notifications.soundNameProvider() == "Tink")
-      let end = try #require(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil))
+      let end = try req(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil))
       let newOrig = try ServerOrigin(url: try url("https://new.test"))
       let firstBtn =
         await LocalServerReadyAlert.confirm(end) && !DeepLinkConsentAlert.confirm(newOrig)
@@ -504,8 +474,13 @@
         await !LocalServerReadyAlert.confirm(end) && DeepLinkConsentAlert.confirm(newOrig)
       let hostOK = await HostModeConfirmation.confirm(serverURL: try url("https://team.test"))
       let sbox = LocalServerCapability.detect(environment: ["APP_SANDBOX_CONTAINER_ID": "x"])
-      #expect(firstBtn && secondBtn && hostOK && sbox == .unavailable(.appSandbox))
-      #expect(!sbox.isAvailable && LocalServerCapability.detect(environment: [:]) == .available)
+      chk(
+        offeredUser, asked.isEmpty, badURL, badge == "4", app.dockTile.badgeLabel == nil,
+        opened.map(\.serverURL) == [tgt],
+        !fix.desktop.notifications.preferencesProvider().turnEnded,
+        fix.desktop.notifications.soundNameProvider() == "Tink", firstBtn, secondBtn, hostOK,
+        sbox == .unavailable(.appSandbox), !sbox.isAvailable,
+        LocalServerCapability.detect(environment: [:]) == .available)
     }
     @Test func appDelegateLifecycle() async throws {
       let (fix, app) = (try DesktopFixture(), NSApplication.shared)
@@ -524,25 +499,22 @@
       await fix.desktop.router.drainTask?.value
       let term1 = del.applicationShouldTerminate(app)
       await waitUntil(.seconds(2)) { !DesktopSideEffects.state.terms.isEmpty }
-      #expect(noteErr && opened.count == 1 && term1 == .terminateLater)
-      #expect(DesktopSideEffects.state.terms == [true] && fix.mgr.server.endpoint == nil)
-      #expect(del.applicationShouldTerminate(app) == .terminateNow)
       let win = MinimizedWindow()
       win.isReleasedWhenClosed = false
       defer { win.close() }
       let id = ServerWindowID.newWindow(serverURL: nil)
       fix.desktop.registry.attach(win, to: id.instance)
       fix.desktop.registry.setKey(id.instance, isKey: true)
-      #expect(!del.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+      let noReopen = !del.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
       let reopened = del.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
-      #expect(win.restoreRequests == 1 && reopened)
+      chk(
+        noteErr, opened.count == 1, term1 == .terminateLater,
+        DesktopSideEffects.state.terms == [true], fix.mgr.server.endpoint == nil,
+        del.applicationShouldTerminate(app) == .terminateNow, noReopen, win.restoreRequests == 1,
+        reopened)
     }
     @Test func hotKeysPanelAndFind() throws {
-      let custom = try #require(
-        HotKeyChord(keyCode: 49, flags: [.control, .option], characters: " "))
-      #expect(HotKeyChord.newAgentPanelDefault.displayText == "⇧⌘Space")
-      #expect(custom.displayText == "⌃⌥Space")
-      #expect(HotKeyChord(keyCode: 40, flags: [.shift], characters: "k") == nil)
+      let custom = try req(HotKeyChord(keyCode: 49, flags: [.control, .option], characters: " "))
       let (store, keys) = (try freshDefaults("floating-panel"), FakeHotKeys())
       var presses = 0
       let cut = FloatingPanelShortcut(
@@ -552,9 +524,6 @@
       cut.setting = .chord(custom)
       let savedCustom = FloatingPanelShortcut.load(store).setting
       (cut.setting, cut.isAvailable) = (.off, false)
-      #expect(presses == 1 && keys.released == [.newAgentPanelDefault, custom])
-      #expect(cut.activeChord == nil && savedCustom == .chord(custom))
-      #expect(FloatingPanelShortcut.load(store).setting == .off)
       let cKeys = FakeHotKeys()
       cKeys.occupied = [
         .newAgentPanelDefault,
@@ -565,19 +534,12 @@
         defaults: try freshDefaults("floating-panel"), reportIssue: { _ in cIssues += 1 },
         register: cKeys.registrar)
       conflict.isAvailable = true
-      let next = try #require(conflict.suggestion)
-      let prob = conflict.problem
+      let (next, prob) = (try req(conflict.suggestion), conflict.problem)
       conflict.setting = .chord(next)
-      #expect(prob == "Another app already uses ⇧⌘Space." && cIssues == 1 && next.keyName == "K")
-      #expect(conflict.activeChord == next && conflict.problem == nil)
       typealias Panel = FloatingPanelController
       let pnl = NSPanel()
       let orig = Panel.origin(
         size: CGSize(width: 680, height: 200), in: CGRect(x: 0, y: 0, width: 1440, height: 900))
-      #expect(orig == CGPoint(x: 380, y: 520) && !Panel.hidesFor(pnl, panel: pnl))
-      #expect(Panel.hidesFor(NSWindow(), panel: pnl) && !Panel.hidesFor(NSOpenPanel(), panel: pnl))
-      #expect(Panel.isBareEscape(keyCode: 53, modifiers: []))
-      #expect(!Panel.isBareEscape(keyCode: 53, modifiers: .command))
       let view = NSTextView()
       view.string = "  first needle  \nsecond line"
       let emptySeed = FindMenu.seedsFind(from: view)
@@ -588,8 +550,17 @@
       let multiSeed = FindMenu.seedsFind(from: view)
       view.isFieldEditor = true
       view.setSelectedRange(NSRange(location: 0, length: 5))
-      #expect(!emptySeed && okSeed && !multiSeed && !FindMenu.seedsFind(from: view))
-      #expect(!FindMenu.seedsFind(from: nil))
+      chk(
+        HotKeyChord.newAgentPanelDefault.displayText == "⇧⌘Space", custom.displayText == "⌃⌥Space",
+        HotKeyChord(keyCode: 40, flags: [.shift], characters: "k") == nil, presses == 1,
+        keys.released == [.newAgentPanelDefault, custom], cut.activeChord == nil,
+        savedCustom == .chord(custom), FloatingPanelShortcut.load(store).setting == .off,
+        prob == "Another app already uses ⇧⌘Space.", cIssues == 1, next.keyName == "K",
+        conflict.activeChord == next, conflict.problem == nil, orig == CGPoint(x: 380, y: 520),
+        !Panel.hidesFor(pnl, panel: pnl), Panel.hidesFor(NSWindow(), panel: pnl),
+        !Panel.hidesFor(NSOpenPanel(), panel: pnl), Panel.isBareEscape(keyCode: 53, modifiers: []),
+        !Panel.isBareEscape(keyCode: 53, modifiers: .command), !emptySeed, okSeed, !multiSeed,
+        !FindMenu.seedsFind(from: view), !FindMenu.seedsFind(from: nil))
     }
   }
 #endif

@@ -61,7 +61,7 @@ public import OmnigentCoreFFI
   public let paging = SessionListPaging()
   /// The caller's projects (sidebar folders), in display order.
   public internal(set) var projects: [ProjectSummary] = [] {
-    didSet { setIfChanged(on: self, \.mutedProjects, to: projects.filter(\.muted)) }
+    didSet { setIfChanged(self, \.mutedProjects, projects.filter(\.muted)) }
   }
   /// The folders that silence their sessions, for the sidebar's per-row reads.
   public private(set) var mutedProjects: [ProjectSummary] = []
@@ -98,18 +98,16 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var followers: [WeakSessionListFollower] = []
   @ObservationIgnored private var openGoals: [String: OpenGoal] = [:]
   /// Creates an empty list.
-  public init() { paging.reportFailure = { [weak self] in self?.reportFailure($0) } }
-  func setEditError(_ error: CoreError?) { editError = error }
+  public init() { paging.reportFailure = { [weak self] in self?.editError = $0 } }
   /// Shows `sessionID` with `status` until its next server row arrives.
   @discardableResult public func expect(_ status: SessionListStatus, for sessionID: String)
     -> UInt64?
   {
     guard serverSessions[sessionID] != nil else { return nil }
     nextToken += 1
-    let token = nextToken
+    let (token, lifetime) = (nextToken, expectationLifetime)
     expectations[sessionID] = (status, token)
     refresh([sessionID])
-    let lifetime = expectationLifetime
     Task { [weak self] in
       await sleepUnlessCancelled(for: lifetime)
       self?.withdrawExpectation(token, for: sessionID)
@@ -166,21 +164,22 @@ public import OmnigentCoreFFI
     }
   }
   private func refresh(_ ids: Set<String>, resetting: Bool = false) {
-    var (rows, removed, changed, moves): ([SessionSummary], [String], ChangedSessions, Bool) = (
-      [], [], ChangedSessions(), false
-    )
+    var rows: [SessionSummary] = []
+    var removed: [String] = []
+    var changed = ChangedSessions()
+    var moves = false
     for id in ids {
       let row: SessionSummary? = serverSessions[id].map {
-        guard let expectation = expectations[id] else { return $0 }
+        guard let exp = expectations[id] else { return $0 }
         var copy = $0
-        copy.status = expectation.status
-        if expectation.status != .needsResponse { copy.pendingRequests = 0 }
+        copy.status = exp.status
+        if exp.status != .needsResponse { copy.pendingRequests = 0 }
         return copy
       }
-      let previous = sessionsByID[id]
-      guard row != previous else { continue }
-      changed.record(id, from: previous, to: row)
-      if row?.placement != previous?.placement { moves = true }
+      let prev = sessionsByID[id]
+      guard row != prev else { continue }
+      changed.record(id, from: prev, to: row)
+      if row?.placement != prev?.placement { moves = true }
       if let row { rows.append(row) } else { removed.append(id) }
     }
     guard !changed.summaries.isEmpty else { return }
@@ -200,22 +199,26 @@ public import OmnigentCoreFFI
       setAttention(change.attention)
     }
     if change.visible == nil {
-      replaceRows(rows, in: \.visible, into: &_visible) { visiblePositions[$0] }
+      replaceRows(rows, in: \.visible, storage: \._visible) { _, id in visiblePositions[id] }
     }
     if change.needsResponse == nil {
-      replaceRows(rows, in: \.needsResponse, into: &_needsResponse) { id in
-        needsResponse.firstIndex { $0.id == id }
+      replaceRows(rows, in: \.needsResponse, storage: \._needsResponse) { list, id in
+        list.firstIndex { $0.id == id }
       }
     }
     settle(change, moves: moves)
   }
   private func replaceRows(
     _ rows: [SessionSummary], in keyPath: KeyPath<SessionListStore, [SessionSummary]>,
-    into storage: inout [SessionSummary], position: (String) -> Int?
+    storage: ReferenceWritableKeyPath<SessionListStore, [SessionSummary]>,
+    position: ([SessionSummary], String) -> Int?
   ) {
-    let matches = rows.compactMap { row in position(row.id).map { ($0, row) } }
+    let current = self[keyPath: storage]
+    let matches = rows.compactMap { row in position(current, row.id).map { ($0, row) } }
     guard !matches.isEmpty else { return }
-    withMutation(keyPath: keyPath) { for (index, row) in matches { storage[index] = row } }
+    withMutation(keyPath: keyPath) {
+      for (idx, row) in matches { self[keyPath: storage][idx] = row }
+    }
   }
   private func setAttention(_ changes: [SessionAttentionChange]) {
     guard !changes.isEmpty else { return }
@@ -228,7 +231,7 @@ public import OmnigentCoreFFI
       visible = ids.compactMap { sessionsByID[$0] }
       visiblePositions = Dictionary(
         zip(visible.map(\.id), visible.indices), uniquingKeysWith: { first, _ in first })
-      setIfChanged(on: self, \.hasSeveralVisible, to: visible.count > 1)
+      setIfChanged(self, \.hasSeveralVisible, visible.count > 1)
     }
     if let ids = change.needsResponse { needsResponse = ids.compactMap { sessionsByID[$0] } }
     if change.totals != _attentionTotals {
@@ -243,11 +246,11 @@ public import OmnigentCoreFFI
     if change.visible != nil || moves { placementRevision += 1 }
     tellFollowers { $0.sessionListChanged(self) }
   }
-  private func unreadChanged(from previous: Set<String>) {
+  private func unreadChanged(from prev: Set<String>) {
     let change = index.setUnread(unreadIds: Array(unreadIDs))
     var changed = ChangedSessions()
     changed.attention = change.attention.map(\.sessionId)
-    changed.marks = unreadIDs.symmetricDifference(previous).map { \.[unreadOf: $0] }
+    changed.marks = unreadIDs.symmetricDifference(prev).map { \.[unreadOf: $0] }
     changed.notifying(self, registrar: _$observationRegistrar) { setAttention(change.attention) }
     settle(change)
   }
@@ -265,19 +268,17 @@ public import OmnigentCoreFFI
   }
   func failed(_ error: CoreError) { lastError = error }
   func projectsLoaded(_ projects: [ProjectSummary], sortMode: ProjectSortMode) {
-    setIfChanged(on: self, \.projects, to: projects)
-    setIfChanged(on: self, \.projectSortMode, to: sortMode)
+    setIfChanged(self, \.projects, projects)
+    setIfChanged(self, \.projectSortMode, sortMode)
     if projectsError != nil { projectsError = nil }
   }
   /// Re-reads the project list and its sort mode, at once.
   public func loadProjects() async {
     guard let core else { return }
     async let mode = core.projectSortMode()
-    do {
-      setIfChanged(on: self, \.projects, to: try await core.projects())
-      setIfChanged(on: self, \.projectSortMode, to: try await mode)
-      if projectsError != nil { projectsError = nil }
-    } catch { projectsError = coreError(error) }
+    do { projectsLoaded(try await core.projects(), sortMode: try await mode) } catch {
+      projectsError = coreError(error)
+    }
   }
   func connectionRecovered() {
     if lastError?.isConnectivityProblem == true { lastError = nil }
@@ -292,7 +293,7 @@ public import OmnigentCoreFFI
       let byID = OmnigentCoreFFI.hostEnvironments(
         hosts: hosts, serverUrl: serverURL, thisMachineHostId: thisMachineHostID()
       ).keyedFirst { ($0.hostId, $0.environment) }
-      setIfChanged(on: self, \.hostEnvironments, to: byID)
+      setIfChanged(self, \.hostEnvironments, byID)
       (hostReads.hasRead, hostsError) = (true, nil)
       return hosts
     } catch {
@@ -303,8 +304,8 @@ public import OmnigentCoreFFI
   private func askForUnlistedHosts(_ sessions: [SessionSummary]) {
     guard hostReads.hasRead else { return }
     let unlisted = Set(
-      sessions.compactMap { session -> String? in
-        guard isOwned(session), let host = session.configuration?.hostId, !host.isEmpty,
+      sessions.compactMap { row -> String? in
+        guard isOwned(row), let host = row.configuration?.hostId, !host.isEmpty,
           hostEnvironments[host] == nil
         else { return nil }
         return host
@@ -333,10 +334,10 @@ public import OmnigentCoreFFI
   }
   private subscript(openGoalOf id: String) -> OpenGoal? { openGoals[id] }
   func setOpenGoal(_ goal: OpenGoal?, for id: String) {
-    let previous = openGoals[id]
-    guard previous != goal else { return }
+    let prev = openGoals[id]
+    guard prev != goal else { return }
     let session = self[summaryOf: id]
-    if Self.sidebarGoal(previous, in: session) == Self.sidebarGoal(goal, in: session) {
+    if Self.sidebarGoal(prev, in: session) == Self.sidebarGoal(goal, in: session) {
       openGoals[id] = goal
     } else {
       withMutation(keyPath: \.[openGoalOf: id]) { openGoals[id] = goal }
@@ -387,10 +388,10 @@ public import OmnigentCoreFFI
     var membership: [String] = []
     var attention: [String] = []
     var marks: [KeyPath<SessionListStore, Bool>] = []
-    mutating func record(_ id: String, from previous: SessionSummary?, to row: SessionSummary?) {
+    mutating func record(_ id: String, from prev: SessionSummary?, to row: SessionSummary?) {
       summaries.append(id)
-      if row?.withoutActivity != previous?.withoutActivity { withoutActivity.append(id) }
-      if row?.isArchived != previous?.isArchived { membership.append(id) }
+      if row?.withoutActivity != prev?.withoutActivity { withoutActivity.append(id) }
+      if row?.isArchived != prev?.isArchived { membership.append(id) }
     }
     func updateMembership(_ archivedByID: inout [String: Bool], from rows: [String: SessionSummary])
     { for id in membership { archivedByID[id] = rows[id]?.isArchived } }
@@ -402,9 +403,7 @@ public import OmnigentCoreFFI
         for key in keys { registrar.didSet(list, keyPath: key) }
       }
       emit(summaries.map { \.[summaryOf: $0] } + withoutActivity.map { \.[withoutActivityOf: $0] })
-      {
-        emit(attention.map { \.[attentionOf: $0] }) { emit(marks, change) }
-      }
+      { emit(attention.map { \.[attentionOf: $0] }) { emit(marks, change) } }
     }
   }
   /// Tells `follower` after each change.
@@ -418,9 +417,9 @@ public import OmnigentCoreFFI
 }
 extension SessionListStore {
   /// Shows `error` where edit failures show, for a sidebar action that failed elsewhere.
-  public func reportFailure(_ error: CoreError) { setEditError(error) }
+  public func reportFailure(_ error: CoreError) { editError = error }
   /// Clears ``editError`` after the user has seen it.
-  public func dismissEditError() { setEditError(nil) }
+  public func dismissEditError() { editError = nil }
   /// Renames `sessionID` (edit permission).
   @discardableResult public func rename(_ sessionID: String, to title: String) async -> Bool {
     await edit(sessionID, .title(title: title))
@@ -508,33 +507,27 @@ extension SessionListStore {
     -> ProjectSummary?
   {
     var created: ProjectSummary?
-    let succeeded = await perform { core in
+    let ok = await perform { core in
       created = try await core.createProject(name: name)
       if let icon, let project = created {
         created = try await core.setProjectIcon(project: project, icon: icon)
       }
     }
-    if succeeded || created != nil { await loadProjects() }
+    if ok || created != nil { await loadProjects() }
     return created
   }
   /// Changes whether the project's sessions notify the viewer.
   @discardableResult public func setProjectMuted(_ project: ProjectSummary, _ muted: Bool) async
     -> Bool
-  {
-    await perform { _ = try await $0.setProjectMuted(project: project, muted: muted) }
-  }
+  { await perform { _ = try await $0.setProjectMuted(project: project, muted: muted) } }
   /// Renames `project` when `name` differs and sets its icon when `icon` differs.
   @discardableResult public func editProject(_ project: ProjectSummary, name: String, icon: String?)
     async -> Bool
   {
-    var current = project
+    var cur = project
     return await performReloadingProjects { core in
-      if name != project.name {
-        current = try await core.renameProject(project: current, name: name)
-      }
-      if icon != project.icon {
-        current = try await core.setProjectIcon(project: current, icon: icon)
-      }
+      if name != project.name { cur = try await core.renameProject(project: cur, name: name) }
+      if icon != project.icon { cur = try await core.setProjectIcon(project: cur, icon: icon) }
     }
   }
   /// Sorts projects by name, or keeps `projects` (their order on screen) as the manual order.
@@ -557,12 +550,10 @@ extension SessionListStore {
   @discardableResult public func deleteProject(_ project: ProjectSummary) async -> Bool {
     await performReloadingProjects { try await $0.deleteProject(project: project) }
   }
-  private func performReloadingProjects(_ operation: (ClientCore) async throws -> Void) async
-    -> Bool
-  {
-    let succeeded = await perform(operation)
+  private func performReloadingProjects(_ body: (ClientCore) async throws -> Void) async -> Bool {
+    let ok = await perform(body)
     await loadProjects()
-    return succeeded
+    return ok
   }
   /// Moves `sessionID` into `targetID`'s slot of the Pinned section, pinning it if needed.
   @discardableResult public func movePin(_ sessionID: String, slotOf targetID: String) async -> Bool
@@ -573,10 +564,10 @@ extension SessionListStore {
   }
   /// Saves `projects` as the project order (promoting label-only ones), then re-reads them.
   @discardableResult public func saveProjectOrder(_ projects: [ProjectSummary]) async -> Bool {
-    let previous = self.projects
+    let prev = self.projects
     self.projects = projects
     let saved = await perform { _ = try await $0.saveProjectOrder(projects: projects) }
-    if !saved { self.projects = previous }
+    if !saved { self.projects = prev }
     await loadProjects()
     return saved
   }
@@ -602,30 +593,30 @@ extension SessionListStore {
       try await $0.searchSessions(query: query, inMessages: inMessages, limit: limit)
     }
   }
-  func withCore<Value>(message: String, _ operation: (ClientCore) async throws -> Value)
+  func withCore<Value>(message: String, _ body: (ClientCore) async throws -> Value)
     async throws(CoreError) -> Value
   {
     guard let core else { throw .InvalidState(message: message) }
-    return try await mapCoreError { try await operation(core) }
+    return try await mapCoreError { try await body(core) }
   }
-  func performValue<Value>(_ operation: (ClientCore) async throws -> Value) async -> Value? {
+  func performValue<Value>(_ body: (Core) async throws -> Value) async -> Value? {
     guard let core else {
-      setEditError(.InvalidState(message: "Connect to a server before editing sessions."))
+      editError = .InvalidState(message: "Connect to a server before editing sessions.")
       return nil
     }
     do {
-      let result = try await operation(core)
+      let result = try await body(core)
       await eventsBeforeAnswer()
-      setEditError(nil)
+      editError = nil
       return result
     } catch {
       await eventsBeforeAnswer()
-      setEditError(coreError(error))
+      editError = coreError(error)
       return nil
     }
   }
-  func perform(_ operation: (ClientCore) async throws -> Void) async -> Bool {
-    await performValue(operation) != nil
+  func perform(_ body: (Core) async throws -> Void) async -> Bool {
+    await performValue(body) != nil
   }
   /// Offers the edit that just failed again, in the alert for ``editError``.
   public func offerRetry(_ title: String, _ run: @escaping () -> Void) {
@@ -635,21 +626,21 @@ extension SessionListStore {
     _ sessionIDs: [String], departing: Bool = false, change: (String) -> SessionChange
   ) async -> Set<String> {
     guard let core else {
-      setEditError(.InvalidState(message: "Connect to a server before editing sessions."))
+      editError = .InvalidState(message: "Connect to a server before editing sessions.")
       return Set(sessionIDs)
     }
     let edits = sessionIDs.map { SessionEdit(sessionId: $0, change: change($0)) }
     let failures = await whileDeparting(departing ? sessionIDs : []) {
       await core.editSessions(edits: edits)
     }
-    setEditError(failures.first?.error)
+    editError = failures.first?.error
     return Set(failures.map(\.sessionId))
   }
-  private func whileDeparting<Answer>(_ sessionIDs: [String], _ operation: () async -> Answer) async
+  private func whileDeparting<Answer>(_ sessionIDs: [String], _ body: () async -> Answer) async
     -> Answer
   {
     if !sessionIDs.isEmpty { departing.formUnion(sessionIDs) }
-    let answer = await operation()
+    let answer = await body()
     await eventsBeforeAnswer()
     if !sessionIDs.isEmpty { departing.subtract(sessionIDs) }
     return answer
@@ -657,9 +648,7 @@ extension SessionListStore {
   /// Moves `sessionID` into the nest of `destinationID`, or out of its own with `nil`.
   @discardableResult public func moveToNest(_ sessionID: String, destinationID: String?) async
     -> Bool
-  {
-    await perform { try await $0.moveToNest(sessionId: sessionID, destinationId: destinationID) }
-  }
+  { await perform { try await $0.moveToNest(sessionId: sessionID, destinationId: destinationID) } }
   /// A page of sessions not archived whose title matches `query`, for the Nests picker.
   public func searchTitles(_ query: String, after: String?, limit: UInt32 = 20)
     async throws(CoreError) -> SessionSearchPage
@@ -785,21 +774,15 @@ extension SessionSummary {
     return summary
   }
   var placement: SessionSummary {
-    var summary = withoutActivity
-    (summary.title, summary.status, summary.pendingRequests, summary.pendingMirrors) = (
-      "", .idle, 0, []
-    )
-    (summary.backgroundWorkRunning, summary.blockedOn, summary.failureMessage, summary.canStop) = (
-      false, nil, nil, false
-    )
-    summary.goalObservation = nil
-    if var config = summary.configuration {
-      (config.hostOnline, config.runnerOnline, config.runnerBound, config.hostResumable) = (
-        nil, nil, nil, nil
-      )
-      summary.configuration = config
+    var copy = withoutActivity
+    (copy.title, copy.status, copy.pendingRequests, copy.pendingMirrors) = ("", .idle, 0, [])
+    (copy.backgroundWorkRunning, copy.blockedOn, copy.failureMessage) = (false, nil, nil)
+    (copy.canStop, copy.goalObservation) = (false, nil)
+    if var cfg = copy.configuration {
+      (cfg.hostOnline, cfg.runnerOnline, cfg.runnerBound, cfg.hostResumable) = (nil, nil, nil, nil)
+      copy.configuration = cfg
     }
-    return summary
+    return copy
   }
   var goalScope: SessionGoalScope {
     .init(harness: configuration?.harness, wrapper: configuration?.wrapper)
@@ -873,8 +856,8 @@ extension SessionSummary {
     reportFailure(error)
   }
   func pagingChanged(hasMore: Bool, isLoading: Bool) {
-    setIfChanged(on: self, \.hasMore, to: hasMore)
-    setIfChanged(on: self, \.isLoading, to: isLoading)
+    setIfChanged(self, \.hasMore, hasMore)
+    setIfChanged(self, \.isLoading, isLoading)
   }
   func foldersChanged(_ folders: [ProjectFolderPaging]) {
     let pages = Dictionary(
@@ -885,7 +868,7 @@ extension SessionSummary {
             isLoaded: $0.isLoaded, hasMoreAfter: $0.hasMoreAfter, isLoading: $0.isLoading)
         )
       }, uniquingKeysWith: { _, last in last })
-    setIfChanged(on: self, \.projects, to: pages)
+    setIfChanged(self, \.projects, pages)
     for folder in folders
     where (folder.isLoaded || folder.isLoading) && folderFailures[folder.folderId] != nil {
       folderFailures[folder.folderId] = nil

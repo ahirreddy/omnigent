@@ -1,6 +1,4 @@
-//! Session list/snapshot wire decoding, sparse `Field` semantics, cursor progression,
-//! session families, fixture sweeps, and recorded snapshots.
-
+//! Session list/snapshot wire decoding, sparse `Field` semantics, cursor progression, and snapshots.
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::Field;
@@ -8,6 +6,7 @@ use crate::page::PageCursorError;
 use crate::test_support::{
     all_fixtures, asserts, chk, eqs, fixture, fixture_lines, parse_json, response,
 };
+use crate::wire_enum::table;
 const LSC: &str = "sessions/LocalServerSessionClient--";
 const FAM: &str = "sessions/SessionFamilies--";
 fn snapshot(value: Value) -> SessionSnapshot {
@@ -17,7 +16,6 @@ fn snapshot(value: Value) -> SessionSnapshot {
 fn snap_fix(path: &str) -> SessionSnapshot {
     snapshot(response(&fixture(path)))
 }
-
 #[test]
 fn permissions_pending_inputs_unknown_status_and_strict_decode_errors() {
     let snap = snapshot(response(
@@ -34,12 +32,12 @@ fn permissions_pending_inputs_unknown_status_and_strict_decode_errors() {
     ));
     let row = SessionListItem::from_value(parse_json(r#"{"id":"conv_a","status":"paused","created_at":1,"model_override":null,"pending_elicitations":[]}"#)).unwrap();
     let enc = serde_json::to_value(&row).unwrap();
-    for bad in [
+    for bad in table!(
         r#"{"status":"idle","created_at":1}"#,
         r#"{"id":"","status":"idle","created_at":1}"#,
         r#"{"id":"s","status":"idle","created_at":"1"}"#,
-        r#"{"id":"s","status":"idle","created_at":1,"permission_level":"4"}"#,
-    ] {
+        r#"{"id":"s","status":"idle","created_at":1,"permission_level":"4"}"#
+    ) {
         let value = parse_json(bad);
         assert!(
             SessionListItem::from_value(value.clone()).is_err()
@@ -65,7 +63,6 @@ fn permissions_pending_inputs_unknown_status_and_strict_decode_errors() {
         (cur(r#"{"data":[],"has_more":true}"#), cur(r#"{"data":[],"has_more":true,"last_id":"same"}"#), cur(r#"{"data":[],"has_more":false,"last_id":"same"}"#)) => (Err(PageCursorError::MissingCursor), Err(PageCursorError::RepeatedCursor { cursor: "same".into() }), Ok(None));
     }
 }
-
 #[test]
 fn sparse_field_absent_preserves_and_explicit_null_clears_configuration() {
     let vec = fixture(
@@ -90,8 +87,7 @@ fn sparse_field_absent_preserves_and_explicit_null_clears_configuration() {
     asserts! { absent.model_override.is_absent(); absent.model_options.is_absent(); }
     absent.model_override.apply_to(&mut model);
     absent.model_options.apply_to(&mut options);
-    let kept = model.clone();
-    let cleared = case(1);
+    let (kept, cleared) = (model.clone(), case(1));
     let (clr_m, clr_o) = (
         cleared.model_override.clone(),
         cleared.model_options.clone(),
@@ -107,7 +103,6 @@ fn sparse_field_absent_preserves_and_explicit_null_clears_configuration() {
         (options, online, harness.as_deref()) => (Some(Vec::new()), Some(false), Some("codex-native"));
     }
 }
-
 #[test]
 fn session_families_and_page_boundary_selection() {
     let pages = fixture_lines(&format!(
@@ -119,8 +114,10 @@ fn session_families_and_page_boundary_selection() {
     );
     let fam = first.data[1].family.value().unwrap();
     let frames = fixture_lines(&format!("{FAM}UpdatesRowsReportFamilyOrNull.jsonl"));
-    let r0 = SessionListItem::from_value(frames[0]["message"]["items"][0].clone()).unwrap();
-    let r1 = SessionListItem::from_value(frames[1]["message"]["items"][0].clone()).unwrap();
+    let (r0, r1) = (
+        SessionListItem::from_value(frames[0]["message"]["items"][0].clone()).unwrap(),
+        SessionListItem::from_value(frames[1]["message"]["items"][0].clone()).unwrap(),
+    );
     let snap = snap_fix(&format!("{FAM}SnapshotCarriesFamily.json"));
     let legacy = SessionList::from_value(parse_json(r#"{"data":[{"id":"a","status":"idle","created_at":1},{"id":"b","status":"idle","created_at":1}],"has_more":true,"last_id":"a","page_boundary":null}"#)).unwrap();
     asserts! {
@@ -132,14 +129,10 @@ fn session_families_and_page_boundary_selection() {
         (r1.family, snap.family.value()) => (Field::Null, r0.family.value());
     }
 }
-
 #[test]
 fn every_session_payload_in_every_fixture_decodes() {
-    fn ptr<'a>(value: &'a Value, pointer: &str) -> &'a str {
-        value
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
+    fn ptr<'a>(v: &'a Value, p: &str) -> &'a str {
+        v.pointer(p).and_then(Value::as_str).unwrap_or_default()
     }
     let (mut rows, mut snapshots) = (0, 0);
     let skip = [
@@ -189,7 +182,6 @@ fn every_session_payload_in_every_fixture_decodes() {
         "{rows} rows, {snapshots} snapshots"
     );
 }
-
 #[test]
 fn recorded_sessions_snapshot() {
     insta::assert_json_snapshot!(

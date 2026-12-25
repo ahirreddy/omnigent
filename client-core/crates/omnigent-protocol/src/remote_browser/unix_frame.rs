@@ -1,21 +1,17 @@
 //! Runner ⇄ host Unix socket framing: u32 LE length, u8 kind, payload.
-
 use super::header::MAX_FRAME_BYTES;
-
+use crate::wire_enum::impl_fns;
 pub const PREFIX_LEN: usize = 5;
 pub const MAX_CLOSE_REASON: usize = 123;
-
 const KIND_TEXT: u8 = 1;
 const KIND_BINARY: u8 = 2;
 const KIND_CLOSE: u8 = 3;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnixFrame {
     Text(String),
     Binary(Vec<u8>),
     Close { code: u16, reason: String },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UnixFrameError {
     #[error("socket frame of {len} bytes exceeds the 16 MiB limit")]
@@ -27,7 +23,6 @@ pub enum UnixFrameError {
     #[error("socket close payload of {len} bytes is malformed")]
     BadClose { len: usize },
 }
-
 impl UnixFrame {
     pub fn encode(&self) -> Result<Vec<u8>, UnixFrameError> {
         let (kind, payload): (u8, Vec<u8>) = match self {
@@ -54,7 +49,6 @@ impl UnixFrame {
         out.extend_from_slice(&payload);
         Ok(out)
     }
-
     fn from_parts(kind: u8, payload: Vec<u8>) -> Result<Self, UnixFrameError> {
         match kind {
             KIND_TEXT => String::from_utf8(payload)
@@ -81,67 +75,44 @@ impl UnixFrame {
         }
     }
 }
-
 #[derive(Debug, Default, Clone)]
 pub struct UnixFrameDecoder {
     buffer: Vec<u8>,
 }
-
-impl UnixFrameDecoder {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { buffer: Vec::new() }
-    }
-
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<UnixFrame>, UnixFrameError> {
-        self.buffer.extend_from_slice(bytes);
-        let (mut frames, mut start) = (Vec::new(), 0);
-        while let Some(prefix) = self.buffer.get(start..start + PREFIX_LEN) {
-            let mut len_bytes = [0_u8; 4];
-            len_bytes.copy_from_slice(prefix.get(..4).unwrap_or(&[0; 4]));
-            let len = usize::try_from(u32::from_le_bytes(len_bytes))
-                .map_err(|_| UnixFrameError::TooLarge { len: usize::MAX })?;
-            if len > MAX_FRAME_BYTES {
-                return Err(UnixFrameError::TooLarge { len });
+impl_fns! {
+    UnixFrameDecoder {
+        #[must_use] pub const fn new() -> Self => Self { buffer: Vec::new() };
+        #[must_use] pub const fn pending(&self) -> usize => self.buffer.len();
+        pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<UnixFrame>, UnixFrameError> => {
+            self.buffer.extend_from_slice(bytes);
+            let (mut frames, mut start) = (Vec::new(), 0);
+            while let Some(prefix) = self.buffer.get(start..start + PREFIX_LEN) {
+                let mut len_bytes = [0_u8; 4];
+                len_bytes.copy_from_slice(prefix.get(..4).unwrap_or(&[0; 4]));
+                let len = usize::try_from(u32::from_le_bytes(len_bytes)).map_err(|_| UnixFrameError::TooLarge { len: usize::MAX })?;
+                if len > MAX_FRAME_BYTES { return Err(UnixFrameError::TooLarge { len }); }
+                let (kind, body_start) = (prefix.get(4).copied().unwrap_or_default(), start + PREFIX_LEN);
+                let Some(payload) = self.buffer.get(body_start..body_start + len) else { break; };
+                frames.push(UnixFrame::from_parts(kind, payload.to_vec())?);
+                start = body_start + len;
             }
-            let kind = prefix.get(4).copied().unwrap_or_default();
-            let body_start = start + PREFIX_LEN;
-            let Some(payload) = self.buffer.get(body_start..body_start + len) else {
-                break;
-            };
-            frames.push(UnixFrame::from_parts(kind, payload.to_vec())?);
-            start = body_start + len;
-        }
-        self.buffer.drain(..start);
-        Ok(frames)
-    }
-
-    #[must_use]
-    pub const fn pending(&self) -> usize {
-        self.buffer.len()
+            self.buffer.drain(..start);
+            Ok(frames)
+        };
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{eqs, for_cases};
     use proptest::prelude::*;
-
     #[test]
     fn rejects_oversized_and_forbidden_frames() {
         use UnixFrameError as E;
         let over = MAX_FRAME_BYTES + 1;
-        assert_eq!(
-            UnixFrame::Binary(vec![0; over]).encode(),
-            Err(E::TooLarge { len: over })
-        );
         let mut payload = 4404_u16.to_le_bytes().to_vec();
         payload.extend(vec![b'x'; MAX_CLOSE_REASON + 1]);
         let len = payload.len();
-        assert_eq!(
-            UnixFrame::from_parts(KIND_CLOSE, payload),
-            Err(E::BadClose { len })
-        );
         assert!(
             UnixFrame::Close {
                 code: 1000,
@@ -150,36 +121,30 @@ mod tests {
             .encode()
             .is_err()
         );
-        for (raw, want) in [
-            (&[0, 0, 0, 0, 9][..], E::UnknownKind { kind: 9 }),
-            (
-                &[0xFF, 0xFF, 0xFF, 0x7F, 1],
-                E::TooLarge { len: 0x7FFF_FFFF },
-            ),
-            (&[1, 0, 0, 0, 3, 0], E::BadClose { len: 1 }),
-            (&[1, 0, 0, 0, 1, 0xFF], E::NotUtf8),
-        ] {
-            assert_eq!(UnixFrameDecoder::new().push(raw), Err(want));
+        eqs! {
+            (UnixFrame::Binary(vec![0; over]).encode(), UnixFrame::from_parts(KIND_CLOSE, payload))
+                => (Err(E::TooLarge { len: over }), Err(E::BadClose { len }));
         }
+        for_cases! { (raw, want) in {
+            (&[0, 0, 0, 0, 9][..], E::UnknownKind { kind: 9 });
+            (&[0xFF, 0xFF, 0xFF, 0x7F, 1], E::TooLarge { len: 0x7FFF_FFFF });
+            (&[1, 0, 0, 0, 3, 0], E::BadClose { len: 1 });
+            (&[1, 0, 0, 0, 1, 0xFF], E::NotUtf8);
+        } { assert_eq!(UnixFrameDecoder::new().push(raw), Err(want)); }}
     }
     proptest! {
         #[test]
         fn any_chunking_yields_the_same_frames(cuts in proptest::collection::vec(0_usize..64, 0..12)) {
             let expected = vec![
-                UnixFrame::Text(r#"{"type":"attach"}"#.into()),
-                UnixFrame::Binary(vec![1, 2, 3, 4, 5]),
-                UnixFrame::Binary(Vec::new()),
-                UnixFrame::Close { code: 4404, reason: "tab closed".into() },
+                UnixFrame::Text(r#"{"type":"attach"}"#.into()), UnixFrame::Binary(vec![1, 2, 3, 4, 5]),
+                UnixFrame::Binary(Vec::new()), UnixFrame::Close { code: 4404, reason: "tab closed".into() },
             ];
             let stream: Vec<u8> = expected.iter().flat_map(|f| f.encode().unwrap()).collect();
             let mut pts: Vec<usize> = cuts.into_iter().map(|c| c % (stream.len() + 1)).collect();
             pts.push(stream.len());
             pts.sort_unstable();
             let (mut dec, mut decoded, mut last) = (UnixFrameDecoder::new(), Vec::new(), 0);
-            for pt in pts {
-                decoded.extend(dec.push(&stream[last..pt]).unwrap());
-                last = pt;
-            }
+            for pt in pts { decoded.extend(dec.push(&stream[last..pt]).unwrap()); last = pt; }
             prop_assert_eq!((decoded, dec.pending()), (expected, 0));
         }
     }

@@ -1,6 +1,4 @@
-//! Conversation item wire decoding, native-tool normalization, redaction, pagination,
-//! fixture sweeps, and recorded snapshot tests.
-
+//! Conversation item wire decoding, native-tool normalization, redaction, pagination, and snapshots.
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::content::AttachmentKind;
@@ -10,6 +8,7 @@ use crate::sessions::{ItemPage, SessionSnapshot, SessionStatus};
 use crate::test_support::{
     all_fixtures, asserts, chk, eqs, fixture, fixture_lines, parse_json, response,
 };
+use crate::wire_enum::table;
 use serde_json::json;
 const LSC: &str = "LocalServerSessionClient--";
 fn decode(value: Value) -> ConversationItem {
@@ -68,11 +67,10 @@ fn visible(item: &ConversationItem) -> String {
         D::Unknown { raw, .. } => safe_display_text(raw),
     }
 }
-
 #[test]
 fn persisted_families_and_native_tool_wrappers_decode_typed() {
     let items = ep("AllSixteenPersistedFamiliesHaveMeaningfulTypedPresentation");
-    let expected = [
+    let expected = table!(
         ("message", "Visible reply"),
         ("function_call", "typed query"),
         ("function_call_output", "Visible tool result"),
@@ -88,8 +86,8 @@ fn persisted_families_and_native_tool_wrappers_decode_typed() {
         ("computer_call", "screenshot"),
         ("image_generation_call", "A fixture landscape"),
         ("mcp_call", "fixture MCP query"),
-        ("mcp_list_tools", "fixture-discovery"),
-    ];
+        ("mcp_list_tools", "fixture-discovery")
+    );
     assert_eq!(items.len(), 16);
     for (item, (fam, content)) in items.iter().zip(expected) {
         let wire = if BARE_NATIVE_TOOL_TYPES.contains(&fam) {
@@ -115,16 +113,16 @@ fn persisted_families_and_native_tool_wrappers_decode_typed() {
         assert_eq!(item.data.call_id(), Some("call"));
     }
 }
-
 #[test]
 fn typed_variants_and_context_filtering() {
-    use ItemData as D;
-    use SlashCommandKind as SK;
-    let r = ep("RoutingDistinguishesAppliedFromSuggestion");
-    let sl = ep("SlashReceiptDefaultsToSkillAndPreservesInvocationAndOutput");
-    let t = ep("TerminalInputAndOutputStayDistinctAndKeepBothStreams");
-    let res = ep("ResourceReceiptsDistinguishCreateAndDeleteWithoutLosingIdentity");
-    let ctx = ep("ContextFilteringMatchesWholeLegacyNotificationNotLooseMarkers");
+    use {ItemData as D, SlashCommandKind as SK};
+    let (r, sl, t, res, ctx) = (
+        ep("RoutingDistinguishesAppliedFromSuggestion"),
+        ep("SlashReceiptDefaultsToSkillAndPreservesInvocationAndOutput"),
+        ep("TerminalInputAndOutputStayDistinctAndKeepBothStreams"),
+        ep("ResourceReceiptsDistinguishCreateAndDeleteWithoutLosingIdentity"),
+        ep("ContextFilteringMatchesWholeLegacyNotificationNotLooseMarkers"),
+    );
     chk! {
         &r[0].data => D::RoutingDecision(a) if a.applied;
         &r[1].data => D::RoutingDecision(s) if !s.applied && s.agent.as_deref() == Some("child-agent");
@@ -138,11 +136,9 @@ fn typed_variants_and_context_filtering() {
         ctx.iter().map(ConversationItem::is_hidden_context).collect::<Vec<_>>() => [true, true, false, false, false, true];
     }
 }
-
 #[test]
 fn attribution_attachments_and_reasoning_stay_redacted() {
-    use AttachmentKind as A;
-    use ItemData as D;
+    use {AttachmentKind as A, ItemData as D};
     let attrib = pres("MessageAttributionPreservesHumanAndAgentIdentity");
     let legacy = decode_str(
         r#"{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}"#,
@@ -165,7 +161,6 @@ fn attribution_attachments_and_reasoning_stay_redacted() {
         atts.iter().map(|a| a.kind).collect::<Vec<_>>() => [A::Image, A::File, A::Image, A::Audio];
     }
 }
-
 #[test]
 fn tools_and_unknown_items_stay_redacted_and_bounded() {
     use ItemData as D;
@@ -173,10 +168,7 @@ fn tools_and_unknown_items_stay_redacted_and_bounded() {
     let out = visible(&tools[1]);
     let nested = &pres("NestedUnknownPayloadSanitizesCredentialsAndPrivateReasoning")[0];
     let txt = visible(nested);
-    let mut deep = json!("UNREACHABLE_DEPTH");
-    for _ in 0..20 {
-        deep = json!({"next": deep});
-    }
+    let deep = (0..20).fold(json!("UNREACHABLE_DEPTH"), |acc, _| json!({"next": acc}));
     let big = decode(
         json!({"id": "big", "type": "future_item", "body": "x ".repeat(10_000), "nested": deep}),
     );
@@ -192,7 +184,6 @@ fn tools_and_unknown_items_stay_redacted_and_bounded() {
         &pres("NewContentBlocksHaveUsefulSafeDetails")[0].data => D::Message(m) if matches!(m.content.as_slice(), [ContentPart::Unknown { part_type, detail }] if part_type == "future_chart" && detail.contains("Quarterly totals"));
     }
 }
-
 #[test]
 fn history_pages_flat_nested_normalization_and_strict_decode_errors() {
     let lsc = |dir, s| format!("{dir}/{LSC}{s}");
@@ -220,14 +211,14 @@ fn history_pages_flat_nested_normalization_and_strict_decode_errors() {
             assert!(ItemPage::from_value(response(&ex)).is_err());
         }
     }
-    for raw in [
+    for raw in table!(
         r#"{"id":"m","type":"message","content":"missing role"}"#,
         r#"{"id":"f","type":"function_call","name":3,"arguments":"{}"}"#,
         r#"{"id":"n","type":"native_tool","item":7}"#,
         r#"{"id":"e","type":"error","code":"x","message":" "}"#,
         r#"{"id":"r","type":"reasoning","summary":[{"type":"summary_text"}]}"#,
-        r#"{"id":"x"}"#,
-    ] {
+        r#"{"id":"x"}"#
+    ) {
         assert!(ConversationItem::from_value(parse_json(raw)).is_err());
     }
     assert!(meta.data.iter().all(ConversationItem::is_hidden_context));
@@ -237,7 +228,6 @@ fn history_pages_flat_nested_normalization_and_strict_decode_errors() {
         (bare.item_type(), decode(serde_json::to_value(&bare).unwrap())) => ("native_tool", bare.clone());
     }
 }
-
 #[test]
 fn every_item_in_every_fixture_decodes_and_recorded_pages_snapshot() {
     let skip = [
@@ -264,12 +254,12 @@ fn every_item_in_every_fixture_decodes_and_recorded_pages_snapshot() {
         }
     }
     assert!(count >= 25, "{count}");
-    for name in [
+    for name in table!(
         "recorded-items-page-1",
         "recorded-items-page-2",
         "recorded-items-page-3",
-        "recorded-items-desc-page-1",
-    ] {
+        "recorded-items-desc-page-1"
+    ) {
         insta::assert_json_snapshot!(name, page(&format!("items/{name}.json")));
     }
     let snap = SessionSnapshot::from_value(response(&fixture(

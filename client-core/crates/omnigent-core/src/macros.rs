@@ -114,12 +114,87 @@ macro_rules! str_table {
     };
 }
 
+/// Expands a compact `match` expression without `rustfmt` one-arm-per-line expansion.
+macro_rules! lut {
+    ($val:expr; $($p:pat $(if $g:expr)? => $out:expr;)+) => {
+        match $val { $($p $(if $g)? => $out,)+ }
+    };
+}
+
+/// Expands a compact `if`/`else` expression without `rustfmt` multi-line expansion.
+macro_rules! choose {
+    (let $p:pat = $e:expr => $t:expr; $f:expr) => {
+        if let $p = $e { $t } else { $f }
+    };
+    ($c:expr => $t:expr; $f:expr) => {
+        if $c { $t } else { $f }
+    };
+}
+
+/// Expands a compact struct literal without `rustfmt` one-field-per-line expansion.
+macro_rules! build {
+    ($($seg:ident)::+ { $($f:ident $(: $v:expr)?),* , .. $base:expr }) => {
+        $($seg)::+ { $($f $(: $v)?,)* .. $base }
+    };
+    ($($seg:ident)::+ { $($f:ident $(: $v:expr)?),* $(,)? }) => {
+        $($seg)::+ { $($f $(: $v)?,)* }
+    };
+}
+
+/// Expands `format!` without `rustfmt` multi-line argument wrapping.
+macro_rules! fmt {
+    ($($t:tt)*) => {
+        format!($($t)*)
+    };
+}
+
+/// Declares one or more constants with optional inline documentation.
+macro_rules! pub_consts {
+    ($( $(#[$m:meta])* $v:vis const $n:ident : $t:ty = $val:expr $(=> $d:literal)?; )+) => {
+        $(
+            $(#[doc = $d])?
+            #[allow(missing_docs, reason = "constant names are self-documenting where omitted")]
+            $(#[$m])*
+            $v const $n: $t = $val;
+        )+
+    };
+}
+
+/// Declares concise methods with optional inline documentation without vertical boilerplate.
+macro_rules! methods {
+    () => {};
+    ($(#[$m:meta])* $v:vis const fn $n:ident $(<$($g:ident),+>)? ($($a:tt)*) $(-> $r:ty)? $(=> $d:literal)? $b:block $($rest:tt)*) => {
+        $(#[doc = $d])?
+        #[allow(missing_docs, reason = "method names are self-documenting where omitted")]
+        $(#[$m])* $v const fn $n $(<$($g),+>)? ($($a)*) $(-> $r)? $b
+        $crate::macros::methods! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis async fn $n:ident $(<$($g:ident),+>)? ($($a:tt)*) $(-> $r:ty)? $(=> $d:literal)? $b:block $($rest:tt)*) => {
+        $(#[doc = $d])?
+        #[allow(missing_docs, reason = "method names are self-documenting where omitted")]
+        $(#[$m])* $v async fn $n $(<$($g),+>)? ($($a)*) $(-> $r)? $b
+        $crate::macros::methods! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident $(<$($g:ident),+>)? ($($a:tt)*) $(-> $r:ty)? $(=> $d:literal)? $b:block $($rest:tt)*) => {
+        $(#[doc = $d])?
+        #[allow(missing_docs, reason = "method names are self-documenting where omitted")]
+        $(#[$m])* $v fn $n $(<$($g),+>)? ($($a)*) $(-> $r)? $b
+        $crate::macros::methods! { $($rest)* }
+    };
+}
+
 /// Expands a compact array literal without `rustfmt` one-item-per-line expansion.
 macro_rules! table {
     ($($item:expr),+ $(,)?) => { [$($item),+] };
 }
 
+pub(crate) use build;
+pub(crate) use choose;
 pub(crate) use enum_table;
+pub(crate) use fmt;
+pub(crate) use lut;
+pub(crate) use methods;
+pub(crate) use pub_consts;
 pub(crate) use pub_enum;
 pub(crate) use pub_enums;
 pub(crate) use pub_structs;

@@ -7,9 +7,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 extension ComposerPreferences {
-  @MainActor static var commandReturnSends: Bool {
-    UserDefaults.standard.bool(forKey: submitWithCommandReturnKey)
-  }
+  @MainActor static var commandReturnSends: Bool { UserDefaults.standard.bool(forKey: submitWithCommandReturnKey) }
 }
 /// Device preferences for links, sub-agents, pickers, and the workspace panel under web keys.
 nonisolated public enum InterfacePreferences {
@@ -36,18 +34,12 @@ nonisolated public enum InterfacePreferences {
   /// Smooth pixel-level terminal scrolling (shared with Settings › Terminal).
   public static let terminalSmoothScrollingKey = "omnigent.terminal.smoothScrolling"
   /// Reads a Boolean preference, defaulting to `false` when unset.
-  public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool {
-    defaults.bool(forKey: key)
-  }
+  public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
   /// Returns whether web links open in the in-app browser, defaulting to `true` when unset.
-  public static func openLinksInApp(in defaults: UserDefaults = .standard) -> Bool {
-    defaults.object(forKey: openLinksInAppKey) as? Bool ?? true
-  }
+  public static func openLinksInApp(in defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: openLinksInAppKey) as? Bool ?? true }
 }
 /// Whether chats open with the workspace panel shown (`open`) or hidden (`collapsed`).
-nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable,
-  Identifiable
-{
+nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable, Identifiable {
   case open, collapsed
   /// Stable identity.
   public var id: Self { self }
@@ -61,8 +53,7 @@ nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseI
   public func showsPanel(isSheet: Bool) -> Bool { self == .open && !isSheet }
 }
 /// First tab displayed in the workspace right panel.
-nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIterable, Identifiable
-{
+nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIterable, Identifiable {
   case files, changes, github, subagents
   /// Stable identity.
   public var id: Self { self }
@@ -79,14 +70,11 @@ nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIte
   }
   /// Stored preference value, defaulting to `.files`.
   public static func stored(in defaults: UserDefaults = .standard) -> Self {
-    defaults.string(forKey: InterfacePreferences.defaultWorkspaceTabKey).flatMap(Self.init)
-      ?? .files
+    defaults.string(forKey: InterfacePreferences.defaultWorkspaceTabKey).flatMap(Self.init) ?? .files
   }
 }
 /// Initial view opened for terminal-backed chats (`omnigent:default-transcript-view`).
-nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseIterable,
-  Identifiable
-{
+nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseIterable, Identifiable {
   case chat, terminal
   /// `UserDefaults` storage key.
   public static let key = "omnigent:default-transcript-view"
@@ -102,24 +90,19 @@ nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseI
 /// Export, import, and reset of device-local preferences in web-compatible JSON format.
 nonisolated public enum SettingsPortability {
   private static let sharedKeys = [
-    "omnigent:ui-font-size", "omnigent:ui-font-family", "omnigent:code-font-size",
-    "omnigent:code-font-family", "omnigent:code-font-weight", "omnigent:terminal-theme",
-    "omnigent:ui-theme-palette", "omnigent:custom-theme", "omnigent:default-workspace-panel",
-    "omnigent:default-workspace-tab", "omnigent:pinned-workspace-tabs",
-    "omnigent:default-transcript-view", "omnigent:hide-unconfigured-harnesses",
-    "omnigent:fold-assistant-narration", "omnigent:session-row-quick-actions",
-    "omnigent:hidden-picker-agents",
+    "omnigent:ui-font-size", "omnigent:ui-font-family", "omnigent:code-font-size", "omnigent:code-font-family",
+    "omnigent:code-font-weight", "omnigent:terminal-theme", "omnigent:ui-theme-palette", "omnigent:custom-theme",
+    "omnigent:default-workspace-panel", "omnigent:default-workspace-tab", "omnigent:pinned-workspace-tabs",
+    "omnigent:default-transcript-view", "omnigent:hide-unconfigured-harnesses", "omnigent:fold-assistant-narration",
+    "omnigent:session-row-quick-actions", "omnigent:hidden-picker-agents",
   ]
   /// Exportable web-compatible preference keys.
-  public static let exportableKeys: [String] =
-    sharedKeys + [
-      "omnigent:default-base-branch", "omnigent:always-use-worktree",
-      "omnigent:delete-worktrees-on-archive", "omnigent:composer-submit-with-mod-enter",
-      "web-theme",
-    ]
+  public static let exportableKeys: [String] = sharedKeys + [
+    "omnigent:default-base-branch", "omnigent:always-use-worktree", "omnigent:delete-worktrees-on-archive",
+    "omnigent:composer-submit-with-mod-enter", "web-theme",
+  ]
   /// Appearance keys cleared by "Reset to defaults".
-  public static let appearanceKeys: [String] =
-    sharedKeys + ["web-theme", "omnigent:use-system-accent", InterfacePreferences.tabTilingKey]
+  public static let appearanceKeys: [String] = sharedKeys + ["web-theme", "omnigent:use-system-accent", InterfacePreferences.tabTilingKey]
   static let textBooleanKeys: Set<String> = ["omnigent:delete-worktrees-on-archive"]
   static let version = 1
   /// Suggested filename for exported settings.
@@ -129,16 +112,12 @@ nonisolated public enum SettingsPortability {
     case invalidJSON, notSettings
     /// Human-readable error message.
     public var description: String {
-      self == .invalidJSON
-        ? "The file contains invalid JSON." : "The file doesn't contain valid Omnigent settings."
+      self == .invalidJSON ? "The file contains invalid JSON." : "The file doesn't contain valid Omnigent settings."
     }
   }
   /// Encodes set exportable preferences as pretty-printed JSON.
   public static func export(_ defaults: UserDefaults = .standard) throws -> Data {
-    let settings = Dictionary(
-      uniqueKeysWithValues: exportableKeys.compactMap { key in
-        text(defaults.object(forKey: key)).map { (key, $0) }
-      })
+    let settings = Dictionary(uniqueKeysWithValues: exportableKeys.compactMap { key in text(defaults.object(forKey: key)).map { (key, $0) } })
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     return try encoder.encode(File(version: version, settings: settings))
@@ -147,9 +126,8 @@ nonisolated public enum SettingsPortability {
   public static func settings(in data: Data) throws(ImportError) -> [String: String] {
     let object: Any
     do { object = try JSONSerialization.jsonObject(with: data) } catch { throw .invalidJSON }
-    guard let file = object as? [String: Any], let rawVersion = file["version"],
-      !isBoolean(rawVersion), let version = rawVersion as? Double, version >= 1,
-      let settings = file["settings"] as? [String: Any]
+    guard let file = object as? [String: Any], let rawVersion = file["version"], !isBoolean(rawVersion),
+      let version = rawVersion as? Double, version >= 1, let settings = file["settings"] as? [String: Any]
     else { throw .notSettings }
     let allowed = Set(exportableKeys)
     var values: [String: String] = [:]
@@ -160,35 +138,24 @@ nonisolated public enum SettingsPortability {
     return values
   }
   /// Replaces exportable preferences with `settings` and returns the number written.
-  @discardableResult public static func apply(
-    _ settings: [String: String], to defaults: UserDefaults = .standard
-  ) -> Int {
-    let numeric = Set(
-      exportableKeys.filter {
-        defaults.object(forKey: $0).map { $0 is Double && !isBoolean($0) } == true
-      })
+  @discardableResult public static func apply(_ settings: [String: String], to defaults: UserDefaults = .standard) -> Int {
+    let numeric = Set(exportableKeys.filter { defaults.object(forKey: $0).map { $0 is Double && !isBoolean($0) } == true })
     var count = 0
     for key in exportableKeys {
       guard let value = settings[key] else {
         defaults.removeObject(forKey: key)
         continue
       }
-      if !textBooleanKeys.contains(key), let flag = Bool(value) {
-        defaults.set(flag, forKey: key)
-      } else if numeric.contains(key), let number = Double(value) {
-        defaults.set(number, forKey: key)
-      } else {
-        defaults.set(value, forKey: key)
-      }
+      if !textBooleanKeys.contains(key), let flag = Bool(value) { defaults.set(flag, forKey: key) }
+      else if numeric.contains(key), let number = Double(value) { defaults.set(number, forKey: key) }
+      else { defaults.set(value, forKey: key) }
       count += 1
     }
     return count
   }
   /// Removes all appearance preferences from `defaults`.
   public static func resetAppearance(_ defaults: UserDefaults = .standard) {
-    for key in appearanceKeys where defaults.object(forKey: key) != nil {
-      defaults.removeObject(forKey: key)
-    }
+    for key in appearanceKeys where defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
   }
   static func text(_ value: Any?) -> String? {
     guard let value else { return nil }
@@ -197,9 +164,7 @@ nonisolated public enum SettingsPortability {
     guard let number = value as? Double else { return nil }
     return number.rounded() == number && abs(number) < 1e15 ? String(Int64(number)) : String(number)
   }
-  private static func isBoolean(_ value: Any) -> Bool {
-    CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
-  }
+  private static func isBoolean(_ value: Any) -> Bool { CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID() }
   private struct File: Encodable {
     let version: Int
     let settings: [String: String]
@@ -240,13 +205,8 @@ public struct OpenSettingsScreenAction: Equatable {
   public init() {}
 }
 /// View model that builds and updates a native Settings view.
-@MainActor public protocol SettingsContent {
-  func makeView(in context: NativeViewContext) -> NativeView
-}
-private enum NilOption<Tag, Value>: NativeContextKey { static var defaultValue: Value? { nil } }
-private enum DefaultsOption: NativeContextKey {
-  static var defaultValue: UserDefaults { .standard }
-}
+@MainActor public protocol SettingsContent { func makeView(in context: NativeViewContext) -> NativeView }
+private enum DefaultsOption: NativeContextKey { static var defaultValue: UserDefaults { .standard } }
 extension NativeViewContext {
   private enum NotifTag {}
   private enum ScreenTag {}
@@ -255,35 +215,32 @@ extension NativeViewContext {
   private enum RevealTag {}
   /// Opens Settings › Notifications when non-nil.
   public var openNotificationSettings: OpenNotificationSettingsAction? {
-    get { self[NilOption<NotifTag, OpenNotificationSettingsAction>.self] }
-    set { self[NilOption<NotifTag, OpenNotificationSettingsAction>.self] = newValue }
+    get { self[NilContextKey<NotifTag, OpenNotificationSettingsAction>.self] }
+    set { self[NilContextKey<NotifTag, OpenNotificationSettingsAction>.self] = newValue }
   }
   /// Opens the Settings screen when non-nil.
   public var openSettingsScreen: OpenSettingsScreenAction? {
-    get { self[NilOption<ScreenTag, OpenSettingsScreenAction>.self] }
-    set { self[NilOption<ScreenTag, OpenSettingsScreenAction>.self] = newValue }
+    get { self[NilContextKey<ScreenTag, OpenSettingsScreenAction>.self] }
+    set { self[NilContextKey<ScreenTag, OpenSettingsScreenAction>.self] = newValue }
   }
   #if os(macOS)
     /// Opens the window's Settings page when non-nil.
     public var openSettingsPage: OpenSettingsScreenAction? {
-      get { self[NilOption<PageTag, OpenSettingsScreenAction>.self] }
-      set { self[NilOption<PageTag, OpenSettingsScreenAction>.self] = newValue }
+      get { self[NilContextKey<PageTag, OpenSettingsScreenAction>.self] }
+      set { self[NilContextKey<PageTag, OpenSettingsScreenAction>.self] = newValue }
     }
   #endif
   /// `UserDefaults` store shared by settings controls in this window.
-  public var settingsDefaults: UserDefaults {
-    get { self[DefaultsOption.self] }
-    set { self[DefaultsOption.self] = newValue }
-  }
+  public var settingsDefaults: UserDefaults { get { self[DefaultsOption.self] } set { self[DefaultsOption.self] = newValue } }
   /// Server picker visibility source; `nil` hides the setting.
   public var pickerVisibilitySource: PickerVisibilitySource? {
-    get { self[NilOption<PickerTag, PickerVisibilitySource>.self] }
-    set { self[NilOption<PickerTag, PickerVisibilitySource>.self] = newValue }
+    get { self[NilContextKey<PickerTag, PickerVisibilitySource>.self] }
+    set { self[NilContextKey<PickerTag, PickerVisibilitySource>.self] = newValue }
   }
   /// Pending search reveal request forwarded to pushed settings panes.
   public var settingsRevealRequest: NativeValue<SettingsReveal?>? {
-    get { self[NilOption<RevealTag, NativeValue<SettingsReveal?>>.self] }
-    set { self[NilOption<RevealTag, NativeValue<SettingsReveal?>>.self] = newValue }
+    get { self[NilContextKey<RevealTag, NativeValue<SettingsReveal?>>.self] }
+    set { self[NilContextKey<RevealTag, NativeValue<SettingsReveal?>>.self] = newValue }
   }
 }
 enum SettingsDevice { static let name = platformValue(mac: "Mac", ios: "device") }
@@ -293,9 +250,7 @@ nonisolated public enum PickerVisibility {
   public static let key = "omnigent:hidden-picker-agents"
   /// Decodes hidden agent names from raw JSON; returns empty on nil or invalid input.
   public static func hiddenNames(_ raw: String?) -> Set<String> {
-    guard let data = raw?.data(using: .utf8),
-      let names = try? JSONDecoder().decode([String].self, from: data)
-    else { return [] }
+    guard let data = raw?.data(using: .utf8), let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
     return Set(names)
   }
   /// Encodes `names` as sorted JSON, or `nil` when empty.
@@ -304,14 +259,9 @@ nonisolated public enum PickerVisibility {
     return String(data: data, encoding: .utf8)
   }
   /// Returns hidden agent names stored in `defaults`.
-  public static func hidden(in defaults: UserDefaults = .standard) -> Set<String> {
-    hiddenNames(defaults.string(forKey: key))
-  }
+  public static func hidden(in defaults: UserDefaults = .standard) -> Set<String> { hiddenNames(defaults.string(forKey: key)) }
   /// Filters out hidden picker entries while always retaining the currently selected entry.
-  public static func shown<Entry>(
-    _ entries: [Entry], name: (Entry) -> String, id: (Entry) -> String, selectedID: String?,
-    hidden: Set<String>
-  ) -> [Entry] {
+  public static func shown<Entry>(_ entries: [Entry], name: (Entry) -> String, id: (Entry) -> String, selectedID: String?, hidden: Set<String>) -> [Entry] {
     hidden.isEmpty ? entries : entries.filter { !hidden.contains(name($0)) || id($0) == selectedID }
   }
   /// Formats the summary line showing visible count and up to three hidden names.
@@ -320,8 +270,7 @@ nonisolated public enum PickerVisibility {
     if hiddenTitles.isEmpty { return "Showing all \(entries.count)." }
     let named = Array(hiddenTitles.prefix(3))
     let overflow = hiddenTitles.count - named.count
-    let listed = (overflow > 0 ? named + ["\(overflow) more"] : named).formatted(
-      .list(type: .and).locale(Locale(identifier: "en_US")))
+    let listed = (overflow > 0 ? named + ["\(overflow) more"] : named).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
     return "Showing \(entries.count - hiddenTitles.count) of \(entries.count). Hidden: \(listed)."
   }
 }
@@ -341,9 +290,7 @@ nonisolated public struct PickerVisibilityEntry: Hashable, Sendable, Identifiabl
   /// Stable identifier matching ``name``.
   public var id: String { name }
   /// Creates a picker visibility entry.
-  public init(name: String, title: String, group: Group) {
-    (self.name, self.title, self.group) = (name, title, group)
-  }
+  public init(name: String, title: String, group: Group) { (self.name, self.title, self.group) = (name, title, group) }
 }
 /// Result of loading a server's picker visibility entries.
 public enum PickerVisibilityLoad: Sendable {
@@ -357,8 +304,7 @@ public struct PickerVisibilitySource: Equatable {
   /// Async loader returning picker entries or a failure message.
   public let load: @MainActor @Sendable () async -> PickerVisibilityLoad
   /// Creates a picker visibility loader for `server`.
-  public init(server: String, load: @escaping @MainActor @Sendable () async -> PickerVisibilityLoad)
-  { (self.server, self.load) = (server, load) }
+  public init(server: String, load: @escaping @MainActor @Sendable () async -> PickerVisibilityLoad) { (self.server, self.load) = (server, load) }
   /// Equal when targeting the same server.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.server == rhs.server }
 }
@@ -385,10 +331,7 @@ nonisolated public struct SettingsSearchEntry: Hashable, Sendable, Identifiable 
   /// Optional row accessibility identifier scrolled to and highlighted.
   public let anchor: String?
   /// Creates a Settings search entry.
-  public init(
-    id: String, title: String, location: String, keywords: [String] = [], keys: String? = nil,
-    target: SettingsSearchTarget, anchor: String? = nil
-  ) {
+  public init(id: String, title: String, location: String, keywords: [String] = [], keys: String? = nil, target: SettingsSearchTarget, anchor: String? = nil) {
     (self.id, self.title, self.location, self.keywords) = (id, title, location, keywords)
     (self.keys, self.target, self.anchor) = (keys, target, anchor)
   }
@@ -404,12 +347,8 @@ nonisolated public struct SettingsSearchScope: Hashable, Sendable {
   /// Whether macOS-only rows are included.
   public var isMac: Bool
   /// Creates a Settings search scope.
-  public init(
-    categories: [String], serverPanes: [ServerSettingsPane], serversCategory: String? = nil,
-    isMac: Bool
-  ) {
-    (self.categories, self.serverPanes) = (categories, serverPanes)
-    (self.serversCategory, self.isMac) = (serversCategory, isMac)
+  public init(categories: [String], serverPanes: [ServerSettingsPane], serversCategory: String? = nil, isMac: Bool) {
+    (self.categories, self.serverPanes, self.serversCategory, self.isMac) = (categories, serverPanes, serversCategory, isMac)
   }
 }
 /// Catalog and ranking logic for Settings search results.
@@ -446,8 +385,7 @@ public enum SettingsSearchIndex {
     Appearance|Tabs|Use tiling manager|tab-tiling|split,panes,side by side,layout
     #Appearance|Workspace
     Workspace panel|workspace-panel|right panel,inspector
-    *Widen the window when opening the workspace panel|widen-workspace-window|\
-    right panel,inspector,resize
+    *Widen the window when opening the workspace panel|widen-workspace-window|right panel,inspector,resize
     Default tab|workspace-tab|right panel,files
     #Appearance|Code typography
     Code font size|code-font-size|monospace,text size
@@ -474,18 +412,10 @@ public enum SettingsSearchIndex {
   /// Builds searchable entries for all categories, server panes, rows, and shortcuts in `scope`.
   public static func entries(_ scope: SettingsSearchScope) -> [SettingsSearchEntry] {
     let categories = Set(scope.categories)
-    var entries = scope.categories.map {
-      SettingsSearchEntry(
-        id: "category:\($0)", title: $0, location: "Settings", target: .category($0))
-    }
-    func make(_ parts: ArraySlice<Substring>, location: String, target: SettingsSearchTarget)
-      -> SettingsSearchEntry
-    {
+    var entries = scope.categories.map { SettingsSearchEntry(id: "category:\($0)", title: $0, location: "Settings", target: .category($0)) }
+    func make(_ parts: ArraySlice<Substring>, location: String, target: SettingsSearchTarget) -> SettingsSearchEntry {
       let anchor = "settings." + parts[parts.startIndex + 1]
-      return SettingsSearchEntry(
-        id: anchor, title: String(parts[parts.startIndex]), location: location,
-        keywords: parts[parts.startIndex + 2].split(separator: ",").map(String.init),
-        target: target, anchor: anchor)
+      return SettingsSearchEntry(id: anchor, title: String(parts[parts.startIndex]), location: location, keywords: parts[parts.startIndex + 2].split(separator: ",").map(String.init), target: target, anchor: anchor)
     }
     var (cat, sec) = ("", "")
     for line in catalog.split(separator: "\n") {
@@ -497,76 +427,50 @@ public enum SettingsSearchIndex {
       let macOnly = line.hasPrefix("*")
       guard scope.isMac || !macOnly else { continue }
       let parts = (macOnly ? line.dropFirst() : line).split(separator: "|")
-      let (rowCat, rowSec, offset) =
-        parts.count == 5 ? (String(parts[0]), String(parts[1]), 2) : (cat, sec, 0)
+      let (rowCat, rowSec, offset) = parts.count == 5 ? (String(parts[0]), String(parts[1]), 2) : (cat, sec, 0)
       if categories.contains(rowCat), parts.count == offset + 3 {
-        entries.append(
-          make(parts[offset...], location: "\(rowCat) › \(rowSec)", target: .category(rowCat)))
+        entries.append(make(parts[offset...], location: "\(rowCat) › \(rowSec)", target: .category(rowCat)))
       }
     }
     let paneParent = scope.serversCategory.map { "\($0) › " } ?? ""
     for pane in scope.serverPanes {
-      entries.append(
-        SettingsSearchEntry(
-          id: "pane:\(pane.rawValue)", title: pane.title,
-          location: scope.serversCategory ?? "Server", target: .serverPane(pane)))
+      entries.append(SettingsSearchEntry(id: "pane:\(pane.rawValue)", title: pane.title, location: scope.serversCategory ?? "Server", target: .serverPane(pane)))
       for (targetPane, spec) in paneRows where targetPane == pane {
-        entries.append(
-          make(
-            spec.split(separator: "|")[...], location: "\(paneParent)\(pane.title)",
-            target: .serverPane(pane)))
+        entries.append(make(spec.split(separator: "|")[...], location: "\(paneParent)\(pane.title)", target: .serverPane(pane)))
       }
     }
-    for group in ShortcutGuide.groups(
-      submitWithCommandReturn: ComposerPreferences.commandReturnSends, isMac: scope.isMac)
-    {
+    for group in ShortcutGuide.groups(submitWithCommandReturn: ComposerPreferences.commandReturnSends, isMac: scope.isMac) {
       entries += group.rows.map {
-        SettingsSearchEntry(
-          id: "shortcut:\(group.title):\($0.title)", title: $0.title,
-          location: "Keyboard Shortcuts › \(group.title)", keywords: ["shortcut", "keys"],
-          keys: $0.keys, target: .shortcut)
+        SettingsSearchEntry(id: "shortcut:\(group.title):\($0.title)", title: $0.title, location: "Keyboard Shortcuts › \(group.title)", keywords: ["shortcut", "keys"], keys: $0.keys, target: .shortcut)
       }
     }
     return entries
   }
   /// Ranks matching entries for `query` (supporting shortcut chords and text prefixes).
-  public static func results(_ query: String, in entries: [SettingsSearchEntry])
-    -> [SettingsSearchEntry]
-  {
+  public static func results(_ query: String, in entries: [SettingsSearchEntry]) -> [SettingsSearchEntry] {
     let trimmed = query.trimmed
     guard !trimmed.isEmpty else { return [] }
     if let chord = SettingsSearchChord(query: trimmed) {
-      let bound = entries.filter {
-        $0.keys.map(SettingsSearchChord.chords(in:))?.contains(chord) == true
-      }
+      let bound = entries.filter { $0.keys.map(SettingsSearchChord.chords(in:))?.contains(chord) == true }
       if !bound.isEmpty { return bound }
     }
     let phrase = trimmed.lowercased()
     let words = phrase.split(whereSeparator: \.isWhitespace).map(String.init)
     var ranked: [[SettingsSearchEntry]] = Array(repeating: [], count: 4)
-    for entry in entries {
-      if let bucket = rank(entry, words: words, phrase: phrase) { ranked[bucket].append(entry) }
-    }
+    for entry in entries { if let bucket = rank(entry, words: words, phrase: phrase) { ranked[bucket].append(entry) } }
     return ranked.flatMap(\.self)
   }
   private static func rank(_ entry: SettingsSearchEntry, words: [String], phrase: String) -> Int? {
     let title = entry.title.lowercased()
     if title.hasPrefix(phrase) { return 0 }
-    if title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: {
-      $0.hasPrefix(phrase)
-    }) {
-      return 1
-    }
+    if title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0.hasPrefix(phrase) }) { return 1 }
     if title.contains(phrase) { return 2 }
-    let haystack = ([entry.title, entry.location, entry.keys ?? ""] + entry.keywords).joined(
-      separator: " "
-    ).lowercased()
+    let haystack = ([entry.title, entry.location, entry.keys ?? ""] + entry.keywords).joined(separator: " ").lowercased()
     return words.allSatisfy(haystack.contains) ? 3 : nil
   }
 }
 nonisolated private struct SettingsSearchChord: Hashable {
-  let modifiers: String
-  let key: String
+  let modifiers, key: String
   private static let order: [Character] = ["⌃", "⌥", "⇧", "⌘"]
   private static let modifierWords: [String: Character] = [
     "cmd": "⌘", "command": "⌘", "⌘": "⌘", "opt": "⌥", "option": "⌥", "alt": "⌥", "⌥": "⌥",
@@ -589,18 +493,13 @@ nonisolated private struct SettingsSearchChord: Hashable {
         if let mod = Self.modifierWords[token] { modifiers.insert(mod) } else { keys.append(token) }
       }
     }
-    guard !modifiers.isEmpty, keys.count == 1, let key = keys.first, let normalized = Self.key(key)
-    else { return nil }
+    guard !modifiers.isEmpty, keys.count == 1, let key = keys.first, let normalized = Self.key(key) else { return nil }
     (self.modifiers, self.key) = (String(Self.order.filter(modifiers.contains)), normalized)
   }
   private init(modifiers: String, key: String) { (self.modifiers, self.key) = (modifiers, key) }
-  private static func key(_ token: String) -> String? {
-    keyWords[token] ?? (token.count == 1 ? token.uppercased() : nil)
-  }
+  private static func key(_ token: String) -> String? { keyWords[token] ?? (token.count == 1 ? token.uppercased() : nil) }
   static func chords(in keys: String) -> [Self] {
-    let parts = [" / ", " or ", "–"].reduce([keys]) { cur, sep in
-      cur.flatMap { $0.components(separatedBy: sep) }
-    }
+    let parts = [" / ", " or ", "–"].reduce([keys]) { cur, sep in cur.flatMap { $0.components(separatedBy: sep) } }
     return parts.compactMap { part in
       let text = part.trimmedSpaces
       let mods = String(text.prefix { order.contains($0) })
@@ -613,10 +512,7 @@ nonisolated private struct SettingsSearchChord: Hashable {
 /// Search inputs and navigation hooks supplied by the Settings page host.
 public struct SettingsSearchConfiguration {
   /// Searchable entries for the current scope.
-  public var entries: [SettingsSearchEntry] {
-    get { readEntries() }
-    set { readEntries = { newValue } }
-  }
+  public var entries: [SettingsSearchEntry] { get { readEntries() } set { readEntries = { newValue } } }
   private var readEntries: @MainActor () -> [SettingsSearchEntry]
   /// Focuses the search field while true; cleared once focused.
   public var focusRequest: NativeValue<Bool>
@@ -626,12 +522,10 @@ public struct SettingsSearchConfiguration {
   public var openServerPane: @MainActor (ServerSettingsPane) -> Void
   /// Creates a Settings search configuration.
   public init(
-    entries: @autoclosure @escaping @MainActor () -> [SettingsSearchEntry],
-    focusRequest: NativeValue<Bool>, loadServerPanes: @escaping @MainActor () async -> Void = {},
-    openServerPane: @escaping @MainActor (ServerSettingsPane) -> Void
+    entries: @autoclosure @escaping @MainActor () -> [SettingsSearchEntry], focusRequest: NativeValue<Bool>,
+    loadServerPanes: @escaping @MainActor () async -> Void = {}, openServerPane: @escaping @MainActor (ServerSettingsPane) -> Void
   ) {
-    (readEntries, self.focusRequest) = (entries, focusRequest)
-    (self.loadServerPanes, self.openServerPane) = (loadServerPanes, openServerPane)
+    (readEntries, self.focusRequest, self.loadServerPanes, self.openServerPane) = (entries, focusRequest, loadServerPanes, openServerPane)
   }
 }
 /// Settings search row reveal request.
@@ -647,9 +541,7 @@ public final class NativeSettingsReveal {
   /// Tracks search reveal requests from `request`.
   public init(request: NativeValue<SettingsReveal?>) {
     self.request = request
-    observer.bind(
-      { request.value }, update: { [weak self] next in if let self, pending != next { changed?() } }
-    )
+    observer.bind({ request.value }, update: { [weak self] next in if let self, pending != next { changed?() } })
   }
   /// Writes active request and highlight metadata into `context`.
   public func update(_ context: inout NativeViewContext) {
@@ -662,10 +554,8 @@ public final class NativeSettingsReveal {
         clear?.cancel()
       }
     }
-    (context.requestedSettingsRow, context.markedSettingsRow) = (next, marked)
-    context.settingsRevealRequest = request
-    context.foundSettingsRow = NativeValue(
-      { [weak self] in self?.marked }, { [weak self] in if let pick = $0 { self?.found(pick) } })
+    (context.requestedSettingsRow, context.markedSettingsRow, context.settingsRevealRequest) = (next, marked, request)
+    context.foundSettingsRow = NativeValue({ [weak self] in self?.marked }, { [weak self] in if let pick = $0 { self?.found(pick) } })
   }
   private func found(_ pick: SettingsReveal) {
     guard request.value == pick else { return }
@@ -684,9 +574,7 @@ public final class NativeSettingsReveal {
     guard let pick = request.value else { return }
     lookup?.cancel()
     lookup = Task { [weak self, weak root] in
-      guard let self, !Task.isCancelled, request.value == pick, let root,
-        let row = find(pick.anchor, in: root), row.isAttachedToWindow
-      else { return }
+      guard let self, !Task.isCancelled, request.value == pick, let root, let row = find(pick.anchor, in: root), row.isAttachedToWindow else { return }
       root.layoutNow()
       #if os(macOS)
         row.scrollToVisible(row.bounds)
@@ -695,9 +583,7 @@ public final class NativeSettingsReveal {
         var ancestor = row.superview
         while let view = ancestor {
           if let scroll = view as? UIScrollView {
-            unsafe scroll.scrollRectToVisible(
-              row.convert(row.bounds, to: scroll).insetBy(dx: 0, dy: -12),
-              animated: !UIAccessibility.isReduceMotionEnabled)
+            unsafe scroll.scrollRectToVisible(row.convert(row.bounds, to: scroll).insetBy(dx: 0, dy: -12), animated: !UIAccessibility.isReduceMotionEnabled)
           }
           ancestor = view.superview
         }

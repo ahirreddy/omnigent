@@ -190,7 +190,7 @@
       let precise = event.hasPreciseScrollingDeltas
       if precise {
         stopWheelGlide()
-        if controller.smoothScroll(deltaPointsY: event.scrollingDeltaY, scale: backingScale) { return }
+        if event.scrollingDeltaY != 0, controller.smoothScroll(deltaPointsY: event.scrollingDeltaY, scale: backingScale) { return }
       } else if event.scrollingDeltaY != 0, controller.canSmoothScroll() {
         let raw = event.scrollingDeltaY
         let step = (raw > 0 ? max(raw, 1) : min(raw, -1)) * controller.cellHeightPoints(scale: backingScale) * 3

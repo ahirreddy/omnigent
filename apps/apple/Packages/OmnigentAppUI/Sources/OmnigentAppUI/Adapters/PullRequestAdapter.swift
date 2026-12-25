@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 enum PullRequestSandbox: Equatable {
   case awake, asleep, starting
-  static func of(_ header: OmnigentCoreFFI.SessionHeader?) -> Self {
+  static func of(_ header: CoreHeader?) -> Self {
     guard let header, let settings = header.settings, settings.hostResumable == true,
       settings.hostOnline == false
     else { return .awake }
@@ -18,30 +18,29 @@ enum PullRequestSandbox: Equatable {
 }
 enum PullRequestAdapter {
   static let freshness: TimeInterval = 5 * 60
-  static func state(_ panel: SessionPanelStore, now: Date = .now) -> PullRequestsPanelState {
+  static func state(_ panel: PanelStore, now: Date = .now) -> PullRequestsPanelState {
     state(
       features: panel.features, featuresError: panel.featuresError,
       pullRequests: panel.displayedPullRequests, live: panel.liveConditions, now: now)
   }
   static func state(
-    features: PanelFeatures?, featuresError: CoreError?,
-    pullRequests: CreationLoad<SessionPullRequests>, live: [String: PullRequestCondition] = [:],
-    now: Date = .now
+    features: PanelFeatures?, featuresError: CoreError?, pullRequests: Load<SessionPullRequests>,
+    live: [String: PullRequestCondition] = [:], now: Date = .now
   ) -> PullRequestsPanelState {
     guard let features else { return featuresError.map { .failed($0.message) } ?? .loading }
     guard features.pullRequests else { return .unsupported }
     return pullRequests.project(
       loading: .loading, failed: { .failed($0.message) },
-      loaded: { list in
+      loaded: {
         .loaded(
-          list.pullRequests.map { summary($0, live: live[$0.url], now: now) }, synced: list.synced)
+          $0.pullRequests.map { summary($0, live: live[$0.url], now: now) }, synced: $0.synced)
       })
   }
   static func summary(
-    _ pullRequest: SessionPullRequest, live: PullRequestCondition? = nil, now: Date = .now
+    _ item: SessionPullRequest, live: PullRequestCondition? = nil, now: Date = .now
   ) -> PullRequestSummary {
     let stored: PullRequestSummary.Status =
-      switch pullRequest.status {
+      switch item.status {
       case .open: .open
       case .draft: .draft
       case .merged: .merged
@@ -51,60 +50,57 @@ enum PullRequestAdapter {
     let settled = stored == .merged || stored == .closed
     let status = live.map(\.summaryStatus).flatMap { settled ? nil : $0 } ?? stored
     let relation: String? =
-      switch pullRequest.relationship {
+      switch item.relationship {
       case "created": "Created in this session"
       case "worked_on": "Worked on in this session"
       case "attached": "Linked to this session"
       case "inferred": "From the session's branch"
       default: nil
       }
-    let checked: String? = (pullRequest.stateCheckedAt?.unixDate).flatMap { date in
+    let checked: String? = (item.stateCheckedAt?.unixDate).flatMap { date in
       guard now.timeIntervalSince(date) >= freshness else { return nil }
       let relative = RelativeDateTimeFormatter()
       relative.unitsStyle = .short
       return "Checked \(relative.localizedString(for: date, relativeTo: now))"
     }
     let detail = [relation, checked].compactMap(\.self).joined(separator: " \u{00B7} ")
-    let number = "\(pullRequest.numberPrefix)\(pullRequest.number)"
+    let number = "\(item.numberPrefix)\(item.number)"
     var summary = PullRequestSummary(
-      id: pullRequest.url, number: Int(clamping: pullRequest.number),
-      title: pullRequest.title ?? "Pull request \(number)", repo: pullRequest.repository,
-      url: pullRequest.url, status: status, detail: detail.isEmpty ? nil : detail)
-    summary.numberPrefix = pullRequest.numberPrefix
+      id: item.url, number: Int(clamping: item.number),
+      title: item.title ?? "Pull request \(number)", repo: item.repository, url: item.url,
+      status: status, detail: detail.isEmpty ? nil : detail)
+    summary.numberPrefix = item.numberPrefix
     return summary
   }
-  static func rows(_ panel: SessionPanelStore, sandbox: PullRequestSandbox) -> [String:
+  static func rows(_ panel: PanelStore, sandbox: PullRequestSandbox) -> [String:
     PullRequestRowExtras]
   {
     let offline = panel.linkedHostOffline || sandbox != .awake
     var rows: [String: PullRequestRowExtras] = [:]
-    for pullRequest in panel.displayedPullRequests.value?.pullRequests ?? [] {
+    for item in panel.displayedPullRequests.value?.pullRequests ?? [] {
       var row = PullRequestRowExtras()
       if offline {
         row.offline = PullRequestOfflineNote(
-          title: offlineTitle(sandbox), hint: storedHint(pullRequest, sandbox: sandbox))
-      } else if let checks = panel.liveChecks[pullRequest.url] {
+          title: offlineTitle(sandbox), hint: storedHint(item, sandbox: sandbox))
+      } else if let checks = panel.liveChecks[item.url] {
         (row.failing, row.pending) = (Int(clamping: checks.failing), Int(clamping: checks.pending))
-      } else if panel.liveConditions[pullRequest.url] != nil, pullRequest.status == .open {
+      } else if panel.liveConditions[item.url] != nil, item.status == .open {
         row.checksUnavailable = true
       }
-      if let stats = panel.listStats[pullRequest.url] {
-        if let added = stats.additions, let deleted = stats.deletions {
-          row.diffSize = "+\(added) −\(deleted)"
-        }
-        (row.updatedAt, row.changedFiles) = (
-          stats.updatedAt.flatMap { try? Date($0, strategy: .iso8601) }, stats.changedFiles
-        )
+      if let stats = panel.listStats[item.url] {
+        if let add = stats.additions, let del = stats.deletions { row.diffSize = "+\(add) −\(del)" }
+        row.updatedAt = stats.updatedAt.flatMap { try? Date($0, strategy: .iso8601) }
+        row.changedFiles = stats.changedFiles
       }
-      if !row.isEmpty { rows[pullRequest.url] = row }
+      if !row.isEmpty { rows[item.url] = row }
     }
     return rows
   }
   static func offlineTitle(_ sandbox: PullRequestSandbox) -> String {
     sandbox == .awake ? "Host offline" : sandbox == .asleep ? "Sandbox asleep" : "Sandbox starting"
   }
-  static func storedHint(_ pullRequest: SessionPullRequest, sandbox: PullRequestSandbox) -> String {
-    let synced = pullRequest.stateCheckedAt.map {
+  static func storedHint(_ item: SessionPullRequest, sandbox: PullRequestSandbox) -> String {
+    let synced = item.stateCheckedAt.map {
       "Last sync time: \($0.unixDate.formatted(date: .abbreviated, time: .shortened)). "
     }
     let next =
@@ -115,7 +111,7 @@ enum PullRequestAdapter {
         : "Starting the session\u{2019}s sandbox. The PR details will load once it\u{2019}s back online."
     return (synced ?? "") + next
   }
-  static func notSyncedHint(_ panel: SessionPanelStore, sandbox: PullRequestSandbox) -> String? {
+  static func notSyncedHint(_ panel: PanelStore, sandbox: PullRequestSandbox) -> String? {
     guard panel.pullRequests.value?.synced == false, panel.linkedHostOffline || sandbox != .awake
     else { return nil }
     let lead = "This session\u{2019}s PRs haven\u{2019}t synced to the server yet."
@@ -125,7 +121,7 @@ enum PullRequestAdapter {
         ? "\(lead) To load them, send a message to start the session\u{2019}s sandbox."
         : "\(lead) Starting the session\u{2019}s sandbox to load them."
   }
-  static func wording(_ panel: SessionPanelStore) -> PullRequestProviderWording {
+  static func wording(_ panel: PanelStore) -> PullRequestProviderWording {
     guard
       let named = panel.pullRequests.value?.pullRequests.first(where: { $0.providerName != nil }),
       let name = named.providerName
@@ -134,9 +130,9 @@ enum PullRequestAdapter {
   }
 }
 enum PullRequestDetailAdapter {
-  static func content(
-    _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake
-  ) -> PullRequestDetailContent? {
+  static func content(_ panel: PanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake)
+    -> PullRequestDetailContent?
+  {
     guard panel.openPullRequest != nil else { return nil }
     if sandbox == .awake, let recovery = panel.hostRecovery {
       return switch recovery {
@@ -159,13 +155,11 @@ enum PullRequestDetailAdapter {
     if let stored = stored(panel, sandbox: sandbox) { return stored }
     let content = content(detail: panel.detail, files: panel.files.value, canEdit: canEdit)
     guard case .ready(var state) = content else { return content }
-    let serves = panel.servesPullRequestMethod
-    if let listed = panel.changes.value, listed.available { state.fileCount = listed.files.count }
-    (state.canAttach, state.canEditDetails, state.canComment) = (
-      state.canAttach && serves("UploadAttachment"),
-      state.canEditDetails && serves("UpdatePullRequestDetails"),
-      state.canComment && serves("CreateComment")
-    )
+    let (serves, listed) = (panel.serves, panel.changes.value)
+    if let listed, listed.available { state.fileCount = listed.files.count }
+    state.canAttach = state.canAttach && serves("UploadAttachment")
+    state.canEditDetails = state.canEditDetails && serves("UpdatePullRequestDetails")
+    state.canComment = state.canComment && serves("CreateComment")
     state.canEditLabels = state.canEditLabels && serves("ListLabels") && serves("UpdateLabels")
     state.canEditReviewers =
       state.canEditReviewers && serves("ListReviewerCandidates") && serves("UpdateReviewers")
@@ -177,14 +171,14 @@ enum PullRequestDetailAdapter {
     }
     return .ready(state)
   }
-  static func content(
-    detail: CreationLoad<PullRequestInfo>, files: PullRequestFiles?, canEdit: Bool
-  ) -> PullRequestDetailContent {
+  static func content(detail: Load<PullRequestInfo>, files: PullRequestFiles?, canEdit: Bool)
+    -> PullRequestDetailContent
+  {
     detail.project(
       loading: .loading, failed: { .failed($0.message) },
       loaded: { info in
-        guard let pullRequest = info.pullRequest else { return unavailable(info) }
-        var state = PullRequestDetailViewState(detail: pullRequest, info: info, canEdit: canEdit)
+        guard let item = info.pullRequest else { return unavailable(info) }
+        var state = PullRequestDetailViewState(detail: item, info: info, canEdit: canEdit)
         state.fileCount = files.map(\.files.count)
         return .ready(state)
       })
@@ -194,29 +188,26 @@ enum PullRequestDetailAdapter {
   }
   static func reviewerTarget(_ id: String) -> ReviewerTarget? {
     let parts = id.split(separator: ":", maxSplits: 1).map(String.init)
-    guard parts.count == 2 else { return nil }
-    return ReviewerTarget(login: parts[1], kind: parts[0] == "team" ? .team : .user)
+    return parts.count == 2
+      ? ReviewerTarget(login: parts[1], kind: parts[0] == "team" ? .team : .user) : nil
   }
-  static func stored(_ panel: SessionPanelStore, sandbox: PullRequestSandbox = .awake)
+  static func stored(_ panel: PanelStore, sandbox: PullRequestSandbox = .awake)
     -> PullRequestDetailContent?
   {
-    let asleep = sandbox != .awake && panel.detail.value?.pullRequest == nil
+    let asleep = sandbox != .awake && panel.openPR == nil
     guard let url = panel.openPullRequest, panel.detail.error?.isHostOffline == true || asleep,
-      let pullRequest = panel.pullRequests.value?.pullRequests.first(where: { $0.url == url })
+      let item = panel.pullRequests.value?.pullRequests.first(where: { $0.url == url })
     else { return nil }
-    let number = "\(pullRequest.numberPrefix)\(pullRequest.number)"
+    let number = "\(item.numberPrefix)\(item.number)"
     return .stored(
       PullRequestStoredViewState(
-        url: pullRequest.url,
-        title: pullRequest.title?.trimmedNonEmpty ?? "\(pullRequest.repository) \(number)",
-        numberLabel: number, repository: pullRequest.repository,
-        status: PullRequestAdapter.summary(pullRequest).status,
-        providerName: pullRequest.providerName ?? "GitHub",
-        hint: PullRequestAdapter.storedHint(pullRequest, sandbox: sandbox)))
+        url: item.url, title: item.title?.trimmedNonEmpty ?? "\(item.repository) \(number)",
+        numberLabel: number, repository: item.repository,
+        status: PullRequestAdapter.summary(item).status,
+        providerName: item.providerName ?? "GitHub",
+        hint: PullRequestAdapter.storedHint(item, sandbox: sandbox)))
   }
-  static func unresolvedAccountChoices(_ detail: CreationLoad<PullRequestInfo>)
-    -> [PullRequestAccount]
-  {
+  static func unresolvedAccountChoices(_ detail: Load<PullRequestInfo>) -> [PullRequestAccount] {
     guard let info = detail.value, case .repositoryUnresolved = info.availability,
       info.capabilities.accountSwitching, info.accounts.count > 1
     else { return [] }
@@ -224,64 +215,62 @@ enum PullRequestDetailAdapter {
   }
   static func unavailable(_ info: PullRequestInfo) -> PullRequestDetailContent {
     let (provider, github) = (info.providerName ?? "the git provider", info.provider == "github")
+    let cliName = github ? "GitHub CLI" : "\(info.providerName ?? "Git provider") CLI"
+    func note(_ title: String, _ message: String, _ icon: String, account: String? = nil)
+      -> PullRequestDetailContent
+    { .unavailable(title: title, message: message, systemImage: icon, selectedAccount: account) }
     return switch info.availability {
     case .notAGitRepository:
-      .unavailable(
-        title: "Not a git repository",
-        message:
-          "This workspace isn\u{2019}t a git checkout, so there\u{2019}s no branch or PR to show.",
-        systemImage: "arrow.triangle.branch")
+      note(
+        "Not a git repository",
+        "This workspace isn\u{2019}t a git checkout, so there\u{2019}s no branch or PR to show.",
+        "arrow.triangle.branch")
     case .hostOutdated:
-      .unavailable(
-        title: "Update your host",
-        message: "The Pull Requests tab needs the host running Omnigent 0.13.0 or later.",
-        systemImage: "arrow.down.circle")
+      note(
+        "Update your host",
+        "The Pull Requests tab needs the host running Omnigent 0.13.0 or later.",
+        "arrow.down.circle")
     case .unsupportedRemote(let host):
-      .unavailable(
-        title: "No supported remote",
-        message: host.map {
+      note(
+        "No supported remote",
+        host.map {
           "Omnigent couldn\u{2019}t identify the git provider for `\($0)`.\n\n"
             + "On the execution host, run `glab auth login --hostname \($0)` for GitLab or "
             + "`gh auth login --hostname \($0)` for GitHub Enterprise. For a GitHub SSH alias, run "
             + "`git config --local omnigent.gitprovider github` in this checkout, then refresh for "
             + "installation or sign-in help."
         } ?? "Omnigent couldn\u{2019}t identify this workspace\u{2019}s git provider.",
-        systemImage: "server.rack")
+        "server.rack")
     case .noCli(let cli):
-      .unavailable(
-        title: "\(github ? "GitHub CLI" : "\(info.providerName ?? "Git provider") CLI") not found",
-        message:
-          "Install the \(github ? "GitHub CLI" : "\(info.providerName ?? "Git provider") CLI") "
-          + "(`\(cli)`) on the host to see this branch\u{2019}s pull request and CI status.",
-        systemImage: "terminal")
+      note(
+        "\(cliName) not found",
+        "Install the \(cliName) (`\(cli)`) on the host to see this branch\u{2019}s pull request and CI status.",
+        "terminal")
     case .repositoryUnresolved(let hint):
-      .unavailable(
-        title: "Can\u{2019}t reach the upstream repo",
-        message: github
+      note(
+        "Can\u{2019}t reach the upstream repo",
+        github
           ? "Pick the account to use, or run `gh auth status` on the host to confirm the GitHub "
-            + "CLI is signed in." : hint ?? "Sign in to \(provider) on the host.",
-        systemImage: "key", selectedAccount: info.selectedAccount)
+            + "CLI is signed in." : hint ?? "Sign in to \(provider) on the host.", "key",
+        account: info.selectedAccount)
     case .noPullRequest:
-      .unavailable(
-        title: "No open PR for \(info.branch ?? "this branch")",
-        message:
-          "Pull requests created in this session appear here. You can also link an existing PR.",
-        systemImage: "arrow.triangle.pull")
+      note(
+        "No open PR for \(info.branch ?? "this branch")",
+        "Pull requests created in this session appear here. You can also link an existing PR.",
+        "arrow.triangle.pull")
     case .ready, .unavailable:
-      .unavailable(
-        title: "Pull request unavailable",
-        message: info.warnings.first
-          ?? "The host couldn\u{2019}t read this pull request from \(provider).",
-        systemImage: "exclamationmark.circle")
+      note(
+        "Pull request unavailable",
+        info.warnings.first ?? "The host couldn\u{2019}t read this pull request from \(provider).",
+        "exclamationmark.circle")
     }
   }
 }
 enum PullRequestAttachments {
   nonisolated private struct Failure: Error { let message: String }
-  static func upload(_ file: URL, to panel: SessionPanelStore) async -> PullRequestAttachmentOutcome
-  {
+  static func upload(_ file: URL, to panel: PanelStore) async -> PullRequestAttachmentOutcome {
     let name = file.lastPathComponent
-    let contentType =
+    let type =
       UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
     let data: Data
     do {
@@ -290,31 +279,25 @@ enum PullRequestAttachments {
         defer { if scoped { file.stopAccessingSecurityScopedResource() } }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         if let problem = pullRequestAttachmentProblem(
-          fileName: name, contentType: contentType, size: UInt64(max(size, 0)))
+          fileName: name, contentType: type, size: UInt64(max(size, 0)))
         {
           throw Failure(message: problem)
         }
         return try Data(contentsOf: file)
       }.value
-    } catch let failure as Failure {
-      return .failed(failure.message)
-    } catch { return .failed("Couldn\u{2019}t attach \(name): \(error.localizedDescription)") }
-    return
-      switch await panel.uploadAttachment(fileName: name, contentType: contentType, data: data)
-    {
+    } catch let failure as Failure { return .failed(failure.message) } catch {
+      return .failed("Couldn\u{2019}t attach \(name): \(error.localizedDescription)")
+    }
+    return switch await panel.uploadAttachment(fileName: name, contentType: type, data: data) {
     case .success(let markdown): .attached(markdown: markdown)
     case .failure(let error): .failed("Couldn\u{2019}t attach \(name): \(error.message)")
     }
   }
 }
 enum ReviewThreadsAdapter {
-  struct Permissions {
-    var canCreate: Bool
-    var canCommentLocally: Bool
-    var canEdit: Bool
-  }
+  struct Permissions { var canCreate, canCommentLocally, canEdit: Bool }
   struct Placement {
-    let environment: NativeViewContext
+    let environment: ViewContext
     let threads: [ReviewThread]
     let localComments: [LocalReviewComment]
     let matching: Bool
@@ -328,14 +311,22 @@ enum ReviewThreadsAdapter {
     let localActions: PullRequestLocalCommentActions
     let isEarlier: @MainActor (LocalReviewComment) -> Bool
     let viewer: String?
+    func view(
+      _ rows: [PullRequestReviewThreadState], new: PullRequestNewThreadState? = nil,
+      local: [PullRequestLocalCommentState]
+    ) -> PullRequestReviewThreadsView {
+      PullRequestReviewThreadsView(
+        threads: rows, newThread: new, localComments: local, actions: actions,
+        localActions: localActions)
+    }
   }
-  static func permissions(_ panel: SessionPanelStore, canEdit: Bool) -> Permissions {
+  static func permissions(_ panel: PanelStore, canEdit: Bool) -> Permissions {
     let (info, patch, revision) = (panel.detail.value, panel.files.value, panel.reviewRevision)
-    let pullRequest = info?.pullRequest
-    let open = pullRequest.map { $0.status == .open || $0.status == .draft } ?? false
+    let item = info?.pullRequest
+    let open = item.map { $0.status == .open || $0.status == .draft } ?? false
     let atPatch =
-      pullRequest?.headSha != nil && pullRequest?.baseSha != nil
-      && patch?.headSha == pullRequest?.headSha && patch?.baseSha == pullRequest?.baseSha
+      item?.headSha != nil && item?.baseSha != nil && patch?.headSha == item?.headSha
+      && patch?.baseSha == item?.baseSha
     return Permissions(
       canCreate: canEdit && info?.capabilities.reviewThreadCreation == true && open && atPatch
         && panel.reviewThreads.value != nil,
@@ -343,40 +334,40 @@ enum ReviewThreadsAdapter {
         && revision.base != nil, canEdit: canEdit)
   }
   static func annotations(
-    _ panel: SessionPanelStore, files: [StackedDiffFile], permissions: Permissions,
-    in environment: NativeViewContext = .init()
+    _ panel: PanelStore, files: [StackedDiffFile], permissions: Permissions,
+    in environment: ViewContext = .init()
   ) -> StackedDiffAnnotations {
     var annotations = StackedDiffAnnotations()
     guard let info = panel.detail.value, info.pullRequest != nil else { return annotations }
-    let context = placement(panel, info: info, permissions: permissions, in: environment)
+    let ctx = placement(panel, info: info, permissions: permissions, in: environment)
     for file in files {
       let paths = Set([file.path, file.previousPath, file.diff?.oldPath].compactMap(\.self))
-      let earlierShown = context.earlierShown.contains(file.path)
+      let earlierShown = ctx.earlierShown.contains(file.path)
       var placed: [DiffLineAnchor: [PullRequestReviewThreadState]] = [:]
       var placedLocal: [DiffLineAnchor: [PullRequestLocalCommentState]] = [:]
       var unplaced: [PullRequestReviewThreadState] = []
       var unplacedLocal: [PullRequestLocalCommentState] = []
-      for thread in context.threads where paths.contains(thread.path) {
-        guard !thread.outdated || earlierShown else { continue }
+      for thread in ctx.threads
+      where paths.contains(thread.path) && (!thread.outdated || earlierShown) {
         var state = threadState(
-          thread, reply: context.replies[thread.id], canEdit: context.permissions.canEdit,
-          caps: context.caps)
-        state.suggestionSource = suggestionSource(thread, file: context.matching ? file.diff : nil)
-        if context.matching, let diff = file.diff, !thread.outdated, !thread.onFile,
+          thread, reply: ctx.replies[thread.id], canEdit: ctx.permissions.canEdit, caps: ctx.caps)
+        state.suggestionSource = suggestionSource(thread, file: ctx.matching ? file.diff : nil)
+        if ctx.matching, let diff = file.diff, !thread.outdated, !thread.onFile,
           let line = thread.line, let side = thread.side,
           diff.hunks.contains(where: { shows($0, line, old: side == .left) })
         {
-          let anchor = DiffLineAnchor(
-            path: file.path, side: side == .left ? .old : .new, line: line)
-          placed[anchor, default: []].append(state)
+          placed[
+            DiffLineAnchor(path: file.path, side: side == .left ? .old : .new, line: line),
+            default: []
+          ].append(state)
         } else {
           unplaced.append(withContext(state, thread))
         }
       }
-      for comment in context.localComments where comment.path == file.path {
-        let earlier = context.isEarlier(comment)
+      for comment in ctx.localComments where comment.path == file.path {
+        let earlier = ctx.isEarlier(comment)
         guard !earlier || earlierShown else { continue }
-        let state = localState(comment, earlier: earlier, context: context)
+        let state = localState(comment, earlier: earlier, context: ctx)
         let (old, start) = (
           comment.anchor.side == .left, comment.anchor.startLine ?? comment.anchor.line
         )
@@ -384,29 +375,27 @@ enum ReviewThreadsAdapter {
           let hunk = diff.hunks.first(where: { shows($0, comment.anchor.line, old: old) }),
           shows(hunk, start, old: old)
         {
-          let anchor = DiffLineAnchor(
-            path: file.path, side: old ? .old : .new, line: comment.anchor.line)
-          placedLocal[anchor, default: []].append(state)
+          placedLocal[
+            DiffLineAnchor(path: file.path, side: old ? .old : .new, line: comment.anchor.line),
+            default: []
+          ].append(state)
         } else {
           unplacedLocal.append(state)
         }
       }
-      let newAnchor = context.draft.flatMap {
+      let newAnchor = ctx.draft.flatMap {
         $0.path == file.path
           ? DiffLineAnchor(path: $0.path, side: $0.side == .left ? .old : .new, line: $0.end) : nil
       }
-      for anchor in Set(placed.keys).union(placedLocal.keys).union(newAnchor.map { [$0] } ?? []) {
-        annotations.lines[anchor] = PullRequestReviewThreadsView(
-          threads: placed[anchor] ?? [], newThread: anchor == newAnchor ? context.newThread : nil,
-          localComments: placedLocal[anchor] ?? [], actions: context.actions,
-          localActions: context.localActions
-        ).reviewSlot(in: context.environment)
+      for key in Set(placed.keys).union(placedLocal.keys).union(newAnchor.map { [$0] } ?? []) {
+        annotations.lines[key] = ctx.view(
+          placed[key] ?? [], new: key == newAnchor ? ctx.newThread : nil,
+          local: placedLocal[key] ?? []
+        ).reviewSlot(in: ctx.environment)
       }
       if !unplaced.isEmpty || !unplacedLocal.isEmpty {
-        annotations.files[file.path] = PullRequestReviewThreadsView(
-          threads: unplaced, localComments: unplacedLocal, actions: context.actions,
-          localActions: context.localActions
-        ).reviewSlot(in: context.environment)
+        annotations.files[file.path] = ctx.view(unplaced, local: unplacedLocal).reviewSlot(
+          in: ctx.environment)
       }
     }
     annotations.selection = panel.newReviewThread.map {
@@ -416,89 +405,80 @@ enum ReviewThreadsAdapter {
     }
     if permissions.canCreate || permissions.canCommentLocally {
       let forced: ReviewCommentDestination? = permissions.canCreate ? nil : .agent
-      annotations.select = { lines in
+      annotations.select = {
         panel.selectReviewLines(
           ReviewThreadDraft(
-            path: lines.path, side: lines.side == .old ? .left : .right, start: lines.start,
-            end: lines.end, hunk: lines.hunk), destination: forced)
+            path: $0.path, side: $0.side == .old ? .left : .right, start: $0.start, end: $0.end,
+            hunk: $0.hunk), destination: forced)
       }
     }
     return annotations
   }
   static func placement(
-    _ panel: SessionPanelStore, info: PullRequestInfo, permissions: Permissions,
-    in environment: NativeViewContext = .init()
+    _ panel: PanelStore, info: PullRequestInfo, permissions: Permissions,
+    in environment: ViewContext = .init()
   ) -> Placement {
-    let (pullRequest, page, caps) = (info.pullRequest, panel.reviewThreads.value, info.capabilities)
+    let (item, page, caps) = (info.pullRequest, panel.reviewThreads.value, info.capabilities)
     var local = PullRequestLocalCommentActions()
     local.isBusy = panel.pendingEdit != nil
     if permissions.canEdit {
       local.edit = callbackAction { await panel.editLocalComment($0, body: $1) }
       local.delete = asyncAction(panel.deleteLocalComment)
     }
-    var reviewActions = PullRequestReviewActions()
-    reviewActions.commentTools = {
+    var review = PullRequestReviewActions()
+    review.commentTools = {
       PublishedCommentControl.view(
         panel, canEdit: permissions.canEdit, thread: $0, id: $1, in: environment)
     }
-    reviewActions.resolution = { thread in
+    review.resolution = { thread in
       guard permissions.canEdit, let action = panel.resolutionAction(thread) else { return nil }
       return ContentAction(
         action == .resolve ? "Resolve conversation" : "Reopen conversation",
         in: environment.enabled(!panel.isPullRequestBusy),
         action: asyncAction { await panel.setThreadResolution(action == .resolve, thread: thread) })
     }
-    (
-      reviewActions.isBusy, reviewActions.account, reviewActions.providerName,
-      reviewActions.loadOlder
-    ) = (
-      panel.isPullRequestBusy, panel.detail.value?.selectedAccount,
-      panel.detail.value?.providerName ?? "GitHub", asyncAction(panel.loadOlderReviewComments)
-    )
+    (review.isBusy, review.account) = (panel.isPullRequestBusy, panel.detail.value?.selectedAccount)
+    review.providerName = panel.detail.value?.providerName ?? "GitHub"
+    review.loadOlder = asyncAction(panel.loadOlderReviewComments)
     if panel.offersPendingReview {
-      reviewActions.canPublishImmediately = panel.canPublishReviewComment
+      review.canPublishImmediately = panel.canPublishReviewComment
       if permissions.canEdit && panel.canAddPendingReviewDraft {
-        (reviewActions.stageTitle, reviewActions.stage) = (
-          panel.pendingReview.value?.review == nil ? "Start a review" : "Add to review",
-          asyncAction { await panel.addPendingReviewDraft(thread: $0) }
-        )
+        review.stageTitle =
+          panel.pendingReview.value?.review == nil ? "Start a review" : "Add to review"
+        review.stage = asyncAction { await panel.addPendingReviewDraft(thread: $0) }
       }
     }
     if permissions.canEdit {
       if caps.reviewThreadReplies {
-        (reviewActions.setReply, reviewActions.reply) = (
-          { panel.setReviewReply($1, for: $0) }, asyncAction(panel.replyToReviewThread)
-        )
+        review.setReply = { panel.setReviewReply($1, for: $0) }
+        review.reply = asyncAction(panel.replyToReviewThread)
       }
       if permissions.canCreate || permissions.canCommentLocally || panel.newReviewThread != nil {
-        (reviewActions.setNewBody, reviewActions.postNew, reviewActions.cancelNew) = (
-          panel.setNewReviewThreadBody, asyncAction(panel.startReviewThread),
-          panel.cancelNewReviewThread
-        )
+        review.setNewBody = panel.setNewReviewThreadBody
+        review.cancelNew = panel.cancelNewReviewThread
+        review.postNew = asyncAction(panel.startReviewThread)
       }
       if permissions.canCommentLocally {
-        reviewActions.setNewToAgent = { panel.setNewReviewThreadDestination($0 ? .agent : .github) }
+        review.setNewToAgent = { panel.setNewReviewThreadDestination($0 ? .agent : .github) }
       }
     }
     return Placement(
       environment: environment, threads: caps.reviewThreads ? page?.threads ?? [] : [],
       localComments: panel.openLocalComments,
-      matching: page.map {
-        $0.headSha == pullRequest?.headSha && $0.baseSha == pullRequest?.baseSha
-      } ?? false, draft: panel.newReviewThread,
+      matching: page.map { $0.headSha == item?.headSha && $0.baseSha == item?.baseSha } ?? false,
+      draft: panel.newReviewThread,
       newThread: panel.newReviewThread.map { draft in
         var state = PullRequestNewThreadState(
           lineLabel: PullRequestReviewThreadState.lineLabel(
             old: draft.side == .left, start: draft.start, end: draft.end), body: draft.body,
           problem: draft.body.isEmpty ? nil : reviewCommentProblem(body: draft.body))
-        (state.toAgent, state.offersProvider, state.offersAgent, state.isStale) = (
-          draft.destination == .agent, permissions.canCreate, permissions.canCommentLocally,
-          panel.newReviewThreadIsStale
-        )
+        (state.toAgent, state.offersProvider) = (draft.destination == .agent, permissions.canCreate)
+        state.offersAgent = permissions.canCommentLocally
+        state.isStale = panel.newReviewThreadIsStale
         return state
       }, replies: panel.reviewReplies, permissions: permissions, caps: caps,
-      earlierShown: panel.changesView.shownEarlierComments, actions: reviewActions,
-      localActions: local, isEarlier: { panel.isEarlier($0) }, viewer: panel.viewedScope?()?.user)
+      earlierShown: panel.changesView.shownEarlierComments, actions: review, localActions: local,
+      isEarlier: { panel.isEarlier($0) }, viewer: panel.viewedScope?()?.user)
   }
   private static func shows(_ hunk: OmnigentWorkspaceUI.DiffHunk, _ line: UInt64, old: Bool) -> Bool
   {
@@ -542,9 +522,9 @@ enum ReviewThreadsAdapter {
       file.path == thread.path || file.oldPath == thread.path
     {
       let start = thread.startLine ?? end
-      let lines = lines(in: file, old: old, from: start, to: end)
-      if !lines.isEmpty {
-        return PullRequestSuggestionSource(line: start, lines: lines, original: false)
+      let rows = lines(in: file, old: old, from: start, to: end)
+      if !rows.isEmpty {
+        return PullRequestSuggestionSource(line: start, lines: rows, original: false)
       }
     }
     guard let end = thread.originalLine, !thread.diffHunk.isEmpty else { return nil }
@@ -552,9 +532,9 @@ enum ReviewThreadsAdapter {
     let hunk = thread.diffHunk.hasSuffix("\n") ? thread.diffHunk : thread.diffHunk + "\n"
     let patch = "diff --git a/review b/review\n--- a/review\n+++ b/review\n\(hunk)"
     guard let parsed = try? parseUnifiedDiff(patch: patch).first else { return nil }
-    let lines = lines(in: WorkspaceMapping.fileDiff(parsed), old: old, from: start, to: end)
-    return lines.isEmpty
-      ? nil : PullRequestSuggestionSource(line: start, lines: lines, original: true)
+    let rows = lines(in: WorkspaceMapping.fileDiff(parsed), old: old, from: start, to: end)
+    return rows.isEmpty
+      ? nil : PullRequestSuggestionSource(line: start, lines: rows, original: true)
   }
   private static func lines(
     in file: OmnigentWorkspaceUI.FileDiff, old: Bool, from start: UInt64, to end: UInt64
@@ -568,43 +548,32 @@ enum ReviewThreadsAdapter {
       else { continue }
       byNumber[number] = line.text
     }
-    let lines = (start...end).compactMap { byNumber[$0] }
-    return lines.count == Int(end - start + 1) ? lines : []
+    let rows = (start...end).compactMap { byNumber[$0] }
+    return rows.count == Int(end - start + 1) ? rows : []
   }
 }
 extension PageContent {
-  func reviewSlot(in context: NativeViewContext) -> WorkspaceReviewSlot {
+  func reviewSlot(in context: ViewContext) -> WorkspaceReviewSlot {
     { mount(in: $0, context: context) }
   }
 }
 enum PullRequestChangesAdapter {
   private static let uriComponent = CharacterSet(
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
-  static func view(
-    _ panel: SessionPanelStore, canEdit: Bool, openCommitInTab: (@MainActor (String) -> Void)? = nil
-  ) -> @MainActor (NativeView?, NativeViewContext) -> NativeView {
-    let adapter = ChangesPage(panel: panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
-    return { mounted, context in
-      if let current = mounted as? PageAdapterContent<ChangesPage> {
-        adapter.update(current, in: context)
-        return current
-      }
-      return adapter.makeView(in: context)
-    }
+  static func view(_ panel: PanelStore, canEdit: Bool, openCommitInTab: IDAction? = nil)
+    -> @MainActor (NativeView?, ViewContext) -> NativeView
+  {
+    let page = ChangesPage(panel: panel, canEdit: canEdit, openCommitInTab: openCommitInTab)
+    return { page.mount(in: $0, context: $1) }
   }
   private struct Inputs {
-    let panel: SessionPanelStore
-    let canEdit: Bool
-    let environment: NativeViewContext
-    let files: [StackedDiffFile]
-    let visible: [StackedDiffFile]
+    let panel: PanelStore
+    let environment: ViewContext
+    let files, visible: [StackedDiffFile]
     let viewed: PullRequestViewedState
-    let isLoading: Bool
-    let error: String?
-    let patchUnavailable: String?
-    let unavailable: Bool
-    let patchReady: Bool
-    init(_ panel: SessionPanelStore, canEdit: Bool, in context: NativeViewContext) {
+    let canEdit, isLoading, unavailable, patchReady: Bool
+    let error, patchUnavailable: String?
+    init(_ panel: PanelStore, canEdit: Bool, in context: ViewContext) {
       (environment, self.panel, self.canEdit, files, visible) = (
         context, panel, canEdit, panel.listedFiles, panel.visibleFiles
       )
@@ -618,17 +587,16 @@ enum PullRequestChangesAdapter {
         )
       } else {
         let (list, patch) = (panel.changes, panel.files)
-        (isLoading, error, patchUnavailable, patchReady) = (
-          list.isLoading || patch.isLoading || list == .idle,
-          list.errorMessage ?? patch.errorMessage, patch.value?.unavailable, patch.value != nil
-        )
+        isLoading = list.isLoading || patch.isLoading || list == .idle
+        error = list.errorMessage ?? patch.errorMessage
+        (patchUnavailable, patchReady) = (patch.value?.unavailable, patch.value != nil)
         unavailable = list.value.map { !$0.available || $0.hasMore || $0.warning != nil } ?? false
       }
     }
   }
-  static func state(
-    _ panel: SessionPanelStore, canEdit: Bool, in context: NativeViewContext = .init()
-  ) -> PullRequestChangesState {
+  static func state(_ panel: PanelStore, canEdit: Bool, in context: ViewContext = .init())
+    -> PullRequestChangesState
+  {
     let inputs = Inputs(panel, canEdit: canEdit, in: context)
     var state = PullRequestChangesState()
     let (files, view, mode, reviewing) = (
@@ -642,13 +610,10 @@ enum PullRequestChangesAdapter {
         var sinceState = PullRequestChangesSinceState()
         let (head, commits) = (panel.changes.value?.headSha, panel.commits.value)
         let rows = commits?.commits ?? []
-        (
-          sinceState.commits, sinceState.numberPrefix, sinceState.selected, sinceState.isLoading,
-          sinceState.error
-        ) = (
-          rows.filter { $0.sha != head }.reversed(), panel.detail.value?.numberPrefix ?? "#",
-          panel.sinceSha, panel.commits.isLoading, panel.commits.error?.message
-        )
+        sinceState.commits = rows.filter { $0.sha != head }.reversed()
+        sinceState.numberPrefix = panel.detail.value?.numberPrefix ?? "#"
+        (sinceState.selected, sinceState.isLoading) = (panel.sinceSha, panel.commits.isLoading)
+        sinceState.error = panel.commits.error?.message
         if let since = panel.sinceSha {
           sinceState.label =
             rows.first { $0.sha == since }.map { "Since \($0.shortSha)" } ?? "Since a commit"
@@ -659,19 +624,18 @@ enum PullRequestChangesAdapter {
         state.changesSince = sinceState
       }
     }
-    (state.canNavigateThreads, state.isLoadingThreads, state.layout) = (
-      threads.contains { !$0.resolved }, reviewing && panel.reviewThreads.isLoading,
-      panel.diffLayout
+    (state.layout, state.isLoadingThreads) = (
+      panel.diffLayout, reviewing && panel.reviewThreads.isLoading
     )
+    state.canNavigateThreads = threads.contains { !$0.resolved }
     state.allCollapsed =
       !inputs.visible.isEmpty && inputs.visible.allSatisfy { panel.isCollapsed($0.path) }
     if mode != .commits {
       let results = panel.findResults
       var find = PullRequestFindState()
-      (find.isOpen, find.query, find.matchCase, find.regex, find.total) = (
-        view.find.isOpen, view.find.query, view.find.matchCase, view.find.regex,
-        results.visible.matches.count
-      )
+      (find.isOpen, find.query) = (view.find.isOpen, view.find.query)
+      find.total = results.visible.matches.count
+      (find.matchCase, find.regex) = (view.find.matchCase, view.find.regex)
       find.status = DiffFind.status(
         query: view.find.query, result: results.visible,
         position: panel.activeFindIndex(results.visible.matches).map { $0 + 1 } ?? 0)
@@ -687,10 +651,9 @@ enum PullRequestChangesAdapter {
         partial: panel.changes.value?.hasMore == true, hideViewed: view.hideViewed)
     }
     if case .commit(let sha) = mode {
-      let neighbours = panel.openCommitNeighbours
+      let near = panel.openCommitNeighbours
       state.commitBar = PullRequestCommitBarState(
-        sha: sha, title: neighbours.commit?.title, previous: neighbours.previous?.sha,
-        next: neighbours.next?.sha)
+        sha: sha, title: near.commit?.title, previous: near.previous?.sha, next: near.next?.sha)
     }
     if reviewing, panel.detail.value?.capabilities.reviewThreads == true {
       let page = panel.reviewThreads.value
@@ -720,11 +683,11 @@ enum PullRequestChangesAdapter {
     state.showsResetNotice =
       reviewing && files.contains { inputs.viewed.changed.contains($0.path) }
       && view.dismissedResetHead != panel.renderedHead
-    (state.pathFilter, state.offersFilter, state.activePath, state.viewedPaths, state.treeLoading) =
-      (
-        view.pathFilter, !files.isEmpty, view.topPath ?? inputs.visible.first?.path,
-        reviewing ? inputs.viewed.viewed : [], inputs.isLoading
-      )
+    (state.pathFilter, state.offersFilter) = (view.pathFilter, !files.isEmpty)
+    (state.treeLoading, state.viewedPaths) = (
+      inputs.isLoading, reviewing ? inputs.viewed.viewed : []
+    )
+    state.activePath = view.topPath ?? inputs.visible.first?.path
     state.treeFiles = inputs.visible.map {
       PullRequestTreeFile(path: $0.path, kind: $0.kind, added: $0.added, removed: $0.removed)
     }
@@ -735,9 +698,8 @@ enum PullRequestChangesAdapter {
     }
     if mode == .commits {
       var commits = PullRequestCommitsState()
-      (commits.limit, commits.query, commits.numberPrefix) = (
-        pullRequestCommitsLimit(), view.commitQuery, panel.detail.value?.numberPrefix ?? "#"
-      )
+      (commits.limit, commits.query) = (pullRequestCommitsLimit(), view.commitQuery)
+      commits.numberPrefix = panel.detail.value?.numberPrefix ?? "#"
       switch panel.commits {
       case .idle: commits.isUnavailable = !panel.commitsSupported
       case .loading: commits.isLoading = true
@@ -752,7 +714,7 @@ enum PullRequestChangesAdapter {
     state.localCommentsFailed = panel.localComments.error != nil
     return state
   }
-  private static func emptyText(_ panel: SessionPanelStore) -> String {
+  private static func emptyText(_ panel: PanelStore) -> String {
     let commit = if case .commit = panel.changesMode { true } else { false }
     let since = panel.sinceSha != nil
     if panel.activeStackPatch != nil { return "This pull request has no changes since its parent." }
@@ -769,12 +731,12 @@ enum PullRequestChangesAdapter {
       return .message(unavailable, isLoading: false, action: nil)
     }
     if inputs.files.isEmpty || !inputs.patchReady {
-      if inputs.isLoading || !inputs.patchReady && !inputs.files.isEmpty {
-        return .message("Loading changes\u{2026}", isLoading: true, action: nil)
-      }
+      let loading = inputs.isLoading || !inputs.patchReady && !inputs.files.isEmpty
       return .message(
-        inputs.unavailable ? "Changed files are unavailable." : emptyText(panel), isLoading: false,
-        action: nil)
+        loading
+          ? "Loading changes\u{2026}"
+          : inputs.unavailable ? "Changed files are unavailable." : emptyText(panel),
+        isLoading: loading, action: nil)
     }
     let matching = ChangedPathFilter.filter(inputs.files, query: view.pathFilter).count
     if view.hideViewed, panel.isReviewing, inputs.visible.isEmpty, matching > 0 {
@@ -788,9 +750,8 @@ enum PullRequestChangesAdapter {
         action: ("Clear filter", { panel.setPathFilter("") }))
     }
     var content = StackedDiffContent(files: inputs.visible)
-    (content.layout, content.shownLargeFiles, content.scroll) = (
-      panel.diffLayout, view.shownLargeFiles, view.scroll
-    )
+    (content.layout, content.shownLargeFiles) = (panel.diffLayout, view.shownLargeFiles)
+    content.scroll = view.scroll
     content.collapsed = Set(inputs.visible.map(\.path).filter { panel.isCollapsed($0) })
     content.context = panel.showsPatchView ? [:] : panel.fileContext
     if let target = view.findTarget, target.target.kind == .line {
@@ -883,19 +844,16 @@ enum PullRequestChangesAdapter {
         && (threads.contains {
           ($0.path == file.path || $0.path == file.previousPath) && $0.outdated
         } || panel.openLocalComments.contains { $0.path == file.path && panel.isEarlier($0) })
-      (state.hasEarlierComments, state.earlierCommentsShown) = (
-        earlier, view.shownEarlierComments.contains(file.path)
-      )
+      state.hasEarlierComments = earlier
+      state.earlierCommentsShown = view.shownEarlierComments.contains(file.path)
       if reviewing {
         state.conversations = threads.count {
           ($0.path == file.path || $0.path == file.previousPath)
             && (!$0.outdated || state.earlierCommentsShown)
         }
         if panel.viewedAvailable {
-          (state.offersViewed, state.viewed, state.changedSinceViewed) = (
-            true, inputs.viewed.viewed.contains(file.path),
-            inputs.viewed.changed.contains(file.path)
-          )
+          (state.offersViewed, state.viewed) = (true, inputs.viewed.viewed.contains(file.path))
+          state.changedSinceViewed = inputs.viewed.changed.contains(file.path)
         }
       }
       let shown = state.earlierCommentsShown
@@ -903,20 +861,19 @@ enum PullRequestChangesAdapter {
         state: state,
         toggleEarlier: earlier
           ? { @MainActor in panel.setEarlierCommentsShown(file.path, !shown) } : nil,
-        toggleViewed: state.offersViewed
-          ? { @MainActor in panel.toggleViewed(file.path) } : nil
+        toggleViewed: state.offersViewed ? { @MainActor in panel.toggleViewed(file.path) } : nil
       ).reviewSlot(in: inputs.environment)
     }
     if reviewing, let info {
-      let context = ReviewThreadsAdapter.placement(
+      let ctx = ReviewThreadsAdapter.placement(
         panel, info: info, permissions: permissions, in: inputs.environment)
-      let unattachedThreads = context.threads.filter { thread in
+      let unattachedThreads = ctx.threads.filter { thread in
         !inputs.files.contains {
           $0.path == thread.path || $0.previousPath == thread.path
             || $0.diff?.oldPath == thread.path
         }
       }
-      let unattachedComments = context.localComments.filter { comment in
+      let unattachedComments = ctx.localComments.filter { comment in
         !inputs.files.contains { $0.path == comment.path }
       }
       var paths: [String] = []
@@ -931,27 +888,22 @@ enum PullRequestChangesAdapter {
           let actions: NativeView? =
             hasEarlier
             ? ContentAction(
-              isShown ? "Hide earlier comments" : "Show earlier comments", in: context.environment
+              isShown ? "Hide earlier comments" : "Show earlier comments", in: ctx.environment
             ) { panel.setEarlierCommentsShown(path, !isShown) } : nil
           let shownThreads = unattachedThreads.filter {
             $0.path == path && (!$0.outdated || isShown)
           }.map {
             ReviewThreadsAdapter.withContext(
               ReviewThreadsAdapter.threadState(
-                $0, reply: context.replies[$0.id], canEdit: context.permissions.canEdit,
-                caps: context.caps), $0)
+                $0, reply: ctx.replies[$0.id], canEdit: ctx.permissions.canEdit, caps: ctx.caps), $0
+            )
           }
           let shownLocal = unattachedComments.filter {
             $0.path == path && (!panel.isEarlier($0) || isShown)
-          }.map {
-            ReviewThreadsAdapter.localState($0, earlier: panel.isEarlier($0), context: context)
-          }
+          }.map { ReviewThreadsAdapter.localState($0, earlier: panel.isEarlier($0), context: ctx) }
           return PullRequestUnavailableComments(
             path: path, actions: actions,
-            comments: PullRequestReviewThreadsView(
-              threads: shownThreads, localComments: shownLocal, actions: context.actions,
-              localActions: context.localActions
-            ).makeView(in: context.environment))
+            comments: ctx.view(shownThreads, local: shownLocal).makeView(in: ctx.environment))
         }
         content.footer = PullRequestUnavailableCommentsView(groups: groups).reviewSlot(
           in: inputs.environment)
@@ -959,60 +911,40 @@ enum PullRequestChangesAdapter {
     }
     return .diff(content)
   }
-  static func actions(_ panel: SessionPanelStore, canEdit: Bool) -> PullRequestChangesActions {
-    var actions = PullRequestChangesActions()
-    (
-      actions.loadMoreThreads, actions.dismissResetNotice, actions.showCommits, actions.setSince,
-      actions.openSince
-    ) = (
-      asyncAction(panel.loadMoreReviewThreads), panel.dismissViewedResetNotice,
-      panel.setCommitsShown, panel.setSinceSha, asyncAction(panel.loadCommits)
+  static func actions(_ panel: PanelStore, canEdit: Bool) -> PullRequestChangesActions {
+    var act = PullRequestChangesActions()
+    (act.showCommits, act.setPathFilter) = (panel.setCommitsShown, panel.setPathFilter)
+    act.loadMoreThreads = asyncAction(panel.loadMoreReviewThreads)
+    act.retryLocalComments = asyncAction(panel.loadLocalComments)
+    act.dismissResetNotice = panel.dismissViewedResetNotice
+    (act.setLayout, act.backToCommits) = (
+      { panel.diffLayout = $0 }, { panel.setCommitsShown(true) }
     )
-    (actions.navigateThread, actions.setLayout, actions.toggleAll, actions.setFindOpen) = (
-      { panel.navigateUnresolvedThread(forward: $0) }, { panel.diffLayout = $0 },
-      { panel.toggleAllCollapsed(panel.visibleFiles.map(\.path)) },
-      { $0 ? panel.openFind() : panel.closeFind() }
-    )
-    (actions.setFindQuery, actions.toggleMatchCase, actions.toggleRegex, actions.stepFind) = (
-      panel.setFindQuery, panel.toggleFindMatchCase, panel.toggleFindRegex,
-      { panel.stepFind(forward: $0) }
-    )
-    (actions.showHidden, actions.setHideViewed, actions.backToCommits) = (
-      panel.showHiddenFiles, panel.setHideViewed, { panel.setCommitsShown(true) }
-    )
-    if panel.servesPullRequestMethod("GetCommitDiff") { actions.openCommit = panel.openCommit }
-    (
-      actions.setCommitQuery, actions.jumpToFile, actions.setPathFilter, actions.retryLocalComments
-    ) = (
-      panel.setCommitQuery, panel.jumpToFile, panel.setPathFilter,
-      asyncAction(panel.loadLocalComments)
-    )
+    (act.setSince, act.openSince) = (panel.setSinceSha, asyncAction(panel.loadCommits))
+    act.navigateThread = { panel.navigateUnresolvedThread(forward: $0) }
+    act.toggleAll = { panel.toggleAllCollapsed(panel.visibleFiles.map(\.path)) }
+    act.setFindOpen = { $0 ? panel.openFind() : panel.closeFind() }
+    (act.setFindQuery, act.toggleMatchCase) = (panel.setFindQuery, panel.toggleFindMatchCase)
+    (act.toggleRegex, act.stepFind) = (panel.toggleFindRegex, { panel.stepFind(forward: $0) })
+    (act.showHidden, act.setHideViewed) = (panel.showHiddenFiles, panel.setHideViewed)
+    if panel.serves("GetCommitDiff") { act.openCommit = panel.openCommit }
+    (act.setCommitQuery, act.jumpToFile) = (panel.setCommitQuery, panel.jumpToFile)
     var diff = StackedDiffActions()
-    (diff.toggle, diff.showLargeFile, diff.topFileChanged, diff.scrolled) = (
-      panel.toggleCollapsed, panel.showLargeFile, panel.setTopFile, panel.scrollFinished
-    )
+    (diff.toggle, diff.showLargeFile) = (panel.toggleCollapsed, panel.showLargeFile)
+    (diff.topFileChanged, diff.scrolled) = (panel.setTopFile, panel.scrollFinished)
     if !panel.showsPatchView {
       diff.expand = asyncAction { await panel.expandContext($0, gap: $1, $2) }
     }
-    actions.diff = diff
-    return actions
+    act.diff = diff
+    return act
   }
 }
 private struct ChangesPage: PageAdapter {
-  let panel: SessionPanelStore
+  let panel: PanelStore
   let canEdit: Bool
-  let openCommitInTab: (@MainActor (String) -> Void)?
-  var local = Local()
+  let openCommitInTab: IDAction?
+  var local = HeaderBodySlot()
   var identity: AnyHashable { ObjectIdentifier(panel) }
-  final class Local {
-    let header = NativeSlot(content: nil)
-    let body = NativeSlot(content: nil)
-    let column: NativeStack
-    init() {
-      column = NativeStack(views: [header])
-      column.append(body, share: 1)
-    }
-  }
   func render(in page: PageAdapterContent<Self>) {
     let context = page.context
     var commands = PullRequestChangesAdapter.actions(panel, canEdit: canEdit)
@@ -1026,7 +958,7 @@ private struct ChangesPage: PageAdapter {
       PullRequestChangesView(
         state: PullRequestChangesAdapter.state(panel, canEdit: canEdit, in: context),
         actions: commands), in: context)
-    page.show(local.column)
+    page.show(local)
     page.load("stack", key: panel.desiredStackDiff) { [panel] in await panel.loadStackDiff() }
     page.load("threads", key: panel.openPullRequest) { [panel] in
       await panel.loadLocalComments()

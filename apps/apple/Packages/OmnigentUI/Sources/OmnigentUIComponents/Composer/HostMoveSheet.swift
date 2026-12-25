@@ -13,24 +13,13 @@ import OmnigentPlatform
   let actions: HostMoveActions
   let close: @MainActor () -> Void
   private var hosts: [HostMoveTarget] = []
-  private var hostsLoaded = false
-  private var loadError: String?
-  private var hostID: String?
-  private var workspace = ""
-  private var home: String?
-  private var edited = false
-  private var branch = ""
-  private var baseBranch = ""
-  private var isSubmitting = false
-  private var error: String?
-  private var stranded = false
-  private var unconfirmed = false
-  private var repository = ""
-  private var sandboxBranch = ""
-  private var isSwitch: Bool {
-    if case .switchHost = kind { return true }
-    return false
-  }
+  private var (hostsLoaded, edited, isSubmitting, stranded, unconfirmed) = (
+    false, false, false, false, false
+  )
+  private var (loadError, hostID): (String?, String?) = (nil, nil)
+  private var (home, error): (String?, String?) = (nil, nil)
+  private var (workspace, branch, baseBranch, repository, sandboxBranch) = ("", "", "", "", "")
+  private var isSwitch: Bool { if case .switchHost = kind { true } else { false } }
   private var targets: [HostMoveTarget] {
     HostMoveRules.targets(hosts, kind: kind, stranded: stranded)
   }
@@ -43,19 +32,17 @@ import OmnigentPlatform
     (self.kind, self.actions, self.close) = (kind, actions, close)
   }
   private static func title(_ kind: HostMoveKind) -> String {
-    if case .switchHost = kind { return "Switch Host" }
-    return "Resume on a Machine"
+    if case .switchHost = kind { "Switch Host" } else { "Resume on a Machine" }
   }
-  static func present(_ kind: HostMoveKind, actions: HostMoveActions, in context: NativeViewContext)
-  {
-    context.presentSheet(title(kind), size: .init(width: 540, height: 540), showsDone: false) {
-      sheet in HostMoveSheet(kind: kind, actions: actions, close: sheet.dismiss).makeView(in: sheet)
+  static func present(_ kind: HostMoveKind, actions: HostMoveActions, in ctx: NativeViewContext) {
+    ctx.presentSheet(title(kind), size: .init(width: 540, height: 540), showsDone: false) { sheet in
+      HostMoveSheet(kind: kind, actions: actions, close: sheet.dismiss).makeView(in: sheet)
     }
   }
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in ctx: NativeViewContext) -> NativeView {
     let page = PageSheet(
       Self.title(kind), action: isSwitch ? "Switch Host" : "Start Session",
-      identifier: isSwitch ? "switch-host-button" : "resume-dir-bind-button", in: context,
+      identifier: isSwitch ? "switch-host-button" : "resume-dir-bind-button", in: ctx,
       cancel: close
     ) { Task { await self.submit() } }
     page.fields.append(
@@ -64,175 +51,168 @@ import OmnigentPlatform
         guard !Task.isCancelled else { return }
         if let loadError {
           present(
-            contentCaption(
-              loadError, symbol: "exclamationmark.triangle.fill", in: context,
-              color: Theme.failure.resolve(in: context)))
+            ctx.note(loadError, "exclamationmark.triangle.fill", color: ctx.tint(Theme.failure)))
           return
         }
         present(
-          ObservedContent({ self.isSubmitting }) { busy in
-            self.fields(in: context.setting(\.isEnabled, !busy))
-          })
+          observing({ self.isSubmitting }, { self.fields(in: ctx.setting(\.isEnabled, !$0)) }))
       })
     page.validate { [self] in
-      .init(
-        enabled: hostID != nil && !targets.isEmpty
-          && (sandboxProvider == nil ? resolved != nil : sandboxProblem == nil), busy: isSubmitting)
+      let valid =
+        hostID != nil && !targets.isEmpty
+        && (sandboxProvider == nil ? resolved != nil : sandboxProblem == nil)
+      return .init(enabled: valid, busy: isSubmitting)
     }
     return page.named(isSwitch ? "switch-host-sheet" : "resume-dir-sheet")
   }
-  private func fields(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(spacing: Theme.Spacing.large)
-    stack.append(
-      context.formDetail(
-        HostMoveRules.description(
-          kind, offersSandbox: targets.contains { $0.sandboxProvider != nil })))
-    if targets.isEmpty {
-      stack.append(
-        context.formDetail(HostMoveRules.noTargets(kind)).named(
-          isSwitch ? "switch-host-no-targets" : "resume-dir-no-hosts"))
+  private func fields(in ctx: NativeViewContext) -> NativeView {
+    let offersSandbox = targets.contains { $0.sandboxProvider != nil }
+    let stack = vCol(
+      Gap.large, [ctx.formDetail(HostMoveRules.description(kind, offersSandbox: offersSandbox))])
+    guard !targets.isEmpty else {
+      let id = isSwitch ? "switch-host-no-targets" : "resume-dir-no-hosts"
+      stack.append(ctx.formDetail(HostMoveRules.noTargets(kind)).named(id))
       return stack
     }
     let selection = NativeValue({ self.hostID }, { self.selectHost($0) })
     let ordered =
       targets.filter { $0.sandboxProvider != nil } + targets.filter { $0.sandboxProvider == nil }
+    let pickerID = isSwitch ? "switch-host-select" : "resume-dir-host-select"
+    let options = ordered.map { (Optional($0.id), $0.name) }
     stack.append(
-      context.formChoice(
-        "Host", selection: selection, options: ordered.map { (Optional($0.id), $0.name) },
-        identifier: isSwitch ? "switch-host-select" : "resume-dir-host-select"))
+      ctx.formChoice("Host", selection: selection, options: options, identifier: pickerID))
     stack.append(
-      ObservedContent({ self.sandboxProvider != nil }) { sandbox in
-        sandbox ? self.sandboxSection(in: context) : self.directorySection(in: context)
-      })
-    if !isSwitch { stack.append(worktreeSection(in: context)) }
-    stack.append(ObservedContent { [self] in error.map { errorSection($0, in: context) } })
+      observing(
+        { self.sandboxProvider != nil },
+        { $0 ? self.sandboxSection(in: ctx) : self.directorySection(in: ctx) }))
+    if !isSwitch { stack.append(worktreeSection(in: ctx)) }
+    stack.append(ObservedContent { [self] in error.map { errorSection($0, in: ctx) } })
     return stack
   }
-  private func binding(_ path: ReferenceWritableKeyPath<HostMoveSheet, String>) -> NativeValue<
-    String
-  > { NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 }) }
-  private func directorySection(in context: NativeViewContext) -> NativeView {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+  private func binding(_ path: ReferenceWritableKeyPath<HostMoveSheet, String>)
+    -> NativeValue<String>
+  { NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 }) }
+  private func monoField(_ prompt: String, text: NativeValue<String>, in ctx: NativeViewContext)
+    -> ContentField
+  {
+    let field = ContentField(prompt, text: text, in: ctx)
+    field.setFont(monoFont(ctx.font(.body).pointSize))
+    field.setVerbatim()
+    return field
+  }
+  private func directorySection(in ctx: NativeViewContext) -> NativeView {
     let text = NativeValue(
       { self.workspace },
-      { value in
-        guard value != self.workspace else { return }
-        (self.edited, self.workspace) = (true, value)
+      { val in
+        guard val != self.workspace else { return }
+        (self.edited, self.workspace) = (true, val)
       })
-    row.append(
-      hostMoveField("/path/on/the/host", text: text, in: context).named("host-move-directory"),
-      share: 1)
-    row.append(
-      ObservedContent({ self.hostID }) { id in
-        ContentAction(
-          "Browse Folders…", symbol: "folder", iconOnly: true,
-          in: context.setting(\.isEnabled, context.isEnabled && id != nil)
+    let browse = observing(
+      { self.hostID },
+      { id in
+        let btnCtx = ctx.setting(\.isEnabled, ctx.isEnabled && id != nil)
+        return btnCtx.actionButton(
+          "Browse Folders…", symbol: "folder", iconOnly: true, id: "host-move-browse"
         ) {
           guard let id else { return }
-          context.presentSheet(
-            "Browse Folders", size: .init(width: 520, height: 520), showsDone: false
-          ) { sheet in
+          ctx.presentSheet("Browse Folders", size: .init(width: 520, height: 520), showsDone: false)
+          { sheet in
             FolderBrowserView(
-              initialPath: self.resolved, load: { path in await self.actions.browse(id, path) },
+              initialPath: self.resolved, load: { await self.actions.browse(id, $0) },
               choose: { path in
                 (self.edited, self.workspace) = (true, path)
                 sheet.dismiss()
               }, cancel: sheet.dismiss
             ).makeView(in: sheet)
           }
-        }.named("host-move-browse")
+        }
       })
-    let section = context.formSection("Working directory", views: [row])
+    let dir = monoField("/path/on/the/host", text: text, in: ctx).named("host-move-directory")
+    let section = ctx.cardSection("Working directory", [NativeStack.spread(dir, [browse])])
     if isSwitch {
+      let warn =
+        "Files don’t move across hosts. Anything uncommitted stays on the old machine, and the agent picks up in this directory instead."
       section.append(
-        contentCaption(
-          "Files don’t move across hosts. Anything uncommitted stays on the old machine, "
-            + "and the agent picks up in this directory instead.",
-          symbol: "exclamationmark.triangle", in: context, color: Theme.warning.resolve(in: context)
-        ).named("switch-host-warning"))
+        ctx.note(
+          warn, "exclamationmark.triangle", color: ctx.tint(Theme.warning),
+          id: "switch-host-warning"))
     }
     return section
   }
-  private func sandboxSection(in context: NativeViewContext) -> NativeView {
-    let repo = hostMoveField(
-      "https://github.com/org/repo", text: binding(\.repository), in: context)
-    ComposerPlatform.setKeyboardType(repo, kind: .url)
-    let name = hostMoveField("main", text: binding(\.sandboxBranch), in: context)
+  private func sandboxSection(in ctx: NativeViewContext) -> NativeView {
+    let repo = monoField("https://github.com/org/repo", text: binding(\.repository), in: ctx)
+    repo.setComposerKeyboard(url: true)
+    let name = monoField("main", text: binding(\.sandboxBranch), in: ctx)
     let note =
-      "Cloned into the sandbox as the session’s working directory. Leave blank to "
-      + "start in an empty sandbox."
-    let warning =
-      "Files don’t move into the sandbox. Anything uncommitted stays on the old machine, "
-      + "and the agent picks up in the new sandbox instead."
-    func problemLabel(_ issue: HostMoveRepoProblem) -> NativeView {
-      contentCaption(
-        issue.message, symbol: "exclamationmark.circle", in: context,
-        color: Theme.failure.resolve(in: context)
-      ).named("switch-host-sandbox-problem")
+      "Cloned into the sandbox as the session’s working directory. Leave blank to start in an empty sandbox."
+    let warn =
+      "Files don’t move into the sandbox. Anything uncommitted stays on the old machine, and the agent picks up in the new sandbox instead."
+    func problem(_ issue: HostMoveRepoProblem) -> NativeView {
+      ctx.note(
+        issue.message, "exclamationmark.circle", color: ctx.tint(Theme.failure),
+        id: "switch-host-sandbox-problem")
     }
-    return context.formSection(
+    return ctx.cardSection(
       "Repository",
-      views: [
-        ContentPair(
-          contentLabel("Repository (optional)", font: context.font(.body)),
-          repo.named("switch-host-sandbox-repo")),
-        ObservedContent({ self.sandboxProblem }) { issue in
-          guard let issue, !issue.isBranch else { return context.formDetail(note) }
-          return problemLabel(issue)
-        },
-        ContentPair(
-          contentLabel("Branch (optional)", font: context.font(.body)),
-          name.named("switch-host-sandbox-branch")),
-        ObservedContent({ self.sandboxProblem }) { issue in
-          guard let issue, issue.isBranch else { return nil }
-          return problemLabel(issue)
-        },
-        contentCaption(
-          warning, symbol: "exclamationmark.triangle", in: context,
-          color: Theme.warning.resolve(in: context)
-        ).named("switch-host-sandbox-warning"),
+      [
+        ContentPair(ctx.text("Repository (optional)"), repo.named("switch-host-sandbox-repo")),
+        observing(
+          { self.sandboxProblem },
+          { issue in issue.flatMap { $0.isBranch ? nil : problem($0) } ?? ctx.formDetail(note) }),
+        ContentPair(ctx.text("Branch (optional)"), name.named("switch-host-sandbox-branch")),
+        observing(
+          { self.sandboxProblem }, { issue in issue.flatMap { $0.isBranch ? problem($0) : nil } }),
+        ctx.note(
+          warn, "exclamationmark.triangle", color: ctx.tint(Theme.warning),
+          id: "switch-host-sandbox-warning"),
       ])
   }
-  private func worktreeSection(in context: NativeViewContext) -> NativeView {
-    let (branch, baseBranch) = (binding(\.branch), binding(\.baseBranch))
-    return context.formSection(
+  private func worktreeSection(in ctx: NativeViewContext) -> NativeView {
+    let (branch, base) = (binding(\.branch), binding(\.baseBranch))
+    let note =
+      "Creates a git worktree for a new branch in an isolated directory. Leave blank to start in the picked directory."
+    return ctx.cardSection(
       "Git worktree (optional)",
-      views: [
-        hostMoveField("feature/my-branch", text: branch, in: context).named("resume-dir-branch"),
-        ObservedContent({ !branch.value.trimmedSpaces.isEmpty }) {
-          guard $0 else { return nil }
-          return hostMoveField(
-            "Base branch (defaults to the current branch)", text: baseBranch, in: context
-          ).named("resume-dir-base-branch")
-        },
-        context.formDetail(
-          "Creates a git worktree for a new branch in an isolated directory. Leave blank to "
-            + "start in the picked directory."),
+      [
+        monoField("feature/my-branch", text: branch, in: ctx).named("resume-dir-branch"),
+        observing(
+          { !branch.value.trimmedSpaces.isEmpty },
+          {
+            $0
+              ? self.monoField("Base branch (defaults to the current branch)", text: base, in: ctx)
+                .named("resume-dir-base-branch") : nil
+          }), ctx.formDetail(note),
       ])
   }
-  private func errorSection(_ message: String, in context: NativeViewContext) -> NativeView {
-    let failure = Theme.failure.resolve(in: context)
-    let stack = NativeStack(spacing: Theme.Spacing.small)
+  private func errorSection(_ message: String, in ctx: NativeViewContext) -> NativeView {
+    let fail = ctx.tint(Theme.failure)
+    let stack = vCol()
     if unconfirmed || stranded {
       let reason =
         unconfirmed
         ? "The session left its old host, but we could not confirm the move completed. Check its current host before retrying."
         : "The session left its old host but didn’t start on the new one, so it isn’t running anywhere."
-      stack.append(
-        contentLabel(
-          reason + " Pick a host — including the one it came from — and try again.",
-          font: context.font(.body), color: failure))
-      stack.append(context.formDetail(message))
+      let full = reason + " Pick a host — including the one it came from — and try again."
+      stack.append(ctx.text(full, color: fail))
+      stack.append(ctx.formDetail(message))
     } else {
-      stack.append(contentLabel(message, font: context.font(.body), color: failure))
+      stack.append(ctx.text(message, color: fail))
     }
     return stack.named("host-move-error")
   }
   private func selectHost(_ next: String?) {
     guard hostID != next else { return }
-    let previous = hostID
-    hostID = next
-    hostChanged(from: previous)
+    let prev = hostID
+    (hostID, home) = (next, nil)
+    if isSwitch, prev != nil { (workspace, edited) = ("", false) }
+    // A new sandbox has no folders to default to.
+    guard let hostID, sandboxProvider == nil else { return }
+    Task {
+      let found = await actions.home(hostID)
+      guard self.hostID == hostID else { return }
+      home = found
+      if !edited, workspace.isEmpty, let found { workspace = found }
+    }
   }
   private func loadHosts() async {
     let result = await actions.loadHosts()
@@ -246,18 +226,6 @@ import OmnigentPlatform
       }
       selectHost(HostMoveRules.defaultHost(targets, kind: kind))
     case .failure(let failure): loadError = failure.message
-    }
-  }
-  private func hostChanged(from previous: String?) {
-    home = nil
-    if isSwitch, previous != nil { (workspace, edited) = ("", false) }
-    // A new sandbox has no folders to default to.
-    guard let hostID, sandboxProvider == nil else { return }
-    Task {
-      let found = await actions.home(hostID)
-      guard self.hostID == hostID else { return }
-      home = found
-      if !edited, workspace.isEmpty, let found { workspace = found }
     }
   }
   private func submit() async {
@@ -285,12 +253,4 @@ import OmnigentPlatform
     case .unconfirmed(let message): (stranded, unconfirmed, error) = (true, true, message)
     }
   }
-}
-func hostMoveField(_ prompt: String, text: NativeValue<String>, in context: NativeViewContext)
-  -> ContentField
-{
-  let field = ContentField(prompt, text: text, in: context)
-  field.setFont(.monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular))
-  field.setVerbatim()
-  return field
 }

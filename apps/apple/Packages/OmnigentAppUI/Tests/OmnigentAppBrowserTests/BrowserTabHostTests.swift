@@ -22,15 +22,24 @@ import Testing
   try act(val)
   return val
 }
-private func chk(_ flags: Bool...) { for ok in flags { #expect(ok) } }
+private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
+  for ok in flags { #expect(ok, sourceLocation: sourceLocation) }
+}
+private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val
+{ try #require(val, sourceLocation: sourceLocation) }
 
 struct BrowserTabHostTests {
+  struct TabWin {
+    let id: UUID
+    let groups: SessionTabGroups
+    let tabs: TabStore
+  }
   struct Fixture {
     let env: BrowserEnvironment
     let host: BrowserTabHost
     let suite = "BrowserTabHostTests.\(UUID().uuidString)"
     init() throws {
-      let defs = try #require(UserDefaults(suiteName: suite))
+      let defs = try req(UserDefaults(suiteName: suite))
       let prov = DefaultBrowserEngineProvider()
       env = BrowserEnvironment(
         directory: nil, provider: prov,
@@ -38,7 +47,7 @@ struct BrowserTabHostTests {
       host = BrowserTabHost(
         environment: env, agent: nil, logger: Logger(subsystem: "t", category: "t"))
     }
-    func window(_ sid: String = "s") -> (id: UUID, groups: SessionTabGroups, tabs: TabStore) {
+    func window(_ sid: String = "s") -> TabWin {
       let (groups, host, winID) = (SessionTabGroups(), host, UUID())
       groups.willClose = { tab in
         guard case .browser(let id) = tab.content else { return tab }
@@ -46,9 +55,8 @@ struct BrowserTabHostTests {
         do { closed.browserState = try host.close(id) } catch { Issue.record("close: \(error)") }
         return closed
       }
-      host.attach(window: winID, tabs: groups)
-      groups.show(.session(sid))
-      return (winID, groups, groups.group(sid))
+      _ = (host.attach(window: winID, tabs: groups), groups.show(.session(sid)))
+      return TabWin(id: winID, groups: groups, tabs: groups.group(sid))
     }
     func open(_ path: String, in tabs: TabStore, select: Bool = true) -> (id: UUID, tab: AppTab) {
       let page = host.makePage(url: URL(string: "https://example.com/\(path)"))
@@ -72,7 +80,6 @@ struct BrowserTabHostTests {
       try await Task.sleep(for: .milliseconds(10))
     }
   }
-
   @Test func closedTabsLinksRestoreAndWindowLifecycle() throws {
     let fix = try Fixture()
     defer { fix.removeDefaults() }
@@ -82,28 +89,25 @@ struct BrowserTabHostTests {
     chk(
       tabs.closed.map(\.id) == [tab.id], tabs.closed.first?.browserState != nil,
       env.recentlyClosed.states.isEmpty)
-    let reopened = try #require(tabs.reopenClosed())
+    let reopened = try req(tabs.reopenClosed())
     _ = fix.content(pageID, reopened.browserState)
     chk(
       reopened.content == .browser(browserID: pageID), tabs.closed.isEmpty,
       host.status(of: pageID)?.url?.host() == "example.com",
       run(tabs) { $0.close(reopened.id) }.closed.count == 1, env.recentlyClosed.states.isEmpty,
       env.reopenClosedTab() == nil)
-    let linkURL = try #require(url("?review=1#notes"))
+    let linkURL = try req(url("?review=1#notes"))
     let linkID = host.makePage(url: linkURL).id
-    let model = try #require(host.page(linkID))
-    let origProf = env.profiles.defaultProfileID
+    let (model, origProf) = try (req(host.page(linkID)), env.profiles.defaultProfileID)
     let workID = try env.profiles.create(name: "Work", color: .green).id
     try chk(
       !model.isActivated, host.reusableLinkURL(of: linkID) == linkURL,
       run(host) { _ in model.setAgentControl(.idle) }.reusableLinkURL(of: linkID) == nil,
       run(host) { _ in
-        model.setAgentControl(nil)
-        try env.profiles.setDefault(workID)
+        _ = try (model.setAgentControl(nil), env.profiles.setDefault(workID))
       }.reusableLinkURL(of: linkID) == nil,
       run(host) { _ in try env.profiles.setDefault(origProf) }.reusableLinkURL(of: linkID)
-        == linkURL,
-      run(host) { _ = try $0.close(linkID) }.reusableLinkURL(of: linkID) == nil)
+        == linkURL, run(host) { _ = try $0.close(linkID) }.reusableLinkURL(of: linkID) == nil)
     let (orig, assigned) = (host.makePage(url: nil), UUID())
     let copy = try host.restore(assigned, from: orig.state)
     try chk(
@@ -114,15 +118,14 @@ struct BrowserTabHostTests {
     let opt = second.open(
       .browser(browserID: basePage.id), browserState: basePage.state, browserLinkSessionID: "child")
     second.open(.newTab)
-    let opener = try #require(host.page(basePage.id))
+    let opener = try req(host.page(basePage.id))
     let popup = env.openTab(url: url("b"), profileID: opener.profileID, opener: opener)
-    let got = try #require(second.selected)
+    let got = try req(second.selected)
     second.select(opt.id)
     let bgTab = env.openTab(
       url: url("c"), profileID: opener.profileID, opener: opener, disposition: .backgroundTab)
     let bgItem = second.tabs.first { $0.content == .browser(browserID: bgTab.id) }
-    second.open(.newTab)
-    env.onSwitchToTab?(opener.id)
+    _ = (second.open(.newTab), env.onSwitchToTab?(opener.id))
     chk(
       first.tabs.count == 1, got.content == .browser(browserID: popup.id), got.browserState != nil,
       got.browserLinkSessionID == "child", host.status(of: popup.id)?.url?.path() == "/b",
@@ -141,12 +144,11 @@ struct BrowserTabHostTests {
       chk((host.page(tid) != nil) == detach, env.recentlyClosed.states.isEmpty)
     }
   }
-
   @Test func designRequestsAndDevToolsAgentControl() async throws {
     let fix = try Fixture()
     defer { fix.removeDefaults() }
     let (host, win) = (fix.host, fix.window("conv_a"))
-    var (delivered, stops): ([DesignOutboxRequest], Int) = ([], 0)
+    var (delivered, stops) = ([] as [DesignOutboxRequest], 0)
     let outbox = DesignRequestOutbox(
       timing: .init(poll: .milliseconds(5), turnStart: .milliseconds(10)),
       isRunning: { _ in false },
@@ -155,13 +157,13 @@ struct BrowserTabHostTests {
     host.attachDesignRequests(window: win.id, outbox: outbox)
     let page = host.makePage(url: URL(string: "https://app.example.test/a?secret=1"))
     win.tabs.open(.browser(browserID: page.id), browserState: page.state)
-    let model = try #require(host.page(page.id))
+    let model = try req(host.page(page.id))
     let elem = BrowserDesignElement(tag: "h1", text: "Welcome")
-    let req = BrowserDesignRequest(
+    let designReq = BrowserDesignRequest(
       content: .element(elem, request: "Bigger"), pageURL: model.url, screenshotPNG: Data([1]))
-    try host.queueDesignRequest(req, from: model)
+    try host.queueDesignRequest(designReq, from: model)
     try await waitFor { !delivered.isEmpty }
-    let sent = try #require(delivered.first)
+    let sent = try req(delivered.first)
     try await waitFor { model.designTools.notice?.message == DesignRequestOutbox.Copy.sent }
     let draw = BrowserDesignRequest(
       content: .drawing(note: "", marks: 2), pageURL: model.url, screenshotPNG: Data([2]))
@@ -185,7 +187,7 @@ struct BrowserTabHostTests {
     }
     try setAgent("active") { stops += 1 }
     let agentOwners = await host.devToolsTabs(sessionID: "s").map(\.owner)
-    let agentModel = try #require(host.page(agentID))
+    let agentModel = try req(host.page(agentID))
     chk(host.status(of: agentID)?.agentControl == .active, agentOwners == ["agent"])
     agentModel.performAgentControl(.takeOver)
     try setAgent("active") { stops += 1 }
@@ -203,16 +205,13 @@ struct BrowserTabHostTests {
       #expect(devWin.groups.liveSessionIDs.contains("s") == live)
     }
   }
-}
-
-#if os(macOS)
-  extension BrowserTabHostTests {
+  #if os(macOS)
     @Test func focusedKeyboardAndPaneCommands() async throws {
       let fix = try Fixture()
       defer { fix.removeDefaults() }
       let host = fix.host
       let page = host.makePage(url: URL(string: "data:text/html,page"))
-      let model = try #require(host.page(page.id))
+      let model = try req(host.page(page.id))
       let single = OffscreenWindow(fix.content(page.id, page.state), width: 700, height: 500)
       defer { single.close() }
       #expect(
@@ -222,10 +221,8 @@ struct BrowserTabHostTests {
           } == true
         })
       let pages = [host.makePage(url: nil), host.makePage(url: nil)]
-      let first = try #require(host.models[pages[0].id])
-      let second = try #require(host.models[pages[1].id])
-      let row = NativeStack(.horizontal)
-      let views = pages.map { fix.content($0.id, $0.state) }
+      let (first, second) = (try req(host.models[pages[0].id]), try req(host.models[pages[1].id]))
+      let (row, views) = (NativeStack(.horizontal), pages.map { fix.content($0.id, $0.state) })
       for item in views { row.append(item, share: 1) }
       let screen = OffscreenWindow(row, width: 1000, height: 450)
       defer { screen.close() }
@@ -240,9 +237,9 @@ struct BrowserTabHostTests {
       }
       select(0)
       #expect(await screen.waitUntil { cmds.activeBrowserTab?.model === first })
-      let (firstPage, secondPage) = (try #require(first.tab), try #require(second.tab))
+      let (firstPage, secondPage) = (try req(first.tab), try req(second.tab))
       select(1)
-      let active = try #require(cmds.activeBrowserTab)
+      let active = try req(cmds.activeBrowserTab)
       active.model.toggleMute()
       chk(active.model === second, second.isMuted, !first.isMuted)
       for (pane, hidden, exp) in [
@@ -253,5 +250,5 @@ struct BrowserTabHostTests {
       }
       chk(first.tab === firstPage, second.tab === secondPage)
     }
-  }
-#endif
+  #endif
+}

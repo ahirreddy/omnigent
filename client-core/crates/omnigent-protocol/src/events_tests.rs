@@ -1,12 +1,11 @@
-//! Server stream event wire decoding, unknown forward-compatibility, strict error guards,
-//! fixture sweeps, and recorded SSE frame snapshots.
-
+//! Server stream event wire decoding, unknown forward-compatibility, strict guards, and snapshots.
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::Field;
 use crate::elicitation::{ElicitationAction, ElicitationResolution};
 use crate::items::ItemData;
 use crate::test_support::{all_fixtures, asserts, chk, eqs, fixture_lines, parse_json};
+use crate::wire_enum::table;
 use serde_json::json;
 fn decode(value: Value) -> ServerStreamEvent {
     let text = value.to_string();
@@ -15,7 +14,6 @@ fn decode(value: Value) -> ServerStreamEvent {
 fn decode_str(raw: &str) -> ServerStreamEvent {
     decode(parse_json(raw))
 }
-
 #[test]
 fn known_union_dispatch_sparse_fields_and_bounded_unknown_fallback() {
     use ServerStreamEvent as E;
@@ -46,7 +44,6 @@ fn known_union_dispatch_sparse_fields_and_bounded_unknown_fallback() {
         (serde_json::to_value(&unk).unwrap()["id"].as_str(), decode_str(r#"{"type":"session.model","model":"m"}"#).unknown_display_text()) => (Some("future-event"), None);
     }
 }
-
 #[test]
 fn typed_events_elicitations_todos_and_malformed_guards() {
     use ServerStreamEvent as E;
@@ -57,7 +54,7 @@ fn typed_events_elicitations_todos_and_malformed_guards() {
     ) else {
         panic!()
     };
-    for raw in [
+    for raw in table!(
         r#""session.status""#,
         r#"{"type":""}"#,
         r#"{"type":"session.status"}"#,
@@ -67,8 +64,8 @@ fn typed_events_elicitations_todos_and_malformed_guards() {
         r#"{"type":"response.elicitation_request","elicitation_id":"","params":{}}"#,
         r#"{"type":"response.output_item.done","item":{"id":"m","type":"message","content":"no role"}}"#,
         r#"{"type":"session.goal.updated","conversation_id":"s","source":"codex-native","reported_at":42}"#,
-        r#"{"type":"session.background_tasks","background_task_count":-1}"#,
-    ] {
+        r#"{"type":"session.background_tasks","background_task_count":-1}"#
+    ) {
         assert!(E::from_value(parse_json(raw)).is_err(), "{raw}");
     }
     chk! {
@@ -83,7 +80,6 @@ fn typed_events_elicitations_todos_and_malformed_guards() {
     }
     eqs! { todos.valid_todos().into_iter().map(|t| t.key).collect::<Vec<_>>() => ["toolu_1", "task-3"]; }
 }
-
 #[test]
 fn every_fixture_event_decodes_and_recorded_stream_frames_snapshot() {
     let (mut rejected, mut unknown, mut decoded) = (Vec::new(), Vec::new(), 0);
@@ -124,12 +120,12 @@ fn every_fixture_event_decodes_and_recorded_stream_frames_snapshot() {
     unknown.sort();
     unknown.dedup();
     assert_eq!(unknown, ["session.skills"]);
-    for needle in [
+    for needle in table!(
         r#""context_tokens":"bad""#,
         r#""context_tokens":-1"#,
         r#""reasoning_effort":42"#,
-        r#""index":0.5"#,
-    ] {
+        r#""index":0.5"#
+    ) {
         assert!(rejected.iter().any(|r| r.contains(needle)), "{needle}");
     }
     assert!(rejected.len() == 4 && decoded > 250, "{decoded}");

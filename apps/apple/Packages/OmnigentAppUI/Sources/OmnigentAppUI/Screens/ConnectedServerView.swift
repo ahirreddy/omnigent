@@ -16,13 +16,13 @@ public import OmnigentUIComponents
 /// The signed-in server's adaptive sidebar, detail and inspector.
 public struct ConnectedServerView {
   let session: ServerSession
-  @NativeValue private var selection: SidebarDestination?
+  @NativeValue private var selection: NavTarget?
   let isWindowFocused: Bool
   private let opener: ExternalURLOpener
-  let openInNewWindow: (@MainActor (String) -> Void)?
+  let openInNewWindow: IDAction?
   private let tabContext: TabWindowContext
   let serverSwitching: ServerSwitching?
-  var context = NativeViewContext()
+  var context = ViewContext()
   var sidebar = SidebarModel()
   var sidebarMemo = SidebarStateMemo()
   weak var tabEffects: WindowTabEffects?
@@ -45,14 +45,12 @@ public struct ConnectedServerView {
     tabContext: TabWindowContext = TabWindowContext(), serverSwitching: ServerSwitching? = nil
   ) {
     (self.session, _selection, self.isWindowFocused) = (session, selection, isWindowFocused)
-    (self.opener, self.openInNewWindow, self.tabContext, self.serverSwitching) = (
-      opener, openInNewWindow, tabContext, serverSwitching
-    )
+    (self.opener, self.openInNewWindow, self.tabContext) = (opener, openInNewWindow, tabContext)
+    self.serverSwitching = serverSwitching
   }
   init(
-    session: ServerSession, selection: NativeValue<SidebarDestination?>, sidebar: SidebarModel,
-    opener: ExternalURLOpener, openInNewWindow: (@MainActor (String) -> Void)?,
-    serverSwitching: ServerSwitching?
+    session: ServerSession, selection: NativeValue<NavTarget?>, sidebar: SidebarModel,
+    opener: ExternalURLOpener, openInNewWindow: IDAction?, serverSwitching: ServerSwitching?
   ) {
     self.init(
       session: session, selection: selection, opener: opener, openInNewWindow: openInNewWindow,
@@ -61,16 +59,16 @@ public struct ConnectedServerView {
   }
   var connection: ConnectionStore { session.connection }
   var sidebarModel: SidebarModel { sidebar }
-  var selectionBinding: NativeValue<SidebarDestination?> { $selection }
+  var selectionBinding: NativeValue<NavTarget?> { $selection }
   /// The connected server’s sidebar and selected destination.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let mount = NativeSlot(content: nil)
+    let mount = Slot()
     update(mount, in: context)
     return mount
   }
   /// Updates presentation and routing without remounting tabs.
   public func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let mount = view as? NativeSlot else { return }
+    guard let mount = view as? Slot else { return }
     if let window = mount.content as? ConnectedWindow, window.session === session {
       window.apply(self, in: context)
     } else {
@@ -102,20 +100,18 @@ public struct ConnectedServerView {
       server: connection.connectedServer, servers: serverSwitching?.choices ?? [],
       hasProjectDirectory: context.hingePosture != .unavailable)
     let tabs = session.tabs
-    (state.gridAccount, state.gridSessions, state.grids) = (
-      tabs.gridAccount, Set(tabs.currentGrid?.sessions ?? []),
-      tabs.savedGrids.map { SidebarGrid(id: $0.id, title: $0.title(sessionTitle)) }
-    )
+    state.gridAccount = tabs.gridAccount
+    state.gridSessions = Set(tabs.currentGrid?.sessions ?? [])
+    state.grids = tabs.savedGrids.map { SidebarGrid(id: $0.id, title: $0.title(sessionTitle)) }
     (state.undo, state.disclosureAccount, state.collapsedFamilies) = (
       sidebar.undo?.banner ?? savedViewUndo, disclosureAccount ?? "", collapsedFamilies
     )
     state = SidebarNestedDraftRows.applied(
       to: state, creation: connection.creationStore, list: connection.sessionList)
     SidebarAdapter.applyOfferedPages(connection, to: &state)
-    (state.projectRunChoices, state.pagesFailure, state.account, state.savedListNotice) = (
-      newProjectRunChoices, SidebarAdapter.pagesFailure(connection), signOutAccount,
-      SidebarAdapter.savedListNotice(connection)
-    )
+    state.projectRunChoices = newProjectRunChoices
+    (state.pagesFailure, state.account) = (SidebarAdapter.pagesFailure(connection), signOutAccount)
+    state.savedListNotice = SidebarAdapter.savedListNotice(connection)
     state.projectSort = connection.sessionList.projectSortMode.map {
       $0 == .manual ? .manual : .alphabetical
     }
@@ -127,8 +123,15 @@ public struct ConnectedServerView {
       windowTabs.linkOpener(opener, inApp: openLinksInApp, from: source, in: ownerID),
       openSettings: context.openSettingsAt)
   }
+  private func openWorkflow(_ id: String) {
+    connection.workflows?.requestedWorkflowID = id
+    selectionBinding.value = .workflows
+  }
+  private func quickView(_ id: String) -> NativeView {
+    QuickViewConversation(context: context) { chat(id) }
+  }
   private func detail(
-    _ destination: SidebarDestination?, in ownerID: String? = nil, sideChatOf source: String? = nil
+    _ destination: NavTarget?, in ownerID: String? = nil, sideChatOf source: String? = nil
   ) -> any PageContent {
     switch destination {
     case .session(let id):
@@ -138,7 +141,7 @@ public struct ConnectedServerView {
       return WaitingPage(title: "Opening the session\u{2026}")
     case .newSession, .nestedSession:
       let selection = selectionBinding
-      let open: @MainActor (String) -> Void = { selection.wrappedValue = .session($0) }
+      let open: IDAction = { selection.value = .session($0) }
       if case .nestedSession(let sourceID) = destination {
         return NewSessionContainer(
           connection: connection, form: session.nestedComposerDrafts.form(for: sourceID),
@@ -146,15 +149,10 @@ public struct ConnectedServerView {
           openWithNotice: {
             open($0)
             tabFailure = $1
-          }, continueInNewSession: { selection.wrappedValue = .newSession },
+          }, continueInNewSession: { selection.value = .newSession },
           nestedDrafts: session.nestedComposerDrafts)
       }
-      return NewSessionContainer(
-        connection: connection, open: open,
-        openWorkflow: { [connection] id in
-          connection.workflows?.requestedWorkflowID = id
-          selection.wrappedValue = .workflows
-        })
+      return NewSessionContainer(connection: connection, open: open, openWorkflow: openWorkflow)
     case .inbox:
       return InboxTriageAdapter(
         connection: connection, open: { selection = .session($0) },
@@ -166,21 +164,16 @@ public struct ConnectedServerView {
     case .canvas:
       return CanvasAdapter(
         connection: connection, open: showInPlace,
-        newSession: { project in
-          if let project {
+        newSession: {
+          if let project = $0 {
             newSession(in: project)
           } else {
-            selectionBinding.wrappedValue = .newSession
+            selectionBinding.value = .newSession
           }
-        }, tabs: session.tabs, chat: { id in QuickViewConversation(context: context) { chat(id) } },
-        projectActions: sidebarActions)
+        }, tabs: session.tabs, chat: quickView, projectActions: sidebarActions)
     case .automations:
       return AutomationsAdapter(
-        connection: connection, open: showInPlace,
-        openWorkflow: { [connection, selectionBinding] id in
-          connection.workflows?.requestedWorkflowID = id
-          selectionBinding.wrappedValue = .workflows
-        })
+        connection: connection, open: showInPlace, openWorkflow: openWorkflow)
     case .workflows:
       let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
       func target(_ workflow: SavedWorkflow) -> WorkflowLaunchTarget {
@@ -193,23 +186,23 @@ public struct ConnectedServerView {
           openSession: showInPlace,
           openTask: { sessionID, stepID in
             connection.tasks(sessionID)?.taskToShow = stepID
-            selection.wrappedValue = .session(sessionID)
+            selection.value = .session(sessionID)
           }, openAutomation: openAutomation,
           run: {
             connection.creation()?.workflowLaunch = .run(target($0))
-            selection.wrappedValue = .newSession
+            selection.value = .newSession
           },
           createAutomation: {
             connection.workflows?.pendingAutomation = $0
-            selection.wrappedValue = .automations
+            selection.value = .automations
           },
           plan: { detail in
             connection.creation()?.workflowLaunch = .plan(
               target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
-            selection.wrappedValue = .newSession
+            selection.value = .newSession
           },
           chat: { id in
-            let host = NativeSlot(content: nil)
+            let host = Slot()
             host.content =
               chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
             host.attachmentDidChange = { attached in
@@ -225,17 +218,17 @@ public struct ConnectedServerView {
     case .extensionPage(let extensionID, let route):
       return ExtensionPageAdapter(
         connection: connection, extensionID: extensionID, route: route,
-        show: { [selectionBinding] in selectionBinding.wrappedValue = $0 },
+        show: { [selectionBinding] in selectionBinding.value = $0 },
         newSession: { [connection, selectionBinding] project in
           if let project { connection.creation()?.pendingProject = project }
-          selectionBinding.wrappedValue = .newSession
+          selectionBinding.value = .newSession
         })
     case .usage: return UsageAdapter(connection: connection, open: showInPlace)
     case .project(let id):
       return ProjectBoardContainer(
         session: session, folderID: id, sidebarActions: sidebarActions,
         details: sidebarModel.display.details, open: showInPlace, newSession: newSession(in:),
-        chat: { id in QuickViewConversation(context: context) { chat(id) } })
+        chat: quickView)
     case nil:
       return UnavailablePage(
         title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
@@ -247,13 +240,12 @@ public struct ConnectedServerView {
   {
     guard let conversation = connection.openConversation(id) else { return nil }
     let summary = connection.sessionList.sessionWithoutActivity(id)
-    let hostsPanel = SessionChromeState.isWindowHosted
-    let offered = connection.pages?.offered
+    let (hostsPanel, offered) = (SessionChromeState.isWindowHosted, connection.pages?.offered)
     let workflows: TasksAdapter.Workflows? =
       if offered?.workflows == true, let store = connection.workflows {
         TasksAdapter.Workflows(
           store: store, sharing: offered?.workflowSharing == true,
-          openSession: { [selectionBinding] in selectionBinding.wrappedValue = .session($0) })
+          openSession: { [selectionBinding] in selectionBinding.value = .session($0) })
       } else { nil }
     return ConversationContainer(
       conversation: conversation, summary: summary, terminals: session.terminals(of: id),
@@ -288,13 +280,13 @@ public struct ConnectedServerView {
       fail: { tabFailure = $0 }, supportsSplit: context.layoutWidth != .compact,
       openInNewWindow: openInNewWindow, chooseNewTabSession: { tabEffects?.chooseNewTabSession() })
   }
-  var renameSessionOfTab: @MainActor (String) -> Void {
+  var renameSessionOfTab: IDAction {
     let (model, tabs, list) = (sidebarModel, session.tabs, connection.sessionList)
     return { model.askToRename(tabID: $0, tabs: tabs, list: list) }
   }
-  func restore(_ saved: SidebarDestination?) {
+  func restore(_ saved: NavTarget?) {
     let selection = selectionBinding
-    session.restoreTabPage(saved, current: selection.wrappedValue) { selection.wrappedValue = $0 }
+    session.restoreTabPage(saved, current: selection.value) { selection.value = $0 }
   }
   func openAutomation(_ automationID: String) {
     connection.pages?.requestedAutomationID = automationID
@@ -314,16 +306,14 @@ public struct ConnectedServerView {
     let (routes, store) = (windowTabs, tabs.current)
     let page = store == nil ? tabs.page.map { AppTab(id: "page", content: AppTabContent($0)) } : nil
     let kept: [AppTab] =
-      if context.layoutWidth == .compact {
-        (tabs.selected ?? page).map { [$0] } ?? []
-      } else {
+      if context.layoutWidth == .compact { (tabs.selected ?? page).map { [$0] } ?? [] } else {
         tabs.keptAlive().filter { tab in
           tabs.quickViewSessionID.map { tab.content.conversationID != $0 } ?? true
         } + (page.map { [$0] } ?? [])
       }
     let shownID = store?.selectedID ?? page?.id ?? ""
     func pane(_ tab: AppTab) -> WorkspacePane {
-      func show(_ view: NativeView, in local: NativeViewContext) {
+      func show(_ view: NativeView, in local: ViewContext) {
         var values = local
         values.transcriptReadingPlace = tabs.readingPlace(for: tab)
         if case .pullRequest = tab.content { values.reviewTabID = tab.id }
@@ -360,8 +350,7 @@ public struct ConnectedServerView {
             switch tab.content {
             case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations,
               .workflows, .usage, .grid, .extensionPage, .project:
-              detail(
-                tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
+              detail(tab.content.destination ?? tab.content.sessionID.map(NavTarget.session))
             case .newTab:
               if routes.store?.openingRemoteBrowsers[tab.id] != nil {
                 WaitingPage(
@@ -392,7 +381,7 @@ public struct ConnectedServerView {
               BrowserTabContainer(
                 host: tabContext.browser, tab: tab, browserID: browserID,
                 navigation: BrowserTabNavigation(
-                  showSessions: { selectionBinding.wrappedValue = nil },
+                  showSessions: { selectionBinding.value = nil },
                   tabsButton: { tabsButton(routes).makeView(in: $0) }),
                 changed: { [tabs = session.tabs] in
                   tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged()
@@ -414,7 +403,7 @@ public struct ConnectedServerView {
                   await routes.openRemoteBrowser(
                     in: sessionID, profile: record.profile, url: url, replacing: tab.id,
                     requiring: tab.content)
-                }, showSessions: { selectionBinding.wrappedValue = nil },
+                }, showSessions: { selectionBinding.value = nil },
                 tabsButton: { tabsButton(routes) })
             }
           })
@@ -441,8 +430,8 @@ public struct ConnectedServerView {
       state: strip?.state ?? TabsState(), actions: strip?.actions ?? TabActions())
   }
   private func browserHandoffBanner(
-    sessionID: String, tabID: String, remote: Bool, in context: NativeViewContext,
-    handBack: @escaping @MainActor () -> Void
+    sessionID: String, tabID: String, remote: Bool, in context: ViewContext,
+    handBack: @escaping VoidAction
   ) -> NativeView? {
     guard let decisions = connection.conversation(sessionID)?.decisions,
       let card = decisions.browserHandoff(remote: remote, tabID: tabID)
@@ -469,7 +458,7 @@ public struct ConnectedServerView {
   }
   func addNestedAgent(beside sourceID: String) {
     collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
-    selectionBinding.wrappedValue = .nestedSession(sourceID: sourceID)
+    selectionBinding.value = .nestedSession(sourceID: sourceID)
   }
   func deleteNestedDraft(rowID: String) {
     guard let creation = connection.creationStore,
@@ -477,8 +466,8 @@ public struct ConnectedServerView {
       draft.createdSessionID == nil
     else { return }
     let sourceID = draft.source.id
-    if selectionBinding.wrappedValue == .nestedSession(sourceID: sourceID) {
-      selectionBinding.wrappedValue = .session(sourceID)
+    if selectionBinding.value == .nestedSession(sourceID: sourceID) {
+      selectionBinding.value = .session(sourceID)
     }
     creation.closeNestedDraft(key: draft.key)
     creation.composerDrafts[sourceID] = nil
@@ -510,9 +499,9 @@ public struct ConnectedServerView {
       panel: tabs.shownPanel.value)
   }
   // swiftlint:disable cyclomatic_complexity
-  func serverLinkOpener(
-    _ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?
-  ) -> ExternalURLOpener {
+  func serverLinkOpener(_ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?)
+    -> ExternalURLOpener
+  {
     let (account, baseURL) = (
       connection.connectedServer?.accountId, connection.connectedServer?.baseUrl
     )
@@ -525,21 +514,21 @@ public struct ConnectedServerView {
         return await fallback.open(url)
       }
       if let destination = session.applyImmediateRoute(route) {
-        selection.wrappedValue = destination
+        selection.value = destination
         return true
       }
       switch route {
-      case .home, .register: selection.wrappedValue = nil
+      case .home, .register: selection.value = nil
       case .conversation(let sessionID):
-        selection.wrappedValue = await session.showLinkedSession(sessionID)
+        selection.value = await session.showLinkedSession(sessionID)
       case .file(let sessionID, let path, let commentID):
         guard session.connection.connectedServer?.accountId == account,
           let destination = await session.showLinkedFile(path, commentID: commentID, in: sessionID)
         else { return false }
-        selection.wrappedValue = destination
+        selection.value = destination
       case .message(let sessionID, let messageID):
         session.transcriptFocus.focus(messageID, in: sessionID)
-        selection.wrappedValue = await session.showLinkedSession(sessionID)
+        selection.value = await session.showLinkedSession(sessionID)
       case .settings(let section):
         guard let openSettings else { return await fallback.open(url) }
         openSettings(DeepLinkDestinations.settings(section: section, server: settingsServer))
@@ -550,7 +539,7 @@ public struct ConnectedServerView {
     }
   }
   // swiftlint:enable cyclomatic_complexity
-  func openNestPicker(for session: OmnigentUIComponents.SessionSummary) {
+  func openNestPicker(for session: UISession) {
     let list = connection.sessionList
     sidebarModel.nestPicker = NestPickerFlow(
       session: session,
@@ -559,7 +548,7 @@ public struct ConnectedServerView {
   }
   func nestPickerSheet(_ flow: NestPickerFlow) -> NestPickerSheet {
     let state = sidebarState
-    let close: @MainActor () -> Void = { [model = sidebarModel] in
+    let close: VoidAction = { [model = sidebarModel] in
       flow.close()
       model.nestPicker = nil
     }
@@ -573,15 +562,14 @@ public struct ConnectedServerView {
       query: NativeValue.bind(flow, \.query),
       actions: NestPickerActions(
         join: { move($0.id) },
-        leave: flow.session.family != nil ? { @MainActor in move(nil) } : nil,
-        more: flow.more, dismiss: close))
+        leave: flow.session.family != nil ? { @MainActor in move(nil) } : nil, more: flow.more,
+        dismiss: close))
   }
   func withProjectActions(_ actions: SidebarActions) -> SidebarActions {
     var actions = actions
     let (list, model) = (connection.sessionList, sidebarModel)
-    (actions.repositoryProjects, actions.newSessionInProject) = (
-      repositoryProjectActions(), newSession(in:)
-    )
+    actions.repositoryProjects = repositoryProjectActions()
+    actions.newSessionInProject = newSession(in:)
     actions.createProject = asyncAction { name, icon, moving in
       if let project = await list.createProject(named: name, icon: icon), let moving {
         await list.move(moving.id, to: project)
@@ -622,7 +610,7 @@ public struct ConnectedServerView {
   }
   func newSession(in project: SessionProject) {
     connection.creation()?.pendingProject = ProjectSummary(project)
-    selectionBinding.wrappedValue = .newSession
+    selectionBinding.value = .newSession
   }
   func projectSettingsSheet(_ flow: ProjectSettingsFlow) -> ProjectSettingsPage {
     let (model, list) = (sidebarModel, connection.sessionList)
@@ -676,16 +664,15 @@ public struct ConnectedServerView {
           workspace: draft.workspace.isEmpty ? nil : draft.workspace)
       ).errorMessage
     }
-    (
-      actions.createFolder, actions.browse, actions.problem, actions.repositoryPickerActions,
-      actions.cloneDestination
-    ) = (
-      {
-        await connection.sessionList.createProjectFolder(hostID: $0, name: $1).mapError(
-          FolderBrowseError.init)
-      }, browseProjectFolders, { projectRepositoryProblem(url: $0, branch: $1) },
-      { SandboxChoices.repositoryActions(sandboxes, set: $0) }, { defaultCloneDestination(url: $0) }
+    actions.createFolder = {
+      await connection.sessionList.createProjectFolder(hostID: $0, name: $1).mapError(
+        FolderBrowseError.init)
+    }
+    (actions.browse, actions.problem) = (
+      browseProjectFolders, { projectRepositoryProblem(url: $0, branch: $1) }
     )
+    actions.repositoryPickerActions = { SandboxChoices.repositoryActions(sandboxes, set: $0) }
+    actions.cloneDestination = { defaultCloneDestination(url: $0) }
     actions.repositoryPicker = { repos in
       var choices = SandboxChoices()
       choices.repos = repos
@@ -716,53 +703,47 @@ public struct ConnectedServerView {
 private struct ConnectedTabs: PageContent {
   let split: TabSplitView<AppTab>
   let empty: (any PageContent)?
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let host = NativeLayoutView(frame: .zero)
     host.addSubview(split.makeView(in: context))
-    let slot = NativeSlot(content: empty?.makeView(in: context))
+    let slot = Slot(content: empty?.makeView(in: context))
     slot.isHidden = empty == nil
     host.addSubview(slot)
     return host
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let tabs = view.subviews.first, let slot = view.subviews.last as? NativeSlot else {
-      return
-    }
+  func update(_ view: NativeView, in context: ViewContext) {
+    guard let tabs = view.subviews.first, let slot = view.subviews.last as? Slot else { return }
     split.update(tabs, in: context)
     (slot.content, slot.isHidden) = (empty?.makeView(in: context), empty == nil)
   }
 }
 private final class ConnectedDetail: NativeSlot {
-  private let issues = NativeSlot(content: nil)
-  private let failure = NativeSlot(content: nil)
-  private let detail = WindowPage(frame: .zero)
+  private let (issues, failure, detail) = (Slot(), Slot(), WindowPage(frame: .zero))
   private var chrome: (wiring: SessionChromeWiring, container: SessionChromeContainer)?
-  init(_ window: ConnectedServerView, in context: NativeViewContext) {
+  init(_ window: ConnectedServerView, in context: ViewContext) {
     super.init(frame: .zero)
-    let stack = NativeStack(views: [issues, failure])
+    let body: NativeView
     if SessionChromeState.isWindowHosted {
       let wiring = SessionChromeWiring()
       let container = SessionChromeContainer(
         session: window.session, wiring: wiring, content: detail)
-      chrome = (wiring, container)
-      stack.append(container, share: 1)
+      (chrome, body) = ((wiring, container), container)
     } else {
-      stack.append(detail, share: 1)
+      body = detail
     }
-    content = stack
+    content = NativeStack.filling(head: [issues, failure], fill: body)
     apply(window, in: context)
   }
-  func apply(_ window: ConnectedServerView, in context: NativeViewContext) {
+  func apply(_ window: ConnectedServerView, in context: ViewContext) {
     let session = window.session
-    issues.content = ConnectionIssuesBanner(connection: session.connection) {
-      session.reconnect()
-    }.makeView(in: context)
+    issues.content = ConnectionIssuesBanner(connection: session.connection) { session.reconnect() }
+      .makeView(in: context)
     failure.content = ObservedContent {
       window.tabFailure
     } render: {
       $0.map { TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context) }
     }
-    let render: @MainActor (NativeViewContext) -> Void = { [weak detail] values in
+    let render: @MainActor (ViewContext) -> Void = { [weak detail] values in
       var view = window
       view.context = values
       detail?.apply(in: values, page: view.tabDetail)
@@ -776,11 +757,10 @@ private final class ConnectedDetail: NativeSlot {
   }
 }
 private final class QuickViewConversation: NativeSlot {
-  private let observation = NativeObservation()
-  init(context: NativeViewContext, chat: @escaping () -> ConversationContainer?) {
+  private let observation = Watch()
+  init(context: ViewContext, chat: @escaping () -> ConversationContainer?) {
     super.init(frame: .zero)
-    var context = context
-    context.presentationAnchor = self
+    let values = context.setting(\.presentationAnchor, self)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       guard attached else {
@@ -796,7 +776,7 @@ private final class QuickViewConversation: NativeSlot {
           return
         }
         if content is LoadingCaptionView { content = nil }
-        mount(model, in: context)
+        mount(model, in: values)
       }
     }
   }
@@ -810,18 +790,16 @@ private struct SessionGridPage: PageContent {
   let panel: Bool
   var tabs: SessionTabGroups { window.session.tabs }
   var title: String { grid.title(window.sessionTitle) }
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let view = SessionGridSurface(frame: .zero)
     view.show(self, in: context)
     return view
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: ViewContext) {
     (view as? SessionGridSurface)?.show(self, in: context)
   }
-  func show(_ cell: SidebarGrid, in view: NativeView, context: NativeViewContext, focus: Int) {
-    var values = context
-    values.gridComposerFocusRequest = focus
-    (view as? WindowPage)?.apply(in: values) {
+  func show(_ cell: SidebarGrid, in view: NativeView, context: ViewContext, focus: Int) {
+    (view as? WindowPage)?.apply(in: context.setting(\.gridComposerFocusRequest, focus)) {
       guard let chat = window.chat(cell.id) else {
         return WaitingPage(title: "Loading conversation…")
       }
@@ -830,7 +808,7 @@ private struct SessionGridPage: PageContent {
       return GridCellPage(cell: cell, page: self, chat: chat, terminalAvailable: hasTerminal)
     }
   }
-  func rename(in context: NativeViewContext) {
+  func rename(in context: ViewContext) {
     let value = NativeValue.local(grid.name ?? title)
     context.presentSheet("Rename Grid", size: CGSize(width: 340, height: 118), showsDone: false) {
       sheet in
@@ -845,25 +823,17 @@ private struct SessionGridPage: PageContent {
   }
 }
 private final class SessionGridSurface: NativeSlot {
-  private let title = NativeSlot(content: nil)
-  private let arranger = NativeSlot(content: nil)
-  private let panel = NativeSlot(content: nil)
-  private let panes = NativeSlot(content: nil)
-  private var page: SessionGridPage?
-  private var keyboardFocusRequests: [String: Int] = [:]
+  private let (title, arranger, panel, panes) = (Slot(), Slot(), Slot(), Slot())
+  private var (page, keyboardFocusRequests): (SessionGridPage?, [String: Int]) = (nil, [:])
   override init(frame: CGRect) {
     super.init(frame: frame)
     let bar = NativeStack(
-      .horizontal, spacing: 8, insets: .init(horizontal: 16, vertical: 6), alignment: .center)
-    bar.append(title)
+      .horizontal, spacing: 8, insets: .init(horizontal: 16, vertical: 6), views: [title])
     bar.appendSpace()
-    bar.append(arranger)
-    bar.append(panel)
-    let column = NativeStack(views: [bar, contentDivider()])
-    column.append(panes, share: 1)
-    content = column
+    for view in [arranger, panel] { bar.append(view) }
+    content = NativeStack.filling(head: [bar, contentDivider()], fill: panes)
   }
-  func show(_ page: SessionGridPage, in context: NativeViewContext) {
+  func show(_ page: SessionGridPage, in context: ViewContext) {
     if self.page?.grid.id != page.grid.id { keyboardFocusRequests.removeAll() }
     self.page = page
     let tabs = page.tabs
@@ -935,17 +905,17 @@ private struct GridCellPage: PageContent {
   let page: SessionGridPage
   let chat: ConversationContainer
   let terminalAvailable: Bool
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let view = SessionGridDropView(content: GridCellSurface(frame: .zero))
+  func makeView(in context: ViewContext) -> NativeView {
+    let view = SessionGridDropView(content: HeaderBodySlot())
     update(view, in: context)
     return view
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let drop = view as? SessionGridDropView, let column = drop.content as? GridCellSurface
+  func update(_ view: NativeView, in context: ViewContext) {
+    guard let drop = view as? SessionGridDropView, let column = drop.content as? HeaderBodySlot
     else { return }
     let tabs = page.tabs
     let mode = page.terminal.contains(cell.id) ? SessionViewMode.terminal : .chat
-    column.bar.mount(
+    column.header.mount(
       SessionGridPaneBar(
         cell: cell, number: page.grid.layout.paneNumbers[cell.id], grid: page.grid.id,
         account: tabs.gridAccount, focused: cell.id == page.focused,
@@ -955,25 +925,14 @@ private struct GridCellPage: PageContent {
           tabs.setViewMode($0, for: cell.id)
         }, expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) }),
       in: context)
-    if column.conversation !== chat.conversation {
-      (column.conversation, column.main.content) = (chat.conversation, nil)
+    if column.owner !== chat.conversation {
+      (column.owner, column.body.content) = (chat.conversation, nil)
     }
-    column.main.mount(chat, in: context)
+    column.body.mount(chat, in: context)
     drop.configure(
       account: tabs.gridAccount, grid: page.grid.id, acceptsSessions: page.cells.count < 4,
       move: { tabs.moveGridCell($0, beside: cell.id, edge: $1) },
       split: { tabs.gridSplit($0, beside: cell.id, edge: $1) })
-  }
-  private final class GridCellSurface: NativeSlot {
-    let bar = NativeSlot(content: nil)
-    let main = NativeSlot(content: nil)
-    weak var conversation: ConversationStore?
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      let column = NativeStack(views: [bar])
-      column.append(main, share: 1)
-      content = column
-    }
   }
 }
 extension ProjectSettingsSheet: PageContent {}

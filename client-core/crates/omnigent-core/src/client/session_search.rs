@@ -1,124 +1,46 @@
-//! Server-side session search (`GET /v1/sessions?search_query=`), for the command palette's title matches beyond the loaded list and its "In messages" group.
+//! Server-side session search (`GET /v1/sessions?search_query=`).
 
 use omnigent_protocol::FromWire;
 use omnigent_protocol::sessions::SessionList;
 
+use super::lock;
 use super::requests::{malformed_detail, page_query};
 use super::sessions::{SessionProjection, SessionSummary};
-use super::{ClientCore, SessionError, lock};
-use crate::http::HttpTransport;
-use crate::macros::pub_structs;
 
-client_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SearchScope => "Which matches a search returns." {
-        Title, Content,
-    }
-}
-
-impl SearchScope {
-    const fn wire(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Content => "content",
-        }
-    }
-}
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// The first `limit` sessions matching `query` in `scope`, archived included, most recent first.
-    pub async fn search_sessions(
-        &self,
-        query: &str,
-        scope: SearchScope,
-        limit: u32,
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        dispatch!(
-            self,
-            self.search(Some((query, scope)), true, None, limit).await
-        )
-        .map(|page| page.sessions)
-    }
-
-    /// The latest sessions for the palette, including archived sessions, without changing the sidebar.
-    pub async fn recent_palette_sessions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        dispatch!(self, self.search(None, true, None, limit).await).map(|page| page.sessions)
-    }
-
-    /// The page after `after` (the first when `None`) of up to `limit` sessions matching `query` in `scope`, archived ones only when `include_archived`, most recent first.
-    pub async fn search_session_page(
-        &self,
-        query: &str,
-        scope: SearchScope,
-        include_archived: bool,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SessionSearchPage, SessionError> {
-        dispatch!(
-            self,
-            self.search(Some((query, scope)), include_archived, after, limit)
-                .await
-        )
-    }
-
-    async fn search(
-        &self,
-        filter: Option<(&str, SearchScope)>,
-        include_archived: bool,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SessionSearchPage, SessionError> {
+client_enums! { #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SearchScope { Title, Content } }
+client_records! { [Clone, Default] pub struct SessionSearchPage { sessions: Vec<SessionSummary>, next_cursor: Option<String> } }
+impl_fns! { SearchScope { const fn wire(self) -> &'static str => match self { Self::Title => "title", Self::Content => "content" }; } }
+client_methods! {
+    pub async fn search_sessions(&self, query: &str, scope: SearchScope, limit: u32) -> Vec<SessionSummary> =>
+        dispatch!(self, self.search(Some((query, scope)), true, None, limit).await).map(|p| p.sessions);
+    pub async fn recent_palette_sessions(&self, limit: u32) -> Vec<SessionSummary> =>
+        dispatch!(self, self.search(None, true, None, limit).await).map(|p| p.sessions);
+    pub async fn search_session_page(&self, query: &str, scope: SearchScope, include_archived: bool, after: Option<&str>, limit: u32) -> SessionSearchPage =>
+        dispatch!(self, self.search(Some((query, scope)), include_archived, after, limit).await);
+    async fn search(&self, filter: Option<(&str, SearchScope)>, include_archived: bool, after: Option<&str>, limit: u32) -> SessionSearchPage => {
         let mut parameters = page_query(after, limit)?;
         if let Some((query, scope)) = filter {
-            if query.trim().is_empty() {
-                return Ok(SessionSearchPage::default());
-            }
-            parameters.push(("search_query", query.trim().to_owned()));
-            parameters.push(("search_scope", scope.wire().to_owned()));
+            if query.trim().is_empty() { return Ok(SessionSearchPage::default()); }
+            parameters.extend([("search_query", query.trim().to_owned()), ("search_scope", scope.wire().to_owned())]);
         }
         parameters.extend([
-            ("sort_by", "updated_at".to_owned()),
-            ("include_archived", include_archived.to_string()),
-            ("visibility", "all".to_owned()),
+            ("sort_by", "updated_at".to_owned()), ("include_archived", include_archived.to_string()), ("visibility", "all".to_owned()),
         ]);
-        let response = self
-            .read(self.prepare("GET", "/v1/sessions", &parameters, None)?)
-            .await?;
-        let page = SessionList::from_json(&response.body)
-            .map_err(|error| malformed_detail(format!("/v1/sessions?search_query: {error}")))?;
+        let response = self.read(self.prepare("GET", "/v1/sessions", &parameters, None)?).await?;
+        let page = SessionList::from_json(&response.body).map_err(|e| malformed_detail(format!("/v1/sessions?search_query: {e}")))?;
         let state = lock(&self.state);
-        let sessions = page
-            .data
-            .iter()
-            .map(|row| {
-                SessionProjection::from_list_item(row)
-                    .summary(state.summaries.get(&row.id))
-                    .map_err(malformed_detail)
-            })
+        let sessions = page.data.iter()
+            .map(|r| SessionProjection::from_list_item(r).summary(state.summaries.get(&r.id)).map_err(malformed_detail))
             .collect::<Result<Vec<_>, _>>()?;
-        let next_cursor = page
-            .last_id
-            .filter(|cursor| page.has_more && !cursor.is_empty());
-        Ok(SessionSearchPage {
-            sessions,
-            next_cursor,
-        })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default)] pub struct SessionSearchPage => "One page of a session search." {
-        pub sessions: Vec<SessionSummary>, pub next_cursor: Option<String>,
-    }
+        let next_cursor = page.last_id.filter(|c| page.has_more && !c.is_empty());
+        Ok(SessionSearchPage { sessions, next_cursor })
+    };
 }
 
 #[cfg(test)]
 mod tests {
     use super::SearchScope;
     use crate::client::test_support::prelude::*;
-
     #[test]
     fn search_scopes_recents_paging_and_validation() {
         let c = core_ok("/v1/sessions", "[5]");
@@ -139,10 +61,7 @@ mod tests {
         let r3 = c.transport().taken().pop().unwrap();
         let bad_page = run(c.search_session_page("lead", SearchScope::Title, false, Some(""), 20));
         asserts! { rec[0].is_archived; rec[0].pull_requests_synced; }
-        chk! {
-            bad => Err(SessionError::MalformedResponse { detail }) if detail.contains("search_query");
-            bad_page => Err(SessionError::InvalidPagination);
-        }
+        chk! { bad => Err(SessionError::MalformedResponse { detail }) if detail.contains("search_query"); bad_page => Err(SessionError::InvalidPagination); }
         eqs! {
             (path_of(&r0).as_str(), query_value(&r0, "search_scope").as_deref()) => ("/v1/sessions", Some("title"));
             (query_value(&r1, "include_archived").as_deref(), query_value(&r1, "limit").as_deref(), query_value(&r1, "sort_by").as_deref(), query_value(&r1, "search_query")) => (Some("true"), Some("5"), Some("updated_at"), None);

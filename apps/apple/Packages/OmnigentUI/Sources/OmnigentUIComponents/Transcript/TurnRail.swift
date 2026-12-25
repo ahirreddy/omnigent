@@ -8,23 +8,17 @@ import QuartzCore
 #else
   import UIKit
 #endif
-
-nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
-  let id: String
-  let text: String
-}
+private typealias Rail = TurnRail
+private typealias RailContent = TurnRailContent
+nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable { let id, text: String }
 @MainActor final class TurnRailModel {
-  private(set) var turns: [TranscriptTurn] = []
-  private(set) var activeID: String?
+  private(set) var (turns, activeID) = ([] as [TranscriptTurn], nil as String?)
+  private(set) var (indices, places) = ([:] as [String: Int], nil as TurnPlaces?)
   weak var surface: TurnRailSurface?
-  private(set) var indices: [String: Int] = [:]
-  private(set) var places: TurnPlaces?
   func setTurns(_ turns: [TranscriptTurn]) {
     guard turns != self.turns else { return }
-    indices = Dictionary(
-      turns.enumerated().lazy.map { ($0.element.id, $0.offset) },
-      uniquingKeysWith: { first, _ in first })
-    self.turns = turns
+    let pairs = turns.enumerated().lazy.map { ($0.element.id, $0.offset) }
+    (indices, self.turns) = (Dictionary(pairs, uniquingKeysWith: { first, _ in first }), turns)
     surface?.refreshTurns()
   }
   func setActive(_ id: String?) {
@@ -34,7 +28,7 @@ nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
   }
   func setActive(order: [String], visible: Set<String>) {
     if places?.order != order || places?.turns != turns {
-      places = TurnPlaces(order: order, turns: turns)
+      places = .init(order: order, turns: turns)
     }
     setActive(places?.activeTurn(visible: visible))
   }
@@ -45,10 +39,9 @@ nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
       return
     }
     if !rows.hasRepeatedIDs {
-      let middle = shown.lowerBound + shown.count / 2
-      if let owner = rows.ids[max(0, middle - max(32, shown.count))...middle].last(where: {
-        indices[$0] != nil
-      }) {
+      let mid = shown.lowerBound + shown.count / 2
+      let slice = rows.ids[max(0, mid - max(32, shown.count))...mid]
+      if let owner = slice.last(where: { indices[$0] != nil }) {
         setActive(owner)
         return
       }
@@ -63,18 +56,15 @@ nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
     return order[...shown[shown.count / 2]].last(where: turns.contains)
       ?? order.first(where: turns.contains)
   }
-  nonisolated static func responsePreview(after turnID: String, in entries: [SegmentEntry])
-    -> String
-  {
-    entries.firstIndex { $0.id == turnID }.map {
+  nonisolated static func responsePreview(after id: String, in entries: [SegmentEntry]) -> String {
+    entries.firstIndex { $0.id == id }.map {
       responsePreview(in: entries[($0 + 1)...].lazy.map(\.segment))
     } ?? ""
   }
   nonisolated static func responsePreview(in segments: some Sequence<TurnSegment>) -> String {
-    for segment in segments {
-      guard case .item(.message(let row)) = segment else { continue }
+    for case .item(.message(let row)) in segments {
       if row.role == .user { return "" }
-      let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let text = row.text.trimmed
       if row.role == .assistant, !text.isEmpty { return String(text.prefix(240)) }
     }
     return ""
@@ -88,27 +78,24 @@ nonisolated struct TurnPlaces {
   private let turnPlaces: [Int]
   init(order: [String], turns: [TranscriptTurn]) {
     (self.order, self.turns) = (order, turns)
-    let turnIDs = Set(turns.map(\.id))
-    var places = [String: Int](minimumCapacity: order.count)
-    var turnPlaces: [Int] = []
-    var hasRepeats = false
-    for (place, id) in order.enumerated() {
-      if places.updateValue(place, forKey: id) != nil { hasRepeats = true }
-      if turnIDs.contains(id) { turnPlaces.append(place) }
+    let ids = Set(turns.map(\.id))
+    var (map, list, dup) = ([String: Int](minimumCapacity: order.count), [] as [Int], false)
+    for (pos, id) in order.enumerated() {
+      if map.updateValue(pos, forKey: id) != nil { dup = true }
+      if ids.contains(id) { list.append(pos) }
     }
-    (self.places, self.hasRepeats, self.turnPlaces) = (places, hasRepeats, turnPlaces)
+    (places, hasRepeats, turnPlaces) = (map, dup, list)
   }
   func activeTurn(visible: Set<String>) -> String? {
-    guard !hasRepeats else {
+    if hasRepeats {
       return TurnRailModel.activeTurn(order: order, turns: Set(turns.map(\.id)), visible: visible)
     }
     let shown = visible.compactMap { places[$0] }.sorted()
     guard !shown.isEmpty else { return nil }
-    let middle = shown[shown.count / 2]
-    var (low, high) = (0, turnPlaces.count)
+    var (mid, low, high) = (shown[shown.count / 2], 0, turnPlaces.count)
     while low < high {
       let probe = (low + high) / 2
-      if turnPlaces[probe] <= middle { low = probe + 1 } else { high = probe }
+      if turnPlaces[probe] <= mid { low = probe + 1 } else { high = probe }
     }
     return (low > 0 ? turnPlaces[low - 1] : turnPlaces.first).map { order[$0] }
   }
@@ -118,84 +105,65 @@ struct TurnRail {
   let jump: (String) -> Void
   let preview: (String) -> String
   let loadOlder: () -> Void
-  static let pitch: CGFloat = 8
-  static let fade: CGFloat = 24
-  static let maxHeight: CGFloat = 288
-  static let width = Theme.Spacing.gutter
-  static let tickWidth = width - Theme.Spacing.small
-  static let restingTickWidth: CGFloat = 7
-  static let restingEdge = Theme.Spacing.small + restingTickWidth
-  var height: CGFloat {
-    min(Self.maxHeight, 2 * Self.fade + CGFloat(model.turns.count) * Self.pitch)
+  static let (pitch, fade, maxHeight) = (CGFloat(8), CGFloat(24), CGFloat(288))
+  static let (width, restingTickWidth) = (Gap.gutter, CGFloat(7))
+  static let (tickWidth, restingEdge) = (width - Gap.small, Gap.small + restingTickWidth)
+  var height: CGFloat { min(Self.maxHeight, Self.docHeight(model.turns.count)) }
+  static func docHeight(_ count: Int) -> CGFloat { 2 * fade + CGFloat(count) * pitch }
+  static func centerY(_ idx: Int) -> CGFloat { fade + (CGFloat(idx) + 0.5) * pitch }
+  static func markRect(in bounds: CGRect, width: CGFloat, rtl: Bool) -> CGRect {
+    .rtl(leading: 0, top: bounds.midY - 1, width: width, height: 2, in: bounds.maxX, rtl: rtl)
   }
 }
 struct TurnRailContent {
   let turns: [TranscriptTurn]
   let indices: [String: Int]
-  let activeID: String?
-  let hoveredID: String?
+  let activeID, hoveredID: String?
   let jump: (String) -> Void
   let offsetChanged: (CGFloat) -> Void
   let loadOlder: () -> Void
   nonisolated static func identifier(_ id: String) -> String { "turn-rail-tick-\(id)" }
-  nonisolated static func label(_ text: String) -> String {
-    String(localized: "Jump to: \(text.prefix(80))")
+  nonisolated static func label(_ text: String) -> String { sloc("Jump to: \(text.prefix(80))") }
+  @MainActor static func visibleRange(in view: CGRect, count: Int, overscan: Int) -> Range<Int> {
+    let low = max(0, min(count, Int(floor(view.minY / Rail.pitch)) - overscan))
+    return low..<max(low, min(count, Int(ceil(view.maxY / Rail.pitch)) + overscan))
   }
-  @MainActor static func visibleRange(in viewport: CGRect, count: Int, overscan: Int) -> Range<Int>
-  {
-    let lower = max(0, min(count, Int(floor(viewport.minY / TurnRail.pitch)) - overscan))
-    let upper = max(lower, min(count, Int(ceil(viewport.maxY / TurnRail.pitch)) + overscan))
-    return lower..<upper
-  }
-  var documentHeight: CGFloat { 2 * TurnRail.fade + CGFloat(turns.count) * TurnRail.pitch }
+  var documentHeight: CGFloat { Rail.docHeight(turns.count) }
   var markedID: String? { hoveredID == nil ? activeID : nil }
 }
 struct TurnRailFollow {
-  private var firstID: String?
-  private var activeID: String?
+  private var firstID, activeID: String?
   private var activeIndex: Int?
   mutating func target(
     for content: TurnRailContent, offset: CGFloat, height: CGFloat, scrolling: Bool
   ) -> CGFloat? {
     guard height > 0 else { return nil }
-    let index = content.activeID.flatMap { content.indices[$0] }
-    defer {
-      firstID = content.turns.first?.id
-      (activeID, activeIndex) = (content.activeID, index)
-    }
-    let changed = content.activeID != activeID || index != activeIndex
+    let idx = content.activeID.flatMap { content.indices[$0] }
+    defer { (firstID, activeID, activeIndex) = (content.turns.first?.id, content.activeID, idx) }
+    let changed = content.activeID != activeID || idx != activeIndex
     if changed { LoopProbe.record("turn rail active", content.activeID ?? "none") }
-    let prepended =
-      firstID == content.turns.first?.id ? nil : firstID.flatMap { content.indices[$0] }
-    let next: CGFloat
-    if let index, changed, content.hoveredID == nil, !scrolling,
-      content.activeID != activeID || prepended == nil
-    {
-      let center = TurnRail.fade + (CGFloat(index) + 0.5) * TurnRail.pitch
-      next = center - height / 2
-    } else if let prepended {
-      next = offset + CGFloat(prepended) * TurnRail.pitch
-    } else {
-      return nil
-    }
-    let result = min(max(0, next), max(0, content.documentHeight - height))
-    return result == offset ? nil : result
+    let prep = firstID == content.turns.first?.id ? nil : firstID.flatMap { content.indices[$0] }
+    let moved = content.activeID != activeID || prep == nil
+    let follow =
+      changed && content.hoveredID == nil && !scrolling && moved
+      ? idx.map { Rail.centerY($0) - height / 2 } : nil
+    guard let next = follow ?? prep.map({ offset + CGFloat($0) * Rail.pitch }) else { return nil }
+    let res = min(max(0, next), max(0, content.documentHeight - height))
+    return res == offset ? nil : res
   }
 }
-@MainActor final class TurnRailFade {
-  let layer = CAGradientLayer()
-  init() {
-    let (clear, black) = (CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1))
-    (layer.colors, layer.startPoint, layer.endPoint) = (
-      [clear, black, black, clear], CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)
-    )
+extension CAGradientLayer {
+  fileprivate static func railFade() -> Self {
+    let (fade, clear, black) = (Self(), CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1))
+    fade.colors = [clear, black, black, clear]
+    (fade.startPoint, fade.endPoint) = (cgPoint(0.5, 0), cgPoint(0.5, 1))
+    return fade
   }
-  func fit(_ bounds: CGRect) {
-    guard !bounds.isEmpty, layer.frame != bounds else { return }
-    let fraction = Double(min(0.5, TurnRail.fade / bounds.height))
+  fileprivate func fitFade(_ bounds: CGRect) {
+    guard !bounds.isEmpty, frame != bounds else { return }
+    let frac = Double(min(0.5, Rail.fade / bounds.height))
     CATransaction.withoutActions {
-      layer.frame = bounds
-      layer.locations = [0, .init(value: fraction), .init(value: 1 - fraction), 1]
+      (frame, locations) = (bounds, [0, .init(value: frac), .init(value: 1 - frac), 1])
     }
   }
 }
@@ -206,9 +174,7 @@ struct TurnRailFollow {
   }
   private(set) var hit: Hit?
   var changed: (() -> Void)?
-  private var pointerY: CGFloat?
-  private var offset: CGFloat = 0
-  private var pending = false
+  private var (pointerY, offset, pending) = (nil as CGFloat?, CGFloat(0), false)
   func move(to locationY: CGFloat?) {
     pointerY = locationY
     updateHit()
@@ -224,10 +190,9 @@ struct TurnRailFollow {
     }
   }
   private func updateHit() {
-    let next = pointerY.map { locationY in
-      let index = Int(floor((locationY + offset - TurnRail.fade) / TurnRail.pitch))
-      return Hit(
-        index: index, centerY: TurnRail.fade + (CGFloat(index) + 0.5) * TurnRail.pitch - offset)
+    let next = pointerY.map { posY -> Hit in
+      let idx = Int(floor((posY + offset - Rail.fade) / Rail.pitch))
+      return Hit(index: idx, centerY: Rail.centerY(idx) - offset)
     }
     guard hit != next else { return }
     hit = next
@@ -235,11 +200,9 @@ struct TurnRailFollow {
   }
 }
 final class TurnRailSurface: NativeLayoutView {
-  private var scroll: TurnRailScroll?
   private let pointer = TurnRailPointer()
-  private var rail: TurnRail?
-  private var environment = NativeViewContext()
-  private var preview: TurnRailPreview?
+  private var (scroll, rail, preview) = (nil as TurnRailScroll?, nil as Rail?, nil as RailPreview?)
+  private var env = TabCtx()
   override init(frame: CGRect) {
     super.init(frame: frame)
     isHidden = true
@@ -247,9 +210,14 @@ final class TurnRailSurface: NativeLayoutView {
       self?.refreshTicks()
       self?.refreshPreview()
     }
-    configureSurfaceAccessibility()
+    #if os(macOS)
+      configureAccessibility(id: "turn-rail", role: .group, isElement: true)
+    #else
+      configureAccessibility(id: "turn-rail")
+      accessibilityContainerType = .list
+    #endif
   }
-  func mount(_ next: TurnRail, in parent: LoopingPlatformView, environment: NativeViewContext) {
+  func mount(_ next: TurnRail, in parent: LoopingPlatformView, environment: TabCtx) {
     guard environment.layoutWidth == .regular else {
       if rail != nil {
         detach()
@@ -261,12 +229,10 @@ final class TurnRailSurface: NativeLayoutView {
     place(in: parent.bounds)
     show(next, environment: environment)
   }
-  func show(_ next: TurnRail, environment: NativeViewContext) {
+  func show(_ next: TurnRail, environment: TabCtx) {
     if rail?.model !== next.model { detach() }
-    rail = next
-    next.model.surface = self
-    self.environment = environment
-    configureAccessibility(label: String(localized: "Turns", locale: environment.locale))
+    (rail, next.model.surface, env) = (next, self, environment)
+    a11y(label: env.locale.loc("Turns"))
     refreshTurns()
   }
   func refreshTurns() {
@@ -275,9 +241,11 @@ final class TurnRailSurface: NativeLayoutView {
       return
     }
     if scroll == nil {
-      let scroll = mount(&self.scroll) { TurnRailScroll() }
+      let created = TurnRailScroll()
+      scroll = created
+      addSubview(created)
       #if os(iOS)
-        scroll.addGestureRecognizer(
+        created.addGestureRecognizer(
           UIHoverGestureRecognizer(target: self, action: #selector(hover)))
       #endif
     }
@@ -292,101 +260,99 @@ final class TurnRailSurface: NativeLayoutView {
     clear()
   }
   private func clear() {
-    guard scroll != nil else { return }
+    guard let oldScroll = scroll else { return }
     isHidden = true
-    detachView(&scroll)
+    scroll = nil
+    oldScroll.removeFromSuperview()
     #if os(macOS)
       if let tracking { removeTrackingArea(tracking) }
       tracking = nil
     #endif
     pointer.move(to: nil)
     pointer.scrolled(to: 0)
-    detachView(&preview)
+    if let oldPreview = preview {
+      preview = nil
+      oldPreview.removeFromSuperview()
+    }
   }
   private var hoveredTurn: TranscriptTurn? {
-    guard let hit = pointer.hit, let turns = rail?.model.turns, turns.indices.contains(hit.index)
-    else { return nil }
-    return turns[hit.index]
+    pointer.hit.flatMap { hit in
+      rail.flatMap { $0.model.turns.indices.contains(hit.index) ? $0.model.turns[hit.index] : nil }
+    }
   }
   func refreshTicks() {
     guard let rail, let scroll else { return }
-    let model = rail.model
+    let mod = rail.model
     scroll.show(
-      TurnRailContent(
-        turns: model.turns, indices: model.indices, activeID: model.activeID,
-        hoveredID: hoveredTurn?.id, jump: rail.jump, offsetChanged: pointer.scrolled,
-        loadOlder: rail.loadOlder), enabled: environment.isEnabled,
-      reduceMotion: environment.accessibilityReduceMotion)
+      RailContent(
+        turns: mod.turns, indices: mod.indices, activeID: mod.activeID, hoveredID: hoveredTurn?.id,
+        jump: rail.jump, offsetChanged: pointer.scrolled, loadOlder: rail.loadOlder),
+      enabled: env.isEnabled, reduceMotion: env.accessibilityReduceMotion)
   }
   func refreshPreview() {
     guard let turn = hoveredTurn, let rail else {
       preview?.isHidden = true
       return
     }
-    let card = mount(&preview) { TurnRailPreview(frame: .zero) }
-    card.show(turn.text, response: rail.preview(turn.id), environment: environment)
+    let card: RailPreview
+    if let existing = preview {
+      if existing.parentView !== self { addSubview(existing) }
+      card = existing
+    } else {
+      let created = RailPreview(frame: .zero)
+      preview = created
+      addSubview(created)
+      card = created
+    }
+    card.show(turn.text, response: rail.preview(turn.id), env: env)
     card.isHidden = false
     positionPreview()
   }
-  private var rtl: Bool { environment.layoutDirection == .rightToLeft }
   override func arrange(in rect: CGRect) { fitGutter() }
   private func fitGutter() {
     guard let scroll, let rail else { return }
-    let (width, height) = (min(bounds.width, TurnRail.width), min(bounds.height, rail.height))
-    let frame = CGRect(
-      x: rtl ? bounds.width - width : 0, y: (bounds.height - height) / 2, width: width,
-      height: height)
-    if scroll.frame != frame {
-      scroll.frame = frame
+    let (wid, hgt) = (min(bounds.width, Rail.width), min(bounds.height, rail.height))
+    let box = CGRect.rtl(
+      leading: 0, top: (bounds.height - hgt) / 2, width: wid, height: hgt, in: bounds.width,
+      rtl: env.isRightToLeft)
+    if scroll.frame != box {
+      scroll.frame = box
       #if os(macOS)
-        updateHoverRegion()
+        track(&tracking, rect: box, options: Self.trackOpts)
       #endif
     }
     positionPreview()
   }
   private func positionPreview() {
     guard let scroll, let preview, !preview.isHidden, let hit = pointer.hit else { return }
-    let inset: CGFloat = 32
-    let width = max(0, min(bounds.width - inset, 320))
-    let height = preview.height(at: width)
+    let wid = max(0, min(bounds.width - 32, 320))
+    let hgt = preview.height(at: wid)
+    let top = scroll.frame.minY + hit.centerY - hgt / 2
     preview.place(
-      x: rtl ? bounds.width - inset - width : inset,
-      y: scroll.frame.minY + hit.centerY - height / 2, width: width, height: height)
+      in: .rtl(
+        leading: 32, top: top, width: wid, height: hgt, in: bounds.width, rtl: env.isRightToLeft))
   }
   #if os(macOS)
+    private static let trackOpts: NSTrackingArea.Options = [
+      .mouseMoved, .mouseEnteredAndExited, .activeInActiveApp,
+    ]
     private var tracking: NSTrackingArea?
-    private func configureSurfaceAccessibility() {
-      configureAccessibility(id: "turn-rail", role: .group, isElement: true)
-    }
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let scroll, !isHiddenOrHasHiddenAncestor else { return nil }
       return unsafe scroll.hitTest(convert(point, from: superview))
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      updateHoverRegion()
-    }
-    private func updateHoverRegion() {
-      guard let scroll, scroll.frame != tracking?.rect else { return }
-      if let tracking { removeTrackingArea(tracking) }
-      let area = NSTrackingArea(
-        rect: scroll.frame, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp],
-        owner: self)
-      tracking = area
-      addTrackingArea(area)
+      if let scroll { track(&tracking, rect: scroll.frame, options: Self.trackOpts) }
     }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseMoved(with event: NSEvent) {
       guard let scroll else { return }
-      let point = convert(event.locationInWindow, from: nil)
-      pointer.move(to: scroll.frame.contains(point) ? point.y - scroll.frame.minY : nil)
+      let pos = convert(event.locationInWindow, from: nil)
+      pointer.move(to: scroll.frame.contains(pos) ? pos.y - scroll.frame.minY : nil)
     }
     override func mouseExited(with event: NSEvent) { pointer.move(to: nil) }
   #else
-    private func configureSurfaceAccessibility() {
-      configureAccessibility(id: "turn-rail")
-      accessibilityContainerType = .list
-    }
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
       scroll?.frame.contains(point) == true
     }
@@ -397,133 +363,431 @@ final class TurnRailSurface: NativeLayoutView {
     }
   #endif
 }
-private final class TurnRailPreview: NativeLayoutView {
-  private let question = NativeLabel(lines: 2)
-  private let answer = NativeLabel(secondary: true, lines: 3)
-  private var content: Content?
-  private var size: CGSize?
+private final class RailPreview: NativeLayoutView {
   private struct Content: Equatable {
-    let text: String
-    let response: String
-    let regular: PlatformFont
-    let medium: PlatformFont
+    let text, response: String
+    let regular, medium: PlatformFont
   }
+  private let (question, answer) = (NativeLabel(lines: 2), NativeLabel(secondary: true, lines: 3))
+  private var (content, size) = (nil as Content?, nil as CGSize?)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubviews([question, answer])
     setInteractionEnabled(false)
     #if os(macOS)
-      for label in [question, answer] {
-        label.cell?.truncatesLastVisibleLine = true
-        label.configureAccessibility(isElement: false)
-      }
+      for label in [question, answer] { label.cell?.truncatesLastVisibleLine = true }
+      addPassive([question, answer])
       wantsLayer = true
       configureAccessibility(isElement: false)
       setAccessibleElements([])
     #else
+      addSubviews([question, answer])
       accessibilityElementsHidden = true
     #endif
-    setLayerShadow(opacity: 0.12, radius: 8, offset: CGSize(width: 0, height: 2))
+    setLayerShadow(opacity: 0.12, radius: 8, offset: cgSize(0, 2))
   }
-  func show(_ text: String, response: String, environment: NativeViewContext) {
+  func show(_ text: String, response: String, env: TabCtx) {
     let next = Content(
-      text: text.isEmpty ? String(localized: "(no text)", locale: environment.locale) : text,
-      response: response, regular: environment.font(.callout),
-      medium: environment.font(.callout, weight: .medium))
+      text: text.isEmpty ? env.locale.loc("(no text)") : text, response: response,
+      regular: env.font(.callout), medium: env.font(.callout, weight: .medium))
     setSurface(
       background: .windowBackground, border: .separator, borderWidth: 1,
       cornerRadius: Theme.Radius.medium, continuous: false)
     guard content != next else { return }
-    (content, size) = (next, nil)
-    (question.font, answer.font, answer.isHidden) = (next.medium, next.regular, response.isEmpty)
-    (question.value, answer.value) = (next.text, response)
+    (content, size, question.font, answer.font) = (next, nil, next.medium, next.regular)
+    (answer.isHidden, question.value, answer.value) = (response.isEmpty, next.text, response)
   }
   override func arrange(in rect: CGRect) { _ = height(at: rect.width) }
   func height(at width: CGFloat) -> CGFloat {
     if let size, size.width == width { return size.height }
-    let (inset, padding) = (Theme.Spacing.medium, Theme.Spacing.small)
-    let available = max(0, width - 2 * inset)
-    var bottom = padding
+    let (inset, pad, avail) = (Gap.medium, Gap.small, max(0, width - 2 * Gap.medium))
+    var bottom = pad
     for label in [question, answer] where !label.isHidden {
-      if label === answer { bottom += Theme.Spacing.extraSmall }
-      label.place(x: inset, y: bottom, width: available, height: label.height(for: available))
+      if label === answer { bottom += Gap.extraSmall }
+      label.place(x: inset, y: bottom, width: avail, height: label.height(for: avail))
       bottom = label.frame.maxY
     }
-    size = CGSize(width: width, height: bottom + padding)
-    return bottom + padding
+    size = cgSize(width, bottom + pad)
+    return bottom + pad
   }
 }
-private struct TurnRailScrollSync {
+private final class RailScrollSync {
   var follow = TurnRailFollow()
   var positioning = false
   var lastOffset: CGFloat = 0
-  mutating func noteOffset(_ offset: CGFloat, content: TurnRailContent?, loadOlder: Bool) -> Bool {
+  func noteOffset(_ offset: CGFloat, content: RailContent?, loadOlder: Bool) -> Bool {
     guard lastOffset != offset else { return false }
     lastOffset = offset
     content?.offsetChanged(offset)
     if !positioning, loadOlder, offset < 40 { content?.loadOlder() }
     return true
   }
-}
-private enum TurnRailTickGeometry {
-  static func markRect(in bounds: CGRect, width: CGFloat, rtl: Bool) -> CGRect {
-    CGRect(x: rtl ? bounds.maxX - width : 0, y: bounds.midY - 1, width: width, height: 2)
+  func position(
+    content: RailContent, view: CGRect, scrolling: Bool, body: (CGSize) -> Void,
+    scrollTo: (CGFloat) -> Void
+  ) {
+    guard !positioning, !view.isEmpty else { return }
+    positioning = true
+    body(cgSize(view.width, content.documentHeight))
+    if let dest = follow.target(
+      for: content, offset: view.minY, height: view.height, scrolling: scrolling)
+    {
+      scrollTo(dest)
+    }
+    positioning = false
   }
+}
+final class TurnRailTicks: NativeView {
+  struct Key: Hashable {
+    let id: String
+    let occurrence: Int
+  }
+  fileprivate(set) var (content, enabled) = (nil as TurnRailContent?, true)
+  private var (reduceMotion, drawnRange, lastRTL) = (false, nil as Range<Int>?, false)
+  private var (repeats, repIdx) = ([:] as [Int: Key], [:] as [Key: Int])
+  fileprivate var buttons: [Key: RailTick] = [:]
+  private var spare: [RailTick] = []
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(iOS)
+      (isAccessibilityElement, accessibilityContainerType) = (false, .list)
+    #endif
+  }
+  required init?(coder: NSCoder) { nil }
+  func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool = false) {
+    let (prev, changed) = (content, content?.turns != next.turns)
+    let marks = prev?.markedID != next.markedID || prev?.hoveredID != next.hoveredID
+    let reload = changed || self.enabled != enabled || self.reduceMotion != reduceMotion
+    guard reload || marks else { return }
+    if changed {
+      #if os(macOS)
+        let old = prev?.turns ?? []
+        if next.turns.first?.id != old.first?.id {
+          let shift = next.turns.count > old.count ? old.first.flatMap { next.indices[$0.id] } : nil
+          firstTickY = shift.map { firstTickY - CGFloat($0) * Rail.pitch } ?? 0
+        }
+        a11yOrder = []
+      #endif
+      (repeats, repIdx) = ([:], [:])
+      if next.indices.count != next.turns.count {
+        var counts: [String: Int] = [:]
+        for (idx, turn) in next.turns.enumerated() where next.indices[turn.id] != idx {
+          counts[turn.id, default: 0] += 1
+          let key = Key(id: turn.id, occurrence: counts[turn.id, default: 0])
+          (repeats[idx], repIdx[key]) = (key, idx)
+        }
+      }
+    }
+    (content, self.enabled, self.reduceMotion) = (next, enabled, reduceMotion)
+    #if os(macOS)
+      if reload {
+        (drawnRange, needsLayout) = (nil, true)
+        return
+      }
+      for id in Set(
+        [prev?.markedID, prev?.hoveredID, next.markedID, next.hoveredID].compactMap(\.self))
+      {
+        let key = Key(id: id, occurrence: 0)
+        if let btn = buttons[key], let turn = btn.turn {
+          btn.show(turn, key: key, content: next, enabled: enabled, reduceMotion: reduceMotion)
+        }
+      }
+    #else
+      drawnRange = nil
+      if changed, !a11y.isEmpty { a11y = a11y.filter { index(of: $0.key) != nil } }
+    #endif
+  }
+  fileprivate func key(at idx: Int, in content: RailContent) -> Key {
+    repeats[idx] ?? Key(id: content.turns[idx].id, occurrence: 0)
+  }
+  func index(of key: Key) -> Int? { key.occurrence == 0 ? content?.indices[key.id] : repIdx[key] }
+  func rect(at idx: Int) -> CGRect {
+    let (lead, top) = platformValue(
+      mac: (CGFloat(0), bounds.minY), ios: (isLayoutRightToLeft ? 0 : Gap.small, Rail.fade))
+    return cgRect(lead, top + CGFloat(idx) * Rail.pitch, Rail.tickWidth, Rail.pitch)
+  }
+  func tile(in viewport: CGRect) {
+    guard let content else { return }
+    let range = RailContent.visibleRange(
+      in: platformValue(mac: viewport, ios: viewport.offsetBy(dx: 0, dy: -Rail.fade)),
+      count: content.turns.count, overscan: platformValue(mac: 8, ios: 4))
+    let rtl = isLayoutRightToLeft
+    guard drawnRange != range || platformValue(mac: false, ios: lastRTL != rtl) else { return }
+    (drawnRange, lastRTL) = (range, rtl)
+    #if os(macOS)
+      let focused = unsafe window?.firstResponder as? RailTick
+      let isFocused: (RailTick) -> Bool = { focused === $0 }
+    #else
+      let isFocused: (RailTick) -> Bool = { $0.isFocused }
+    #endif
+    let wanted = Set(range.map { key(at: $0, in: content) })
+    let maxSpare = platformValue(mac: 16, ios: range.count)
+    var free: [RailTick] = []
+    func place(_ btn: RailTick, _ idx: Int, _ key: Key) {
+      btn.place(in: rect(at: idx))
+      let turn = content.turns[idx]
+      btn.show(turn, key: key, content: content, enabled: enabled, reduceMotion: reduceMotion)
+    }
+    for (key, btn) in buttons where !wanted.contains(key) {
+      if isFocused(btn), let idx = index(of: key) {
+        place(btn, idx, key)
+      } else {
+        buttons.removeValue(forKey: key)
+        btn.retire()
+        free.append(btn)
+      }
+    }
+    for idx in range {
+      let key = key(at: idx, in: content)
+      let btn =
+        buttons[key] ?? free.popLast() ?? spare.popLast()
+        ?? RailTick(frame: platformValue(mac: rect(at: idx), ios: .zero)).tabWith {
+          $0.setPrimaryAction(target: self, action: #selector(press(_:)))
+        }
+      if buttons[key] == nil {
+        if btn.parentView !== self { addSubview(btn) }
+        buttons[key] = btn
+      }
+      place(btn, idx, key)
+    }
+    for btn in free {
+      btn.removeFromSuperview()
+      if spare.count < maxSpare { spare.append(btn) }
+    }
+  }
+  @objc private func press(_ sender: RailTick) {
+    if let key = sender.key { _ = activate(key) }
+  }
+  func activate(_ key: Key) -> Bool {
+    guard enabled, index(of: key) != nil, let content else { return false }
+    content.jump(key.id)
+    return true
+  }
+  #if os(macOS)
+    private var firstTickY: CGFloat = 0
+    private weak var clip: NSClipView?
+    private var (a11yTurns, a11yOrder) = ([:] as [String: MacRailItem], [] as [MacRailItem])
+    override var isFlipped: Bool { true }
+    func fit(to rect: NSRect) {
+      if frame != rect { frame = rect }
+      if bounds.origin.y != firstTickY { setBoundsOrigin(cgPoint(0, firstTickY)) }
+    }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      bindClip()
+      (drawnRange, needsLayout) = (nil, true)
+    }
+    override func layout() {
+      super.layout()
+      bindClip()
+      tileClip()
+    }
+    private func tileClip() {
+      if let clip { tile(in: convert(clip.bounds, from: clip).offsetBy(dx: 0, dy: -bounds.minY)) }
+    }
+    private func bindClip() {
+      let next = unsafe window == nil ? nil : enclosingScrollView?.contentView
+      guard next !== clip else { return }
+      let (center, note) = (NotificationCenter.default, NSView.boundsDidChangeNotification)
+      if let clip { center.removeObserver(self, name: note, object: clip) }
+      clip = next
+      guard let next else { return }
+      next.postsBoundsChangedNotifications = true
+      center.addObserver(self, selector: #selector(clipChanged(_:)), name: note, object: next)
+    }
+    @objc private func clipChanged(_ note: Notification) { tileClip() }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityChildren() -> [Any] {
+      if !a11yOrder.isEmpty { return a11yOrder }
+      var updated: [String: MacRailItem] = [:]
+      a11yOrder = (content?.turns ?? []).map { turn in
+        let elem = a11yTurns[turn.id] ?? MacRailItem(id: turn.id, owner: self)
+        elem.show(turn.text)
+        updated[turn.id] = elem
+        return elem
+      }
+      a11yTurns = updated
+      return a11yOrder
+    }
+    fileprivate func moveFocus(from turn: TranscriptTurn, backwards: Bool) -> Bool {
+      guard let content, let idx = content.indices[turn.id] else { return false }
+      let next = backwards ? idx - 1 : idx + 1
+      return content.turns.indices.contains(next) && focus(content.turns[next].id)
+    }
+    @discardableResult fileprivate func focus(_ id: String) -> Bool {
+      guard enabled, let idx = content?.indices[id], let win = unsafe window else { return false }
+      scrollToVisible(rect(at: idx))
+      tileClip()
+      return buttons[Key(id: id, occurrence: 0)].map { win.makeFirstResponder($0) } ?? false
+    }
+  #else
+    private var a11y: [Key: MobileRailItem] = [:]
+    override func accessibilityElementCount() -> Int { content?.turns.count ?? 0 }
+    override func accessibilityElement(at idx: Int) -> Any? {
+      guard let content, content.turns.indices.contains(idx) else { return nil }
+      let key = key(at: idx, in: content)
+      if let elem = a11y[key] { return elem }
+      let elem = MobileRailItem(key: key, doc: self)
+      a11y[key] = elem
+      return elem
+    }
+    override func index(ofAccessibilityElement element: Any) -> Int {
+      guard let elem = element as? MobileRailItem, elem.doc === self else { return NSNotFound }
+      return index(of: elem.key) ?? NSNotFound
+    }
+  #endif
+}
+private final class RailTick: NativeButtonBase {
+  typealias Key = TurnRailTicks.Key
+  private(set) var key: Key?
+  private(set) var turn: TranscriptTurn?
+  private var (active, hovered) = (false, false)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(macOS)
+      (title, isBordered, focusRingType) = ("", false, .exterior)
+      setAccessibilityElement(true)
+      cell?.setAccessibilityElement(false)
+    #else
+      configureAccessibility(isElement: false)
+      mark.setInteractionEnabled(false)
+      mark.setSurface(cornerRadius: 1, continuous: false)
+      addSubview(mark)
+    #endif
+  }
+  required init?(coder: NSCoder) { nil }
+  func retire() { (key, isEnabled) = (nil, false) }
+  func show(
+    _ turn: TranscriptTurn, key: Key, content: RailContent, enabled: Bool, reduceMotion: Bool
+  ) {
+    let (act, hov) = (key.id == content.markedID, key.id == content.hoveredID)
+    let same = self.key == key
+    guard !same || self.turn != turn || active != act || hovered != hov || isEnabled != enabled
+    else { return }
+    self.key = key
+    if self.turn != turn {
+      self.turn = turn
+      a11y(id: RailContent.identifier(turn.id), label: RailContent.label(turn.text))
+    }
+    if isEnabled != enabled { isEnabled = enabled }
+    let (prevAct, prevHov) = (active, hovered)
+    (active, hovered) = (act, hov)
+    #if os(macOS)
+      if prevAct != act { setAccessibilitySelected(act) }
+      if prevHov != hov {
+        let wid = hov ? Rail.tickWidth : Rail.restingTickWidth
+        if Theme.Motion.isEnabled, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+          NSAnimationContext.runAnimationGroup { ctx in
+            (ctx.duration, ctx.timingFunction) = (0.15, CAMediaTimingFunction(name: .easeOut))
+            animator().markWidth = wid
+          }
+        } else {
+          markWidth = wid
+        }
+      }
+      if prevAct != act || prevHov != hov { needsDisplay = true }
+    #else
+      mark.backgroundColor =
+        enabled && (act || hov) ? .label : UIColor.secondaryLabel.withAlphaComponent(0.4)
+      guard prevHov != hov || !same else { return }
+      if same, Theme.Motion.isEnabled, !reduceMotion {
+        UIView.animate(
+          withDuration: 0.15, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]
+        ) { self.placeMark() }
+      } else {
+        mark.layer.removeAllAnimations()
+        placeMark()
+      }
+    #endif
+  }
+  #if os(macOS)
+    @objc dynamic var markWidth: CGFloat = Rail.restingTickWidth { didSet { needsDisplay = true } }
+    override static func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
+      key == #keyPath(markWidth) ? CABasicAnimation() : super.defaultAnimation(forKey: key)
+    }
+    override func keyDown(with event: NSEvent) {
+      if event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+        let turn, let doc = unsafe superview as? TurnRailTicks,
+        doc.moveFocus(from: turn, backwards: event.modifierFlags.contains(.shift))
+      {
+        return
+      }
+      super.keyDown(with: event)
+    }
+    override func becomeFirstResponder() -> Bool {
+      guard super.becomeFirstResponder() else { return false }
+      scrollToVisible(bounds)
+      return true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+      let tint: NSColor =
+        active || hovered ? .labelColor : .secondaryLabelColor.withAlphaComponent(0.4)
+      (isEnabled ? tint : .disabledControlTextColor).setFill()
+      let line = Rail.markRect(in: bounds, width: markWidth, rtl: isLayoutRightToLeft)
+      NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
+    }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityPerformPress() -> Bool {
+      isEnabled && action.map { sendAction($0, to: target) } == true
+    }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 2, yRadius: 2).fill()
+    }
+  #else
+    private let mark = UIView()
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      placeMark()
+    }
+    private func placeMark() {
+      let wid = hovered ? Rail.tickWidth : Rail.restingTickWidth
+      mark.frame = Rail.markRect(in: bounds, width: wid, rtl: isLayoutRightToLeft)
+    }
+  #endif
 }
 #if os(macOS)
   typealias TurnRailScroll = TurnRailMacScroll
   final class TurnRailMacScroll: NSScrollView {
-    private let page = TranscriptFlippedView(frame: .zero)
-    private let ticks = TurnRailMacTicks.Document()
-    private let fade = TurnRailFade()
-    private var content: TurnRailContent?
-    private var sync = TurnRailScrollSync()
-    private var live = false
-    private var wheel = false
+    private let (page, ticks) = (TranscriptFlippedView(frame: .zero), TurnRailTicks())
+    private let fade = CAGradientLayer.railFade()
+    private var content: RailContent?
+    private let sync = RailScrollSync()
+    private var (live, wheel) = (false, false)
     init() {
       super.init(frame: .zero)
-      (borderType, drawsBackground, hasVerticalScroller, hasHorizontalScroller) = (
-        .noBorder, false, false, false
-      )
+      (borderType, drawsBackground) = (.noBorder, false)
+      (hasVerticalScroller, hasHorizontalScroller) = (false, false)
       (automaticallyAdjustsContentInsets, documentView, wantsLayer) = (false, page, true)
       page.addSubview(ticks)
-      layer?.mask = fade.layer
+      layer?.mask = fade
       contentView.postsBoundsChangedNotifications = true
-      let center = NotificationCenter.default
-      for (action, name, object) in [
+      for (sel, name, obj) in [
         (#selector(moved(_:)), NSView.boundsDidChangeNotification, contentView as Any),
         (#selector(startLive(_:)), NSScrollView.willStartLiveScrollNotification, self),
         (#selector(endLive(_:)), NSScrollView.didEndLiveScrollNotification, self),
-      ] { center.addObserver(self, selector: action, name: name, object: object) }
+      ] { NotificationCenter.default.addObserver(self, selector: sel, name: name, object: obj) }
     }
     required init?(coder: NSCoder) { nil }
     func show(_ next: TurnRailContent, enabled: Bool, reduceMotion _: Bool = false) {
       content = next
       ticks.show(next, enabled: enabled)
-      positionDocument()
+      positionDoc()
     }
     override func layout() {
       super.layout()
-      fade.fit(bounds)
-      positionDocument()
+      fade.fitFade(bounds)
+      positionDoc()
     }
-    private func positionDocument() {
-      guard let content, !sync.positioning else { return }
-      let viewport = contentView.bounds
-      guard !viewport.isEmpty else { return }
-      sync.positioning = true
-      defer { sync.positioning = false }
-      let size = NSSize(width: viewport.width, height: content.documentHeight)
-      if page.frame.size != size { page.setFrameSize(size) }
-      ticks.fit(
-        to: NSRect(
-          x: userInterfaceLayoutDirection == .rightToLeft ? 0 : Theme.Spacing.small,
-          y: TurnRail.fade, width: TurnRail.tickWidth,
-          height: CGFloat(content.turns.count) * TurnRail.pitch))
-      if let target = sync.follow.target(
-        for: content, offset: viewport.minY, height: viewport.height, scrolling: live || wheel)
-      {
-        contentView.scroll(to: NSPoint(x: 0, y: target))
+    private func positionDoc() {
+      guard let content else { return }
+      sync.position(content: content, view: contentView.bounds, scrolling: live || wheel) { size in
+        if page.frame.size != size { page.setFrameSize(size) }
+        let lead: CGFloat = isLayoutRightToLeft ? 0 : Gap.small
+        let hgt = CGFloat(content.turns.count) * Rail.pitch
+        ticks.fit(to: cgRect(lead, Rail.fade, Rail.tickWidth, hgt))
+      } scrollTo: { target in
+        contentView.scroll(to: cgPoint(0, target))
         reflectScrolledClipView(contentView)
       }
     }
@@ -532,568 +796,135 @@ private enum TurnRailTickGeometry {
       super.scrollWheel(with: event)
       wheel = false
     }
-    @objc private func startLive(_ notification: Notification) { live = true }
-    @objc private func endLive(_ notification: Notification) { live = false }
-    @objc private func moved(_ notification: Notification) {
+    @objc private func startLive(_ note: Notification) { live = true }
+    @objc private func endLive(_ note: Notification) { live = false }
+    @objc private func moved(_ note: Notification) {
       _ = sync.noteOffset(contentView.bounds.minY, content: content, loadOlder: live || wheel)
     }
   }
-  enum TurnRailMacTicks {
-    final class Document: NSView {
-      private static let overscan = 8
-      private var turns: [TranscriptTurn] = []
-      private var firstTickY: CGFloat = 0
-      private var indices: [String: Int] = [:]
-      private var activeID: String?
-      private var hoveredID: String?
-      private var buttonsEnabled = true
-      private var jump: (String) -> Void = { _ in }
-      private var buttons: [String: Tick] = [:]
-      private var spare: [Tick] = []
-      private weak var clip: NSClipView?
-      private var drawnRange: Range<Int>?
-      private var accessibleTurns: [String: AccessibleTurn] = [:]
-      private var accessibleOrder: [AccessibleTurn] = []
-      override var isFlipped: Bool { true }
-      func show(_ content: TurnRailContent, enabled: Bool) {
-        jump = content.jump
-        let changed = turns != content.turns
-        let reload = changed || buttonsEnabled != enabled
-        let (previousActive, previousHover) = (activeID, hoveredID)
-        guard
-          changed || activeID != content.markedID || hoveredID != content.hoveredID
-            || buttonsEnabled != enabled
-        else { return }
-        if changed {
-          if content.turns.first?.id != turns.first?.id {
-            if content.turns.count > turns.count, let first = turns.first,
-              let nextIndex = content.indices[first.id]
-            {
-              firstTickY -= CGFloat(nextIndex) * TurnRail.pitch
-            } else {
-              firstTickY = 0
-            }
-          }
-          (turns, indices, accessibleOrder) = (content.turns, content.indices, [])
-        }
-        (activeID, hoveredID, buttonsEnabled) = (content.markedID, content.hoveredID, enabled)
-        if reload {
-          (drawnRange, needsLayout) = (nil, true)
-        } else {
-          for id in Set([previousActive, previousHover, activeID, hoveredID].compactMap { $0 }) {
-            if let button = buttons[id], let turn = button.turn {
-              button.show(turn, active: id == activeID, hovered: id == hoveredID)
-            }
-          }
-        }
-      }
-      func fit(to rect: NSRect) {
-        if frame != rect { frame = rect }
-        if bounds.origin.y != firstTickY { setBoundsOrigin(NSPoint(x: 0, y: firstTickY)) }
-      }
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        bindClip()
-        (drawnRange, needsLayout) = (nil, true)
-      }
-      override func layout() {
-        super.layout()
-        bindClip()
-        tile()
-      }
-      private func bindClip() {
-        let next = unsafe window == nil ? nil : enclosingScrollView?.contentView
-        guard next !== clip else { return }
-        let center = NotificationCenter.default
-        if let clip {
-          center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
-        }
-        clip = next
-        guard let next else { return }
-        next.postsBoundsChangedNotifications = true
-        center.addObserver(
-          self, selector: #selector(clipChanged(_:)), name: NSView.boundsDidChangeNotification,
-          object: next)
-      }
-      @objc private func clipChanged(_ notification: Notification) { tile() }
-      private func tile() {
-        guard let clip else { return }
-        let viewport = convert(clip.bounds, from: clip).offsetBy(dx: 0, dy: -bounds.minY)
-        let range = TurnRailContent.visibleRange(
-          in: viewport, count: turns.count, overscan: Self.overscan)
-        guard drawnRange != range else { return }
-        drawnRange = range
-        let rows = turns[range]
-        var reusable = inactiveButtons(excluding: Set(rows.map(\.id)))
-        for (offset, turn) in rows.enumerated() {
-          let index = range.lowerBound + offset
-          let button: Tick
-          if let existing = buttons[turn.id] {
-            button = existing
-          } else {
-            button = reusable.popLast() ?? spare.popLast() ?? Tick(frame: frame(at: index))
-            button.setPrimaryAction(target: self, action: #selector(press(_:)))
-            if unsafe button.superview !== self { addSubview(button) }
-            buttons[turn.id] = button
-          }
-          place(button, at: index)
-        }
-        for button in reusable {
-          button.removeFromSuperview()
-          if spare.count < 2 * Self.overscan { spare.append(button) }
-        }
-      }
-      private func place(_ button: Tick, at index: Int) {
-        let rect = frame(at: index)
-        if button.frame != rect { button.frame = rect }
-        if button.isEnabled != buttonsEnabled { button.isEnabled = buttonsEnabled }
-        let turn = turns[index]
-        button.show(turn, active: turn.id == activeID, hovered: turn.id == hoveredID)
-      }
-      private func inactiveButtons(excluding wanted: Set<String>) -> [Tick] {
-        var reusable: [Tick] = []
-        let focused = unsafe window?.firstResponder as? Tick
-        for (id, button) in buttons where !wanted.contains(id) {
-          if focused === button, let index = indices[id] {
-            place(button, at: index)
-            continue
-          }
-          buttons[id] = nil
-          reusable.append(button)
-        }
-        return reusable
-      }
-      private func frame(at index: Int) -> NSRect {
-        NSRect(
-          x: 0, y: bounds.minY + CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
-          height: TurnRail.pitch)
-      }
-      @objc private func press(_ sender: Tick) { if let id = sender.turn?.id { jump(id) } }
-      override func isAccessibilityElement() -> Bool { true }
-      override func accessibilityRole() -> NSAccessibility.Role? { .group }
-      override func accessibilityChildren() -> [Any] {
-        if !accessibleOrder.isEmpty { return accessibleOrder }
-        var updated: [String: AccessibleTurn] = [:]
-        let children = turns.map { turn in
-          let element = accessibleTurns[turn.id] ?? AccessibleTurn(id: turn.id, owner: self)
-          element.show(turn.text)
-          updated[turn.id] = element
-          return element
-        }
-        (accessibleTurns, accessibleOrder) = (updated, children)
-        return children
-      }
-      fileprivate func moveFocus(from turn: TranscriptTurn, backwards: Bool) -> Bool {
-        guard let index = indices[turn.id] else { return false }
-        let next = backwards ? index - 1 : index + 1
-        return turns.indices.contains(next) && focus(turns[next].id)
-      }
-      @discardableResult private func focus(_ id: String) -> Bool {
-        guard buttonsEnabled, let index = indices[id], let window = unsafe window else {
-          return false
-        }
-        scrollToVisible(frame(at: index))
-        tile()
-        return buttons[id].map { window.makeFirstResponder($0) } ?? false
+  private nonisolated final class MacRailItem: NSAccessibilityElement {
+    let id: String
+    private weak var owner: TurnRailTicks?
+    private var text: String?
+    init(id: String, owner: TurnRailTicks) {
+      (self.id, self.owner) = (id, owner)
+      super.init()
+      setAccessibilityRole(.button)
+      setAccessibilityIdentifier(RailContent.identifier(id))
+    }
+    func show(_ text: String) {
+      guard self.text != text else { return }
+      self.text = text
+      setAccessibilityLabel(RailContent.label(text))
+    }
+    private func ask<Value: Sendable>(
+      _ fallback: Value, _ body: @MainActor (TurnRailTicks, String) -> Value
+    ) -> Value {
+      let (owner, id) = (owner, id)
+      return MainActor.assumeIsolated { owner.map { body($0, id) } ?? fallback }
+    }
+    override func accessibilityParent() -> Any? { owner }
+    override func isAccessibilityElement() -> Bool { true }
+    override func isAccessibilitySelected() -> Bool { ask(false) { $0.content?.markedID == $1 } }
+    override func isAccessibilityEnabled() -> Bool { ask(false) { doc, _ in doc.enabled } }
+    override func isAccessibilityFocused() -> Bool {
+      ask(false) { doc, id in
+        doc.buttons[.init(id: id, occurrence: 0)].map { unsafe doc.window?.firstResponder === $0 }
+          ?? false
       }
     }
-    fileprivate final class Tick: NSButton {
-      private(set) var turn: TranscriptTurn?
-      private var active = false
-      private var hovered = false
-      @objc dynamic var markWidth: CGFloat = TurnRail.restingTickWidth {
-        didSet { needsDisplay = true }
-      }
-      override static func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
-        key == #keyPath(markWidth) ? CABasicAnimation() : super.defaultAnimation(forKey: key)
-      }
-      override init(frame: NSRect) {
-        super.init(frame: frame)
-        (title, isBordered, focusRingType) = ("", false, .exterior)
-        setAccessibilityElement(true)
-        cell?.setAccessibilityElement(false)
-      }
-      @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      func show(_ turn: TranscriptTurn, active: Bool, hovered: Bool) {
-        if self.turn != turn {
-          self.turn = turn
-          configureAccessibility(
-            id: TurnRailContent.identifier(turn.id), label: TurnRailContent.label(turn.text))
-        }
-        if self.active != active { setAccessibilitySelected(active) }
-        if self.hovered != hovered {
-          let width = hovered ? TurnRail.tickWidth : TurnRail.restingTickWidth
-          if Theme.Motion.isEnabled, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup { context in
-              (context.duration, context.timingFunction) = (
-                0.15, CAMediaTimingFunction(name: .easeOut)
-              )
-              animator().markWidth = width
-            }
-          } else {
-            markWidth = width
-          }
-        }
-        if self.active != active || self.hovered != hovered {
-          (self.active, self.hovered, needsDisplay) = (active, hovered, true)
-        }
-      }
-      override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48,
-          event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let turn,
-          let owner = unsafe superview as? Document,
-          owner.moveFocus(from: turn, backwards: event.modifierFlags.contains(.shift))
-        {
-          return
-        }
-        super.keyDown(with: event)
-      }
-      override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
-        scrollToVisible(bounds)
-        return true
-      }
-      override func draw(_ dirtyRect: NSRect) {
-        let tint =
-          active || hovered
-          ? NSColor.labelColor : NSColor.secondaryLabelColor.withAlphaComponent(0.4)
-        (isEnabled ? tint : NSColor.disabledControlTextColor).setFill()
-        let line = TurnRailTickGeometry.markRect(
-          in: bounds, width: markWidth, rtl: userInterfaceLayoutDirection == .rightToLeft)
-        NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
-      }
-      override func accessibilityRole() -> NSAccessibility.Role? { .button }
-      override func accessibilityPerformPress() -> Bool {
-        isEnabled && action.map { sendAction($0, to: target) } == true
-      }
-      override var focusRingMaskBounds: NSRect { bounds }
-      override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 2, yRadius: 2).fill()
-      }
+    override func setAccessibilityFocused(_ focused: Bool) {
+      if focused { _ = ask(false) { $0.focus($1) } }
     }
-  }
-  extension TurnRailMacTicks.Document {
-    fileprivate nonisolated final class AccessibleTurn: NSAccessibilityElement {
-      let id: String
-      private weak var owner: TurnRailMacTicks.Document?
-      private var text: String?
-      init(id: String, owner: TurnRailMacTicks.Document) {
-        (self.id, self.owner) = (id, owner)
-        super.init()
-        setAccessibilityRole(.button)
-        setAccessibilityIdentifier(TurnRailContent.identifier(id))
-      }
-      func show(_ text: String) {
-        guard self.text != text else { return }
-        self.text = text
-        setAccessibilityLabel(TurnRailContent.label(text))
-      }
-      private func onOwner<Value: Sendable>(
-        _ fallback: Value, _ body: @MainActor (TurnRailMacTicks.Document, String) -> Value
-      ) -> Value {
-        let (owner, id) = (owner, id)
-        return MainActor.assumeIsolated { owner.map { body($0, id) } ?? fallback }
-      }
-      override func accessibilityParent() -> Any? { owner }
-      override func isAccessibilityElement() -> Bool { true }
-      override func isAccessibilitySelected() -> Bool { onOwner(false) { $0.activeID == $1 } }
-      override func isAccessibilityEnabled() -> Bool {
-        onOwner(false) { owner, _ in owner.buttonsEnabled }
-      }
-      override func isAccessibilityFocused() -> Bool {
-        onOwner(false) { owner, id in
-          owner.buttons[id].map { unsafe owner.window?.firstResponder === $0 } ?? false
-        }
-      }
-      override func setAccessibilityFocused(_ focused: Bool) {
-        if focused { _ = onOwner(false) { $0.focus($1) } }
-      }
-      override func accessibilityPerformPress() -> Bool {
-        onOwner(false) { owner, id in
-          guard owner.buttonsEnabled, owner.indices[id] != nil else { return false }
-          owner.jump(id)
-          return true
-        }
-      }
-      override func accessibilityFrame() -> NSRect {
-        onOwner(.zero) { owner, id in
-          guard let window = unsafe owner.window, let index = owner.indices[id] else {
-            return .zero
-          }
-          return window.convertToScreen(owner.convert(owner.frame(at: index), to: nil))
-        }
+    override func accessibilityPerformPress() -> Bool {
+      ask(false) { doc, id in doc.activate(.init(id: id, occurrence: 0)) }
+    }
+    override func accessibilityFrame() -> NSRect {
+      ask(.zero) { doc, id in
+        guard let win = unsafe doc.window, let idx = doc.content?.indices[id] else { return .zero }
+        return win.convertToScreen(doc.convert(doc.rect(at: idx), to: nil))
       }
     }
   }
 #else
   typealias TurnRailScroll = TurnRailMobileScroll
+  typealias TurnRailMobileTicks = TurnRailTicks
   final class TurnRailMobileScroll: UIView, UIScrollViewDelegate {
-    private let scroll = UIScrollView()
-    private let ticks = TurnRailMobileTicks()
-    private let fade = TurnRailFade()
-    private var sync = TurnRailScrollSync()
+    private let (scroll, ticks) = (UIScrollView(), TurnRailTicks(frame: .zero))
+    private let fade = CAGradientLayer.railFade()
+    private let sync = RailScrollSync()
     init() {
       super.init(frame: .zero)
       (scroll.contentInsetAdjustmentBehavior, scroll.showsVerticalScrollIndicator) = (.never, false)
-      (scroll.showsHorizontalScrollIndicator, scroll.scrollsToTop, scroll.alwaysBounceVertical) = (
-        false, false, true
-      )
-      scroll.delegate = self
+      (scroll.showsHorizontalScrollIndicator, scroll.scrollsToTop) = (false, false)
+      (scroll.alwaysBounceVertical, scroll.delegate, layer.mask) = (true, self, fade)
       addSubview(scroll)
       scroll.addSubview(ticks)
-      layer.mask = fade.layer
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool) {
+    func show(_ next: RailContent, enabled: Bool, reduceMotion: Bool) {
       ticks.show(next, enabled: enabled, reduceMotion: reduceMotion)
-      positionDocument()
+      positionDoc()
     }
     override func layoutSubviews() {
       super.layoutSubviews()
-      if scroll.frame != bounds { scroll.frame = bounds }
-      fade.fit(bounds)
-      positionDocument()
+      scroll.place(in: bounds)
+      fade.fitFade(bounds)
+      positionDoc()
     }
-    private func positionDocument() {
-      guard !sync.positioning, let content = ticks.content, !scroll.bounds.isEmpty else { return }
-      sync.positioning = true
-      let size = CGSize(width: scroll.bounds.width, height: content.documentHeight)
-      if ticks.frame.size != size { ticks.frame = CGRect(origin: .zero, size: size) }
-      if scroll.contentSize != size { scroll.contentSize = size }
-      if let target = sync.follow.target(
-        for: content, offset: scroll.contentOffset.y, height: scroll.bounds.height,
-        scrolling: scroll.isTracking || scroll.isDragging || scroll.isDecelerating)
-      {
-        scroll.contentOffset = CGPoint(x: 0, y: target)
+    private func positionDoc() {
+      guard let content = ticks.content else { return }
+      let active = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+      sync.position(content: content, view: scroll.bounds, scrolling: active) { size in
+        if ticks.frame.size != size { ticks.frame = CGRect(origin: .zero, size: size) }
+        if scroll.contentSize != size { scroll.contentSize = size }
+      } scrollTo: {
+        scroll.contentOffset = cgPoint(0, $0)
       }
-      sync.positioning = false
       ticks.tile(in: scroll.bounds)
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-      let active = scrollView.isTracking || scrollView.isDragging
-      if sync.noteOffset(scrollView.contentOffset.y, content: ticks.content, loadOlder: active),
+      let live = scrollView.isTracking || scrollView.isDragging
+      if sync.noteOffset(scrollView.contentOffset.y, content: ticks.content, loadOlder: live),
         !sync.positioning
       {
         ticks.tile(in: scrollView.bounds)
       }
     }
   }
-  final class TurnRailMobileTick: UIButton {
-    private let mark = UIView()
-    private(set) var key: TurnRailMobileTicks.Key?
-    private var turn: TranscriptTurn?
-    private var showsHover = false
-    private var active = false
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      configureAccessibility(isElement: false)
-      mark.setInteractionEnabled(false)
-      mark.setSurface(cornerRadius: 1, continuous: false)
-      addSubview(mark)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(
-      _ turn: TranscriptTurn, key: TurnRailMobileTicks.Key, content: TurnRailContent, enabled: Bool,
-      reduceMotion: Bool
-    ) {
-      let (active, hovered, sameTurn) = (
-        key.id == content.markedID, key.id == content.hoveredID, self.key == key
-      )
-      guard
-        !sameTurn || self.turn != turn || self.active != active || showsHover != hovered
-          || isEnabled != enabled
-      else { return }
-      (self.key, self.active) = (key, active)
-      if self.turn != turn {
-        self.turn = turn
-        configureAccessibility(
-          id: TurnRailContent.identifier(turn.id), label: TurnRailContent.label(turn.text))
-      }
-      if isEnabled != enabled { isEnabled = enabled }
-      mark.backgroundColor =
-        enabled && (active || hovered) ? .label : UIColor.secondaryLabel.withAlphaComponent(0.4)
-      guard showsHover != hovered else { return }
-      showsHover = hovered
-      if sameTurn, Theme.Motion.isEnabled, !reduceMotion {
-        UIView.animate(
-          withDuration: 0.15, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]
-        ) { self.placeMark() }
-      } else {
-        mark.layer.removeAllAnimations()
-        placeMark()
-      }
-    }
-    func retire() { (key, isEnabled) = (nil, false) }
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      placeMark()
-    }
-    private func placeMark() {
-      mark.frame = TurnRailTickGeometry.markRect(
-        in: bounds, width: showsHover ? TurnRail.tickWidth : TurnRail.restingTickWidth,
-        rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft)
-    }
-  }
-  final class TurnRailMobileElement: UIAccessibilityElement {
-    let key: TurnRailMobileTicks.Key
-    private(set) weak var document: TurnRailMobileTicks?
-    init(key: TurnRailMobileTicks.Key, document: TurnRailMobileTicks) {
-      (self.key, self.document) = (key, document)
-      super.init(accessibilityContainer: document)
-      (isAccessibilityElement, accessibilityIdentifier) = (true, TurnRailContent.identifier(key.id))
+  private final class MobileRailItem: UIAccessibilityElement {
+    typealias Key = TurnRailTicks.Key
+    let key: Key
+    private(set) weak var doc: TurnRailTicks?
+    init(key: Key, doc: TurnRailTicks) {
+      (self.key, self.doc) = (key, doc)
+      super.init(accessibilityContainer: doc)
+      (isAccessibilityElement, accessibilityIdentifier) = (true, RailContent.identifier(key.id))
     }
     override var accessibilityLabel: String? {
       get {
-        guard let document, let index = document.index(of: key), let content = document.content
-        else { return nil }
-        return TurnRailContent.label(content.turns[index].text)
+        guard let doc, let idx = doc.index(of: key), let cur = doc.content else { return nil }
+        return RailContent.label(cur.turns[idx].text)
       }
       set { super.accessibilityLabel = newValue }
     }
     override var accessibilityTraits: UIAccessibilityTraits {
       get {
-        var traits: UIAccessibilityTraits = [.button]
-        if document?.content?.markedID == key.id { traits.insert(.selected) }
-        if document?.buttonsEnabled != true { traits.insert(.notEnabled) }
-        return traits
+        let sel: UIAccessibilityTraits = doc?.content?.markedID == key.id ? .selected : .none
+        return UIAccessibilityTraits([.button, sel, doc?.enabled != true ? .notEnabled : .none])
       }
       set { super.accessibilityTraits = newValue }
     }
     override var accessibilityFrameInContainerSpace: CGRect {
-      get { document.flatMap { doc in doc.index(of: key).map { doc.rect(at: $0) } } ?? .null }
+      get { doc.flatMap { owner in owner.index(of: key).map { owner.rect(at: $0) } } ?? .null }
       set { super.accessibilityFrameInContainerSpace = newValue }
     }
-    override func accessibilityActivate() -> Bool { document?.activate(key) == true }
+    override func accessibilityActivate() -> Bool { doc?.activate(key) == true }
     override func accessibilityElementDidBecomeFocused() {
       super.accessibilityElementDidBecomeFocused()
-      guard let document, let scroll = document.superview as? UIScrollView,
-        let index = document.index(of: key)
-      else { return }
-      scroll.scrollRectToVisible(document.rect(at: index), animated: false)
-    }
-  }
-  final class TurnRailMobileTicks: UIView {
-    struct Key: Hashable {
-      let id: String
-      let occurrence: Int
-    }
-    private static let overscan = 4
-    private(set) var content: TurnRailContent?
-    private(set) var buttonsEnabled = true
-    private var reduceMotion = false
-    private var repeats: [Int: Key] = [:]
-    private var repeatIndices: [Key: Int] = [:]
-    private var buttons: [Key: TurnRailMobileTick] = [:]
-    private var spare: [TurnRailMobileTick] = []
-    private var accessible: [Key: TurnRailMobileElement] = [:]
-    private var drawnRange: Range<Int>?
-    private var lastRTL = false
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      (isAccessibilityElement, accessibilityContainerType) = (false, .list)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool) {
-      let changed = next.turns != content?.turns
-      if changed || next.markedID != content?.markedID || next.hoveredID != content?.hoveredID
-        || enabled != buttonsEnabled || reduceMotion != self.reduceMotion
-      {
-        drawnRange = nil
+      if let doc, let scroll = doc.superview as? UIScrollView, let idx = doc.index(of: key) {
+        scroll.scrollRectToVisible(doc.rect(at: idx), animated: false)
       }
-      (content, buttonsEnabled, self.reduceMotion) = (next, enabled, reduceMotion)
-      guard changed else { return }
-      indexRepeatedTurns(in: next)
-      if !accessible.isEmpty { accessible = accessible.filter { index(of: $0.key) != nil } }
-    }
-    private func indexRepeatedTurns(in content: TurnRailContent) {
-      repeats.removeAll(keepingCapacity: true)
-      repeatIndices.removeAll(keepingCapacity: true)
-      guard content.indices.count != content.turns.count else { return }
-      var counts: [String: Int] = [:]
-      for (index, turn) in content.turns.enumerated() where content.indices[turn.id] != index {
-        counts[turn.id, default: 0] += 1
-        let key = Key(id: turn.id, occurrence: counts[turn.id, default: 0])
-        (repeats[index], repeatIndices[key]) = (key, index)
-      }
-    }
-    private func key(at index: Int, in content: TurnRailContent) -> Key {
-      repeats[index] ?? Key(id: content.turns[index].id, occurrence: 0)
-    }
-    func index(of key: Key) -> Int? {
-      key.occurrence == 0 ? content?.indices[key.id] : repeatIndices[key]
-    }
-    func rect(at index: Int) -> CGRect {
-      CGRect(
-        x: effectiveUserInterfaceLayoutDirection == .rightToLeft ? 0 : Theme.Spacing.small,
-        y: TurnRail.fade + CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
-        height: TurnRail.pitch)
-    }
-    func tile(in viewport: CGRect) {
-      guard let content else { return }
-      let range = TurnRailContent.visibleRange(
-        in: viewport.offsetBy(dx: 0, dy: -TurnRail.fade), count: content.turns.count,
-        overscan: Self.overscan)
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      guard drawnRange != range || lastRTL != rtl else { return }
-      (drawnRange, lastRTL) = (range, rtl)
-      let visible = Set(range.map { key(at: $0, in: content) })
-      for key in buttons.keys.filter({ !visible.contains($0) }) {
-        guard let button = buttons[key] else { continue }
-        if button.isFocused, let index = index(of: key) {
-          place(button, at: index, key: key, in: content)
-          continue
-        }
-        buttons.removeValue(forKey: key)
-        button.retire()
-        button.removeFromSuperview()
-        if spare.count < visible.count { spare.append(button) }
-      }
-      for index in range {
-        let key = key(at: index, in: content)
-        let button = buttons[key] ?? spare.popLast() ?? makeButton()
-        if button.superview == nil {
-          addSubview(button)
-          buttons[key] = button
-        }
-        place(button, at: index, key: key, in: content)
-      }
-    }
-    private func place(
-      _ button: TurnRailMobileTick, at index: Int, key: Key, in content: TurnRailContent
-    ) {
-      let frame = rect(at: index)
-      if button.frame != frame { button.frame = frame }
-      button.show(
-        content.turns[index], key: key, content: content, enabled: buttonsEnabled,
-        reduceMotion: reduceMotion)
-    }
-    private func makeButton() -> TurnRailMobileTick {
-      let button = TurnRailMobileTick(frame: .zero)
-      button.addTarget(self, action: #selector(press(_:)), for: .primaryActionTriggered)
-      return button
-    }
-    @objc private func press(_ sender: TurnRailMobileTick) {
-      if let key = sender.key { _ = activate(key) }
-    }
-    func activate(_ key: Key) -> Bool {
-      guard buttonsEnabled, index(of: key) != nil, let content else { return false }
-      content.jump(key.id)
-      return true
-    }
-    override func accessibilityElementCount() -> Int { content?.turns.count ?? 0 }
-    override func accessibilityElement(at index: Int) -> Any? {
-      guard let content, content.turns.indices.contains(index) else { return nil }
-      let key = key(at: index, in: content)
-      if let element = accessible[key] { return element }
-      let element = TurnRailMobileElement(key: key, document: self)
-      accessible[key] = element
-      return element
-    }
-    override func index(ofAccessibilityElement element: Any) -> Int {
-      guard let element = element as? TurnRailMobileElement, element.document === self else {
-        return NSNotFound
-      }
-      return index(of: element.key) ?? NSNotFound
     }
   }
 #endif

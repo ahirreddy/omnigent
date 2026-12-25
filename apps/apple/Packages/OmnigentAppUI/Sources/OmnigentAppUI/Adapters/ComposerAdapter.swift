@@ -7,12 +7,12 @@ import UniformTypeIdentifiers
 enum ComposerAdapter {
   static let reconnectableMcpStatuses: Set<String> = ["failed", "needs-auth"]
   static func state(
-    _ store: ConversationStore, isStopping: Bool, dismissedError: CoreError?,
+    _ store: ChatStore, isStopping: Bool, dismissedError: CoreError?,
     server: OmnigentCoreFFI.ConnectedServer? = nil, submitWithCommandReturn: Bool = false,
     windowShowsOutage: Bool = false
   ) -> ComposerViewState {
     let composer = store.composer
-    var state = ComposerViewState(
+    var out = ComposerViewState(
       availability: availability(store), delivery: delivery(composer, dismissed: dismissedError),
       isRunning: store.isRunning, isStopping: isStopping,
       attachments: composer.attachments.items.map(attachment),
@@ -21,60 +21,50 @@ enum ComposerAdapter {
       slashCommands: composer.slashCommands, mentionCandidates: composer.mentionCandidates,
       queue: composer.queue.items.map(queued), submitWithCommandReturn: submitWithCommandReturn,
       context: context(store, server: server), canSteer: composer.supportsSteering)
-    (state.canQueueWhileRunning, state.isReadOnly) = (composer.supportsBusyQueue, isReadOnly(store))
+    (out.canQueueWhileRunning, out.isReadOnly) = (composer.supportsBusyQueue, isReadOnly(store))
     if composer.tracksNativeQueue {
       let explicit = store.pendingMessages.queuedReceiptIDs
-      (state.activePrompt, state.harnessQueueScope, state.startingHarnessQueue) = (
-        store.isRunning ? store.transcriptDigest.lastConsumedPrompt : nil,
-        composer.nativeQueue?.scope,
-        composer.startingQueueAction != nil || composer.nativeQueueIsStale
-      )
-      state.harnessQueue =
+      out.activePrompt = store.isRunning ? store.transcriptDigest.lastConsumedPrompt : nil
+      out.harnessQueueScope = composer.nativeQueue?.scope
+      out.startingHarnessQueue = composer.startingQueueAction != nil || composer.nativeQueueIsStale
+      out.harnessQueue =
         composer.nativeQueue.map { queue in
-          queue.items
-            .filter { !store.pendingMessages.tracks($0, in: queue) }
-            .map {
-              HarnessQueuedPrompt(
-                id: $0.id, text: $0.text, action: $0.action,
-                isQueued: queue.scope != "pending" || explicit.contains($0.id))
-            }
+          queue.items.filter { !store.pendingMessages.tracks($0, in: queue) }.map {
+            HarnessQueuedPrompt(
+              id: $0.id, text: $0.text, action: $0.action,
+              isQueued: queue.scope != "pending" || explicit.contains($0.id))
+          }
         } ?? []
     }
-    state.configuration?.busyReason = configurationBusyReason(store)
-    if state.configuration?.usesModelReport == false, state.configuration?.baseModel == nil {
-      state.configuration?.baseModel = store.sections.first { $0.id == "usage" }?.detail(
+    out.configuration?.busyReason = configurationBusyReason(store)
+    if out.configuration?.usesModelReport == false, out.configuration?.baseModel == nil {
+      out.configuration?.baseModel = store.sections.first { $0.id == "usage" }?.detail(
         "model_in_use")
     }
-    (state.offersUnsentMessage, state.commandNotice) = (
-      !composer.unsentOffers.isEmpty, composer.commandNotice ?? composer.queueStartNotice
-    )
-    (state.mcpPanel, state.quickAnswer, state.slashCommandsNote, state.mentionsNote) = (
-      mcpPanel(store, server: server), quickAnswer(store), composer.skillsProblem,
-      composer.mentionProblem
-    )
-    (state.mentions, state.quotes) = (composer.mentions, composer.quotes)
-    state.reviewComments = composer.reviewComments.map {
+    out.offersUnsentMessage = !composer.unsentOffers.isEmpty
+    out.commandNotice = composer.commandNotice ?? composer.queueStartNotice
+    (out.mcpPanel, out.quickAnswer) = (mcpPanel(store, server: server), quickAnswer(store))
+    (out.slashCommandsNote, out.mentionsNote) = (composer.skillsProblem, composer.mentionProblem)
+    (out.mentions, out.quotes) = (composer.mentions, composer.quotes)
+    out.reviewComments = composer.reviewComments.map {
       ComposerReviewComment.make(
         id: $0.id, path: $0.path, old: $0.anchor.side == .left,
         lines: ($0.anchor.startLine ?? $0.anchor.line)...$0.anchor.line, body: $0.body)
     }
-    (state.approvalPickerRequest, state.asksToReplaceDraft, state.editLoads) = (
-      composer.approvalPickerRequests, composer.pendingEdit != nil, composer.editLoads
-    )
-    state.connection = windowShowsOutage && !store.isOffline ? nil : connection(store)
-    (state.statusPlaceholder, state.liveness) = (
-      statusPlaceholder(store, connection: state.connection),
-      LivenessAdapter.notice(store, serverURL: server?.baseUrl)
-    )
+    out.approvalPickerRequest = composer.approvalPickerRequests
+    (out.editLoads, out.asksToReplaceDraft) = (composer.editLoads, composer.pendingEdit != nil)
+    out.connection = windowShowsOutage && !store.isOffline ? nil : connection(store)
+    out.statusPlaceholder = statusPlaceholder(store, connection: out.connection)
+    out.liveness = LivenessAdapter.notice(store, serverURL: server?.baseUrl)
     if let tokens = contextTokens(store.sections) {
       var tray = ComposerTray(
         contextFraction: min(1, max(0, Double(tokens.used) / Double(tokens.window))))
       tray.contextTokens = tokens
-      state.tray = tray
+      out.tray = tray
     }
-    return state
+    return out
   }
-  static func isReadOnly(_ store: ConversationStore) -> Bool {
+  static func isReadOnly(_ store: ChatStore) -> Bool {
     store.isClosed
       || store.header.map { $0.readOnly || $0.archived || $0.settings?.closed == true } ?? false
   }
@@ -95,7 +85,7 @@ enum ComposerAdapter {
       files: item.extras.files.map { QueuedMessage.File(name: $0.name, isImage: $0.isImage) },
       mentions: item.extras.mentions)
   }
-  static func context(_ store: ConversationStore, server: OmnigentCoreFFI.ConnectedServer?)
+  static func context(_ store: ChatStore, server: OmnigentCoreFFI.ConnectedServer?)
     -> ExecutionContext
   {
     let (composer, config) = (store.composer, store.composer.configuration)
@@ -118,13 +108,13 @@ enum ComposerAdapter {
   }
   static func extras(
     _ composer: ComposerStore, isRunning: @escaping @MainActor () -> Bool,
-    reconnect: (@MainActor () -> Void)? = nil, prompts: (@MainActor () -> [String])? = nil
+    reconnect: VoidAction? = nil, prompts: (@MainActor () -> [String])? = nil
   ) -> ComposerExtraActions {
     let drain = asyncAction { await composer.drainQueue(isRunning: isRunning()) }
     let recallPrevious: (@MainActor () -> String?)? = prompts.map { prompts in
       { @MainActor in prompts().last }
     }
-    var extras = ComposerExtraActions(
+    var out = ComposerExtraActions(
       selectApprovalMode: asyncAction { await composer.selectApprovalMode($0.id) },
       editQueued: { message, text in
         if let id = Int(message.id) {
@@ -143,31 +133,25 @@ enum ComposerAdapter {
         composer.queueDraft()
         drain()
       }, reconnect: reconnect, dismissCommandNotice: composer.dismissCommandNotice)
-    extras.submitToHarness = {
+    out.submitToHarness = {
       isRunning() && composer.submitDraftToHarness(queueAfterTurn: $0 == .queue)
     }
-    (extras.startHarnessQueue, extras.restoreUnsent, extras.stagePastedText) = (
-      asyncAction(composer.startNativeQueue), composer.restoreUnsent, composer.stagePastedText
-    )
-    (extras.history, extras.attachMention) = (
-      ComposerHistoryActions(
-        prompts: prompts, takeLastQueued: composer.takeLastQueued,
-        sendAllQueued: asyncAction(composer.sendAllQueuedNow)), composer.addMention
-    )
-    extras.setMentionRemoval(composer.removeMention)
-    extras.quotes = ComposerQuoteActions(
+    out.startHarnessQueue = asyncAction(composer.startNativeQueue)
+    (out.restoreUnsent, out.stagePastedText) = (composer.restoreUnsent, composer.stagePastedText)
+    out.history = ComposerHistoryActions(
+      prompts: prompts, takeLastQueued: composer.takeLastQueued,
+      sendAllQueued: asyncAction(composer.sendAllQueuedNow))
+    out.attachMention = composer.addMention
+    out.setMentionRemoval(composer.removeMention)
+    out.quotes = ComposerQuoteActions(
       remove: { composer.removeQuote(at: $0) },
       editLead: { composer.editQuoteLead(at: $0, text: $1) })
-    (
-      extras.setSmartRouting, extras.replaceDraftWithEdit, extras.keepDraftOverEdit,
-      extras.liveness.checkAgain
-    ) = (
-      asyncAction(composer.setSmartRouting), composer.replaceDraftWithEdit,
-      composer.keepDraftOverEdit, reconnect
-    )
-    return extras
+    out.setSmartRouting = asyncAction(composer.setSmartRouting)
+    (out.liveness.checkAgain, out.replaceDraftWithEdit) = (reconnect, composer.replaceDraftWithEdit)
+    out.keepDraftOverEdit = composer.keepDraftOverEdit
+    return out
   }
-  static func availability(_ store: ConversationStore) -> ComposerAvailability {
+  static func availability(_ store: ChatStore) -> ComposerAvailability {
     if store.isClosed { return .unavailable(reason: "This session is no longer available.") }
     if let settings = store.header?.settings, settings.closed {
       return .unavailable(
@@ -175,18 +159,18 @@ enum ComposerAdapter {
           ? "This side chat has ended and can't be continued." : "This sub-agent session is closed."
       )
     }
-    if let header = store.header {
-      if header.readOnly { return .unavailable(reason: "You can read this session but not send.") }
-      if header.archived { return .unavailable(reason: "This session is archived.") }
+    if store.header?.readOnly == true {
+      return .unavailable(reason: "You can read this session but not send.")
     }
+    if store.header?.archived == true { return .unavailable(reason: "This session is archived.") }
     if store.isOffline {
       return .unavailable(reason: "Offline \u{2014} you can send once the server is back.")
     }
     if !store.isHydrated {
-      if case .reconnecting(_, let failures, _) = store.link, failures > 0 {
-        return .unavailable(reason: "Reconnecting\u{2026}")
-      }
-      return .unavailable(reason: "Waiting for the session to load\u{2026}")
+      let reconnecting =
+        if case .reconnecting(_, let failures, _) = store.link, failures > 0 { true } else { false }
+      return .unavailable(
+        reason: reconnecting ? "Reconnecting\u{2026}" : "Waiting for the session to load\u{2026}")
     }
     return .available
   }
@@ -198,8 +182,9 @@ enum ComposerAdapter {
         message: error?.message
           ?? "The last message may not have been delivered. Check the transcript, then continue.")
     }
-    if let error { return .failed(message: error.message) }
-    if let note = composer.unsentOffers.last?.failure { return .failed(message: note) }
+    if let message = error?.message ?? composer.unsentOffers.last?.failure {
+      return .failed(message: message)
+    }
     return .idle
   }
   static func attachment(_ item: OmnigentCoreFFI.DraftAttachment)
@@ -237,10 +222,10 @@ enum ComposerAdapter {
     }
     return failures
   }
-  static func prompts(_ store: ConversationStore) -> [String] {
+  static func prompts(_ store: ChatStore) -> [String] {
     store.rows.compactMap { $0.role == .user && !$0.text.isEmpty ? $0.text : nil }
   }
-  static func statusPlaceholder(_ store: ConversationStore, connection: ComposerConnectionNotice?)
+  static func statusPlaceholder(_ store: ChatStore, connection: ComposerConnectionNotice?)
     -> String?
   {
     if store.decisions.pending.contains(where: { $0.kind != .approval }) {
@@ -249,7 +234,7 @@ enum ComposerAdapter {
     return connection?.isFailure == true
       ? "Session offline \u{2014} reconnect below to continue" : nil
   }
-  static func configurationBusyReason(_ store: ConversationStore) -> String? {
+  static func configurationBusyReason(_ store: ChatStore) -> String? {
     store.header?.status == .running
       ? "The agent is working. Wait for the reply or stop it to change these."
       : store.header?.status == .needsResponse
@@ -281,9 +266,9 @@ enum ComposerAdapter {
     }
     value.reportedEffort = (report?.reportedReasoningEffort ?? effort).map(
       OmnigentUIComponents.ReportedValue.init)
-    (value.usesModelReport, value.selectedModelId) = (
-      true, value.modelOptions.option(reported: value.baseModel)?.id ?? value.baseModel
-    )
+    value.usesModelReport = true
+    value.selectedModelId =
+      value.modelOptions.option(reported: value.baseModel)?.id ?? value.baseModel
   }
   static func configuration(_ settings: OmnigentCoreFFI.SessionSettings) -> ComposerConfiguration {
     var config = ComposerConfiguration(
@@ -332,9 +317,7 @@ enum ComposerAdapter {
       ? .enabled : (composer.offersSmartRouting ? .disabled : .unavailable)
     return config
   }
-  static func mcpPanel(_ store: ConversationStore, server: ConnectedServer?)
-    -> McpServersPanelState?
-  {
+  static func mcpPanel(_ store: ChatStore, server: ConnectedServer?) -> McpServersPanelState? {
     guard let header = store.header, header.settings?.isSideChat != true else { return nil }
     let mcp = store.composer.mcp
     guard !store.isOffline else {
@@ -353,14 +336,12 @@ enum ComposerAdapter {
         ? .failed
         : live?.status == "pending"
           ? .connecting
-          : live?.status == "needs-auth"
+          : live?.status == "needs-auth" || row.account == .signInRequired
             ? .needsSignIn
-            : row.account == .signInRequired
-              ? .needsSignIn
-              : row.account == .unavailable
-                ? .unavailable
-                : (live.map { $0.status == "connected" } ?? (row.account == .connected))
-                  ? .connected : .idle
+            : row.account == .unavailable
+              ? .unavailable
+              : (live.map { $0.status == "connected" } ?? (row.account == .connected))
+                ? .connected : .idle
       var state = McpServersPanelState.Row(
         id: row.key, name: row.name, detail: row.description, symbol: symbol)
       if let account = row.account {
@@ -368,10 +349,8 @@ enum ComposerAdapter {
           account == .connected
           ? "Connected"
           : account == .signInRequired ? "Sign-in required" : "Not available to your account"
-        (state.account, state.accountTone) = (
-          (live == nil ? "" : "Account: ") + label,
-          account == .signInRequired ? .warning : .secondary
-        )
+        state.account = (live == nil ? "" : "Account: ") + label
+        state.accountTone = account == .signInRequired ? .warning : .secondary
       }
       if let live {
         let label =
@@ -416,7 +395,7 @@ enum ComposerAdapter {
     openSettings: (@MainActor (ServerSettingsPane) -> Void)?,
     openHarness: (@MainActor (HarnessSettingsFocus) -> Void)? = nil
   ) -> McpServersPanelActions {
-    let openHarnesses: (@MainActor () -> Void)? =
+    let openHarnesses: VoidAction? =
       if let openHarness {
         {
           openHarness(
@@ -436,7 +415,7 @@ enum ComposerAdapter {
         }
       }, openSettings: openHarnesses)
   }
-  static func quickAnswer(_ store: ConversationStore) -> ComposerQuickAnswer? {
+  static func quickAnswer(_ store: ChatStore) -> ComposerQuickAnswer? {
     guard let section = store.sections.first(where: { $0.id == "quick-answer" }) else { return nil }
     let (question, answer) = (
       section.detail("question") ?? section.summary, section.detail("answer") ?? ""
@@ -448,7 +427,7 @@ enum ComposerAdapter {
     return ComposerQuickAnswer(
       question: question, answer: answer, isTruncated: section.detail("truncated") != nil)
   }
-  static func dismissQuickAnswer(_ store: ConversationStore) -> @MainActor () -> Void {
+  static func dismissQuickAnswer(_ store: ChatStore) -> VoidAction {
     {
       if let answer = quickAnswer(store) {
         store.composer.dismissQuickAnswer(
@@ -468,7 +447,7 @@ enum ComposerAdapter {
     }
     return ContextTokens(used: clamp(tokens), window: clamp(window))
   }
-  static func connection(_ store: ConversationStore) -> ComposerConnectionNotice? {
+  static func connection(_ store: ChatStore) -> ComposerConnectionNotice? {
     guard !store.isClosed, store.supersededBy == nil,
       let message = ConversationAdapter.connectionStatus(store)
     else { return nil }

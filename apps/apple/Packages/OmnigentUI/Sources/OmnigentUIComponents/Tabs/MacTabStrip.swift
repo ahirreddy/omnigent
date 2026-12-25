@@ -2,30 +2,13 @@
   import AppKit
   import OmnigentCoreFFI
   import OmnigentPlatform
-  struct MacTabStripGroup {
-    let tabs: [TabItemState]
-    let activeID: String?
-    let isFocused: Bool
-    let isSplit: Bool
-    let isInTitlebar: Bool
-    let numberedPanes: [TabItemState]
-    let actions: TabActions
-    let drag: TabDrag?
-    let origin: CGPoint
-    let dragChanged:
-      (TabDrag.Pointer, TabItemState, [TabItemState], (TabItemState) -> CGFloat) -> Void
-    let dragEnded: (CGPoint, TabItemState) -> Void
-    var pinned = true
-    var hasSplit: Bool { isSplit || numberedPanes.count > 1 }
-  }
   final class MacTabStripGroupView: NSView {
     private(set) var buttons: [MacTabStripButton] = []
     weak var viewport: MacTabScrollViewport?
     private var widths = (selected: TabMetrics.pinnedWidth, other: TabMetrics.pinnedWidth)
-    private var (titlebarMenu, strip): (TitlebarMenuClickView?, MacTabStripGroup?) = (nil, nil)
-    private var faceAppearance: TabThemeAppearance?
-    var actions: TabActions? { strip?.actions }
-    private var environment = NativeViewContext()
+    private var (titlebarMenu, group): (TitlebarMenuClickView?, TabStripGroup?) = (nil, nil)
+    private var (faceApp, env): (TabThemeAppearance?, TabCtx) = (nil, .init())
+    var actions: TabActions? { group?.section.actions }
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
       super.init(frame: frame)
@@ -33,165 +16,135 @@
       configureAccessibility(role: .group, isElement: true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    @discardableResult func update(_ strip: MacTabStripGroup, environment: NativeViewContext)
-      -> Bool
-    {
-      let nextAppearance = TabThemeAppearance(environment)
-      let orderChanged = !buttons.elementsEqual(strip.tabs) { $0.tabID == $1.id }
+    @discardableResult func update(_ next: TabStripGroup, env: TabCtx) -> Bool {
+      let (nextApp, sec, old) = (TabThemeAppearance(env), next.section, group?.section)
+      let orderChg = !buttons.elementsEqual(next.tabs) { $0.tabID == $1.id }
       let reposition =
-        orderChanged || self.strip?.activeID != strip.activeID || self.strip?.drag != strip.drag
-        || self.strip?.isInTitlebar != strip.isInTitlebar || self.strip?.pinned != strip.pinned
-        || faceAppearance?.layoutDirection != nextAppearance.layoutDirection
+        orderChg || old?.activeID != sec.activeID || old?.drag != sec.drag
+        || old?.isInTitlebar != sec.isInTitlebar || group?.pinned != next.pinned
+        || faceApp?.layoutDirection != nextApp.layoutDirection
       let refresh =
-        faceAppearance != nextAppearance || self.strip?.hasSplit != strip.hasSplit
-        || (self.strip?.drag != nil) != (strip.drag != nil)
-        || (self.strip?.actions.setViewMode != nil) != (strip.actions.setViewMode != nil)
-      if self.strip?.pinned != strip.pinned {
-        setAccessibilityLabel(strip.pinned ? "Pinned tabs" : "Tabs")
+        faceApp != nextApp || group?.hasSplit != next.hasSplit
+        || (old?.drag != nil) != (sec.drag != nil)
+        || (old?.actions.setViewMode != nil) != (sec.actions.setViewMode != nil)
+      if group?.pinned != next.pinned {
+        setAccessibilityLabel(next.pinned ? "Pinned tabs" : "Tabs")
       }
-      (faceAppearance, self.strip, self.environment) = (nextAppearance, strip, environment)
-      if orderChanged {
-        var previous = Dictionary(uniqueKeysWithValues: buttons.map { ($0.tabID, $0) })
-        buttons = strip.tabs.map { tab in
-          if let retained = previous.removeValue(forKey: tab.id) { return retained }
-          let button = MacTabStripButton(id: tab.id, strip: self)
-          addSubview(button)
-          return button
+      (faceApp, group, self.env) = (nextApp, next, env)
+      if orderChg {
+        var prev = buttons.keyed(by: \.tabID)
+        buttons = next.tabs.map { tab in
+          prev.removeValue(forKey: tab.id)
+            ?? MacTabStripButton(id: tab.id, strip: self).tabWith { addSubview($0) }
         }
-        for removed in previous.values { removed.removeFromSuperview() }
+        for removed in prev.values { removed.removeFromSuperview() }
         setAccessibilityChildren(buttons)
       }
-      for (button, tab) in zip(buttons, strip.tabs) {
-        button.show(tab, strip: strip, environment: environment, refresh: refresh)
-      }
-      if strip.isInTitlebar && titlebarMenu == nil {
-        let monitor = TitlebarMenuClickView()
-        monitor.menuAtPoint = { [weak self] point in
-          guard let button = self?.buttons.first(where: { $0.frame.contains(point) }) else {
-            return nil
+      for (btn, tab) in zip(buttons, next.tabs) { btn.show(tab, next, env, refresh: refresh) }
+      if sec.isInTitlebar {
+        _ = ensure(&titlebarMenu) {
+          TitlebarMenuClickView().tabWith { mon in
+            mon.menuAtPoint = { [weak self] pos in
+              self?.buttons.first { $0.frame.contains(pos) }.map { hit in
+                { @MainActor [weak hit] in hit?.currentMenu() ?? NSMenu() }
+              }
+            }
           }
-          return { [weak button] in button?.currentMenu() ?? NSMenu() }
         }
-        addSubview(monitor)
-        titlebarMenu = monitor
-      } else if !strip.isInTitlebar, let titlebarMenu {
-        titlebarMenu.stop()
-        titlebarMenu.removeFromSuperview()
-        self.titlebarMenu = nil
+      } else if let menu = titlebarMenu {
+        menu.stop()
+        tabDrop(&titlebarMenu)
       }
       return reposition
     }
     func measure(viewportWidth: CGFloat) -> CGFloat {
-      guard let strip else { return viewportWidth }
-      let hasActive = strip.tabs.contains { $0.id == strip.activeID }
+      guard let group else { return viewportWidth }
+      let hasActive = group.tabs.contains { $0.id == group.section.activeID }
       widths =
-        strip.pinned
+        group.pinned
         ? (TabMetrics.pinnedWidth, TabMetrics.pinnedWidth)
         : TabStrip.widths(
           available: viewportWidth, count: buttons.count, includesSelected: hasActive)
-      let total =
-        widths.other * CGFloat(buttons.count) + (hasActive ? widths.selected - widths.other : 0)
-        + CGFloat(max(0, buttons.count - 1)) * TabMetrics.spacing
-      return max(viewportWidth, total)
+      let extra = hasActive ? widths.selected - widths.other : 0
+      let gaps = CGFloat(max(0, buttons.count - 1)) * TabMetrics.spacing
+      return max(viewportWidth, widths.other * CGFloat(buttons.count) + extra + gaps)
     }
     func positionButtons() {
-      guard let strip else { return }
+      guard let group else { return }
       titlebarMenu?.frame = bounds
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      var leading: CGFloat = 0
-      for button in buttons {
-        let drag = strip.drag.flatMap { $0.id == button.tabID ? $0 : nil }
-        let width = button.tabID == strip.activeID ? widths.selected : widths.other
-        let offset = leading + (drag?.offset ?? 0)
-        button.place(
-          in: NSRect(
-            x: rtl ? bounds.width - width - offset : offset,
-            y: (bounds.height - TabMetrics.height) / 2
-              + (drag?.isTearing == true ? drag?.lift ?? 0 : 0), width: width,
-            height: TabMetrics.height))
-        let (depth, alpha): (CGFloat, CGFloat) = (
-          drag == nil ? 0 : 1, drag?.isTearing == true ? 0.75 : 1
-        )
-        if button.layer?.zPosition != depth { button.layer?.zPosition = depth }
-        if button.alphaValue != alpha { button.alphaValue = alpha }
-        leading += width + TabMetrics.spacing
+      let (rtl, sec) = (isLayoutRightToLeft, group.section)
+      var lead: CGFloat = 0
+      for btn in buttons {
+        let drag = sec.drag.flatMap { $0.id == btn.tabID ? $0 : nil }
+        let wid = btn.tabID == sec.activeID ? widths.selected : widths.other
+        let off = lead + (drag?.offset ?? 0)
+        let lift = drag?.isTearing == true ? drag?.lift ?? 0 : 0
+        let posY = (bounds.height - TabMetrics.height) / 2 + lift
+        btn.place(
+          x: rtl ? bounds.width - wid - off : off, y: posY, width: wid, height: TabMetrics.height)
+        let depth: CGFloat = drag == nil ? 0 : 1
+        let alpha: CGFloat = drag?.isTearing == true ? 0.75 : 1
+        if btn.layer?.zPosition != depth { btn.layer?.zPosition = depth }
+        if btn.alphaValue != alpha { btn.alphaValue = alpha }
+        lead += wid + TabMetrics.spacing
       }
     }
     override func mouseDown(with event: NSEvent) {
-      guard let strip else { return }
+      guard let sec = group?.section else { return }
       if event.clickCount == 2 {
-        if strip.isInTitlebar {
-          TitlebarDoubleClick.perform(
-            on: unsafe window,
-            setting: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick"))
-        } else {
-          strip.actions.newTab()
+        if sec.isInTitlebar, let win = unsafe window {
+          switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+          case "Minimize": win.performMiniaturize(nil)
+          case "None": break
+          default: win.performZoom(nil)
+          }
+        } else if !sec.isInTitlebar {
+          sec.actions.newTab()
         }
-      } else if strip.isInTitlebar, let window = unsafe window {
-        window.performDrag(with: event)
+      } else if sec.isInTitlebar {
+        unsafe window?.performDrag(with: event)
       }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-      strip?.isInTitlebar == true || super.acceptsFirstMouse(for: event)
+      group?.section.isInTitlebar == true || super.acceptsFirstMouse(for: event)
     }
-    func select(_ id: String) { strip?.actions.select(id) }
     func menu(for id: String) -> NSMenu? {
-      guard let strip, let tab = strip.tabs.first(where: { $0.id == id }) else { return nil }
-      return TabContextMenu(
-        tab: tab, actions: strip.actions,
-        canCloseToRight: !tab.isPinned && tab.id != strip.tabs.last?.id, isSplit: strip.isSplit,
-        numberedPanes: strip.numberedPanes
-      ).macMenu(copy: environment.copyWithConfirmation)
+      guard let group, let tab = group.tabs.first(where: { $0.id == id }) else { return nil }
+      let right = !tab.isPinned && tab.id != group.tabs.last?.id
+      return group.section.contextMenu(for: tab, right: right).tabMacMenu(
+        copy: env.copyWithConfirmation)
     }
     func globalLocation(_ event: NSEvent) -> CGPoint {
-      let section = unsafe viewport?.superview as? TabStripSectionContainer
-      let local = (section as NSView? ?? viewport ?? self).convert(
-        event.locationInWindow, from: nil)
-      return CGPoint(x: local.x + (strip?.origin.x ?? 0), y: local.y + (strip?.origin.y ?? 0))
+      let sec = unsafe viewport?.superview as? TabStripSectionContainer
+      let loc = (sec as NSView? ?? viewport ?? self).convert(event.locationInWindow, from: nil)
+      return CGPoint(x: loc.x + (group?.origin.x ?? 0), y: loc.y + (group?.origin.y ?? 0))
     }
-    func drag(_ id: String, from start: CGPoint, to point: CGPoint, ended: Bool) {
-      guard let strip, let tab = strip.tabs.first(where: { $0.id == id }) else { return }
+    func drag(_ id: String, from start: CGPoint, to pos: CGPoint, ended: Bool) {
+      guard let group, let tab = group.tabs.first(where: { $0.id == id }) else { return }
       if ended {
-        strip.dragEnded(point, tab)
+        group.section.dragEnded(pos, tab)
         return
       }
-      let deltaX = point.x - start.x
-      let translation = CGSize(
-        width: userInterfaceLayoutDirection == .rightToLeft ? -deltaX : deltaX,
-        height: point.y - start.y)
-      let widths = widths
-      strip.dragChanged(.init(translation: translation, location: point), tab, strip.tabs) {
-        $0.id == strip.activeID ? widths.selected : widths.other
-      }
+      let (sec, wid) = (group.section, widths)
+      let dir = isLayoutRightToLeft ? start.x - pos.x : pos.x - start.x
+      let ptr = TabDrag.Pointer(
+        translation: CGSize(width: dir, height: pos.y - start.y), location: pos)
+      sec.dragChanged(ptr, tab, group.tabs) { $0.id == sec.activeID ? wid.selected : wid.other }
     }
   }
   final class MacTabStripButton: NSButton {
     let tabID: String
     private weak var strip: MacTabStripGroupView?
-    private let face = TabFaceView(frame: .zero)
+    private let face = TabFaceView()
     private var (mode, close): (TabModeSwitchView?, MacTabCloseButton?) = (nil, nil)
-    private lazy var closeButton: MacTabCloseButton = {
-      let button = MacTabCloseButton()
-      (button.target, button.action) = (self, #selector(closeTab))
-      button.hoverChanged = { [weak self] hovered in
-        self?.isCloseHovered = hovered
-        self?.updateHover()
-      }
-      return button
-    }()
-    private var (tab, liveStatus): (TabItemState?, String?) = (nil, nil)
-    private var profileColor: NativeColor?
-    private var (selected, shown) = (false, false)
-    private var environment = NativeViewContext()
-    private var isCloseHovered = false
-    private var (badge, hover): (TabPaneBadgeLabel?, TabHoverCard.Anchor?) = (nil, nil)
-    private var (hoverTracker, preview): (NativeHoverTracker?, TabHoverDetails?) = (nil, nil)
-    private var base = NSColor.clear
-    private var border = NSColor.clear
-    private var hoverColor = NSColor.clear
-    private var (isHovered, stripDragging) = (false, false)
-    private var start: CGPoint?
-    private var didDrag = false
+    private var tab: TabItemState?
+    private var (liveStatus, profileCol): (String?, NativeColor?) = (nil, nil)
+    private var (selected, shown, isCloseHovered, isHovered) = (false, false, false, false)
+    private var (stripDragging, didDrag, env) = (false, false, TabCtx())
+    private var (badge, hover): (TabPaneBadgeLabel?, TabHoverAnchor?) = (nil, nil)
+    private var hoverTrack: NativeHoverTracker?
+    private var (preview, start): (TabHoverDetails?, CGPoint?) = (nil, nil)
+    private var (base, border, hoverColor) = (NSColor.clear, NSColor.clear, NSColor.clear)
     init(id: String, strip: MacTabStripGroupView) {
       (tabID, self.strip) = (id, strip)
       super.init(frame: .zero)
@@ -199,101 +152,68 @@
         false, true, true, self, #selector(selectTab)
       )
       addSubview(face)
-      hoverTracker = onHover { [weak self] inside in self?.setHovered(inside) }
+      hoverTrack = onHover { [weak self] inside in self?.setHovered(inside) }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard super.hitTest(point) != nil else { return nil }
-      let local = convert(point, from: unsafe superview)
-      return close?.hitTest(local) ?? mode?.hitTest(local) ?? self
+      let loc = convert(point, from: unsafe superview)
+      return (close?.isHidden == false ? close?.hitTest(loc) : nil) ?? mode?.hitTest(loc) ?? self
     }
-    func show(
-      _ tab: TabItemState, strip: MacTabStripGroup, environment: NativeViewContext, refresh: Bool
-    ) {
-      let active = tab.id == strip.activeID
-      let selected = active && strip.isFocused
-      let shown = !selected && (active || tab.paneNumber != nil)
-      let status = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
-      let color = tab.profileColor?.resolved(in: environment)
-      self.environment = environment
+    func show(_ tab: TabItemState, _ group: TabStripGroup, _ env: TabCtx, refresh: Bool) {
+      let (sec, col) = (group.section, tab.profileColor?.resolved(in: env))
+      let (sel, shown) = sec.tabHighlight(tab)
+      let status = sel ? env.tabStatusDetails?.detail(of: tab.id) : nil
+      self.env = env
       guard
-        refresh || self.tab != tab || self.selected != selected || self.shown != shown
-          || status != liveStatus || color != profileColor
+        refresh || self.tab != tab || selected != sel || self.shown != shown
+          || status != liveStatus || col != profileCol
       else { return }
-      (self.tab, self.selected, self.shown, liveStatus, profileColor, hoverColor) = (
-        tab, selected, shown, status, color, ThemeColor.hover.resolve(in: environment)
-      )
+      (self.tab, selected, self.shown, liveStatus, profileCol) = (tab, sel, shown, status, col)
+      hoverColor = env.tint(.hover)
       close?.show(title: tab.displayTitle, id: tabID, hoverColor: hoverColor)
-      syncModeSwitch(tab: tab, environment: environment)
+      if !tab.isPinned, let val = tab.viewMode, strip?.actions?.setViewMode != nil {
+        let had = mode != nil
+        let btns = ensure(&mode) {
+          TabModeSwitchView { [weak self] side in
+            if let self { strip?.actions?.setViewMode?(tabID, side) }
+          }
+        }
+        if !had { syncAccessible() }
+        btns.show(val, env: env, hoverColor: hoverColor)
+      } else if mode != nil {
+        tabDrop(&mode)
+        syncAccessible()
+      }
       updateFace()
       TabPaneBadgeLabel.sync(
-        &badge, number: tab.paneNumber, in: self,
-        fontSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize)
-      configureAccessibility(
-        id: "tab-\(tab.kind.rawValue)-\(tabID)", label: TabItemView.accessibilityLabel(tab),
-        value: TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown),
-        help: TabItemView.help(tab, liveStatus: status), selected: selected)
-      (base, border, preview, stripDragging) = (
-        ThemeColor.surface.opacity(selected ? 1 : (shown ? 0.5 : 0)).resolve(in: environment),
-        ThemeColor.border.opacity(selected ? 1 : (shown ? 0.6 : 0)).resolve(in: environment),
-        TabHoverDetails(tab, liveStatus: status, hasSplit: strip.hasSplit), strip.drag != nil
-      )
+        &badge, tab.paneNumber, in: self, NSFont.preferredFont(forTextStyle: .caption2).pointSize)
+      tab.tabA11y(on: self, sel: sel, shown: shown, live: status)
+      base = env.tint(ThemeColor.surface.opacity(sel ? 1 : (shown ? 0.5 : 0)))
+      border = env.tint(ThemeColor.border.opacity(sel ? 1 : (shown ? 0.6 : 0)))
+      preview = TabHoverDetails(tab, liveStatus: status, hasSplit: group.hasSplit)
+      stripDragging = sec.drag != nil
       updateHover()
       (needsDisplay, needsLayout) = (true, true)
     }
-    private func syncModeSwitch(tab: TabItemState, environment: NativeViewContext) {
-      if !tab.isPinned, let value = tab.viewMode, strip?.actions?.setViewMode != nil {
-        let buttons =
-          mode
-          ?? TabModeSwitchView { [weak self] side in
-            if let self { strip?.actions?.setViewMode?(tabID, side) }
-          }
-        if mode == nil {
-          mode = buttons
-          addSubview(buttons)
-          syncAccessibleControls()
-        }
-        buttons.show(value, environment: environment, hoverColor: hoverColor)
-      } else if let mode {
-        mode.removeFromSuperview()
-        self.mode = nil
-        syncAccessibleControls()
-      }
-    }
-    private func syncCloseButton(_ show: Bool, title: String) {
-      guard (close != nil) != show else { return }
-      if show {
-        closeButton.show(title: title, id: tabID, hoverColor: hoverColor)
-        close = closeButton
-        addSubview(closeButton)
-      } else {
-        close?.clearHover()
-        close?.removeFromSuperview()
-        close = nil
-      }
-      syncAccessibleControls()
-    }
-    private func syncAccessibleControls() {
-      setAccessibilityChildren(([mode, close] as [NSView?]).compactMap { $0 })
+    private func syncAccessible() {
+      setAccessibilityChildren(
+        ([mode, close] as [NSView?]).compactMap { $0?.isHidden == false ? $0 : nil })
     }
     override func layout() {
       super.layout()
       guard let tab else { return }
-      let badgeWidth =
-        badge.flatMap { $0.isHidden ? nil : max(14, $0.intrinsicContentSize.width + 3) } ?? 0
-      TabStripItemFrames(
-        in: bounds, pinned: tab.isPinned, rtl: userInterfaceLayoutDirection == .rightToLeft,
-        badgeWidth: badgeWidth, hasMode: mode != nil,
-        closeWidth: close == nil ? 0 : TabMetrics.closeSize, closeHeight: TabMetrics.closeSize,
-        closeMargin: Theme.Spacing.small + 2, faceHeight: TabMetrics.height
-      ).apply(badge: badge, mode: mode, close: close, face: face)
+      let closeW = close?.isHidden == false ? TabMetrics.closeSize : 0
+      TabStripItemFrames.layout(
+        in: bounds, pin: tab.isPinned, rtl: isLayoutRightToLeft, badge: (badge, 3), mode: mode,
+        close: (close, closeW, TabMetrics.closeSize, Space.small + 2), face: face,
+        faceH: TabMetrics.height)
       hover?.frame = bounds
     }
     private var tabShape: NSBezierPath {
-      let inBar = environment.tabsInTitlebar
-      let rect = bounds.insetBy(dx: 0.25, dy: inBar ? 1.25 : 0.25)
-      let radius = inBar ? rect.height / 2 : Theme.Radius.small
-      return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+      let box = bounds.insetBy(dx: 0.25, dy: env.tabsInTitlebar ? 1.25 : 0.25)
+      let rad = env.tabsInTitlebar ? box.height / 2 : Theme.Radius.small
+      return NSBezierPath(roundedRect: box, xRadius: rad, yRadius: rad)
     }
     override func draw(_ dirtyRect: NSRect) {
       let shape = tabShape
@@ -308,21 +228,37 @@
       shape.stroke()
     }
     override func drawFocusRingMask() { tabShape.fill() }
-    private func setHovered(_ value: Bool) {
-      isHovered = value
-      if !value { isCloseHovered = false }
+    private func setHovered(_ val: Bool) {
+      isHovered = val
+      if !val { isCloseHovered = false }
       updateFace()
       updateHover()
       needsDisplay = true
     }
     private func updateFace() {
       guard let tab else { return }
-      let marks = TabFaceMarks(tab: tab, selected: selected, hovered: isHovered)
-      face.show(
-        tab, selected: selected, shown: shown, showsIcon: mode == nil, marks: marks,
-        environment: environment)
-      syncCloseButton(marks.close, title: tab.displayTitle)
-      if close == nil { isCloseHovered = false }
+      let showClose = face.show(
+        tab, sel: selected, shown: shown, hov: isHovered, showsIcon: mode == nil, env: env)
+      if (close?.isHidden == false) != showClose {
+        if showClose {
+          let btn = ensure(&close) {
+            MacTabCloseButton().tabWith { btn in
+              (btn.target, btn.action) = (self, #selector(closeTab))
+              btn.hoverChanged = { [weak self] inside in
+                self?.isCloseHovered = inside
+                self?.updateHover()
+              }
+            }
+          }
+          btn.isHidden = false
+          btn.show(title: tab.displayTitle, id: tabID, hoverColor: hoverColor)
+        } else {
+          close?.setHovered(false)
+          close?.isHidden = true
+        }
+        syncAccessible()
+      }
+      if close?.isHidden != false { isCloseHovered = false }
       needsLayout = true
     }
     private func updateHover() {
@@ -333,15 +269,11 @@
             hover.updateCard()
           }
         } else {
-          let anchor = TabHoverCard.Anchor(frame: bounds)
-          anchor.details = preview
-          addSubview(anchor)
-          hover = anchor
+          ensure(&hover) { TabHoverAnchor(frame: bounds) }.details = preview
         }
       } else if let hover {
         hover.dismiss()
-        hover.removeFromSuperview()
-        self.hover = nil
+        tabDrop(&self.hover)
       }
     }
     func currentMenu() -> NSMenu? {
@@ -357,7 +289,7 @@
       selectTab()
       return true
     }
-    @objc private func selectTab() { strip?.select(tabID) }
+    @objc private func selectTab() { strip?.actions?.select(tabID) }
     @objc private func closeTab() { strip?.actions?.close(tabID) }
     override func mouseDown(with event: NSEvent) {
       if event.modifierFlags.contains(.control), let menu = currentMenu() {
@@ -368,11 +300,11 @@
     }
     override func mouseDragged(with event: NSEvent) {
       guard let start, let strip else { return }
-      let point = strip.globalLocation(event)
-      guard didDrag || hypot(point.x - start.x, point.y - start.y) >= 5 else { return }
+      let pos = strip.globalLocation(event)
+      guard didDrag || hypot(pos.x - start.x, pos.y - start.y) >= 5 else { return }
       didDrag = true
       updateHover()
-      strip.drag(tabID, from: start, to: point, ended: false)
+      strip.drag(tabID, from: start, to: pos, ended: false)
     }
     override func mouseUp(with event: NSEvent) {
       guard let start, let strip else { return }
@@ -387,22 +319,19 @@
   }
   private final class MacTabCloseButton: NSButton {
     var hoverChanged: ((Bool) -> Void)?
-    private var hovered = false
-    private var hoverColor = NSColor.clear
-    private var hoverTracker: NativeHoverTracker?
+    private var hovered: Bool = false
+    private var (hoverColor, tracker): (NSColor, NativeHoverTracker?) = (.clear, nil)
     init() {
       super.init(frame: .zero)
-      (title, isBordered, imagePosition, contentTintColor) = (
-        "", false, .imageOnly, .secondaryLabelColor
-      )
-      image = NativeImage.symbol("xmark", pointSize: 10, weight: .bold)
-      setToolTip(TabCloseButton.help)
-      setAccessibilityHelp(TabCloseButton.help)
-      hoverTracker = onHover { [weak self] inside in self?.setHovered(inside) }
+      (title, isBordered, imagePosition) = ("", false, .imageOnly)
+      (contentTintColor, image) = (.secondaryLabelColor, .sym("xmark", 10, .bold))
+      setToolTip(TabItemState.closeHelp)
+      setAccessibilityHelp(TabItemState.closeHelp)
+      tracker = onHover { [weak self] inside in self?.setHovered(inside) }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     func show(title: String, id: String, hoverColor: NSColor) {
-      configureAccessibility(id: TabCloseButton.identifier(id), label: TabCloseButton.label(title))
+      tabCloseA11y(id: id, title: title)
       if self.hoverColor != hoverColor {
         self.hoverColor = hoverColor
         if hovered { needsDisplay = true }
@@ -410,8 +339,8 @@
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let hit = super.hitTest(point) else { return nil }
-      let local = convert(point, from: unsafe superview)
-      return hypot(local.x - bounds.midX, local.y - bounds.midY) <= bounds.width / 2 ? hit : nil
+      let loc = convert(point, from: unsafe superview)
+      return hypot(loc.x - bounds.midX, loc.y - bounds.midY) <= bounds.width / 2 ? hit : nil
     }
     override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
     override func draw(_ dirtyRect: NSRect) {
@@ -421,77 +350,69 @@
       }
       super.draw(dirtyRect)
     }
-    func clearHover() { setHovered(false) }
-    private func setHovered(_ value: Bool) {
-      guard value != hovered else { return }
-      (hovered, needsDisplay) = (value, true)
-      hoverChanged?(value)
+    func setHovered(_ val: Bool) {
+      guard val != hovered else { return }
+      (hovered, needsDisplay) = (val, true)
+      hoverChanged?(val)
     }
   }
   final class MacTabScrollViewport: NativeLayoutView {
-    private let document = MacTabStripGroupView()
+    private let (doc, fade) = (MacTabStripGroupView(), TabOverflowFadeMask())
     private let scroll: NSScrollView?
-    private let fade = TabOverflowFadeMask(width: TabOverflowFade.width)
-    private var activeID: String?
-    private var (reveal, firstLayout, reduceMotion) = (true, true, false)
+    private var (activeID, reveal, firstLayout, reduceMotion): (String?, Bool, Bool, Bool) =
+      (nil, true, true, false)
     init(pinned: Bool) {
       scroll = pinned ? nil : NSScrollView()
       super.init(frame: .zero)
-      (clipsToBounds, document.viewport) = (false, self)
+      (clipsToBounds, doc.viewport) = (false, self)
       if let scroll {
         let clip = scroll.contentView
         (clip.drawsBackground, clip.postsBoundsChangedNotifications) = (false, true)
         NotificationCenter.default.addObserver(
           self, selector: #selector(updateFade), name: NSView.boundsDidChangeNotification,
           object: clip)
-        (
-          scroll.drawsBackground, scroll.borderType, scroll.hasHorizontalScroller,
-          scroll.hasVerticalScroller, scroll.verticalScrollElasticity, scroll.documentView,
-          scroll.wantsLayer
-        ) = (false, .noBorder, false, false, .none, document, true)
+        (scroll.drawsBackground, scroll.borderType, scroll.wantsLayer) = (false, .noBorder, true)
+        (scroll.hasHorizontalScroller, scroll.hasVerticalScroller) = (false, false)
+        (scroll.verticalScrollElasticity, scroll.documentView) = (.none, doc)
         addSubview(scroll)
       } else {
-        addSubview(document)
+        addSubview(doc)
       }
     }
-    func update(_ strip: MacTabStripGroup, environment: NativeViewContext) {
-      let selected = strip.tabs.first { $0.id == strip.activeID }?.id
-      if selected != activeID { reveal = true }
-      (activeID, reduceMotion) = (selected, environment.accessibilityReduceMotion)
-      if document.update(strip, environment: environment) || reveal { requestLayout() }
+    func update(_ group: TabStripGroup, env: TabCtx) {
+      let sel = group.tabs.first { $0.id == group.section.activeID }?.id
+      if sel != activeID { reveal = true }
+      (activeID, reduceMotion) = (sel, env.accessibilityReduceMotion)
+      if doc.update(group, env: env) || reveal { requestLayout() }
     }
     override func arrange(in rect: CGRect) {
       if let scroll, scroll.frame != rect {
-        if let active = document.buttons.first(where: { $0.tabID == activeID }),
+        if let active = doc.buttons.first(where: { $0.tabID == activeID }),
           scroll.contentView.bounds.intersects(active.frame)
         {
           reveal = true
         }
         scroll.place(in: rect)
       }
-      let width = scroll?.contentSize.width ?? rect.width
-      guard width > 0 else { return }
-      document.place(
-        in: NSRect(x: 0, y: 0, width: document.measure(viewportWidth: width), height: rect.height))
-      document.positionButtons()
+      let wid = scroll?.contentSize.width ?? rect.width
+      guard wid > 0 else { return }
+      doc.place(x: 0, y: 0, width: doc.measure(viewportWidth: wid), height: rect.height)
+      doc.positionButtons()
       if let scroll, reveal {
         let clip = scroll.contentView
-        let initial =
-          document.userInterfaceLayoutDirection == .rightToLeft ? document.bounds.maxX - width : 0
-        let target = Self.revealOrigin(
-          current: firstLayout ? initial : clip.bounds.minX, viewport: width,
-          content: document.bounds.width,
-          button: document.buttons.first { $0.tabID == activeID }?.frame)
-        let origin = NSPoint(x: target, y: clip.bounds.minY)
-        if !firstLayout, !reduceMotion, unsafe window?.isVisible == true,
-          clip.bounds.origin != origin
+        let initX = doc.isLayoutRightToLeft ? doc.bounds.maxX - wid : 0
+        let dst = Self.revealOrigin(
+          current: firstLayout ? initX : clip.bounds.minX, viewport: wid, content: doc.bounds.width,
+          button: doc.buttons.first { $0.tabID == activeID }?.frame)
+        let pos = NSPoint(x: dst, y: clip.bounds.minY)
+        if !firstLayout, !reduceMotion, unsafe window?.isVisible == true, clip.bounds.origin != pos
         {
-          NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            clip.animator().setBoundsOrigin(origin)
+          NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            clip.animator().setBoundsOrigin(pos)
           }
         } else {
-          clip.scroll(to: origin)
+          clip.scroll(to: pos)
         }
       }
       (firstLayout, reveal) = (false, false)
@@ -500,225 +421,177 @@
     static func revealOrigin(current: CGFloat, viewport: CGFloat, content: CGFloat, button: NSRect?)
       -> CGFloat
     {
-      let maximum = max(0, content - viewport)
-      guard let button else { return min(max(0, current), maximum) }
-      return min(max(0, min(button.minX, max(current, button.maxX - viewport))), maximum)
+      let top = max(0, content - viewport)
+      guard let button else { return min(max(0, current), top) }
+      return min(max(0, min(button.minX, max(current, button.maxX - viewport))), top)
     }
     @objc private func updateFade() { if let scroll { fade.update(scroll) } }
   }
-  struct MacTabStripControls {
-    let overview: TabOverviewMenu
-    let entries: (() -> [TabMenuEntry])?
-    let arrange: (() -> Void)?
-    final class Controls: NSView {
-      private let overview = TabOverviewMenu.makeButton()
-      private lazy var newTab = Button()
-      private lazy var launchers: MacDeferredMenuButton = {
-        let button = MacDeferredMenuButton(frame: .zero, pullsDown: true)
-        (
-          button.isBordered, button.imagePosition, button.symbolConfiguration,
-          button.contentTintColor
-        ) = (
-          false, .imageOnly, .init(pointSize: WorkspaceToolbarIcon.points, weight: .medium),
-          .labelColor
-        )
-        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-        button.addItem(withTitle: "")
-        button.item(at: 0)?.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        button.synchronizeTitleAndSelectedItem()
-        button.menu?.autoenablesItems = false
-        button.identify("tab-new")
-        return button
-      }()
-      private lazy var pane = Button()
-      private lazy var warning: NativeIcon = {
-        let view = NativeIcon(symbol: "exclamationmark.triangle")
-        view.configureAccessibility(id: "tab-issue", isElement: true)
-        return view
-      }()
-      private var (items, width): ([NSView], CGFloat) = ([], 0)
-      private var rightToLeft = false
-      private var hoverColor = NSColor.clear
-      private var hoverFrame = CGRect.zero
-      override init(frame: NSRect) {
-        super.init(frame: frame)
-        setAccessibilityElement(false)
-        addTrackingArea(
-          NSTrackingArea(
-            rect: .zero,
-            options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited],
-            owner: self))
+  final class MacTabStripControlsView: NSView {
+    private let overview = TabOverviewMenu.makeButton()
+    private lazy var newTab = Button()
+    private lazy var pane = Button()
+    private lazy var launchers = MacDeferredMenuButton(frame: .zero, pullsDown: true).tabWith {
+      btn in
+      (btn.isBordered, btn.imagePosition, btn.contentTintColor) = (false, .imageOnly, .labelColor)
+      btn.symbolConfiguration = .init(pointSize: WorkspaceToolbarIcon.points, weight: .medium)
+      (btn.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+      btn.addItem(withTitle: "")
+      btn.item(at: 0)?.image = .sym("plus")
+      btn.synchronizeTitleAndSelectedItem()
+      btn.menu?.autoenablesItems = false
+      btn.identify("tab-new")
+    }
+    private lazy var warning = NativeIcon(symbol: "exclamationmark.triangle").tabWith {
+      $0.configureAccessibility(id: "tab-issue", isElement: true)
+    }
+    private var (items, width, rtl): ([NSView], CGFloat, Bool) = ([], 0, false)
+    private var (hoverColor, hoverFrame) = (NSColor.clear, CGRect.zero)
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      setAccessibilityElement(false)
+      let opts: NSTrackingArea.Options = [
+        .inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited,
+      ]
+      addTrackingArea(NSTrackingArea(rect: .zero, options: opts, owner: self))
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: NSSize {
+      .init(width: width, height: WorkspaceToolbarIcon.side)
+    }
+    func show(
+      _ model: TabStripControls, in env: TabCtx, open: @escaping @MainActor () -> Void,
+      arrange: (() -> Void)?
+    ) {
+      let loc = env.locale
+      TabOverviewMenu.configure(
+        overview, state: model.state, actions: model.actions, showAll: open, locale: loc)
+      var next: [NSView] = []
+      if let entries = model.actions.newTabEntries(store: env.settingsDefaults, locale: loc) {
+        launchers.entries = entries
+        launchers.toolTip = loc.loc("Open a side chat, terminal or browser in a new tab")
+        launchers.identify("tab-new", label: loc.loc("New tab"))
+        next.append(launchers)
+      } else {
+        newTab.show(
+          "plus", loc.loc("New tab"), loc.loc("New tab (Command-T)"), "tab-new",
+          model.actions.newTab)
+        next.append(newTab)
       }
-      @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      override var intrinsicContentSize: NSSize {
-        CGSize(width: width, height: WorkspaceToolbarIcon.side)
+      if let spec = model.paneButton(arrange: arrange, loc: loc) {
+        pane.show(spec.symbol, spec.label, spec.help, spec.id, spec.run)
+        next.append(pane)
       }
-      private func itemWidth(_ view: NSView) -> CGFloat {
-        view === warning ? 16 : WorkspaceToolbarIcon.side
+      next.append(overview)
+      if let issue = model.state.issue {
+        (warning.toolTip, warning.contentTintColor) = (issue, env.tint(Theme.warning))
+        warning.setAccessibilityLabel(issue)
+        next.append(warning)
       }
-      func show(_ controls: MacTabStripControls, in environment: NativeViewContext) {
-        let (model, locale) = (controls.overview, environment.locale)
-        model.configure(overview, locale: locale)
-        var next: [NSView] = []
-        if let entries = controls.entries {
-          launchers.entries = entries
-          launchers.identify("tab-new", label: String(localized: "New tab", locale: locale))
-          launchers.toolTip = String(
-            localized: "Open a side chat, terminal or browser in a new tab", locale: locale)
-          next.append(launchers)
-        } else {
-          newTab.show(
-            symbol: "plus", label: String(localized: "New tab", locale: locale),
-            help: String(localized: "New tab (Command-T)", locale: locale), id: "tab-new",
-            run: model.actions.newTab)
-          next.append(newTab)
-        }
-        if let arrange = controls.arrange {
-          pane.show(
-            symbol: "rectangle.3.group", label: String(localized: "Layout", locale: locale),
-            help: String(localized: "Arrange Panes", locale: locale), id: "arrange-panes",
-            run: arrange)
-          next.append(pane)
-        } else if let toggle = model.actions.toggleSplit {
-          let label = String(
-            localized: model.state.split == nil ? "Show Split View" : "Hide Split View",
-            locale: locale)
-          pane.show(
-            symbol: "rectangle.split.2x1", label: label, help: label, id: "tab-toggle-split",
-            run: toggle)
-          next.append(pane)
-        }
-        next.append(overview)
-        if let issue = model.state.issue {
-          (warning.toolTip, warning.contentTintColor) = (
-            issue, Theme.warning.resolve(in: environment)
-          )
-          warning.setAccessibilityLabel(issue)
-          next.append(warning)
-        }
-        if environment.isRightToLeft != rightToLeft {
-          (rightToLeft, needsLayout) = (environment.isRightToLeft, true)
-        }
-        hoverColor = ThemeColor.hover.resolve(in: environment)
-        guard !items.elementsEqual(next, by: ===) else { return }
-        for item in items where !next.contains(where: { $0 === item }) {
-          item.removeFromSuperview()
-        }
-        for view in next where unsafe view.superview !== self { addSubview(view) }
-        items = next
-        setAccessibilityChildren(next)
-        width =
-          next.reduce(0) { $0 + itemWidth($1) } + CGFloat(next.count - 1) * WorkspaceToolbarIcon.gap
-        invalidateIntrinsicContentSize()
-        needsLayout = true
-        updateHover(.zero)
-      }
-      override func layout() {
-        super.layout()
-        var leading: CGFloat = 0
-        for item in items {
-          let itemWidth = self.itemWidth(item)
-          item.frame = item.frame(
-            forAlignmentRect: bounds.horizontalSlot(
-              leading, width: itemWidth, height: WorkspaceToolbarIcon.side, rtl: rightToLeft))
-          leading += itemWidth + WorkspaceToolbarIcon.gap
-        }
-      }
-      override func mouseMoved(with event: NSEvent) { hover(at: event) }
-      override func mouseEntered(with event: NSEvent) { hover(at: event) }
-      override func mouseExited(with event: NSEvent) { updateHover(.zero) }
-      private func hover(at event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let active = items.first {
-          $0 !== overview && $0 is NSButton && $0.alignmentRect(forFrame: $0.frame).contains(point)
-        }
-        updateHover(active.map { $0.alignmentRect(forFrame: $0.frame) } ?? .zero)
-      }
-      private func updateHover(_ rect: CGRect) {
-        if rect != hoverFrame { (hoverFrame, needsDisplay) = (rect, true) }
-      }
-      override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard !hoverFrame.isEmpty else { return }
-        hoverColor.setFill()
-        NSBezierPath(
-          roundedRect: hoverFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
-        ).fill()
+      if env.isRightToLeft != rtl { (rtl, needsLayout) = (env.isRightToLeft, true) }
+      hoverColor = env.tint(.hover)
+      guard !items.elementsEqual(next, by: ===) else { return }
+      for item in items where !next.contains(where: { $0 === item }) { item.removeFromSuperview() }
+      for view in next where unsafe view.superview !== self { addSubview(view) }
+      items = next
+      setAccessibilityChildren(next)
+      let sum = next.reduce(0) { $0 + ($1 === warning ? 16 : WorkspaceToolbarIcon.side) }
+      width = sum + CGFloat(next.count - 1) * WorkspaceToolbarIcon.gap
+      invalidateIntrinsicContentSize()
+      needsLayout = true
+      if hoverFrame != .zero { (hoverFrame, needsDisplay) = (.zero, true) }
+    }
+    override func layout() {
+      super.layout()
+      var lead: CGFloat = 0
+      for item in items {
+        let wid: CGFloat = item === warning ? 16 : WorkspaceToolbarIcon.side
+        item.frame = item.frame(
+          forAlignmentRect: bounds.tabSlot(lead, wid, WorkspaceToolbarIcon.side, rtl))
+        lead += wid + WorkspaceToolbarIcon.gap
       }
     }
+    override func mouseMoved(with event: NSEvent) { hover(at: event) }
+    override func mouseEntered(with event: NSEvent) { hover(at: event) }
+    override func mouseExited(with event: NSEvent) {
+      if hoverFrame != .zero { (hoverFrame, needsDisplay) = (.zero, true) }
+    }
+    private func hover(at event: NSEvent) {
+      let pos = convert(event.locationInWindow, from: nil)
+      let hit = items.first {
+        $0 !== overview && $0 is NSButton && $0.alignmentRect(forFrame: $0.frame).contains(pos)
+      }
+      let box = hit.map { $0.alignmentRect(forFrame: $0.frame) } ?? .zero
+      if box != hoverFrame { (hoverFrame, needsDisplay) = (box, true) }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+      super.draw(dirtyRect)
+      guard !hoverFrame.isEmpty else { return }
+      hoverColor.setFill()
+      NSBezierPath(
+        roundedRect: hoverFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
+      ).fill()
+    }
     private final class Button: MacPressButton {
-      private var run: (() -> Void)?
-      private var symbol: String?
+      private var (run, symbol): ((() -> Void)?, String?) = (nil, nil)
       override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
       override init(frame: NSRect) {
         super.init(frame: frame)
-        (cell, isBordered, imagePosition, target, action) = (
-          AccessibleCell(textCell: ""), false, .imageOnly, self, #selector(activate)
-        )
+        (cell, isBordered, imagePosition) = (AccessibleCell(textCell: ""), false, .imageOnly)
+        (target, action) = (self, #selector(activate))
         WorkspaceToolbarIcon.style(self)
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      func show(symbol: String, label: String, help: String, id: String, run: @escaping () -> Void)
-      {
-        self.run = run
-        if self.symbol != symbol {
-          self.symbol = symbol
-          image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        }
-        toolTip = help
-        identify(id, label: label)
+      func show(
+        _ sym: String, _ lbl: String, _ help: String, _ id: String, _ run: @escaping () -> Void
+      ) {
+        (self.run, toolTip) = (run, help)
+        if symbol != sym { (symbol, image) = (sym, .sym(sym)) }
+        identify(id, label: lbl)
       }
       @objc private func activate() { run?() }
     }
   }
-  extension TabHoverCard {
-    final class Card: NativeLayoutView {
-      private let material = NativeBlurSurface(style: .popover, cornerRadius: 8)
-      private let (icon, labels) = (NativeIcon(), MacTabHoverLabels())
-      private var symbol: String?
-      override var acceptsFirstResponder: Bool { false }
-      init(details: TabHoverDetails) {
-        super.init(frame: .zero)
-        hitTestBehavior = .ignoreAll
-        material.effectView.layer?.borderWidth = 1
-        for child in [material, icon, labels] as [NSView] { addSubview(child) }
-        setAccessibilityChildren([])
-        applyBorder()
-        show(details)
-      }
-      override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyBorder()
-        labels.needsDisplay = true
-      }
-      private func applyBorder() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-          material.effectView.layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-      }
-      func show(_ details: TabHoverDetails) {
-        if symbol != details.symbol {
-          symbol = details.symbol
-          icon.image = NSImage(systemSymbolName: details.symbol, accessibilityDescription: nil)
-        }
-        labels.show([details.title, details.context] + details.details)
-      }
-      func fit(in availableWidth: CGFloat) {
-        let inset: CGFloat = 14
-        let width = max(0, min(284, availableWidth))
-        let textWidth = max(0, width - 2 * inset)
-        let (symbolWidth, rtl) = (min(16, textWidth), isLayoutRightToLeft)
-        let size = labels.measure(width: textWidth, symbolWidth: symbolWidth, rtl: rtl)
-        labels.place(x: inset, y: inset, width: size.width, height: size.height)
-        icon.place(
-          x: rtl ? width - inset - symbolWidth : inset, y: inset, width: symbolWidth,
-          height: symbolWidth)
-        let cardSize = CGSize(width: width, height: size.height + 2 * inset)
-        if frame.size != cardSize { setFrameSize(cardSize) }
-        material.place(in: bounds.insetBy(dx: 4, dy: 4))
-      }
-      override func arrange(in rect: CGRect) {}
+  final class TabHoverCardView: NativeLayoutView {
+    private let material = NativeBlurSurface(style: .popover, cornerRadius: 8)
+    private let (icon, labels) = (NativeIcon(), MacTabHoverLabels())
+    private var symbol: String?
+    override var acceptsFirstResponder: Bool { false }
+    init(details: TabHoverDetails) {
+      super.init(frame: .zero)
+      hitTestBehavior = .ignoreAll
+      material.effectView.layer?.borderWidth = 1
+      addSubviews([material, icon, labels])
+      setAccessibilityChildren([])
+      applyBorder()
+      show(details)
     }
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyBorder()
+      labels.needsDisplay = true
+    }
+    private func applyBorder() {
+      effectiveAppearance.performAsCurrentDrawingAppearance {
+        material.effectView.layer?.borderColor = NSColor.separatorColor.cgColor
+      }
+    }
+    func show(_ info: TabHoverDetails) {
+      if symbol != info.symbol { (symbol, icon.image) = (info.symbol, .sym(info.symbol)) }
+      labels.show([info.title, info.context] + info.details)
+    }
+    func fit(in availableWidth: CGFloat) {
+      let (ins, wid) = (CGFloat(14), max(0, min(284, availableWidth)))
+      let (textW, rtl) = (max(0, wid - 2 * ins), isLayoutRightToLeft)
+      let symW = min(16, textW)
+      let size = labels.measure(width: textW, symbolWidth: symW, rtl: rtl)
+      labels.place(x: ins, y: ins, width: size.width, height: size.height)
+      icon.place(x: rtl ? wid - ins - symW : ins, y: ins, width: symW, height: symW)
+      let cardS = CGSize(width: wid, height: size.height + 2 * ins)
+      if frame.size != cardS { setFrameSize(cardS) }
+      material.place(in: bounds.insetBy(dx: 4, dy: 4))
+    }
+    override func arrange(in rect: CGRect) {}
   }
   private final class MacTabHoverLabels: NSView {
     private var texts: [String] = []
@@ -726,71 +599,55 @@
     private let styles: [NSFont.TextStyle] = [.headline, .subheadline, .caption1]
     override var isFlipped: Bool { true }
     @objc var drawnText: String { texts.joined(separator: "\n") }
-    func show(_ strings: [String]) {
-      if texts != strings { (texts, needsDisplay) = (strings, true) }
-    }
+    func show(_ list: [String]) { if texts != list { (texts, needsDisplay) = (list, true) } }
     func measure(width: CGFloat, symbolWidth: CGFloat, rtl: Bool) -> CGSize {
       let style = NSMutableParagraphStyle()
       style.alignment = rtl ? .right : .left
+      let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
       var top: CGFloat = 0
-      rendered = texts.enumerated().map { index, string in
-        let font = NSFont.preferredFont(forTextStyle: styles[min(index, styles.count - 1)])
-        let value = NSAttributedString(
-          string: string,
-          attributes: [
-            .font: font, .foregroundColor: index < 2 ? NSColor.labelColor : .secondaryLabelColor,
-            .paragraphStyle: style,
-          ])
-        let leading = index == 0 ? min(width, symbolWidth + 6) : 0
-        let available = width - leading
-        let measured = ceil(
-          value.boundingRect(
-            with: CGSize(width: available, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-          ).height)
-        let height = max(index == 0 ? symbolWidth : 0, measured)
-        let rect = CGRect(x: rtl ? 0 : leading, y: top, width: available, height: height)
-        top += height + 4
-        return (value, rect)
+      rendered = texts.enumerated().map { idx, str in
+        let font = NSFont.preferredFont(forTextStyle: styles[min(idx, styles.count - 1)])
+        let col: NSColor = idx < 2 ? .labelColor : .secondaryLabelColor
+        let val = NSAttributedString(
+          string: str, attributes: [.font: font, .foregroundColor: col, .paragraphStyle: style])
+        let lead = idx == 0 ? min(width, symbolWidth + 6) : 0
+        let avail = width - lead
+        let lim = CGSize(width: avail, height: .greatestFiniteMagnitude)
+        let hgt = max(
+          idx == 0 ? symbolWidth : 0, ceil(val.boundingRect(with: lim, options: opts).height))
+        let box = CGRect(x: rtl ? 0 : lead, y: top, width: avail, height: hgt)
+        top += hgt + 4
+        return (val, box)
       }
       needsDisplay = true
       return CGSize(width: width, height: max(0, top - 4))
     }
     override func draw(_ dirtyRect: NSRect) {
+      let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
       for line in rendered where line.frame.intersects(dirtyRect) {
-        line.value.draw(with: line.frame, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        line.value.draw(with: line.frame, options: opts)
       }
     }
   }
   final class TitlebarMenuClickView: MacWindowEventMonitorView {
-    var makeMenu: (@MainActor () -> NSMenu)?
     var menuAtPoint: ((NSPoint) -> (@MainActor () -> NSMenu)?)?
-    var present: @MainActor (NSMenu, NSPoint, NSView) -> Void = { menu, point, view in
-      menu.popUp(positioning: nil, at: point, in: view)
+    var present: @MainActor (NSMenu, NSPoint, NSView) -> Void = {
+      $0.popUp(positioning: nil, at: $1, in: $2)
     }
     override var eventMask: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown] }
     override func handleMonitorEvent(_ event: NSEvent) -> NSEvent? {
       // coverage:off the monitor sees only real clicks; the tab menu flow
       takes(event) ? nil : event  // coverage:on
     }
-    func menuBuilder(at point: NSPoint) -> (@MainActor () -> NSMenu)? {
-      menuAtPoint?(point) ?? makeMenu
-    }
     func takes(_ event: NSEvent) -> Bool {
-      guard let window = unsafe window, event.window === window, !isHiddenOrHasHiddenAncestor else {
+      guard let win = unsafe window, event.window === win, !isHiddenOrHasHiddenAncestor else {
         return false
       }
-      let point = convert(event.locationInWindow, from: nil)
-      guard
-        Self.isMenuClick(
-          isRightButton: event.type == .rightMouseDown, modifiers: event.modifierFlags,
-          isInside: visibleRect.contains(point)), let makeMenu = menuBuilder(at: point)
-      else { return false }
-      Task { @MainActor [weak self] in if let self { present(makeMenu(), point, self) } }
+      let pos = convert(event.locationInWindow, from: nil)
+      let isMenu = event.type == .rightMouseDown || event.modifierFlags.contains(.control)
+      guard visibleRect.contains(pos), isMenu, let make = menuAtPoint?(pos) else { return false }
+      Task { @MainActor [weak self] in if let self { present(make(), pos, self) } }
       return true
     }
-    static func isMenuClick(isRightButton: Bool, modifiers: NSEvent.ModifierFlags, isInside: Bool)
-      -> Bool
-    { isInside && (isRightButton || modifiers.contains(.control)) }
   }
 #endif

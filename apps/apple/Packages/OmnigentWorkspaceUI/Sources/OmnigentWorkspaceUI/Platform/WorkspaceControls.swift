@@ -382,13 +382,37 @@ private final class FilteredTapRecognizer: BaseTapRecognizer {
   }
 #endif
 enum WorkspaceTextStyle { case title, heading, body, small, caption, code }
+protocol WorkspaceSlotHost: NativeView {}
+extension NativeView: WorkspaceSlotHost {}
+extension WorkspaceSlotHost {
+  func installChild<Child: NativeView>(_ slot: ReferenceWritableKeyPath<Self, Child?>, _ next: Child?) {
+    let old = self[keyPath: slot]
+    guard old !== next else { return }
+    self[keyPath: slot] = next
+    old?.removeFromSuperview()
+    if let next { addSubview(next) }
+  }
+  func reuseChild<Child: NativeView>(_ slot: ReferenceWritableKeyPath<Self, Child?>, make: () -> Child) -> Child {
+    if let existing = self[keyPath: slot] { return existing }
+    let child = make()
+    installChild(slot, child)
+    return child
+  }
+  func reuseChild<Child: NativeView>(_ slot: ReferenceWritableKeyPath<Self, NativeView?>, make: () -> Child) -> Child {
+    if let existing = self[keyPath: slot] as? Child { return existing }
+    let child = make()
+    installChild(slot, child)
+    return child
+  }
+}
 extension NativeView {
   func addSubviews(_ views: [NativeView]) { for child in views { addSubview(child) } }
   func addFilteredTap(shouldBegin: @escaping @MainActor (CGPoint) -> Bool, onTap: @escaping @MainActor (CGPoint) -> Void) { addGestureRecognizer(FilteredTapRecognizer(owner: self, shouldBegin: shouldBegin, onTap: onTap)) }
   func installChild<Child: NativeView>(_ slot: inout Child?, _ next: Child?) {
     guard slot !== next else { return }
-    slot?.removeFromSuperview()
+    let old = slot
     slot = next
+    old?.removeFromSuperview()
     if let next { addSubview(next) }
   }
 }

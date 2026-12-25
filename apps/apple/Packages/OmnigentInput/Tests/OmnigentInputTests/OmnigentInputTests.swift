@@ -35,6 +35,9 @@
     }
   }
   @MainActor @Suite struct OmnigentInputTests {
+    private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
+      for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
+    }
     private func keyEvt(
       _ type: Evt.EventType = .keyDown, _ code: UInt16 = 0, _ chars: String = "",
       flags: Evt.ModifierFlags = [], extra: (String?, Bool) = (nil, false)
@@ -64,25 +67,23 @@
           CGEvent(
             scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 2,
             wheel1: dltY, wheel2: dltX, wheel3: 0))
-        let event = try #require(Evt(cgEvent: wheel))
-        return try #require(ptr(event))
+        let evt = try #require(Evt(cgEvent: wheel))
+        return try #require(ptr(evt))
       }
       let all: Evt.ModifierFlags = [.capsLock, .shift, .control, .option, .command, .numericPad]
       let expM: InputModifiers = [
         .capsLock, .shift, .control, .alt, .command, .isKeyPad, .leftMouse, .rightMouse,
         .middleMouse,
       ]
-      let letter = try kbd(.keyDown, 0, "a")
-      let chord = try kbd(.keyDown, 8, "c", flags: .command)
+      let (letter, chord) = (try kbd(.keyDown, 0, "a"), try kbd(.keyDown, 8, "c", flags: .command))
       let ret = try kbd(.keyDown, 36, "\r")
       let repKey = try kbd(.keyDown, 0, "a", extra: (nil, true))
       let emoji = try kbd(.keyDown, 0, "\u{1F600}")
       let rel = try #require(try kbd(.keyUp, 12, "é", flags: .option, extra: ("e", false)).first)
       let fDown = try kbd(.flagsChanged, 56, flags: .shift).map(\.kind)
       let fUp = try kbd(.flagsChanged, 56).map(\.kind)
-      let (line, pix, ext) = (
-        try scroll(false, 2, -3), try scroll(true, 0, 7), try scroll(false, .max, .min)
-      )
+      let (line, pix) = (try scroll(false, 2, -3), try scroll(true, 0, 7))
+      let ext = try scroll(false, .max, .min)
       _ = NSApplication.shared
       let cursors: [(PageCursor, NSCursor)] = [
         (.pointer, .arrow), (.wait, .arrow), (.none, .arrow), (.help, .arrow),
@@ -96,38 +97,33 @@
       let ins: [(UInt16, Bool)] = [
         (0x0D, true), (0x20, true), (0xF900, true), (0x00, false), (0x7F, false), (0xF700, false),
       ]
-      #expect(
-        ins.allSatisfy { Trans.insertsText($0.0) == $0.1 }
-          && Trans.modifiers(all, pressedButtons: 0b111) == expM
-          && Trans.modifiers([], pressedButtons: 0).isEmpty
-          && Trans.modifiers([], pressedButtons: -1) == [.leftMouse, .rightMouse, .middleMouse]
-          && letter.map(\.kind) == [.rawKeyDown, .char] && letter[0].character == 97
-          && chord.map(\.kind) == [.rawKeyDown] && chord[0].modifiers.contains(.command)
-          && ret.map(\.kind) == [.rawKeyDown, .char] && ret[1].character == 0x0D
-          && repKey[0].modifiers.contains(.isRepeat)
-          && emoji.dropFirst().map(\.character) == Array("\u{1F600}".utf16)
-          && rel.kind == .keyUp && rel.nativeKeyCode == 12 && rel.modifiers == [.alt]
-          && rel.character == Array("é".utf16).first && rel.unmodifiedCharacter == 101
-          && fDown == [.rawKeyDown] && fUp == [.keyUp]
-          && flags.allSatisfy { Trans.modifierFlag(forKeyCode: $0.0) == $0.1 }
-          && Trans.keyInputs(for: CharacterlessKeyEvent()) == [
-            .init(kind: .rawKeyDown, nativeKeyCode: 9)
-          ]
-          && line.kind == .wheel && line.deltaX == 2 * Trans.lineScrollPoints && pix.deltaY == 7
-          && line.deltaY == -3 * Trans.lineScrollPoints && ext.deltaX.isFinite
-          && ext.deltaY.isFinite
-          && cursors.count == PageCursor.allCases.count
-          && cursors.allSatisfy { $0.0.nsCursor === $0.1 })
-      #expect(try Trans.keyInputs(for: mouseEvt(.leftMouseDown)).isEmpty)
-      #expect(try ptr(keyEvt()) == nil)
-      #expect(try Trans.impliedButtons(mouseEvt(.mouseMoved)) == 0)
+      try chk(
+        ins.allSatisfy { Trans.insertsText($0.0) == $0.1 },
+        Trans.modifiers(all, pressedButtons: 0b111) == expM,
+        Trans.modifiers([], pressedButtons: 0).isEmpty,
+        Trans.modifiers([], pressedButtons: -1) == [.leftMouse, .rightMouse, .middleMouse],
+        letter.map(\.kind) == [.rawKeyDown, .char], letter[0].character == 97,
+        chord.map(\.kind) == [.rawKeyDown], chord[0].modifiers.contains(.command),
+        ret.map(\.kind) == [.rawKeyDown, .char], ret[1].character == 0x0D,
+        repKey[0].modifiers.contains(.isRepeat),
+        emoji.dropFirst().map(\.character) == Array("\u{1F600}".utf16), rel.kind == .keyUp,
+        rel.nativeKeyCode == 12, rel.modifiers == [.alt], rel.character == Array("é".utf16).first,
+        rel.unmodifiedCharacter == 101, fDown == [.rawKeyDown], fUp == [.keyUp],
+        flags.allSatisfy { Trans.modifierFlag(forKeyCode: $0.0) == $0.1 },
+        Trans.keyInputs(for: CharacterlessKeyEvent()) == [
+          .init(kind: .rawKeyDown, nativeKeyCode: 9)
+        ], line.kind == .wheel, line.deltaX == 2 * Trans.lineScrollPoints, pix.deltaY == 7,
+        line.deltaY == -3 * Trans.lineScrollPoints, ext.deltaX.isFinite, ext.deltaY.isFinite,
+        cursors.count == PageCursor.allCases.count, cursors.allSatisfy { $0.0.nsCursor === $0.1 },
+        Trans.keyInputs(for: mouseEvt(.leftMouseDown)).isEmpty, ptr(keyEvt()) == nil,
+        Trans.impliedButtons(mouseEvt(.mouseMoved)) == 0)
       for (evtType, kind, btn) in [
         (Evt.EventType.leftMouseDown, PointerEventKind.press, PointerButton.left),
         (.leftMouseUp, .release, .left), (.rightMouseDown, .press, .right),
         (.otherMouseUp, .release, .middle),
       ] {
         let inp = try #require(ptr(try mouseEvt(evtType, clicks: 0)))
-        #expect(inp.kind == kind && inp.button == btn && inp.clickCount == 1)
+        chk(inp.kind == kind, inp.button == btn, inp.clickCount == 1)
       }
       for (idx, evtType, mod) in [
         (0, Evt.EventType.leftMouseDragged, InputModifiers.leftMouse),
@@ -135,9 +131,9 @@
       ] {
         let evt = try mouseEvt(evtType)
         let inp = ptr(evt)
-        #expect(
-          Trans.impliedButtons(evt) == (1 << idx) && inp?.kind == .move
-            && inp?.modifiers.contains(mod) == true)
+        chk(
+          Trans.impliedButtons(evt) == (1 << idx), inp?.kind == .move,
+          inp?.modifiers.contains(mod) == true)
       }
       for (evtType, kind) in [
         (Evt.EventType.mouseEntered, PointerEventKind.move), (.mouseExited, .leave),
@@ -176,16 +172,13 @@
       }
       mark("ni", loc: 2)
       let hadMark = cmp.hasMarkedText && cmp.markedRange == rng(0, 2)
-      ins("你")
-      mark("x")
-      cmp.unmarkText()
-      mark("", loc: 0)
+      _ = (ins("你"), mark("x"), cmp.unmarkText(), mark("", loc: 0))
       cmp.keyDown(try keyEvt(.keyDown, 0, "a"), context: nil)
       let direct = [
         "compose ni 2 \(nsf)", "commit 你 \(nsf)", "compose x 1 \(nsf)", "finish false", "cancel",
         "key 0",
       ]
-      #expect(hadMark && !cmp.hasMarkedText && sink.calls == direct)
+      chk(hadMark, !cmp.hasMarkedText, sink.calls == direct)
       for (ops, code, exp) in [
         ([{ ins("a") }] as [@MainActor () -> Void], UInt16(7), ["key 7"]), ([], 123, ["key 123"]),
         ([{ ins("a") }, { ins("b", rep: rep) }], 0, ["commit ab 3"]),
@@ -202,17 +195,16 @@
       let cancelled = try press([{ mark("") }])
       sink.calls = []
       mark(NSAttributedString(string: "ni", attributes: [.underlineStyle: 1]))
-      ins(NSAttributedString(string: "你"), rep: rep)
-      mark(42)
+      _ = (ins(NSAttributedString(string: "你"), rep: rep), mark(42))
       let detached = TextInputComposer()
       _ = try press(
         [{ detached.setMarkedText("😀", selectedRange: rng(1), replacementRange: none) }], detached)
-      #expect(
-        noMarkAfter && resend == ["compose ni 1 \(nsf)", "compose ni 1 \(nsf)"]
-          && unmarked == ["finish false"] && cancelled == ["cancel"] && !cmp.hasMarkedText
-          && sink.calls == ["compose ni 1 \(nsf)", "commit 你 3", "cancel"]
-          && detached.markedRange == rng(0, 2)
-          && TextInputComposer.validAttributesForMarkedText.contains(.underlineStyle))
+      chk(
+        noMarkAfter, resend == ["compose ni 1 \(nsf)", "compose ni 1 \(nsf)"],
+        unmarked == ["finish false"], cancelled == ["cancel"], !cmp.hasMarkedText,
+        sink.calls == ["compose ni 1 \(nsf)", "commit 你 3", "cancel"],
+        detached.markedRange == rng(0, 2),
+        TextInputComposer.validAttributesForMarkedText.contains(.underlineStyle))
     }
   }
 #endif

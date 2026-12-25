@@ -18,36 +18,29 @@ public struct ProjectBoardView {
     state: ProjectBoardViewState, actions: ProjectBoardActions, projectActions: SidebarActions,
     composer: @escaping () -> NativeView, quickView: @escaping (String) -> NativeView
   ) {
-    (self.state, self.actions, self.projectActions) = (state, actions, projectActions)
-    (self.composer, self.quickView) = (composer, quickView)
+    (self.state, self.actions, self.projectActions, self.composer, self.quickView) = (
+      state, actions, projectActions, composer, quickView)
   }
   /// Creates the native board preserving the current lane and visible conversations.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    ProjectBoardPane(self, in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { ProjectBoardPane(self, in: context) }
   /// Applies the latest columns and actions in place.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ProjectBoardPane)?.show(self, in: context)
   }
   func menu(for card: ProjectBoardCard, prompts: SessionDialogState) -> SessionRowMenu {
     var sessions = actions.sessions
-    (sessions.setPinned, sessions.share, sessions.createAutomation) = (nil, nil, nil)
-    (sessions.addNestedAgent, sessions.openInSplit) = (nil, nil)
-    if let setUnread = actions.setUnread {
-      sessions.setUnread = { _, unread in setUnread(card, unread) }
-    }
+    (sessions.setPinned, sessions.share, sessions.createAutomation, sessions.addNestedAgent, sessions.openInSplit) = (nil, nil, nil, nil, nil)
+    if let setUnread = actions.setUnread { sessions.setUnread = { _, unread in setUnread(card, unread) } }
     return SessionRowMenu(
-      session: card.session, isUnread: card.isUnread, isShared: card.info.isShared,
-      pinLimitReached: false, projects: state.projects, actions: sessions,
+      session: card.session, isUnread: card.isUnread, isShared: card.info.isShared, pinLimitReached: false,
+      projects: state.projects, actions: sessions,
       rename: { (prompts.renameText, prompts.renaming) = (card.session.title, card.session) },
       confirmDelete: { prompts.confirmingDelete = card.session },
       confirmLeave: { prompts.confirmingLeave = card.session },
       confirmStop: { prompts.confirmingStop = card.session }, project: state.project)
   }
   var rowInfo: [String: SessionRowInfo] {
-    Dictionary(
-      state.columns.flatMap(\.cards).map { ($0.id, $0.info) },
-      uniquingKeysWith: { first, _ in first })
+    Dictionary(state.columns.flatMap(\.cards).map { ($0.id, $0.info) }, uniquingKeysWith: { first, _ in first })
   }
 }
 final class ProjectBoardPane: NativeLayoutView {
@@ -55,8 +48,7 @@ final class ProjectBoardPane: NativeLayoutView {
   private(set) var context: NativeViewContext
   let (prompts, dragging) = (SessionDialogState(), NativeValue<String?>.local(nil))
   let (targeted, lanes) = (NativeValue<ProjectBoardLane?>.local(nil), ProjectBoardLanes())
-  private let backdrop = ThemeBackdrop(.canvas, in: .init())
-  private let (header, overlay) = (ProjectBoardHeader(), NativeSlot())
+  private let (backdrop, header, overlay) = (ThemeBackdrop(.canvas, in: .init()), ProjectBoardHeader(), NativeSlot())
   private let (panel, status) = (ProjectBoardQuickView(), NativeSlot())
   private let more = ContentAction("Load More Sessions", in: .init()) {}
   private var (panelID, focusedID): (String?, String?) = (nil, nil)
@@ -65,18 +57,14 @@ final class ProjectBoardPane: NativeLayoutView {
   init(_ source: ProjectBoardView, in environment: NativeViewContext) {
     (model, context) = (source, environment)
     super.init(frame: .zero)
-    for child in [backdrop, header, lanes, more, overlay, panel, status] as [NativeView] {
-      addSubview(child)
-    }
+    addSubviews([backdrop, header, lanes, more, overlay, panel, status])
     identify("project-board")
     more.identify("project-board-load-more")
     overlay.identify("project-board-composer")
     more.invoke = { [weak self] in self?.actions.loadMore?() }
     prompts.present = { [weak self] in
       guard let self else { return }
-      self.prompts.show(
-        in: self.context, rowInfo: self.model.rowInfo, sessions: self.actions.sessions,
-        projects: self.model.projectActions)
+      self.prompts.show(in: self.context, rowInfo: self.model.rowInfo, sessions: self.actions.sessions, projects: self.model.projectActions)
     }
     panel.bindResize(in: self) { [weak self] in self?.context.isRightToLeft == true }
     #if os(iOS)
@@ -98,13 +86,10 @@ final class ProjectBoardPane: NativeLayoutView {
   }
   private var commands: [PagePaletteAction] {
     ProjectMenu.managementActions(
-      for: state.project, actions: model.projectActions,
-      start: state.isComposerShown ? nil : actions.toggleComposer,
+      for: state.project, actions: model.projectActions, start: state.isComposerShown ? nil : actions.toggleComposer,
       rename: { [weak self] in self?.rename() }, confirmDelete: { [weak self] in self?.delete() })
   }
-  func rename() {
-    (prompts.projectName, prompts.projectPrompt) = (state.project.name, .rename(state.project))
-  }
+  func rename() { (prompts.projectName, prompts.projectPrompt) = (state.project.name, .rename(state.project)) }
   func delete() { prompts.confirmingProjectDelete = state.project }
   private func updateContent() {
     header.show(self)
@@ -117,8 +102,7 @@ final class ProjectBoardPane: NativeLayoutView {
       status.content = placeholder()
     }
     (status.isHidden, lanes.isHidden) = (loaded, !loaded)
-    more.isHidden = !loaded || !state.hasMore || actions.loadMore == nil
-    more.isEnabled = context.isEnabled && !state.isLoadingMore
+    (more.isHidden, more.isEnabled) = (!loaded || !state.hasMore || actions.loadMore == nil, context.isEnabled && !state.isLoadingMore)
     let label = state.isLoadingMore ? "Loading…" : "Load More Sessions"
     more.setPresentation(title: label)
     more.configureAccessibility(label: label)
@@ -155,32 +139,24 @@ final class ProjectBoardPane: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) {
     backdrop.place(in: rect)
-    let (heading, body) = rect.divided(
-      atDistance: header.contentSizeThatFits(width: rect.width).height, from: .minYEdge)
+    let (heading, body) = rect.divided(atDistance: header.contentSizeThatFits(width: rect.width).height, from: .minYEdge)
     header.place(in: heading)
     status.place(in: body)
     guard !lanes.isHidden else { return }
     let board = panel.placeSplit(in: body, rtl: context.isRightToLeft)
     let size = more.contentSizeThatFits()
-    let (footer, main) = board.divided(
-      atDistance: more.isHidden ? 0 : size.height + Theme.Spacing.large, from: .maxYEdge)
+    let (footer, main) = board.divided(atDistance: more.isHidden ? 0 : size.height + Theme.Spacing.large, from: .maxYEdge)
     let moreWidth = min(footer.width, size.width)
-    more.place(
-      x: footer.midX - moreWidth / 2, y: footer.minY, width: moreWidth, height: size.height)
+    more.place(x: footer.midX - moreWidth / 2, y: footer.minY, width: moreWidth, height: size.height)
     lanes.place(in: main)
     guard overlay.content != nil else { return }
-    let available = ContentInsets(
-      horizontal: Theme.Spacing.large, vertical: Theme.Spacing.extraLarge
-    ).inset(board, rtl: false)
+    let available = ContentInsets(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.extraLarge).inset(board, rtl: false)
     let panelWidth = min(available.width, NewSessionPage.composerWidth)
     let panelHeight = min(available.height, overlay.contentSizeThatFits(width: panelWidth).height)
-    overlay.place(
-      x: available.midX - panelWidth / 2, y: available.maxY - panelHeight, width: panelWidth,
-      height: panelHeight)
+    overlay.place(x: available.midX - panelWidth / 2, y: available.maxY - panelHeight, width: panelWidth, height: panelHeight)
   }
   func target(_ lane: ProjectBoardLane) -> ProjectBoardLaneDrop {
-    ProjectBoardLaneDrop(
-      lane: lane, state: state, actions: actions, dragging: dragging, targeted: targeted)
+    ProjectBoardLaneDrop(lane: lane, state: state, actions: actions, dragging: dragging, targeted: targeted)
   }
   func drag(_ id: String?) {
     guard dragging.value != id else { return }
@@ -232,23 +208,18 @@ final class ProjectBoardPane: NativeLayoutView {
     var isPaged: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) {
-      if let character = event.charactersIgnoringModifiers?.first, perform(ShortcutKey(character)) {
-        return
-      }
+      if let character = event.charactersIgnoringModifiers?.first, perform(ShortcutKey(character)) { return }
       super.keyDown(with: event)
     }
-    override func cancelOperation(_ sender: Any?) {
-      if !perform(.escape) { super.cancelOperation(sender) }
-    }
+    override func cancelOperation(_ sender: Any?) { if !perform(.escape) { super.cancelOperation(sender) } }
   #else
     var isPaged: Bool { isCompactHorizontalSizeClass }
     override var canBecomeFirstResponder: Bool { true }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let code = presses.first?.key?.keyCode {
         let keys: [UIKeyboardHIDUsage: ShortcutKey] = [
-          .keyboardUpArrow: .upArrow, .keyboardDownArrow: .downArrow,
-          .keyboardLeftArrow: .leftArrow, .keyboardRightArrow: .rightArrow,
-          .keyboardReturnOrEnter: .return, .keyboardSpacebar: .space, .keyboardEscape: .escape,
+          .keyboardUpArrow: .upArrow, .keyboardDownArrow: .downArrow, .keyboardLeftArrow: .leftArrow,
+          .keyboardRightArrow: .rightArrow, .keyboardReturnOrEnter: .return, .keyboardSpacebar: .space, .keyboardEscape: .escape,
         ]
         if let key = keys[code], perform(key) { return }
       }
@@ -259,12 +230,8 @@ final class ProjectBoardPane: NativeLayoutView {
 private final class ProjectBoardHeader: NativeLayoutView {
   private let (row, icon) = (NativeStack(.horizontal, spacing: Theme.Spacing.small), NativeSlot())
   private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
-  private let settings = ContentAction(
-    "Project settings", symbol: "slider.horizontal.3", iconOnly: true, in: .init()
-  ) {}
-  private let actionsButton = ContentAction(
-    "Project actions", symbol: "ellipsis.circle", iconOnly: true, in: .init()
-  ) {}
+  private let settings = ContentAction("Project settings", symbol: "slider.horizontal.3", iconOnly: true, in: .init()) {}
+  private let actionsButton = ContentAction("Project actions", symbol: "ellipsis.circle", iconOnly: true, in: .init()) {}
   private let search = BoardSearch(frame: .zero)
   private let create = ContentAction("New Session", symbol: "plus.bubble", in: .init()) {}
   private weak var board: ProjectBoardPane?
@@ -285,30 +252,21 @@ private final class ProjectBoardHeader: NativeLayoutView {
   }
   func show(_ board: ProjectBoardPane) {
     self.board = board
-    let (context, project, actions) = (
-      board.context, board.state.project, board.model.projectActions
-    )
+    let (context, project, actions) = (board.context, board.state.project, board.model.projectActions)
     title.font = context.font(.headline)
     title.setContent(project.name)
-    icon.content =
-      project.icon.map { contentLabel($0, font: context.font(.title2)) }
+    icon.content = project.icon.map { contentLabel($0, font: context.font(.title2)) }
       ?? contentIcon("folder.fill", size: 20, color: context.controlAccent)
-    settings.isHidden = board.isPaged || actions.openProjectSettings == nil
-    settings.invoke = { actions.openProjectSettings?(project) }
-    (create.isHidden, create.invoke) = (
-      board.actions.toggleComposer == nil, board.actions.toggleComposer ?? {}
-    )
-    create.explain(
-      board.state.isComposerShown ? "Hide the composer" : "Start a session in this project")
+    (settings.isHidden, settings.invoke) = (board.isPaged || actions.openProjectSettings == nil, { actions.openProjectSettings?(project) })
+    (create.isHidden, create.invoke) = (board.actions.toggleComposer == nil, board.actions.toggleComposer ?? {})
+    create.explain(board.state.isComposerShown ? "Hide the composer" : "Start a session in this project")
     for button in [settings, create, actionsButton] { button.isEnabled = context.isEnabled }
     actionsButton.configureAccessibility(label: "Project actions for \(project.name)")
     create.configureAccessibility(value: board.state.isComposerShown ? "Shown" : "Hidden")
     create.applyProminentChrome(primary: true, in: context)
     syncPlatformChrome(board)
     if !board.isPaged, let filter = board.actions.setFilter {
-      let text = NativeValue({ [value = board.state.filter] in value }, filter)
-      search.mount(
-        SearchField("Filter sessions", text: text, identifier: "project-board-filter"), in: context)
+      search.mount(SearchField("Filter sessions", text: NativeValue({ [value = board.state.filter] in value }, filter), identifier: "project-board-filter"), in: context)
     } else {
       search.content = nil
     }
@@ -321,13 +279,10 @@ private final class ProjectBoardHeader: NativeLayoutView {
     if !board.isPaged { actions.openProjectSettings = nil }
     return ProjectMenu(
       project: board.state.project, projects: [], sort: .recent, actions: actions,
-      rename: { [weak board] in board?.rename() },
-      confirmDelete: { [weak board] in board?.delete() })
+      rename: { [weak board] in board?.rename() }, confirmDelete: { [weak board] in board?.delete() })
   }
   #if os(macOS)
-    private func installPlatformMenu() {
-      actionsButton.invoke = { [weak self] in self?.showMenu() }
-    }
+    private func installPlatformMenu() { actionsButton.invoke = { [weak self] in self?.showMenu() } }
     private func syncPlatformChrome(_ board: ProjectBoardPane) {}
     private func showMenu() {
       guard let board else { return }
@@ -337,25 +292,17 @@ private final class ProjectBoardHeader: NativeLayoutView {
   #else
     private func installPlatformMenu() { actionsButton.showsMenuAsPrimaryAction = true }
     private func syncPlatformChrome(_ board: ProjectBoardPane) {
-      create.configuration?.title = board.isPaged ? nil : "New Session"
-      create.tintColor = board.context.controlAccent
+      (create.configuration?.title, create.tintColor) = (board.isPaged ? nil : "New Session", board.context.controlAccent)
       let projectID = board.state.project.id
-      actionsButton.menu = menuModel(for: board).nativeMenu(in: board.context) { [weak board] in
-        board?.state.project.id == projectID
-      }
+      actionsButton.menu = menuModel(for: board).nativeMenu(in: board.context) { [weak board] in board?.state.project.id == projectID }
     }
   #endif
-  private var insets: ContentInsets {
-    .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium)
-  }
+  private var insets: ContentInsets { .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium) }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? 720
-    let height = max(30, row.contentSizeThatFits(width: width - insets.horizontal).height)
-    return CGSize(width: width, height: height + insets.vertical)
+    return CGSize(width: width, height: max(30, row.contentSizeThatFits(width: width - insets.horizontal).height) + insets.vertical)
   }
-  override func arrange(in rect: CGRect) {
-    row.place(in: insets.inset(rect, rtl: isLayoutRightToLeft))
-  }
+  override func arrange(in rect: CGRect) { row.place(in: insets.inset(rect, rtl: isLayoutRightToLeft)) }
 }
 private final class BoardSearch: NativeSlot {
   override func arrange(in rect: CGRect) {
@@ -370,19 +317,14 @@ final class ProjectBoardQuickView: NativeLayoutView {
   var panelWidth = ProjectBoardQuickView.storedWidth()
   let content = NativeSlot()
   private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
-  private let open = ContentAction(
-    "Open full session", symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true, in: .init()
-  ) {}
+  private let open = ContentAction("Open full session", symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true, in: .init()) {}
   private let close = ContentAction("Close", symbol: "xmark", iconOnly: true, in: .init()) {}
-  private let (main, grip) = (NativeStack(), NativeLayoutView(frame: .zero))
-  private let divider = contentDivider(vertical: true)
+  private let (main, grip, divider) = (NativeStack(), NativeLayoutView(frame: .zero), contentDivider(vertical: true))
   static func storedWidth() -> CGFloat {
     let saved = UserDefaults.standard.double(forKey: widthKey)
     return saved < minimum ? 460 : saved
   }
-  static func resizeWidth(_ current: CGFloat, delta: CGFloat, rtl: Bool, containerWidth: CGFloat)
-    -> CGFloat
-  {
+  static func resizeWidth(_ current: CGFloat, delta: CGFloat, rtl: Bool, containerWidth: CGFloat) -> CGFloat {
     let next = max(minimum, min(current + (rtl ? delta : -delta), containerWidth - 120))
     UserDefaults.standard.set(next, forKey: widthKey)
     return next
@@ -390,41 +332,35 @@ final class ProjectBoardQuickView: NativeLayoutView {
   func bindResize(in container: NativeView, rtl: @escaping @MainActor () -> Bool) {
     resize = { [weak self, weak container] delta in
       guard let self, let container else { return }
-      panelWidth = Self.resizeWidth(
-        panelWidth, delta: delta, rtl: rtl(), containerWidth: container.bounds.width)
+      panelWidth = Self.resizeWidth(panelWidth, delta: delta, rtl: rtl(), containerWidth: container.bounds.width)
       container.requestLayout()
     }
   }
   func placeSplit(in rect: CGRect, rtl: Bool) -> CGRect {
     let (peek, remainder) = rect.divided(
-      atDistance: isHidden ? 0 : min(panelWidth, max(0, rect.width - 120)),
-      from: rtl ? .minXEdge : .maxXEdge)
+      atDistance: isHidden ? 0 : min(panelWidth, max(0, rect.width - 120)), from: rtl ? .minXEdge : .maxXEdge)
     if !isHidden { place(in: peek) }
     return remainder
   }
   override init(frame frameRect: CGRect) {
     super.init(frame: frameRect)
-    let header = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.medium, vertical: 0))
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, insets: .init(horizontal: Theme.Spacing.medium, vertical: 0))
     header.append(title, share: 1)
     header.append(open)
     header.append(close)
     main.append(header, fixed: 40)
     main.append(contentDivider())
     main.append(content, share: 1)
-    for child in [main, divider, grip] as [NativeView] { addSubview(child) }
+    addSubviews([main, divider, grip])
     grip.addGestureRecognizer(Pan(target: self, action: #selector(panned(_:))))
-    configureAccessibility(
-      id: "project-board-quick-view", label: "Session quick view", role: .group)
+    configureAccessibility(id: "project-board-quick-view", label: "Session quick view", role: .group)
     open.identify("project-board-quick-view-open")
     close.identify("project-board-quick-view-close")
   }
   func show(_ id: String, board: ProjectBoardPane) {
     show(
       title: board.state.card(id)?.session.title ?? "Session", in: board.context,
-      open: { [weak board] in board?.actions.open(id) },
-      close: { [weak board] in board?.actions.quickView?(nil) })
+      open: { [weak board] in board?.actions.open(id) }, close: { [weak board] in board?.actions.quickView?(nil) })
   }
   func show(
     title: String, in context: NativeViewContext, open: @escaping @MainActor () -> Void,

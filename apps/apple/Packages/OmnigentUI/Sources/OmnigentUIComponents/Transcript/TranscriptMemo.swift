@@ -5,99 +5,89 @@ import OmnigentPlatform
 import os
 
 nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
-  let id: String
   let segment: TurnSegment
   let decorations: [String: MessageDecoration]
   let duration: TimeInterval?
-  init(segment: TurnSegment, decorations: [String: MessageDecoration], duration: TimeInterval?) {
-    id = segment.id
-    (self.segment, self.decorations, self.duration) = (segment, decorations, duration)
-  }
+  var id: String { segment.id }
 }
 @MainActor final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
     var revision: UInt64
     var sessionID: String
+    var viewerName: String?
     var rows: [Row]
-    var isRunning: Bool
+    var isRunning, isShared: Bool
     var timestamps: [String: Date]
     var turnDurations: [String: TimeInterval]
-    var isShared: Bool
-    var viewerName: String?
     var pullRequests: ChatPullRequestReferences
-    init(_ state: ConversationViewState) {
-      (revision, sessionID, rows, isRunning) = (
-        state.revision, state.header.id, state.rows, state.header.status == .running
-      )
-      (timestamps, turnDurations, isShared, viewerName, pullRequests) = (
-        state.timestamps, state.turnDurations, state.isShared, state.viewerName,
-        state.chatPullRequestReferences
-      )
+    init(_ state: ConvState) {
+      (revision, sessionID) = (state.revision, state.header.id)
+      (viewerName, rows) = (state.viewerName, state.rows)
+      (isRunning, isShared) = (state.header.status == .running, state.isShared)
+      (timestamps, turnDurations) = (state.timestamps, state.turnDurations)
+      pullRequests = state.chatPullRequestReferences
     }
   }
   struct DecorationInputs: Equatable {
-    var lastAnswerID: String?
-    var activePromptID: String?
+    var lastAnswerID, activePromptID, viewerName: String?
     var timestamps: [String: Date]
     var turnDurations: [String: TimeInterval]
     var isShared: Bool
-    var viewerName: String?
     var pullRequests: ChatPullRequestReferences
   }
   struct Prefix {
     var rows: ArraySlice<Row>
     var decorations: DecorationInputs
-    var responseIDs: Set<String>
-    var callIDs: Set<String>
+    var responseIDs, callIDs: Set<String>
     var entries: [SegmentEntry]
     var turns: [TranscriptTurn]
     var blocks: [CLIBlockEntry] = []
     var footerFormat: CLIFooterFormat?
     var tableHistory: (isCLI: Bool, history: TranscriptTableHistory)?
   }
-  var toolRuns = ToolRunPresentation()
-  private var inputs: Inputs?
-  var prefix: Prefix?
+  struct CLIFooterFormat: Equatable {
+    let (calendar, locale): (Calendar, Locale)
+    let day: Date
+    init(at date: Date) {
+      (calendar, locale, day) = (.current, .current, Calendar.current.startOfDay(for: date))
+    }
+  }
+  var (toolRuns, prefix) = (ToolRunPresentation(), nil as Prefix?)
   var tailEntries: [SegmentEntry] = []
-  private var tailBlocks: [CLIBlockEntry] = []
-  private var cachedEntries: [SegmentEntry] = []
-  private var cachedBlocks: [CLIBlockEntry] = []
-  private var cachedTurns: [TranscriptTurn] = []
+  private var (inputs, cachedIDs) = (nil as Inputs?, nil as (isCLI: Bool, ids: [String])?)
+  private var (tailBlocks, cachedBlocks) = ([] as [CLIBlockEntry], [] as [CLIBlockEntry])
+  private var (cachedEntries, cachedTurns) = ([] as [SegmentEntry], [] as [TranscriptTurn])
   private var tailTurns: [TranscriptTurn] = []
   private var turnsUsePrefix = false
-  private var cachedIDs: (isCLI: Bool, ids: [String])?
-  private(set) var computations = 0
-  private(set) var prefixReuses = 0
-  func entries(for state: ConversationViewState) -> [SegmentEntry] {
+  private(set) var (computations, prefixReuses) = (0, 0)
+  func entries(for state: ConvState) -> [SegmentEntry] {
     refresh(state)
-    if !cachedEntries.isEmpty { return cachedEntries }
-    let entries = prefix.map { $0.entries + tailEntries } ?? tailEntries
-    cachedEntries = entries
-    return entries
+    if cachedEntries.isEmpty {
+      cachedEntries = prefix.map { $0.entries + tailEntries } ?? tailEntries
+    }
+    return cachedEntries
   }
-  func blocks(for state: ConversationViewState) -> [CLIBlockEntry] {
+  func blocks(for state: ConvState) -> [CLIBlockEntry] {
     refresh(state)
-    if !cachedBlocks.isEmpty { return cachedBlocks }
-    let tail = openBlocks(for: state)
-    let blocks = prefix.map { $0.blocks + tail } ?? tail
-    cachedBlocks = blocks
-    return blocks
+    if cachedBlocks.isEmpty {
+      let tail = openBlocks(for: state)
+      cachedBlocks = prefix.map { $0.blocks + tail } ?? tail
+    }
+    return cachedBlocks
   }
-  func openBlocks(for state: ConversationViewState) -> [CLIBlockEntry] {
+  func openBlocks(for state: ConvState) -> [CLIBlockEntry] {
     if !tailBlocks.isEmpty { return tailBlocks }
-    let lastAnswerID =
-      state.header.status == .running ? nil : TranscriptView.lastAnswerID(state.rows)
+    let lastAns = state.header.status == .running ? nil : TranscriptView.lastAnswerID(state.rows)
     if let entries = prefix?.entries, prefix?.blocks.isEmpty == true {
       let now = Date()
       prefix?.blocks = Self.cliBlocks(
-        entries[...], state: state, lastAnswerID: lastAnswerID, closesLastTurn: true, now: now)
+        entries[...], state: state, lastAnswerID: lastAns, closesLastTurn: true, now: now)
       prefix?.footerFormat = CLIFooterFormat(at: now)
     }
-    let tail = Self.cliBlocks(tailEntries[...], state: state, lastAnswerID: lastAnswerID)
-    tailBlocks = tail
-    return tail
+    tailBlocks = Self.cliBlocks(tailEntries[...], state: state, lastAnswerID: lastAns)
+    return tailBlocks
   }
-  func rowIDs(for state: ConversationViewState, isCLI: Bool) -> [String] {
+  func rowIDs(for state: ConvState, isCLI: Bool) -> [String] {
     refresh(state)
     if let cachedIDs, cachedIDs.isCLI == isCLI { return cachedIDs.ids }
     let ids = isCLI ? blocks(for: state).map(\.id) : entries(for: state).map(\.id)
@@ -105,32 +95,35 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
     return ids
   }
   static func cliBlocks(
-    _ entries: ArraySlice<SegmentEntry>, state: ConversationViewState, lastAnswerID: String?,
+    _ entries: ArraySlice<SegmentEntry>, state: ConvState, lastAnswerID: String?,
     closesLastTurn: Bool = false, now: Date = Date()
   ) -> [CLIBlockEntry] {
     CLILayout.blocks(
       entries.map(\.segment), durations: state.turnDurations, timestamps: state.timestamps,
       isRunning: state.header.status == .running, closesLastTurn: closesLastTurn, now: now
-    ).map { block in
+    ).map {
       CLIBlockEntry(
-        block: block,
-        decorations: Self.cliDecorations(for: block, state: state, lastAnswerID: lastAnswerID))
+        block: $0,
+        decorations: Self.cliDecorations(for: $0, state: state, lastAnswerID: lastAnswerID))
     }
   }
-  func refresh(_ state: ConversationViewState) {
+  func refresh(_ state: ConvState) {
     let current = Inputs(state)
     guard current != inputs else { return }
     let signpost = PerformanceSignposts.transcript.beginInterval("layout")
     defer { PerformanceSignposts.transcript.endInterval("layout", signpost) }
-    if inputs?.sessionID != current.sessionID {
-      toolRuns = ToolRunPresentation()
-      prefix = nil
-    }
-    inputs = current
-    computations += 1
+    if inputs?.sessionID != current.sessionID { (toolRuns, prefix) = (ToolRunPresentation(), nil) }
+    (inputs, computations) = (current, computations + 1)
     (cachedEntries, cachedBlocks, tailBlocks, cachedIDs) = ([], [], [], nil)
-    let reusedPrefix = layOut(state, isRunning: current.isRunning)
-    updateTurns(reusedPrefix: reusedPrefix)
+    let reused = layOut(state, isRunning: current.isRunning)
+    let tail = Self.turns(tailEntries[...])
+    if let prefix {
+      if !reused || !turnsUsePrefix || tail != tailTurns {
+        (cachedTurns, tailTurns, turnsUsePrefix) = (prefix.turns + tail, tail, true)
+      }
+    } else {
+      (cachedTurns, turnsUsePrefix) = (tail, false)
+    }
   }
   private static func activePromptID(in rows: [Row], isRunning: Bool) -> String? {
     guard isRunning else { return nil }
@@ -139,70 +132,54 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
         && $0.awaitingAgentSince == nil
     }?.id
   }
-  private func layOut(_ state: ConversationViewState, isRunning: Bool) -> Bool {
-    let decorations = DecorationInputs(
+  private func layOut(_ state: ConvState, isRunning: Bool) -> Bool {
+    let dec = DecorationInputs(
       lastAnswerID: isRunning ? nil : TranscriptView.lastAnswerID(state.rows),
       activePromptID: Self.activePromptID(in: state.rows, isRunning: isRunning),
-      timestamps: state.timestamps, turnDurations: state.turnDurations, isShared: state.isShared,
-      viewerName: state.viewerName, pullRequests: state.chatPullRequestReferences)
+      viewerName: state.viewerName, timestamps: state.timestamps,
+      turnDurations: state.turnDurations, isShared: state.isShared,
+      pullRequests: state.chatPullRequestReferences)
+    func segs(_ rows: [Row], closes: Bool = false) -> [TurnSegment] {
+      toolRuns.segments(
+        for: rows, timestamps: state.timestamps, isRunning: isRunning, closesLastTurn: closes)
+    }
     guard let split = state.rows.lastIndex(where: { $0.role == .user && !$0.isActivityOnly }),
       split > 0
     else {
-      prefix = nil
-      let segments = toolRuns.segments(
-        for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
-      tailEntries = Self.entries(segments, state, decorations)
+      (prefix, tailEntries) = (nil, Self.entries(segs(state.rows), state, dec))
       return false
     }
     let tailRows = state.rows[split...]
-    let tail = toolRuns.segments(
-      for: Array(tailRows), timestamps: state.timestamps, isRunning: isRunning)
-    let tailResponses = Set(tailRows.compactMap(\.responseId))
-    if let prefix, prefix.decorations == decorations, prefix.rows.count == split,
-      prefix.responseIDs.isDisjoint(with: tailResponses),
+    let (tail, tailResp) = (segs(Array(tailRows)), Set(tailRows.compactMap(\.responseId)))
+    if let prefix, prefix.decorations == dec, prefix.rows.count == split,
+      prefix.responseIDs.isDisjoint(with: tailResp),
       Self.sameRows(state.rows[..<split], prefix.rows)
     {
-      prefixReuses += 1
-      tailEntries = Self.entries(tail, state, decorations)
+      (prefixReuses, tailEntries) = (prefixReuses + 1, Self.entries(tail, state, dec))
       return true
     }
-    if prependHistory(state, split: split, decorations: decorations, tailResponses: tailResponses) {
-      tailEntries = Self.entries(tail, state, decorations)
+    if prependHistory(state, split: split, decorations: dec, tailResponses: tailResp) {
+      tailEntries = Self.entries(tail, state, dec)
       return false
     }
     let prefixRows = Array(state.rows[..<split])
-    let head = toolRuns.segments(
-      for: prefixRows, timestamps: state.timestamps, isRunning: isRunning, closesLastTurn: true)
+    let head = segs(prefixRows, closes: true)
     let responses = Set(prefixRows.compactMap(\.responseId))
-    guard responses.isDisjoint(with: tailResponses) else {
-      self.prefix = nil
-      let all = toolRuns.segments(
-        for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
-      tailEntries = Self.entries(all, state, decorations)
+    guard responses.isDisjoint(with: tailResp) else {
+      (prefix, tailEntries) = (nil, Self.entries(segs(state.rows), state, dec))
       return false
     }
-    let headEntries = Self.entries(head, state, decorations)
-    self.prefix = Prefix(
-      rows: state.rows[..<split], decorations: decorations, responseIDs: responses,
+    let headEntries = Self.entries(head, state, dec)
+    prefix = Prefix(
+      rows: state.rows[..<split], decorations: dec, responseIDs: responses,
       callIDs: Set(prefixRows.compactMap(\.callId)), entries: headEntries,
       turns: Self.turns(headEntries[...]))
-    tailEntries = Self.entries(tail, state, decorations)
+    tailEntries = Self.entries(tail, state, dec)
     return false
   }
-  func turns(for state: ConversationViewState) -> [TranscriptTurn] {
+  func turns(for state: ConvState) -> [TranscriptTurn] {
     refresh(state)
     return cachedTurns
-  }
-  private func updateTurns(reusedPrefix: Bool) {
-    guard let prefix else {
-      cachedTurns = Self.turns(tailEntries[...])
-      turnsUsePrefix = false
-      return
-    }
-    let tail = Self.turns(tailEntries[...])
-    if reusedPrefix, turnsUsePrefix, tail == tailTurns { return }
-    cachedTurns = prefix.turns + tail
-    (tailTurns, turnsUsePrefix) = (tail, true)
   }
   static func turns(_ entries: ArraySlice<SegmentEntry>) -> [TranscriptTurn] {
     entries.compactMap { entry in
@@ -210,75 +187,154 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
       return TranscriptTurn(id: entry.id, text: row.text)
     }
   }
-  static func entries(
-    _ segments: [TurnSegment], _ state: ConversationViewState, _ inputs: DecorationInputs
-  ) -> [SegmentEntry] {
-    let turnAnswers = lastAnswerIDs(segments)
-    let workDurations = TurnLayout.workDurations(
+  static func entries(_ segments: [TurnSegment], _ state: ConvState, _ inputs: DecorationInputs)
+    -> [SegmentEntry]
+  {
+    let answers = lastAnswerIDs(segments)
+    let workDurs = TurnLayout.workDurations(
       segments, byResponse: inputs.turnDurations, timestamps: inputs.timestamps)
-    return segments.map { segment in
-      var duration: TimeInterval?
-      if case .worked(let id, _, _, _) = segment { duration = workDurations[id] }
-      var decorations = Self.decorations(
-        for: segment.items, state: state, lastAnswerID: inputs.lastAnswerID,
+    return segments.map { seg in
+      let dur: TimeInterval? = if case .worked(let id, _, _, _) = seg { workDurs[id] } else { nil }
+      var decs = Self.decorations(
+        for: seg.items, state: state, lastAnswerID: inputs.lastAnswerID,
         activePromptID: inputs.activePromptID)
-      if case .item(.message(let row)) = segment, row.role == .assistant, !row.isStreaming,
-        let responseID = row.responseId, turnAnswers[responseID] == row.id
+      if case .item(.message(let row)) = seg, row.role == .assistant, !row.isStreaming,
+        let respID = row.responseId, answers[respID] == row.id
       {
-        decorations[row.id]?.workedFor = inputs.turnDurations[responseID]
+        decs[row.id]?.workedFor = inputs.turnDurations[respID]
       }
-      return SegmentEntry(segment: segment, decorations: decorations, duration: duration)
+      return SegmentEntry(segment: seg, decorations: decs, duration: dur)
     }
   }
   static func lastAnswerIDs(_ segments: [TurnSegment]) -> [String: String] {
     var result: [String: String] = [:]
-    for segment in segments {
-      if case .item(.message(let row)) = segment, row.role == .assistant,
-        let responseID = row.responseId
-      {
-        result[responseID] = row.id
-      }
+    for case .item(.message(let row)) in segments where row.role == .assistant {
+      if let respID = row.responseId { result[respID] = row.id }
     }
     return result
   }
   private static func decorations(
-    for items: [TranscriptItem], state: ConversationViewState, lastAnswerID: String?,
+    for items: [TranscriptItem], state: ConvState, lastAnswerID: String?,
     activePromptID: String? = nil
   ) -> [String: MessageDecoration] {
     var result: [String: MessageDecoration] = [:]
-    for item in items {
-      guard case .message(let row) = item else { continue }
+    let refs = state.chatPullRequestReferences
+    for case .message(let row) in items {
       let promptState: PromptRunState? =
-        if row.role != .user {
-          nil
-        } else if row.id == activePromptID {
-          .running
-        } else if row.isQueuedPending {
-          .queued
-        } else if row.awaitingAgentSince != nil || (row.isEphemeral && row.startupDelivery == nil) {
-          .submitted
-        } else { nil }
+        row.role != .user
+        ? nil
+        : row.id == activePromptID
+          ? .running
+          : row.isQueuedPending
+            ? .queued
+            : row.awaitingAgentSince != nil || (row.isEphemeral && row.startupDelivery == nil)
+              ? .submitted : nil
+      let other =
+        state.isShared && row.role == .user && row.author != nil && row.author != state.viewerName
       result[row.id] = MessageDecoration(
         timestamp: state.timestamps[row.id] ?? row.createdAt, showsActions: row.id == lastAnswerID,
-        showsAvatar: isOtherAuthor(row, state: state),
-        linkedText: row.role == .assistant
-          ? state.chatPullRequestReferences.resolve(row.text) : nil,
-        promptReferences: row.role == .user && row.text.contains("#")
-          ? state.chatPullRequestReferences : nil,
+        showsAvatar: other, linkedText: row.role == .assistant ? refs.resolve(row.text) : nil,
+        promptReferences: row.role == .user && row.text.contains("#") ? refs : nil,
         promptState: promptState)
     }
     return result
   }
-  static func cliDecorations(
-    for block: CLIBlock, state: ConversationViewState, lastAnswerID: String?
-  ) -> [String: MessageDecoration] {
-    guard case .segment(let segment) = block else { return [:] }
+  static func cliDecorations(for block: CLIBlock, state: ConvState, lastAnswerID: String?)
+    -> [String: MessageDecoration]
+  {
+    guard case .segment(let seg) = block else { return [:] }
     let activeID = activePromptID(in: state.rows, isRunning: state.header.status == .running)
     return decorations(
-      for: segment.items, state: state, lastAnswerID: lastAnswerID, activePromptID: activeID)
+      for: seg.items, state: state, lastAnswerID: lastAnswerID, activePromptID: activeID)
   }
-  private static func isOtherAuthor(_ row: Row, state: ConversationViewState) -> Bool {
-    state.isShared && row.role == .user && row.author != nil && row.author != state.viewerName
+  func tableRows(for state: ConvState, isCLI: Bool, offersOlder: Bool) -> TranscriptTableRows {
+    func build(_ settled: TranscriptTableHistory.Rows, _ open: [TranscriptTableRow])
+      -> TranscriptTableRows
+    {
+      var history: TranscriptTableHistory?
+      if !settled.isEmpty {
+        if let cached = prefix?.tableHistory, cached.isCLI == isCLI {
+          history = cached.history
+        } else {
+          let made = TranscriptTableHistory(settled)
+          prefix?.tableHistory = (isCLI, made)
+          history = made
+        }
+      }
+      let header = TranscriptTableRow.header(
+        for: state, isCLI: isCLI, isEmpty: settled.isEmpty && open.isEmpty, offersOlder)
+      let footer = TranscriptTableRow(.footer(TranscriptTableRow.footer(for: state, isCLI: isCLI)))
+      return TranscriptTableRows(
+        header: TranscriptTableRow(.header(header)), history: history, tail: open + [footer])
+    }
+    refresh(state)
+    return isCLI
+      ? build(.blocks(prefix?.blocks ?? []), openBlocks(for: state).map { .init(.block($0)) })
+      : build(.segments(prefix?.entries ?? []), tailEntries.map { .init(.segment($0)) })
+  }
+  nonisolated static func sameRows(_ lhs: ArraySlice<Row>, _ rhs: ArraySlice<Row>) -> Bool {
+    let (cur, prev) = (lhs.span, rhs.span)
+    guard cur.count == prev.count else { return false }
+    if cur.isIdentical(to: prev) { return true }
+    for idx in cur.indices where cur[idx] != prev[idx] { return false }
+    return true
+  }
+  func prependHistory(
+    _ state: ConvState, split: Int, decorations: DecorationInputs, tailResponses: Set<String>
+  ) -> Bool {
+    guard let prev = prefix, prev.decorations == decorations else { return false }
+    let added = split - prev.rows.count
+    guard added > 0, state.rows[added..<split].first?.id == prev.rows.first?.id,
+      Self.sameRows(state.rows[added..<split], prev.rows),
+      let firstUser = prev.rows.firstIndex(where: { $0.role == .user && !$0.isActivityOnly }),
+      let firstEntry = prev.entries.firstIndex(where: { $0.id == prev.rows[firstUser].id })
+    else { return false }
+    let (earlier, retained) = (state.rows[..<(added + firstUser)], prev.rows[firstUser...])
+    let retResp = firstUser == 0 ? prev.responseIDs : Set(retained.compactMap(\.responseId))
+    let retCalls = firstUser == 0 ? prev.callIDs : Set(retained.compactMap(\.callId))
+    let earlyCalls = Set(earlier.compactMap(\.callId))
+    let earlyResp = Set(earlier.compactMap(\.responseId))
+    let responses = retResp.union(earlyResp)
+    guard responses.isDisjoint(with: tailResponses), retResp.isDisjoint(with: earlyResp),
+      retCalls.isDisjoint(with: earlyCalls)
+    else { return false }
+    let segs = toolRuns.segments(
+      for: Array(earlier), timestamps: state.timestamps, isRunning: state.header.status == .running,
+      closesLastTurn: true)
+    let leading = Self.entries(segs, state, decorations)
+    var ext = Prefix(
+      rows: state.rows[..<split], decorations: decorations, responseIDs: responses,
+      callIDs: retCalls.union(earlyCalls), entries: leading + prev.entries[firstEntry...],
+      turns: Self.turns(leading[...]) + prev.turns)
+    if let known = prev.tableHistory {
+      if known.isCLI {
+        let now = Date()
+        let (fmt, firstUserID) = (CLIFooterFormat(at: now), prev.rows[firstUser].id)
+        if prev.footerFormat == fmt,
+          let first = prev.blocks.firstIndex(where: {
+            if case .segment(let seg) = $0.block {
+              seg.isUserMessage && seg.id == firstUserID
+            } else {
+              false
+            }
+          })
+        {
+          let added = Self.cliBlocks(
+            leading[...], state: state, lastAnswerID: ext.decorations.lastAnswerID,
+            closesLastTurn: true, now: now)
+          (ext.blocks, ext.footerFormat) = (added + prev.blocks[first...], fmt)
+          let ret = TranscriptTableHistory.Retained(
+            identity: known.history.identity, oldStart: first, newStart: added.count)
+          ext.tableHistory = (true, TranscriptTableHistory(.blocks(ext.blocks), retained: ret))
+        }
+      } else {
+        let ret = TranscriptTableHistory.Retained(
+          identity: known.history.identity, oldStart: firstEntry, newStart: leading.count)
+        ext.tableHistory = (false, TranscriptTableHistory(.segments(ext.entries), retained: ret))
+      }
+    }
+    prefix = ext
+    return true
   }
 }
 extension ConversationActions: FocusedActions {
@@ -295,50 +351,30 @@ extension ConversationActions: FocusedActions {
   }
   /// Forwards the available actions to the most recent conversation controls.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
-    func forward1<Input>(_ path: KeyPath<Self, (@MainActor (Input) -> Void)?>) -> (
-      @MainActor (Input) -> Void
-    )? {
-      guard self[keyPath: path] != nil else { return nil }
-      return { latest()?[keyPath: path]?($0) }
+    var copy = Self()
+    (copy.forkUnavailableReason, copy.viewerID) = (forkUnavailableReason, viewerID)
+    for path: WritableKeyPath<Self, (@MainActor () -> Void)?> in [
+      \.loadOlder, \.dismissError, \.retry, \.resume, \.share,
+    ] where self[keyPath: path] != nil { copy[keyPath: path] = { latest()?[keyPath: path]?() } }
+    func fwd1<Arg>(_ paths: WritableKeyPath<Self, (@MainActor (Arg) -> Void)?>...) {
+      for path in paths where self[keyPath: path] != nil {
+        copy[keyPath: path] = { latest()?[keyPath: path]?($0) }
+      }
     }
-    func forward1R<Input, Output>(_ path: KeyPath<Self, (@MainActor (Input) -> Output?)?>) -> (
-      @MainActor (Input) -> Output?
-    )? {
-      guard self[keyPath: path] != nil else { return nil }
-      return { latest()?[keyPath: path]?($0) }
+    func fwdR<Arg, Out>(_ path: WritableKeyPath<Self, (@MainActor (Arg) -> Out?)?>) {
+      if self[keyPath: path] != nil { copy[keyPath: path] = { latest()?[keyPath: path]?($0) } }
     }
-    func forward2<First, Second>(_ path: KeyPath<Self, (@MainActor (First, Second) -> Void)?>) -> (
-      @MainActor (First, Second) -> Void
-    )? {
-      guard self[keyPath: path] != nil else { return nil }
-      return { latest()?[keyPath: path]?($0, $1) }
-    }
-    var copy = Self(
-      loadOlder: Self.forward(loadOlder, \.loadOlder, to: latest),
-      dismissError: Self.forward(dismissError, \.dismissError, to: latest),
-      retry: Self.forward(retry, \.retry, to: latest),
-      resume: Self.forward(resume, \.resume, to: latest),
-      share: Self.forward(share, \.share, to: latest))
-    copy.openSession = forward1(\.openSession)
-    copy.openAttachment = forward1(\.openAttachment)
-    copy.openURL = forward1(\.openURL)
-    copy.respond = forward2(\.respond)
+    fwd1(\.openSession, \.openChild, \.replyWithSelection, \.askInSideChat, \.typeIntoComposer)
+    fwd1(\.forkFrom, \.openSideChat, \.retryFailedTurn, \.editSentMessage)
+    fwd1(\.openAttachment)
+    fwd1(\.openURL)
+    fwd1(\.forkToRecover)
+    fwdR(\.messageURL)
+    fwdR(\.pendingSubmission)
+    fwdR(\.sessionTitle)
+    if respond != nil { copy.respond = { latest()?.respond?($0, $1) } }
     if validateForm != nil { copy.validateForm = { latest()?.validateForm?($0, $1) } }
-    copy.forkFrom = forward1(\.forkFrom)
-    copy.forkUnavailableReason = forkUnavailableReason
-    copy.messageURL = forward1R(\.messageURL)
-    copy.openSideChat = forward1(\.openSideChat)
-    copy.openChild = forward1(\.openChild)
-    copy.retryFailedTurn = forward1(\.retryFailedTurn)
-    copy.replyWithSelection = forward1(\.replyWithSelection)
-    copy.askInSideChat = forward1(\.askInSideChat)
-    copy.editSentMessage = forward1(\.editSentMessage)
-    copy.typeIntoComposer = forward1(\.typeIntoComposer)
-    copy.pendingSubmission = forward1R(\.pendingSubmission)
-    copy.forkToRecover = forward1(\.forkToRecover)
     if openSignIn != nil { copy.openSignIn = { await latest()?.openSignIn?() ?? .notPending } }
-    copy.sessionTitle = forward1R(\.sessionTitle)
-    copy.viewerID = viewerID
     return copy
   }
 }
@@ -351,131 +387,6 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
   var id: String { block.id }
-}
-extension TranscriptLayoutMemo {
-  struct CLIFooterFormat: Equatable {
-    let calendar = Calendar.current
-    let locale = Locale.current
-    let day: Date
-    init(at date: Date) { day = calendar.startOfDay(for: date) }
-  }
-  func tableRows(for state: ConversationViewState, isCLI: Bool, offersOlder: Bool)
-    -> TranscriptTableRows
-  {
-    func build(_ settled: TranscriptTableHistory.Rows, _ open: [TranscriptTableRow])
-      -> TranscriptTableRows
-    {
-      var history: TranscriptTableHistory?
-      if !settled.isEmpty {
-        if let cached = prefix?.tableHistory, cached.isCLI == isCLI {
-          history = cached.history
-        } else {
-          let made = TranscriptTableHistory(settled)
-          prefix?.tableHistory = (isCLI, made)
-          history = made
-        }
-      }
-      let header = TranscriptTableRow.header(
-        for: state, isCLI: isCLI, isEmpty: settled.isEmpty && open.isEmpty, offersOlder)
-      var tail = open
-      tail.append(TranscriptTableRow(.footer(TranscriptTableRow.footer(for: state, isCLI: isCLI))))
-      return TranscriptTableRows(
-        header: TranscriptTableRow(.header(header)), history: history, tail: tail)
-    }
-    refresh(state)
-    if isCLI {
-      let open = openBlocks(for: state).map { TranscriptTableRow(.block($0)) }
-      return build(.blocks(prefix?.blocks ?? []), open)
-    }
-    return build(
-      .segments(prefix?.entries ?? []), tailEntries.map { TranscriptTableRow(.segment($0)) })
-  }
-  nonisolated static func sameRows(_ currentRows: ArraySlice<Row>, _ previousRows: ArraySlice<Row>)
-    -> Bool
-  {
-    let current = currentRows.span
-    let previous = previousRows.span
-    guard current.count == previous.count else { return false }
-    if current.isIdentical(to: previous) { return true }
-    for index in current.indices where current[index] != previous[index] { return false }
-    return true
-  }
-  func prependHistory(
-    _ state: ConversationViewState, split: Int, decorations: DecorationInputs,
-    tailResponses: Set<String>
-  ) -> Bool {
-    guard let previous = prefix, previous.decorations == decorations else { return false }
-    let added = split - previous.rows.count
-    guard added > 0, state.rows[added..<split].first?.id == previous.rows.first?.id,
-      Self.sameRows(state.rows[added..<split], previous.rows),
-      let firstUser = previous.rows.firstIndex(where: { $0.role == .user && !$0.isActivityOnly }),
-      let firstEntry = previous.entries.firstIndex(where: { $0.id == previous.rows[firstUser].id })
-    else { return false }
-    let earlier = state.rows[..<(added + firstUser)]
-    let retained = previous.rows[firstUser...]
-    let retainedResponses =
-      firstUser == 0 ? previous.responseIDs : Set(retained.compactMap(\.responseId))
-    let retainedCalls = firstUser == 0 ? previous.callIDs : Set(retained.compactMap(\.callId))
-    let earlierCalls = Set(earlier.compactMap(\.callId))
-    let earlierResponses = Set(earlier.compactMap(\.responseId))
-    let responses = retainedResponses.union(earlierResponses)
-    guard responses.isDisjoint(with: tailResponses),
-      retainedResponses.isDisjoint(with: earlierResponses),
-      retainedCalls.isDisjoint(with: earlierCalls)
-    else { return false }
-    let segments = toolRuns.segments(
-      for: Array(earlier), timestamps: state.timestamps, isRunning: state.header.status == .running,
-      closesLastTurn: true)
-    let leading = Self.entries(segments, state, decorations)
-    var extended = Prefix(
-      rows: state.rows[..<split], decorations: decorations, responseIDs: responses,
-      callIDs: retainedCalls.union(earlierCalls),
-      entries: leading + previous.entries[firstEntry...],
-      turns: Self.turns(leading[...]) + previous.turns)
-    if let known = previous.tableHistory {
-      if known.isCLI {
-        if let history = Self.prependCLIBlocks(
-          leading, before: previous.rows[firstUser].id, in: previous, state: state,
-          extended: &extended)
-        {
-          extended.tableHistory = (true, history)
-        }
-      } else {
-        extended.tableHistory = (
-          false,
-          TranscriptTableHistory(
-            .segments(extended.entries),
-            retained: .init(
-              identity: known.history.identity, oldStart: firstEntry, newStart: leading.count))
-        )
-      }
-    }
-    prefix = extended
-    return true
-  }
-  private static func prependCLIBlocks(
-    _ leading: [SegmentEntry], before firstUserID: String, in previous: Prefix,
-    state: ConversationViewState, extended: inout Prefix
-  ) -> TranscriptTableHistory? {
-    let now = Date()
-    let format = CLIFooterFormat(at: now)
-    guard let history = previous.tableHistory?.history, previous.footerFormat == format,
-      let first = previous.blocks.firstIndex(where: {
-        if case .segment(let segment) = $0.block {
-          return segment.isUserMessage && segment.id == firstUserID
-        }
-        return false
-      })
-    else { return nil }
-    let added = cliBlocks(
-      leading[...], state: state, lastAnswerID: extended.decorations.lastAnswerID,
-      closesLastTurn: true, now: now)
-    extended.blocks = added + previous.blocks[first...]
-    extended.footerFormat = format
-    return TranscriptTableHistory(
-      .blocks(extended.blocks),
-      retained: .init(identity: history.identity, oldStart: first, newStart: added.count))
-  }
 }
 @MainActor @Observable final class TranscriptRowsPacer {
   typealias Rows = (rows: [Row], revision: UInt64)
@@ -502,17 +413,15 @@ extension TranscriptLayoutMemo {
   }
   func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
     self.reader = reader
-    if lastPublished == nil {
-      latest = track(reader)
-      lastPublished = clock.now
-    }
+    if lastPublished == nil { (latest, lastPublished) = (track(reader), clock.now) }
     if trackingPublications { _ = published }
     return latest
   }
   func state(
-    _ state: ConversationViewState, reading liveRows: LiveTranscriptRows?,
-    trackingPublications: Bool = true
-  ) -> ConversationViewState {
+    _ state: ConvState, reading liveRows: LiveTranscriptRows?, trackingPublications: Bool = true
+  )
+    -> ConvState
+  {
     if sessionID != state.header.id {
       if sessionID != nil { resetRows() }
       sessionID = state.header.id
@@ -521,11 +430,11 @@ extension TranscriptLayoutMemo {
       if reader != nil { resetRows() }
       return state
     }
-    var state = state
+    var copy = state
     let live = rows(from: liveRows, trackingPublications: trackingPublications)
-    (state.rows, state.revision) = (live.rows, live.revision)
-    if isPreparing { state.isHydrating = true }
-    return state
+    (copy.rows, copy.revision) = (live.rows, live.revision)
+    if isPreparing { copy.isHydrating = true }
+    return copy
   }
   private func resetRows() {
     pending?.cancel()
@@ -536,21 +445,22 @@ extension TranscriptLayoutMemo {
   }
   func setShown(_ isShown: Bool) {
     self.isShown = isShown
-    guard isShown, isStale || hasUnreadRevision else { return }
-    isStale = false
-    guard !latest.rows.isEmpty else {
-      schedule(after: .zero)
-      return
-    }
-    pending?.cancel()
-    publish()
+    flushPending(deferEmpty: true)
   }
   func hold() { isHeld = true }
   func release() {
     guard isHeld else { return }
     isHeld = false
-    guard isShown, isStale || hasUnreadRevision else { return }
+    flushPending(deferEmpty: false)
+  }
+  private func flushPending(deferEmpty: Bool) {
+    let unread = reader.map { $0.read().revision != latest.revision } ?? false
+    guard isShown, isStale || unread else { return }
     isStale = false
+    if deferEmpty, latest.rows.isEmpty {
+      schedule(after: .zero)
+      return
+    }
     pending?.cancel()
     publish()
   }
@@ -566,10 +476,6 @@ extension TranscriptLayoutMemo {
     self.reader = reader
     schedule(after: .zero)
   }
-  private var hasUnreadRevision: Bool {
-    guard let reader else { return false }
-    return reader.read().revision != latest.revision
-  }
   private func track(_ reader: LiveTranscriptRows) -> Rows {
     observation &+= 1
     let current = observation
@@ -578,25 +484,20 @@ extension TranscriptLayoutMemo {
     } onChange: { [weak self] in
       Task { @MainActor in
         guard let self, self.observation == current else { return }
-        self.rowsChanged()
+        guard self.isShown, !self.isHeld else {
+          self.isStale = true
+          return
+        }
+        guard self.pending == nil else { return }
+        let elapsed = self.lastPublished.map { self.clock.now - $0 } ?? self.interval
+        self.schedule(after: max(.zero, self.interval - elapsed))
       }
     }
-  }
-  private func rowsChanged() {
-    guard isShown, !isHeld else {
-      isStale = true
-      return
-    }
-    guard pending == nil else { return }
-    let elapsed = lastPublished.map { clock.now - $0 } ?? interval
-    schedule(after: max(.zero, interval - elapsed))
   }
   func schedule(after delay: Duration) {
     pending?.cancel()
     pending = Task { [weak self] in
-      if delay > .zero {
-        do { try await Task.sleep(for: Theme.Timing.pause(delay)) } catch { return }
-      }
+      if delay > .zero, !(await pauseFor(delay)) { return }
       if !Task.isCancelled { self?.publish() }
     }
   }
@@ -612,7 +513,17 @@ extension TranscriptLayoutMemo {
       nativeList?.rowsDidChange()
       let limit = preparingLimit
       pending = Task { [weak self] in
-        await Self.wait(for: ready, atMost: limit)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+          let once = ResumeOnce(cont)
+          Task { @MainActor in
+            await ready.value
+            once.resume()
+          }
+          Task { @MainActor in
+            _ = await pauseFor(limit)
+            once.resume()
+          }
+        }
         guard let self, !Task.isCancelled else { return }
         isPreparing = false
         publish()
@@ -620,24 +531,9 @@ extension TranscriptLayoutMemo {
       return
     }
     if isPreparing { isPreparing = false }
-    latest = track(reader)
-    lastPublished = clock.now
-    published += 1
+    (latest, lastPublished, published) = (track(reader), clock.now, published + 1)
     nativeList?.rowsDidChange()
     PerformanceSignposts.transcript.emitEvent("rows published")
-  }
-  private static func wait(for task: Task<Void, Never>, atMost limit: Duration) async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      let once = ResumeOnce(continuation)
-      Task { @MainActor in
-        await task.value
-        once.resume()
-      }
-      Task { @MainActor in
-        try? await Task.sleep(for: Theme.Timing.pause(limit))
-        once.resume()
-      }
-    }
   }
 }
 @MainActor protocol TranscriptRowsSubscriber: AnyObject {
@@ -675,35 +571,29 @@ extension TranscriptLayoutMemo {
   }
   func reasoningDuration(_ row: Row) -> TimeInterval? {
     switch (row.isStreaming, reasoning[row.id]) {
-    case (true, .started): return nil
+    case (true, .started), (false, nil): return nil
     case (true, _):
       choices["reasoning-\(row.id)"]?.isExpanded = nil
       reasoning[row.id] = .started(Date())
       return nil
     case (false, .started(let start)):
-      let duration = Date().timeIntervalSince(start)
-      reasoning[row.id] = .finished(duration)
-      return duration
-    case (false, .finished(let duration)): return duration
-    case (false, nil): return nil
+      let dur = Date().timeIntervalSince(start)
+      reasoning[row.id] = .finished(dur)
+      return dur
+    case (false, .finished(let dur)): return dur
     }
   }
   func reset() { (choices, reasoning) = ([:], [:]) }
 }
 extension NativeViewContext {
-  private enum TranscriptDisclosuresOption: NativeContextKey {
-    static let defaultValue: TranscriptDisclosures? = nil
-  }
   var transcriptDisclosures: TranscriptDisclosures? {
-    get { self[TranscriptDisclosuresOption.self] }
-    set { self[TranscriptDisclosuresOption.self] = newValue }
+    get { self[TypeKey<TranscriptDisclosures>.self] }
+    set { self[TypeKey<TranscriptDisclosures>.self] = newValue }
   }
 }
 @MainActor struct RowDisclosure {
   let store: TranscriptDisclosures
-  init(_ context: NativeViewContext = .init()) {
-    store = context.transcriptDisclosures ?? TranscriptDisclosures()
-  }
+  init(_ ctx: TabCtx = .init()) { store = ctx.transcriptDisclosures ?? TranscriptDisclosures() }
   func isExpanded(_ key: String, default fallback: Bool = false) -> Bool {
     store.choice(key).isExpanded ?? fallback
   }
@@ -716,6 +606,6 @@ extension NativeViewContext {
     store.changed()
   }
   func binding(_ key: String) -> NativeValue<Bool> {
-    NativeValue(get: { isExpanded(key) }, set: { choose($0, for: key) })
+    NativeValue({ isExpanded(key) }, { choose($0, for: key) })
   }
 }

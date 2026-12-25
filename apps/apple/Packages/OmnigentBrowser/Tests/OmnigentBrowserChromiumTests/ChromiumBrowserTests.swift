@@ -16,17 +16,17 @@
   private typealias Cfg = ChromiumConfiguration
   private typealias BErr = BrowserError
 
+  private nonisolated func chk(_ flags: Bool..., at loc: SourceLocation = #_sourceLocation) {
+    for flag in flags { #expect(flag, sourceLocation: loc) }
+  }
   private func mkURL(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
   private func wire(_ id: UInt64) -> Wire { Wire().u64(.promptID, id) }
   extension BrowserError {
     var tag: String { Mirror(reflecting: self).children.first?.label ?? "\(self)" }
   }
-  @MainActor
-  private final class RecordingTabDelegate: BrowserTabDelegate {
-    var requested: [BrowserPrompt] = []
-    var cancelled: [BrowserPrompt] = []
-    var popups: [BrowserPopup] = []
-    var blocked: [BrowserBlockedPopup] = []
+  @MainActor private final class RecordingTabDelegate: BrowserTabDelegate {
+    var (requested, cancelled) = ([] as [BrowserPrompt], [] as [BrowserPrompt])
+    var (popups, blocked) = ([] as [BrowserPopup], [] as [BrowserBlockedPopup])
     var downloads: [BrowserDownload] = []
     func tab(_ tab: any BrowserTab, didRequest prompt: BrowserPrompt) { requested.append(prompt) }
     func tab(_ tab: any BrowserTab, didCancel prompt: BrowserPrompt) { cancelled.append(prompt) }
@@ -38,10 +38,8 @@
     var rules: BrowserURLRules { BrowserURLRules() }
     func evaluate(_ url: URL) -> BrowserURLDecision { .deny("refused") }
   }
-  @MainActor
-  private final class ChromiumTabFixture {
-    let session: Session
-    let engine: Eng
+  @MainActor private final class ChromiumTabFixture {
+    let (session, engine): (Session, Eng)
     let tab: Tab
     let rec = RecordingTabDelegate()
     let root = FileManager.default.temporaryDirectory.appending(path: "owl-chr-\(UUID())")
@@ -50,26 +48,27 @@
     init(withDelegate: Bool = true) throws {
       SystemSideEffects.install()
       let cfg = SessionConfiguration(hostAppURL: root.appending(path: "a.app"), rootCacheURL: root)
-      session = Session(configuration: cfg)
-      engine = Eng.attach(to: session)
-      session.hostMinor = UInt64(OWL_PROTOCOL_MINOR)
-      session.state = .ready(
+      let sess = Session(configuration: cfg)
+      let eng = Eng.attach(to: sess)
+      sess.hostMinor = UInt64(OWL_PROTOCOL_MINOR)
+      sess.state = .ready(
         HostInfo(
           pid: 1, cefVersion: "cef-test", chromiumVersion: "test", protocolVersion: "1.3",
           renderMode: .ioSurface, spawnDuration: .zero, helloDuration: .zero, readyDuration: .zero,
           hostInitMilliseconds: 0))
-      tab = try #require(
-        engine.makeTab(profile: .ephemeral("tests"), initialURL: nil) as? Tab)
+      (session, engine, tab) = (
+        sess, eng, try #require(eng.makeTab(profile: .ephemeral("tests"), initialURL: nil) as? Tab)
+      )
       tab.webView.status = .live
       if withDelegate { tab.delegate = rec }
       session.outgoingTap = { [weak self] kind, _, fields in self?.sent.append((kind, fields)) }
     }
     deinit { try? FileManager.default.removeItem(at: root) }
-    func feed(_ kind: UInt16, req: UInt64 = 0, target: UInt64 = 0, _ enc: Wire) throws {
-      let msg = IncomingMessage(
-        kindValue: kind, request: req, target: target, protocolMajor: UInt16(OWL_PROTOCOL_MAJOR),
-        fields: try WireDecoder(enc.bytes), port: nil)
-      session.handle(msg)
+    func feed(_ kind: UInt16, req reqID: UInt64 = 0, target: UInt64 = 0, _ enc: Wire) throws {
+      session.handle(
+        IncomingMessage(
+          kindValue: kind, request: reqID, target: target,
+          protocolMajor: UInt16(OWL_PROTOCOL_MAJOR), fields: try WireDecoder(enc.bytes), port: nil))
     }
     func recv(_ kind: OWLMessageKind, _ enc: Wire = Wire(), target: UInt64? = nil) throws {
       try feed(kind.rawValue, target: target ?? webView.id, enc)
@@ -90,7 +89,7 @@
       let alloc = mach_port_allocate(mach_task_self_, MACH_PORT_RIGHT_RECEIVE, &port)
       let send = mach_msg_type_name_t(MACH_MSG_TYPE_MAKE_SEND)
       let ins = mach_port_insert_right(mach_task_self_, port, port, send)
-      #expect(alloc == KERN_SUCCESS && ins == KERN_SUCCESS)
+      chk(alloc == KERN_SUCCESS, ins == KERN_SUCCESS)
       try chan.adoptPeer(MachSendRight(name: port))
       session.channel = chan
     }
@@ -98,9 +97,9 @@
       #expect(await eventually { !self.session.replies.isEmpty })
       try feed(.max, req: try #require(session.replies.keys.min()), enc)
     }
-    func trip<Value: Sendable>(
-      _ enc: Wire, _ call: @escaping @MainActor () async throws -> Value
-    ) async throws -> Value {
+    func trip<Value: Sendable>(_ enc: Wire, _ call: @escaping @MainActor () async throws -> Value)
+      async throws -> Value
+    {
       let task = Task { try await call() }
       try await answer(enc)
       return try await task.value
@@ -111,9 +110,7 @@
     }
   }
 
-  @MainActor
-  @Suite("Chromium engine and tab", .serialized)
-  struct ChromiumBrowserTests {
+  @MainActor @Suite("Chromium engine and tab", .serialized) struct ChromiumBrowserTests {
     private let profile = BrowserProfile.ephemeral("tests")
     private let mgr = FileManager.default
     private func cfg(_ host: URL) -> Cfg {
@@ -126,17 +123,42 @@
     @Test func providerMappingAvailabilityAndHostStart() throws {
       let absent = URL(filePath: "/nonexistent/Omnigent Web Host.app")
       let prov = DefaultBrowserEngineProvider.withChromium(configuration: cfg(absent))
-      let sysOK = prov.availability(of: .system) == .available
-      #expect(prov.offeredEngines == [.chromium, .system] && sysOK)
-      #expect(unavailTag(prov.availability(of: .chromium)) == "engineNotBundled")
-      #expect(throws: BErr.self) { try prov.engine(for: .chromium) }
       let std = Cfg.standard().session
-      #expect(std.hostAppURL.path.hasSuffix("Contents/Helpers/Omnigent Web Host.app"))
-      #expect(std.renderMode == .remoteLayer && std.remoteDebuggingPort == 0)
-      let (launch, exited) = (
-        WebLayerError.launchFailed("a"), WebLayerError.hostExited(status: 9, reason: "killed")
-      )
+      let launch = WebLayerError.launchFailed("a")
+      let exited = WebLayerError.hostExited(status: 9, reason: "killed")
       let url = URL(string: "https://example.test/")
+      let val: WebScriptValue = .object(["a": .array([.number(1), .null, .bool(true), .undefined])])
+      let expArr: [BrowserScriptValue] = [.number(1), .null, .bool(true), .undefined]
+      let rules = BrowserURLRules(allow: ["example.test"], deny: ["bad.test"], allowLoopback: true)
+      let (web, name) = (Tab.webRules(rules), SessionConfiguration.hostAppName)
+      let root = mgr.temporaryDirectory.appending(path: "owl-chr-\(UUID())")
+      let app = root.appending(path: "\(name).app")
+      let exe = app.appending(path: "Contents/MacOS/\(name)")
+      try mgr.createDirectory(
+        at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
+      defer { try? mgr.removeItem(at: root) }
+      try "#!/bin/sh\nexit 1\n".write(to: exe, atomically: true, encoding: .utf8)
+      try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+      let eng = try #require(try ChromiumEngineFactory(configuration: cfg(app)).start() as? Eng)
+      defer { eng.session.shutdown() }
+      setenv("APP_SANDBOX_CONTAINER_ID", "test", 1)
+      defer { unsetenv("APP_SANDBOX_CONTAINER_ID") }
+      var sbCfg = cfg(app)
+      let sbFail = unavailTag(Eng.availability(configuration: sbCfg)) == "engineFailedToStart"
+      sbCfg.session.disableSandbox = true
+      try chk(
+        prov.offeredEngines == [.chromium, .system], prov.availability(of: .system) == .available,
+        unavailTag(prov.availability(of: .chromium)) == "engineNotBundled",
+        std.hostAppURL.path.hasSuffix("Contents/Helpers/Omnigent Web Host.app"),
+        std.renderMode == .remoteLayer, std.remoteDebuggingPort == 0,
+        Tab.convert(.navigationCancelled(url: nil)).isCancellation,
+        Tab.convert(val) == .object(["a": .array(expArr)]), Tab.webPolicy(.block) == .block,
+        web.allow == rules.allow, web.deny == rules.deny, web.allowLoopback,
+        Eng.availability(configuration: cfg(app)) == .available, eng.kind == .chromium,
+        eng.session.configuration.hostAppURL == app,
+        ChromiumTabFixture().engine.hostVersion == "cef-test", sbFail,
+        Eng.availability(configuration: sbCfg) == .available)
+      #expect(throws: BErr.self) { try prov.engine(for: .chromium) }
       for (src, exp): (WebLayerError, BErr) in [
         (launch, .engineFailedToStart(.chromium, reason: launch.localizedDescription)),
         (exited, .engineStopped(.chromium, reason: exited.localizedDescription)),
@@ -150,35 +172,6 @@
           .featureUnsupported(feature: "f (d)", engine: .chromium)
         ),
       ] { #expect(Tab.convert(src) == exp) }
-      #expect(Tab.convert(.navigationCancelled(url: nil)).isCancellation)
-      let val: WebScriptValue = .object(["a": .array([.number(1), .null, .bool(true), .undefined])])
-      let expArr: [BrowserScriptValue] = [.number(1), .null, .bool(true), .undefined]
-      let rules = BrowserURLRules(allow: ["example.test"], deny: ["bad.test"], allowLoopback: true)
-      let web = Tab.webRules(rules)
-      #expect(Tab.convert(val) == .object(["a": .array(expArr)]) && Tab.webPolicy(.block) == .block)
-      #expect(web.allow == rules.allow && web.deny == rules.deny && web.allowLoopback)
-      let (root, name) = (
-        mgr.temporaryDirectory.appending(path: "owl-chr-\(UUID())"),
-        SessionConfiguration.hostAppName
-      )
-      let app = root.appending(path: "\(name).app")
-      let exe = app.appending(path: "Contents/MacOS/\(name)")
-      try mgr.createDirectory(
-        at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
-      defer { try? mgr.removeItem(at: root) }
-      try "#!/bin/sh\nexit 1\n".write(to: exe, atomically: true, encoding: .utf8)
-      try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
-      #expect(Eng.availability(configuration: cfg(app)) == .available)
-      let eng = try #require(try ChromiumEngineFactory(configuration: cfg(app)).start() as? Eng)
-      defer { eng.session.shutdown() }
-      #expect(eng.kind == .chromium && eng.session.configuration.hostAppURL == app)
-      #expect(try ChromiumTabFixture().engine.hostVersion == "cef-test")
-      setenv("APP_SANDBOX_CONTAINER_ID", "test", 1)
-      defer { unsetenv("APP_SANDBOX_CONTAINER_ID") }
-      var sbCfg = cfg(app)
-      #expect(unavailTag(Eng.availability(configuration: sbCfg)) == "engineFailedToStart")
-      sbCfg.session.disableSandbox = true
-      #expect(Eng.availability(configuration: sbCfg) == .available)
       try mgr.setAttributes([.posixPermissions: 0o644], ofItemAtPath: exe.path)
       #expect(unavailTag(Eng.availability(configuration: cfg(app))) == "engineNotBundled")
     }
@@ -187,16 +180,17 @@
       let fix = try ChromiumTabFixture()
       let (extDir, folder) = (fix.root.appending(path: "ext"), fix.root.appending(path: "ext/g"))
       try mgr.createDirectory(at: folder, withIntermediateDirectories: true)
-      let man = Data(#"{"manifest_version":3,"name":"Generic","version":"1"}"#.utf8)
-      try man.write(to: folder.appending(path: "manifest.json"))
+      try Data(#"{"manifest_version":3,"name":"Generic","version":"1"}"#.utf8).write(
+        to: folder.appending(path: "manifest.json"))
       let store = BrowserExtensionStore(directory: extDir)
       try store.install(try store.inspect(folder: folder, source: .unpacked))
       store.agentsMayUseExtensions = true
       try store.flush()
-      let extCfg = Cfg(session: fix.session.configuration).withExtensions(from: extDir)
-      Eng.applyExtensionSettings(extCfg, to: fix.session)
-      #expect(fix.engine.loadedExtensionFolders == [folder.resolvingSymlinksInPath()])
-      #expect(fix.session.agentsMayUseExtensions)
+      Eng.applyExtensionSettings(
+        Cfg(session: fix.session.configuration).withExtensions(from: extDir), to: fix.session)
+      chk(
+        fix.engine.loadedExtensionFolders == [folder.resolvingSymlinksInPath()],
+        fix.session.agentsMayUseExtensions)
       fix.engine.setAgentsMayUseExtensions(false)
       #expect(!fix.session.agentsMayUseExtensions)
       let extID = String(repeating: "a", count: 32)
@@ -208,7 +202,7 @@
       let origins = try [
         "https://a.test/p", "https://a.test/q", "http://b.test:8080/", "file:///etc/passwd",
       ].map(mkURL)
-      let (eng, prof) = (fix.engine, profile)
+      let (eng, prof, sibling) = (fix.engine, profile, fix.root.appending(path: "keep-me"))
       let remTask = Task {
         try await eng.removeData(
           [.cookies, .cache, .siteData], for: prof, since: nil, origins: origins)
@@ -224,7 +218,6 @@
       }
       try await eng.deleteProfileData(prof)
       #expect(fix.webView.status == .closed)
-      let sibling = fix.root.appending(path: "keep-me")
       try mgr.createDirectory(at: sibling, withIntermediateDirectories: true)
       for name in ["persistent", "../keep-me"] {
         try await eng.deleteProfileData(BrowserProfile(identifier: name, persistence: .persistent))
@@ -240,46 +233,43 @@
       let fix = try ChromiumTabFixture()
       let (tab, view, url) = (fix.tab, fix.webView, try mkURL("https://example.test/"))
       for act in [tab.goBack, tab.goForward, tab.reload, tab.stopLoading, tab.stopFinding] { act() }
-      tab.setAudioMuted(true)
-      tab.load(url)
+      _ = (tab.setAudioMuted(true), tab.load(url))
       let kinds = Set(fix.sent.map(\.kind))
-      for kind: OWLMessageKind in [.goBack, .goForward, .reload, .stop, .navigate, .stopFind] {
-        #expect(kinds.contains(kind), "\(kind)")
-      }
-      #expect(tab.engineRestoreData == nil && !tab.restoreEngineState(Data([1])))
-      #expect(tab.agentInput.isRendererDirect && !tab.agentInput.needsHostWindow)
       tab.setZoomFactor(1.44)
-      #expect(abs(view.zoomLevel - 2) < 1e-9 && abs(tab.state.zoomFactor - 1.44) < 1e-9)
+      chk(
+        [OWLMessageKind.goBack, .goForward, .reload, .stop, .navigate, .stopFind].allSatisfy(
+          kinds.contains), tab.engineRestoreData == nil, !tab.restoreEngineState(Data([1])),
+        tab.agentInput.isRendererDirect, !tab.agentInput.needsHostWindow,
+        abs(view.zoomLevel - 2) < 1e-9, abs(tab.state.zoomFactor - 1.44) < 1e-9)
       (tab.urlPolicy, fix.sent) = (DenyEverything(), [])
       tab.load(url)
-      #expect(fix.sent.isEmpty)
-      #expect(tab.state.lastError == .navigationBlocked(url: url, reason: "refused"))
+      chk(fix.sent.isEmpty, tab.state.lastError == .navigationBlocked(url: url, reason: "refused"))
       (tab.urlPolicy, tab.popupPolicy) = (nil, .block)
-      #expect(view.navigationRules == nil && view.popupPolicy == .block)
-      #expect(throws: BErr.invalidURL("view-source")) { try tab.viewSourceURL() }
       let (first, second) = (try mkURL("https://a.test/"), try mkURL("https://b.test/"))
-      view.url = first
-      #expect(try tab.viewSourceURL().absoluteString == "view-source:\(first.absoluteString)")
-      let ents = [
-        WebNavigationEntry(url: first, title: "A"), WebNavigationEntry(url: second, title: "B"),
-      ]
-      view.navigationHistory = WebNavigationHistory(entries: ents, currentIndex: 1)
-      #expect(tab.navigationHistory.entries.map(\.url) == [first, second])
       let input = try #require(tab.agentInput as? ChromiumAgentInput)
+      #expect(throws: BErr.invalidURL("view-source")) { try tab.viewSourceURL() }
+      view.url = first
+      view.navigationHistory = WebNavigationHistory(
+        entries: [
+          WebNavigationEntry(url: first, title: "A"), WebNavigationEntry(url: second, title: "B"),
+        ], currentIndex: 1)
       for key: BrowserAgentKey in [.enter, .arrowDown, .character("a")] {
         fix.sent = []
         try input.press(key, modifiers: [.shift, .command])
-        #expect(!fix.sent.isEmpty, "\(key)")
+        #expect(!fix.sent.isEmpty)
       }
       try input.scroll(at: .zero, deltaX: 3, deltaY: -4)
       let wheel = try #require(fix.last(.inputMouse))
-      #expect(wheel.double(.deltaX) == -3 && wheel.double(.deltaY) == 4)
       input.prepareForAgent(viewport: CGSize(width: 800, height: 600))
-      #expect(view.rendersOffscreen && view.size == CGSize(width: 800, height: 600))
       (fix.sent, fix.session.hostMinor) = ([], 0)
-      try input.insertText("a\nb")
-      try tab.showDevTools()
-      #expect(fix.sent.contains { $0.kind == .inputKey } && fix.last(.showDevTools) != nil)
+      _ = try (input.insertText("a\nb"), tab.showDevTools())
+      try chk(
+        view.navigationRules == nil, view.popupPolicy == .block,
+        tab.viewSourceURL().absoluteString == "view-source:\(first.absoluteString)",
+        tab.navigationHistory.entries.map(\.url) == [first, second], wheel.double(.deltaX) == -3,
+        wheel.double(.deltaY) == 4, view.rendersOffscreen,
+        view.size == CGSize(width: 800, height: 600), fix.sent.contains { $0.kind == .inputKey },
+        fix.last(.showDevTools) != nil)
       fix.session.outgoingTap = nil
       await #expect(throws: BErr.tabNotReady) { _ = try await tab.evaluateJavaScript("1") }
       await #expect(throws: BErr.tabNotReady) { _ = try await tab.takeSnapshotPNG() }
@@ -298,85 +288,84 @@
       #expect(try await fix.trip(pngWire) { try await tab.takeSnapshotPNG() } == Data([1]))
       try fix.recv(.audioStateChanged, Wire().bool(.audible, true).bool(.muted, true))
       tab.syncState()
-      #expect(tab.state.isAudible && tab.state.isMuted)
       let lost = Task { try await tab.find("x", forward: false, caseSensitive: true) }
-      #expect(await fix.eventually { view.pendingFind != nil })
-      tab.close()
-      tab.close()
+      chk(tab.state.isAudible, tab.state.isMuted, await fix.eventually { view.pendingFind != nil })
+      _ = (tab.close(), tab.close())
       let lostRes = try await lost.value
-      #expect(!lostRes.matchFound && tab.state.isClosed && view.status == .closed)
-      for run: () throws -> Void in [
+      chk(!lostRes.matchFound, tab.state.isClosed, view.status == .closed)
+      for act: () throws -> Void in [
         { try input.click(at: .zero, clickCount: 1) }, { try input.insertText("x") },
         { try input.press(.enter, modifiers: []) },
-      ] { #expect(throws: BErr.tabClosed) { try run() } }
+      ] { #expect(throws: BErr.tabClosed) { try act() } }
     }
 
     @Test func promptsAuthCertChooserDownloadsAndPopups() throws {
       let fix = try ChromiumTabFixture()
       let (tab, rec, tmp) = (fix.tab, fix.rec, URL(filePath: "/tmp/never"))
-      let dlgEnc = wire(1).u64(.dialogKind, OWLDialogKind.prompt.rawValue)
-      let dialog: BrowserDialogPrompt = try fix.recvPrompt(.jsDialog, dlgEnc)
-      #expect(dialog.kind == .prompt && tab.state.pendingPrompts.count == 1)
+      let dialog: BrowserDialogPrompt = try fix.recvPrompt(
+        .jsDialog, wire(1).u64(.dialogKind, OWLDialogKind.prompt.rawValue))
+      chk(dialog.kind == .prompt, tab.state.pendingPrompts.count == 1)
       dialog.accept(text: "ok")
-      #expect(tab.state.pendingPrompts.isEmpty && fix.last(.dialogReply)?.string(.text) == "ok")
       let bits = OWLPermission.camera.rawValue | OWLPermission.microphone.rawValue
-      let pEnc = wire(3).string(.origin, "https://meet.test/").u64(.permissions, bits)
-      let perm: BrowserPermissionPrompt = try fix.recvPrompt(.permissionRequest, pEnc)
+      let perm: BrowserPermissionPrompt = try fix.recvPrompt(
+        .permissionRequest, wire(3).string(.origin, "https://meet.test/").u64(.permissions, bits))
       perm.allow()
-      #expect(perm.permissions.rawValue == bits)
       let wdr: BrowserDialogPrompt = try fix.recvPrompt(.jsDialog, wire(9).u64(.dialogKind, 0))
       try fix.recv(.promptCancelled, wire(9).string(.reason, "nav"))
-      #expect(wdr.isFinished && wdr.cancellationReason == "nav" && rec.cancelled.count == 1)
-      let aEnc = wire(1).string(.origin, "https://a.test").string(.host, "a.test").bool(
-        .isProxy, true)
-      let auth: BrowserAuthPrompt = try fix.recvPrompt(.authRequest, aEnc)
+      let auth: BrowserAuthPrompt = try fix.recvPrompt(
+        .authRequest,
+        wire(1).string(.origin, "https://a.test").string(.host, "a.test").bool(.isProxy, true))
       auth.respond(BrowserCredential(username: "u", password: "p"))
-      let aOK = fix.last(.authReply)?.string(.username) == "u"
-      #expect(auth.space.isProxy && auth.space.isSecure && aOK)
       let cEnc = wire(2).string(.URL, "https://bad.test/").i64(.errorCode, -201).bool(
         .overridable, true)
       try fix.recvPrompt(.certificateError, cEnc, BrowserCertificatePrompt.self).proceed()
       let acc = #"[{"filter":"image/*","extensions":["png"],"description":""}]"#
-      let fcEnc = wire(3).u64(.fileChooserMode, OWLFileChooserMode.openMultiple.rawValue)
-        .string(.acceptTypes, acc).string(.defaultText, "/tmp/dir/name.txt")
+      let fcEnc = wire(3).u64(.fileChooserMode, OWLFileChooserMode.openMultiple.rawValue).string(
+        .acceptTypes, acc
+      ).string(.defaultText, "/tmp/dir/name.txt")
       let chooser: BrowserFileChooserPrompt = try fix.recvPrompt(.fileChooser, fcEnc)
       chooser.choose([tmp])
-      #expect(chooser.mode == .openMultiple && chooser.allowedExtensions == ["png"])
-      #expect(chooser.allowedMIMETypes == ["image/*"] && chooser.suggestedName == "name.txt")
-      let dlEnc = wire(1).u64(.downloadID, 42).string(.URL, "https://a.test/f")
-        .string(.suggestedName, "f").i64(.totalBytes, 100)
+      let dlEnc = wire(1).u64(.downloadID, 42).string(.URL, "https://a.test/f").string(
+        .suggestedName, "f"
+      ).i64(.totalBytes, 100)
       try fix.recvPrompt(.downloadRequest, dlEnc, BrowserDownloadPrompt.self).save(to: tmp)
       let dlItem = try #require(rec.downloads.first)
       func dlWire(_ state: OWLDownloadState) -> Wire {
         Wire().u64(.downloadID, 42).i64(.receivedBytes, 50).u64(.downloadState, state.rawValue)
       }
       try fix.recv(.downloadUpdated, dlWire(.inProgress))
-      #expect(dlItem.receivedBytes == 50 && dlItem.state == .inProgress)
-      try dlItem.cancel()
-      #expect(fix.last(.downloadControl) != nil)
-      try fix.recv(.downloadUpdated, dlWire(.complete))
-      #expect(dlItem.state == .complete && tab.state.pendingPrompts.isEmpty)
+      chk(
+        fix.last(.dialogReply)?.string(.text) == "ok", perm.permissions.rawValue == bits,
+        wdr.isFinished, wdr.cancellationReason == "nav", rec.cancelled.count == 1,
+        auth.space.isProxy, auth.space.isSecure, fix.last(.authReply)?.string(.username) == "u",
+        chooser.mode == .openMultiple, chooser.allowedExtensions == ["png"],
+        chooser.allowedMIMETypes == ["image/*"], chooser.suggestedName == "name.txt",
+        dlItem.receivedBytes == 50, dlItem.state == .inProgress)
+      _ = try (dlItem.cancel(), fix.recv(.downloadUpdated, dlWire(.complete)))
+      chk(
+        fix.last(.downloadControl) != nil, dlItem.state == .complete,
+        tab.state.pendingPrompts.isEmpty)
       #expect(throws: BErr.self) { try dlItem.cancel() }
       (tab.popupPolicy, tab.urlPolicy) = (.allow, DenyEverything())
-      let popEnc = Wire().u64(.openerID, fix.webView.id).string(.URL, "https://child.test/")
-        .u64(.disposition, OWLDisposition.backgroundTab.rawValue)
+      let popEnc = Wire().u64(.openerID, fix.webView.id).string(.URL, "https://child.test/").u64(
+        .disposition, OWLDisposition.backgroundTab.rawValue)
       try fix.recv(.popupCreated, popEnc, target: 1 << 48)
       let popup = try #require(rec.popups.last)
-      let popOK = popup.disposition == .backgroundTab && popup.tab.popupPolicy == .allow
-      #expect(popOK && popup.tab.urlPolicy != nil)
-      try fix.recv(.popupBlocked, Wire().string(.URL, "https://ads.test/").string(.reason, "blk"))
-      #expect(rec.blocked.first?.reason == "blk" && tab.state.lastBlockedPopup?.reason == "blk")
       let orphan = try ChromiumTabFixture(withDelegate: false)
+      try fix.recv(.popupBlocked, Wire().string(.URL, "https://ads.test/").string(.reason, "blk"))
+      chk(
+        popup.disposition == .backgroundTab, popup.tab.popupPolicy == .allow,
+        popup.tab.urlPolicy != nil, rec.blocked.first?.reason == "blk",
+        tab.state.lastBlockedPopup?.reason == "blk")
       for (idx, kind) in [OWLMessageKind.jsDialog, .permissionRequest, .fileChooser].enumerated() {
         orphan.sent = []
         try orphan.recv(kind, wire(UInt64(idx)))
-        #expect(!orphan.sent.isEmpty && orphan.tab.state.pendingPrompts.isEmpty, "\(kind)")
+        chk(!orphan.sent.isEmpty, orphan.tab.state.pendingPrompts.isEmpty)
       }
       #expect(orphan.tab.state.lastError?.tag == "featureUnsupported")
       let oPop = Wire().u64(.openerID, orphan.webView.id).string(.URL, "https://child.test/")
       try orphan.recv(.popupCreated, oPop, target: 1 << 48)
-      let oErr = orphan.tab.state.lastError?.tag == "popupBlocked"
-      #expect(orphan.sent.last?.kind == .viewClose && oErr)
+      chk(orphan.sent.last?.kind == .viewClose, orphan.tab.state.lastError?.tag == "popupBlocked")
     }
   }
 #endif

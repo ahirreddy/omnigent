@@ -3,109 +3,56 @@
 use omnigent_protocol::items::{ErrorLevel, ItemData, MessageRole};
 use omnigent_protocol::{ConversationItem, content::ContentPart, content::TextPartKind};
 
-use super::{ClientCore, SessionError};
-use crate::http::HttpTransport;
-use crate::macros::pub_structs;
-
 const SCAN_ITEMS: u32 = 12;
 const PREVIEW_CHARS: usize = 280;
 const PREVIEW_LINES: usize = 3;
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct LatestOutput => "A session's latest output." {
-        pub item_id: String, pub preview: String, pub full_text: Option<String>,
-    }
+client_records! {
+    uniffi pub struct LatestOutput { item_id: String, preview: String, full_text: Option<String> }
 }
 
-fn reply_text(data: &ItemData) -> Option<String> {
-    match data {
-        ItemData::Message(message) if message.role == MessageRole::Assistant => {
-            let text: String = message
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    ContentPart::Text {
-                        kind: TextPartKind::OutputText,
-                        text,
-                    } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
+fns! {
+    fn reply_text(data: &ItemData) -> Option<String> => match data {
+        ItemData::Message(m) if m.role == MessageRole::Assistant => {
+            let text: String = m.content.iter().filter_map(|p| match p {
+                ContentPart::Text { kind: TextPartKind::OutputText, text } => Some(text.as_str()),
+                _ => None,
+            }).collect();
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_owned())
         }
         _ => None,
-    }
-}
-
-fn assistant_text(data: &ItemData) -> Option<String> {
-    match data {
+    };
+    fn assistant_text(data: &ItemData) -> Option<String> => match data {
         ItemData::Message(_) => reply_text(data),
-        ItemData::Error(error) if error.level != Some(ErrorLevel::Info) => {
-            [error.title.as_deref(), Some(error.message.as_str())]
-                .into_iter()
-                .flatten()
-                .map(str::trim)
-                .find(|text| !text.is_empty())
-                .map(str::to_owned)
-        }
+        ItemData::Error(e) if e.level != Some(ErrorLevel::Info) =>
+            [e.title.as_deref(), Some(e.message.as_str())].into_iter().flatten().map(str::trim).find(|t| !t.is_empty()).map(str::to_owned),
         _ => None,
-    }
-}
-
-/// The first `lines` non-empty lines of `text`, cut to `chars` characters with an ellipsis.
-#[must_use]
-pub fn preview_text(text: &str, chars: usize, lines: usize) -> String {
-    let joined = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(lines)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if joined.chars().count() <= chars {
-        return joined;
-    }
-    let cut: String = joined.chars().take(chars.saturating_sub(1)).collect();
-    format!("{}\u{2026}", cut.trim_end())
-}
-
-/// The newest output among `items` (oldest first), or `None` when none carries any.
-#[must_use]
-pub fn latest_output(items: &[ConversationItem]) -> Option<LatestOutput> {
-    items.iter().rev().find_map(|item| {
+    };
+    #[must_use]
+    pub fn preview_text(text: &str, chars: usize, lines: usize) -> String => {
+        let joined = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(lines).collect::<Vec<_>>().join("\n");
+        if joined.chars().count() <= chars { return joined; }
+        let cut: String = joined.chars().take(chars.saturating_sub(1)).collect();
+        format!("{}\u{2026}", cut.trim_end())
+    };
+    #[must_use]
+    pub fn latest_output(items: &[ConversationItem]) -> Option<LatestOutput> => items.iter().rev().find_map(|item| {
         let text = assistant_text(&item.data)?;
         let preview = preview_text(&text, PREVIEW_CHARS, PREVIEW_LINES);
         let whole = preview_text(&text, usize::MAX, usize::MAX);
-        Some(LatestOutput {
-            item_id: item.id.clone(),
-            full_text: (preview != whole).then_some(text),
-            preview,
-        })
-    })
+        Some(LatestOutput { item_id: item.id.clone(), full_text: (preview != whole).then_some(text), preview })
+    });
+    #[must_use]
+    pub fn last_reply(items: &[ConversationItem]) -> Option<String> =>
+        items.iter().rev().find_map(|item| reply_text(&item.data));
 }
 
-/// The newest assistant reply among `items` (oldest first), errors and tool calls aside: what a board card previews (the web's `fetchLastAssistantMessage`).
-#[must_use]
-pub fn last_reply(items: &[ConversationItem]) -> Option<String> {
-    items.iter().rev().find_map(|item| reply_text(&item.data))
-}
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// `session_id`'s last agent reply, from its newest items; `None` when they hold none.
-    pub async fn last_reply(&self, session_id: &str) -> Result<Option<String>, SessionError> {
-        let page = self.history_page(session_id, None, SCAN_ITEMS).await?;
-        Ok(last_reply(&page.items))
-    }
-
-    /// `session_id`'s latest agent output, from its newest items.
-    pub async fn latest_output(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<LatestOutput>, SessionError> {
-        let page = self.history_page(session_id, None, SCAN_ITEMS).await?;
-        Ok(latest_output(&page.items))
-    }
+client_methods! {
+    pub async fn last_reply(&self, session_id: &str) -> Option<String> =>
+        Ok(last_reply(&self.history_page(session_id, None, SCAN_ITEMS).await?.items));
+    pub async fn latest_output(&self, session_id: &str) -> Option<LatestOutput> =>
+        Ok(latest_output(&self.history_page(session_id, None, SCAN_ITEMS).await?.items));
 }
 
 #[cfg(test)]
@@ -118,14 +65,12 @@ mod tests {
         let item: ConversationItem = serde_json::from_value(json!({
             "id": "a", "type": "message", "role": "assistant",
             "content": [{"type": "input_text", "text": "typed"}, {"type": "output_text", "text": "said"}]
-        }))
-        .unwrap();
+        })).unwrap();
         let items: Vec<ConversationItem> = serde_json::from_value(json!([
             {"id": "a", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Fixed it. "}]},
             {"id": "b", "type": "error", "code": "x", "message": "Runner exited", "level": "error"},
             {"id": "c", "type": "function_call", "name": "ls", "call_id": "c1", "arguments": "{}"}
-        ]))
-        .unwrap();
+        ])).unwrap();
         let t = RouteTransport::local();
         t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#)
             .ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#)

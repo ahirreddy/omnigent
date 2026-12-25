@@ -3,75 +3,84 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
+  private typealias TxtCell = TranscriptTableTextCell
+  private typealias CLICell = TranscriptTableCLICell
+  private typealias MsgPw = MessageTextPrewarm
+  private typealias CLIPw = CLITextPrewarm
   extension TranscriptTableController {
-    func textMessage(at index: Int) -> TranscriptTableTextMessage? {
+    enum WidthHold: Hashable { case liveResize, columnMotion }
+    enum WidthAnchor: Equatable {
+      case top
+      case middle(id: String, fraction: CGFloat)
+    }
+    static let holdsColumnMotion =
+      UserDefaults.standard.string(forKey: "omnigent:transcript-column-motion") != "exact"
+    static let pausesCursorRects =
+      UserDefaults.standard.string(forKey: "omnigent:transcript-cursor-rects") == "paused"
+    func txtMsg(_ idx: Int) -> TrMsg? {
       guard textStyle.isEnabled else { return nil }
-      let row = model.rows[index]
-      let version = model.version(at: index)
-      let expands = folds.isExpanded(row.id, isLive: false)
-      let expandsOrigin = folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false)
-      if let known = textMessages[row.id], known.version == version,
-        known.message?.promptFold.map({ ($0 == .expanded) == expands }) ?? true,
-        known.message?.originFold.map({ ($0 == .expanded) == expandsOrigin }) ?? true
+      let (row, ver) = (model.rows[idx], rowVer(idx))
+      let (exp, org) = (
+        folds.isExpanded(row.id, isLive: false),
+        folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false)
+      )
+      if let hit = textMsgs[row.id], hit.version == ver,
+        hit.message?.promptFold.map({ ($0 == .expanded) == exp }) ?? true,
+        hit.message?.originFold.map({ ($0 == .expanded) == org }) ?? true
       {
-        return known.message
+        return hit.message
       }
-      let message = TranscriptTableTextMessage.make(
-        row, ramp: textStyle.ramp, expandsPrompt: expands, expandsOrigin: expandsOrigin,
+      let msg = TrMsg.make(
+        row, ramp: textStyle.ramp, expandsPrompt: exp, expandsOrigin: org,
         commands: textStyle.promptCommands, attachmentOnlyAnswers: textStyle.usesNativeTableGrid,
         awaitingPrompts: textStyle.usesNativeTableGrid)
-      textMessages[row.id] = (version, message)
-      return message
+      textMsgs[row.id] = (ver, msg)
+      return msg
     }
-    func cellKind(at index: Int) -> TranscriptTableCellKind {
-      let row = model.rows[index]
+    func cellKind(at idx: Int) -> TrCellKind {
+      let row = model.rows[idx]
       if cli.style.isEnabled, textStyle.usesNativeTableGrid {
-        if case .footer(let footer) = row.content, footer.standaloneCLIWorking != nil {
-          return .cliText(.footer)
-        }
-        if case .header(let header) = row.content, header.isCLI, header.plan != nil,
-          header.superseded == nil, header.empty == nil
-        {
+        switch row.content {
+        case .footer(let ftr) where ftr.standaloneCLIWorking != nil: return .cliText(.footer)
+        case .header(let hdr)
+        where hdr.isCLI && hdr.plan != nil && hdr.superseded == nil && hdr.empty == nil:
           return .native(.header)
+        default: break
         }
       }
-      if cliText(at: index) != nil { return .cliText(row.kind) }
-      if textMessage(at: index) != nil
-        || textStyle.streaming.message(for: row, style: textStyle) != nil
-      {
+      if cliText(at: idx) != nil { return .cliText(row.kind) }
+      if txtMsg(idx) != nil || textStyle.streaming.message(for: row, style: textStyle) != nil {
         return .text(row.kind)
       }
-      if row.kind == .activity { return activityKind(row) }
-      if row.kind == .tools, environment.values != nil, !textStyle.usesNativeTableGrid {
-        return .hosted(row.kind)
+      switch row.kind {
+      case .activity:
+        if let kind = row.disclosureKind(style: textStyle) { return .disclosure(kind) }
+        if row.systemNotice != nil { return .systemNotice }
+        if row.retryActivity != nil { return .retry }
+        if row.activityMarker != nil { return .activityMarker }
+        return textStyle.usesNativeTableGrid && row.answeredDecision != nil
+          ? .native(.activity) : .hosted(.activity)
+      case .tools:
+        return environment.values != nil && !textStyle.usesNativeTableGrid
+          ? .hosted(.tools) : (row.nativeToolKind ?? .hosted(.tools))
+      default: return row.usesNativeCell ? .native(row.kind) : .hosted(row.kind)
       }
-      if row.kind == .tools { return row.nativeToolKind ?? .hosted(.tools) }
-      return row.usesNativeCell ? .native(row.kind) : .hosted(row.kind)
     }
-    private func activityKind(_ row: TranscriptTableRow) -> TranscriptTableCellKind {
-      if let kind = row.disclosureKind(style: textStyle) { return .disclosure(kind) }
-      if row.systemNotice != nil { return .systemNotice }
-      if row.retryActivity != nil { return .retry }
-      if row.activityMarker != nil { return .activityMarker }
-      if textStyle.usesNativeTableGrid, row.answeredDecision != nil { return .native(.activity) }
-      return .hosted(.activity)
-    }
-    func keptCell(at index: Int) -> any TranscriptTableCell {
-      let kind = cellKind(at: index)
-      if let cell = pool.take(id: model.rows[index].id, kind: kind) { return cell }
-      cellsMade += 1
+    func keptCell(at idx: Int) -> any TrRowView {
+      let kind = cellKind(at: idx)
+      if let cell = pool.take(id: rowID(idx), kind: kind) { return cell }
       let cell = makeCell(kind)
       cell.idealSizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
       return cell
     }
-    func makeCell(_ kind: TranscriptTableCellKind) -> any TranscriptTableCell {
+    func makeCell(_ kind: TrCellKind) -> any TrRowView {
       switch kind {
       case .hosted: TranscriptTableFittedCell(environment: environment)
-      case .text: TranscriptTableTextCell(style: textStyle, folds: folds)
+      case .text: TxtCell(style: textStyle, folds: folds)
       case .cliText(let row):
         row == .footer
           ? TranscriptCLIWorkingCell(style: cli.style)
-          : TranscriptTableCLICell(style: cli.style, expansions: cli.expansions)
+          : CLICell(style: cli.style, expansions: cli.expansions)
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
       case .systemNotice: MacSystemNoticeCell(style: textStyle, folds: folds)
       case .retry: MacRetryCell(style: textStyle)
@@ -87,738 +96,514 @@
       case .native: TranscriptTableSpacerCell()
       }
     }
-    func realizedCell(at index: Int) -> (any TranscriptTableCell)? {
-      guard model.rows.indices.contains(index), index < tableView.numberOfRows else { return nil }
-      return tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
-        as? any TranscriptTableCell
+    func realizedCell(at idx: Int) -> (any TrRowView)? {
+      guard hasRow(idx), idx < tableView.numberOfRows else { return nil }
+      return tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? any TrRowView
     }
-    func measuredHeight(of cell: any TranscriptTableCell, at index: Int) -> CGFloat {
-      let height = cell.idealHeight
-      if index == 0, parkedHistoryHeight > 0, cell is TranscriptHistoryCell,
-        case .header(let header) = model.rows[index].content, header.plan == nil
-      {
-        return max(height, parkedHistoryHeight)
-      }
-      return height
+    func measuredHeight(of cell: any TrRowView, at idx: Int) -> CGFloat {
+      guard idx == 0, parkedHeight > 0, cell is TranscriptHistoryCell,
+        case .header(let hdr) = model.rows[idx].content, hdr.plan == nil
+      else { return cell.idealHeight }
+      return max(cell.idealHeight, parkedHeight)
     }
-    func showRow(at index: Int, in cell: any TranscriptTableCell) {
-      #if DEBUG
-        let previous = cell.shown
-      #endif
-      cell.show(model.rows[index], version: model.version(at: index), width: model.width)
-      #if DEBUG
-        if cell.shown != previous { _ = cell.countsRenders("row") }
-      #endif
-    }
-    @discardableResult func measure(_ index: Int, with cell: any TranscriptTableCell) -> Bool {
-      guard model.width > 0 else { return false }
-      showRow(at: index, in: cell)
+    func measuringHeight(of cell: any TrRowView, at idx: Int) -> CGFloat {
       isMeasuring = true
-      let height = measuredHeight(of: cell, at: index)
-      isMeasuring = false
-      if textStyle.isLiveResizing { measuredWhileResizing.insert(model.rows[index].id) }
-      return record(height, at: index)
+      defer { isMeasuring = false }
+      return measuredHeight(of: cell, at: idx)
     }
-    func measureKeeping(_ index: Int) -> Bool {
-      if let cell = realizedCell(at: index), cell.kind == cellKind(at: index) {
-        return measure(index, with: cell)
-      }
-      let cell = keptCell(at: index)
-      let changed = measure(index, with: cell)
+    func showRow(at idx: Int, in cell: any TrRowView) {
+      #if DEBUG
+        let prev = cell.shown
+      #endif
+      cell.show(model.rows[idx], version: rowVer(idx), width: wid)
+      #if DEBUG
+        if cell.shown != prev { _ = cell.countsRenders("row") }
+      #endif
+    }
+    @discardableResult func measure(_ idx: Int, with cell: any TrRowView) -> Bool {
+      guard wid > 0 else { return false }
+      showRow(at: idx, in: cell)
+      let hgt = measuringHeight(of: cell, at: idx)
+      if textStyle.isLiveResizing { resizeMeas.insert(rowID(idx)) }
+      return record(hgt, at: idx)
+    }
+    func measureKeeping(_ idx: Int) -> Bool {
+      let kind = cellKind(at: idx)
+      if let cell = realizedCell(at: idx), cell.kind == kind { return measure(idx, with: cell) }
+      let cell = keptCell(at: idx)
+      let chg = measure(idx, with: cell)
       pool.park(cell)
-      return changed
+      return chg
     }
-    func showChanged(_ indexes: [Int]) {
-      var noted = IndexSet()
-      var reloaded = IndexSet()
-      for index in indexes {
-        guard let cell = realizedCell(at: index) else {
-          if index == 0, shouldMeasureHeaderNow, measureKeeping(index) { noted.insert(index) }
-          continue
-        }
-        let kind = model.rows[index].kind
-        if index == 0 || kind == .footer || kind == .tools || kind == .answer
-          || kind == .userMessage || kind == .activity || cell.kind?.isHosted == false,
-          cell.kind != cellKind(at: index)
-        {
-          if measureKeeping(index) { noted.insert(index) }
-          reloaded.insert(index)
-        } else if measure(index, with: cell) {
-          noted.insert(index)
-        }
-      }
+    func reloadAndNote(_ reloaded: IndexSet, _ noted: IndexSet) {
       if !reloaded.isEmpty {
-        withoutAnimation {
-          tableView.reloadData(forRowIndexes: reloaded, columnIndexes: IndexSet(integer: 0))
-        }
+        withoutAnimation { tableView.reloadData(forRowIndexes: reloaded, columnIndexes: [0]) }
       }
       noteHeights(noted)
     }
-    private var shouldMeasureHeaderNow: Bool {
-      guard !isReadByAssistiveClient, visibleHeight > 0,
-        case .header(let header) = model.rows[0].content, header.historyControl != nil
-      else { return true }
-      return clipView.bounds.minY + insets.top <= model.height(at: 0) + visibleHeight
-    }
-    func measureAhead(_ index: Int) -> Bool {
-      switch cellKind(at: index) {
-      case .text, .cliText: measureAway(index)
-      default: measureKeeping(index)
+    func measureAhead(_ idx: Int) -> Bool {
+      switch cellKind(at: idx) {
+      case .text, .cliText: measureAway(idx)
+      default: measureKeeping(idx)
       }
     }
-    func measureAway(_ index: Int) -> Bool {
-      guard model.width > 0 else { return false }
-      if let height = cliMeasuredHeight(at: index) { return record(height, at: index) }
-      let kind = cellKind(at: index)
+    func measureAway(_ idx: Int) -> Bool {
+      guard wid > 0 else { return false }
+      if let text = cliText(at: idx),
+        let hgt = CLICell.measuredHeight(of: text, style: cli.style, width: wid)
+      {
+        return record(hgt, at: idx)
+      }
+      let kind = cellKind(at: idx)
       if case .text = kind {
-        if textStyle.streaming.message(for: model.rows[index], style: textStyle) != nil {
-          return measureKeeping(index)
+        if textStyle.streaming.message(for: model.rows[idx], style: textStyle) != nil {
+          return measureKeeping(idx)
         }
-        if let message = textMessage(at: index) {
-          let needsLiveMeasure = message.split.pieces.contains { piece in
-            guard case .block(let block) = piece.content else { return false }
-            if case .table = block { return true }
-            return MacMermaidCard.request(for: block, style: textStyle) != nil
-              && folds.isExpanded(
-                MacMermaidCard.sourceKey(rowID: message.row.id, piece: piece.id), isLive: false)
+        if let msg = txtMsg(idx) {
+          let live = msg.split.pieces.contains { piece in
+            guard case .block(let blk) = piece.content else { return false }
+            if case .table = blk { return true }
+            let key = MacMermaidCard.sourceKey(rowID: msg.row.id, piece: piece.id)
+            return MacMermaidCard.request(for: blk, style: textStyle) != nil
+              && folds.isExpanded(key, isLive: false)
           }
-          if needsLiveMeasure { return measureKeeping(index) }
-          if let height = TranscriptTableTextCell.measuredHeight(
-            of: message, style: textStyle, width: model.width, version: model.version(at: index),
-            blockHeight: measuredBlockHeight, accessorySize: measuredAccessorySize)
+          if live { return measureKeeping(idx) }
+          if let hgt = TxtCell.measuredHeight(
+            of: msg, style: textStyle, width: wid, version: rowVer(idx),
+            blockHeight: { blk, piece, wdt in
+              let view = measBlock ?? TranscriptTableBlockView.make(environment: environment)
+              measBlock = view
+              view.show(blk, piece: piece, width: wdt)
+              return view.idealHeight
+            },
+            accessorySize: { acc, id, wdt in
+              let ren = TranscriptTableAccessoryRenderer(acc, style: self.textStyle, width: wdt)
+              let view = self.measAcc[ren] ?? ren.make(style: self.textStyle)
+              self.measAcc[ren] = view
+              view.show(acc, rowID: id, width: wdt)
+              return view.idealSize
+            })
           {
-            return record(height, at: index)
+            return record(hgt, at: idx)
           }
         }
       }
-      let cell = measuringCells[kind] ?? makeCell(kind)
-      measuringCells[kind] = cell
-      let changed = measure(index, with: cell)
-      (cell as? TranscriptTableTextCell)?.releaseContent()
-      return changed
+      let cell = measCells[kind] ?? makeCell(kind)
+      measCells[kind] = cell
+      let chg = measure(idx, with: cell)
+      (cell as? TxtCell)?.releaseContent()
+      return chg
     }
-    func measuredBlockHeight(_ block: MarkdownBlock, piece: Int, width: CGFloat) -> CGFloat {
-      let view = measuringBlock ?? TranscriptTableBlockView.make(environment: environment)
-      measuringBlock = view
-      view.show(block, piece: piece, width: width)
-      return view.idealHeight
-    }
-    func measuredAccessorySize(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat)
-      -> CGSize
-    {
-      let renderer = TranscriptTableAccessoryRenderer(accessory, style: textStyle, width: width)
-      let view = measuringAccessories[renderer] ?? renderer.make(style: textStyle)
-      measuringAccessories[renderer] = view
-      view.show(accessory, rowID: rowID, width: width)
-      return view.idealSize
-    }
-    func noteHeightsInPlace(_ indexes: IndexSet) {
+    func noteInPlace(_ indexes: IndexSet) {
       guard !indexes.isEmpty else { return }
-      probeRowHeights(indexes)
+      probeHeights(indexes)
       withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: indexes) }
-      placeRowViews()
+      placeRows()
     }
-    func placeRowViews() {
-      tableView.enumerateAvailableRowViews { rowView, row in
-        let rect = tableView.rect(ofRow: row)
-        if rowView.frame != rect { rowView.frame = rect }
-        rowView.layoutSubtreeIfNeeded()
+    func placeRows() {
+      tableView.enumerateAvailableRowViews { view, row in
+        view.place(in: rowRect(row))
+        view.layoutSubtreeIfNeeded()
       }
-    }
-    func rowsNeedingMeasure(in rect: NSRect, upward: Bool = false) -> [Int] {
-      let range = tableView.rows(in: rect)
-      return range.length > 0
-        ? rowsNeedingMeasure(in: range.location..<(range.location + range.length), upward: upward)
-        : []
     }
     func syncTextStyle() {
-      watchEnvironment()
-      if let scale = unsafe scrollView.window?.backingScaleFactor
-        ?? NSScreen.main?.backingScaleFactor
-      {
-        textStyleChanged(textStyle.setScale(scale))
-      }
+      watchEnv()
+      let scl = unsafe scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor
+      if let scl { textStyleChanged(textStyle.setScale(scl)) }
     }
-    func watchEnvironment() {
-      guard !environmentObserver.isActive else { return }
-      environmentObserver.track {
-        _ = environment.values
-      } onChange: { [weak self] in
-        self?.watchEnvironment()
-      }
+    func watchEnv() {
+      guard !envObs.isActive else { return }
+      envObs.track({ _ = environment.values }, onChange: { [weak self] in self?.watchEnv() })
       textStyleChanged(textStyle.refresh() || cli.style.refresh())
     }
     func textStyleChanged(_ changed: Bool) {
       guard changed else { return }
-      textMessages = [:]
-      prewarmed = TranscriptPrewarmWindow()
-      prewarmTop = nil
+      (textMsgs, prewarmed, prewarmTop) = ([:], .init(), nil)
       cli.forget()
-      guard tableView.numberOfRows == model.rows.count, model.width > 0 else { return }
-      var reloaded = IndexSet()
-      var noted = IndexSet()
-      tableView.enumerateAvailableRowViews { _, row in
-        guard let cell = realizedCell(at: row) else { return }
+      guard isSynced, wid > 0 else { return }
+      var (reloaded, noted) = (IndexSet(), IndexSet())
+      eachCell(valid: true) { row, cell in
         if cell.kind != cellKind(at: row) {
           reloaded.insert(row)
-        } else if cell is TranscriptTableTextCell || cell is TranscriptTableFoldCell
-          || cell is TranscriptTableCLICell || cell is TranscriptCLIWorkingCell
-          || cell is TranscriptTableShellCell || cell is MacAnsweredDecisionCell
-          || cell is MacSystemNoticeCell || cell is MacRetryCell || cell is MacActivityMarkerCell,
+        } else if cell is TxtCell || cell is TranscriptTableFoldCell || cell is CLICell
+          || cell is TranscriptCLIWorkingCell || cell is TranscriptTableShellCell
+          || cell is MacAnsweredDecisionCell || cell is MacSystemNoticeCell
+          || cell is MacRetryCell || cell is MacActivityMarkerCell,
           measure(row, with: cell)
         {
           noted.insert(row)
         }
       }
-      if !reloaded.isEmpty {
-        withoutAnimation {
-          tableView.reloadData(forRowIndexes: reloaded, columnIndexes: IndexSet(integer: 0))
-        }
-      }
-      noteHeights(noted)
-    }
-  }
-  extension TranscriptTableController {
-    struct MiddleAnchor: Equatable {
-      var id: String
-      var fraction: CGFloat
-    }
-    enum WidthHold: Hashable {
-      case liveResize
-      case columnMotion
-    }
-    enum WidthAnchor: Equatable {
-      case top
-      case middle(MiddleAnchor)
-    }
-    var readingMiddle: CGFloat { clipView.bounds.minY + insets.top + visibleHeight / 2 }
-    func middleAnchor() -> MiddleAnchor? {
-      guard !model.rows.isEmpty, tableView.numberOfRows == model.rows.count else { return nil }
-      let middle = readingMiddle
-      let row = tableView.row(at: NSPoint(x: 1, y: max(0, middle)))
-      guard model.rows.indices.contains(row) else { return nil }
-      let rect = tableView.rect(ofRow: row)
-      return rect.height > 0
-        ? MiddleAnchor(id: model.rows[row].id, fraction: (middle - rect.minY) / rect.height) : nil
+      reloadAndNote(reloaded, noted)
     }
     func widthAnchor() -> WidthAnchor? {
-      clipView.bounds.minY <= minimumOffset + 0.5 ? .top : middleAnchor().map(WidthAnchor.middle)
+      if offY <= minimumOffset + 0.5 { return .top }
+      guard isSynced, let row = rowIndex(at: max(0, midY)) else { return nil }
+      let rect = rowRect(row)
+      return rect.height > 0
+        ? .middle(id: rowID(row), fraction: (midY - rect.minY) / rect.height) : nil
     }
     func restore(_ anchor: WidthAnchor?) {
       switch anchor {
       case .top: moveToTop()
-      case .middle(let middle):
-        probe("transcript restore", middle.id)
-        measureAround(middle.id, centeredAt: middle.fraction)
+      case .middle(let id, let frac):
+        probe("transcript restore", id)
+        measureAround(id, centeredAt: frac)
         for _ in 0..<6 {
-          guard let index = model.index(of: middle.id) else { return }
-          let rect = tableView.rect(ofRow: index)
-          let offset = rect.minY + middle.fraction * rect.height - insets.top - visibleHeight / 2
-          guard abs(offset - clipView.bounds.minY) >= 0.5 else { return }
-          move(to: offset)
-          if offset < minimumOffset || offset > maximumOffset { return }
+          guard let idx = rowOf(id) else { return }
+          let rect = rowRect(idx)
+          let off = rect.minY + frac * rect.height - insets.top - visibleHeight / 2
+          guard abs(off - offY) >= 0.5 else { return }
+          move(to: off)
+          if off < minimumOffset || off > maximumOffset { return }
         }
       case nil: break
       }
     }
-    func measureAround(_ id: String, centeredAt fraction: CGFloat? = nil) {
-      guard let index = model.index(of: id) else { return }
-      var noted = IndexSet()
-      if model.needsMeasure(at: index), measureKeeping(index) { noted.insert(index) }
-      let height = model.height(at: index)
-      let above =
-        fraction.map { visibleHeight / 2 + insets.top - $0 * height } ?? (visibleHeight - height)
-      let below =
-        fraction.map { visibleHeight / 2 + insets.bottom - (1 - $0) * height } ?? visibleHeight
-      noted.formUnion(measureSpan(from: index - 1, step: -1, distance: above))
-      noted.formUnion(measureSpan(from: index + 1, step: 1, distance: below))
-      noteHeightsInPlace(noted)
+    func measureAround(_ id: String, centeredAt frac: CGFloat? = nil) {
+      guard let idx = rowOf(id) else { return }
+      let (hgt, half) = (rowH(idx), visibleHeight / 2)
+      let above = frac.map { half + insets.top - $0 * hgt } ?? (visibleHeight - hgt)
+      let below = frac.map { half + insets.bottom - (1 - $0) * hgt } ?? visibleHeight
+      var noted: IndexSet = needsMeas(idx) && measureKeeping(idx) ? [idx] : []
+      noted.formUnion(measureSpan(idx - 1, step: -1, dist: above))
+      noted.formUnion(measureSpan(idx + 1, step: 1, dist: below))
+      noteInPlace(noted)
     }
     func viewportWillResize(to size: NSSize) {
-      guard isShown, !tableView.isSettingFrameSize, abs(size.width - clipView.bounds.width) >= 0.5
-      else { return }
-      resizeAnchor = resizeAnchor ?? widthAnchor()
+      if isShown, !tableView.isSettingFrameSize, abs(size.width - bnd.width) >= 0.5 {
+        resizeAnc = resizeAnc ?? widthAnchor()
+      }
     }
     func viewportResized() {
       guard isShown else { return }
-      if tableView.isSettingFrameSize, abs(clipView.bounds.width - model.width) >= 0.5 {
-        guard !awaitsScrollbarResize else { return }
-        awaitsScrollbarResize = true
-        MainRunLoop.onMain { [weak self] in self?.takeScrollbarResize() }
+      if tableView.isSettingFrameSize, abs(bnd.width - wid) >= 0.5 {
+        deferOnce(.scr) { ctrl in
+          guard ctrl.isShown else { return }
+          if !ctrl.tableView.isSettingFrameSize {
+            ctrl.resizeAnc = ctrl.resizeAnc ?? ctrl.widthAnchor()
+          }
+          ctrl.viewportResized()
+        }
         return
       }
-      awaitsScrollbarResize = false
-      let anchor = resizeAnchor
-      resizeAnchor = nil
+      passes.remove(.scr)
+      let anchor = resizeAnc
+      resizeAnc = nil
       guard syncWidth() else {
         if !frameIfReady(), follow.layoutGrew() { pinBottom() }
         return
       }
-      columnMotionStepped()
-      if textStyle.isLiveResizing, heldTextDiffers(at: model.width) { heldTextDiffered = true }
+      if widHolds.isEmpty, Self.holdsColumnMotion, let win = unsafe scrollView.window,
+        (win.firstResponder as? WorkspaceDividerGrip)?.isDraggingColumn == true
+          || (!colWatch.isEmpty && win.currentEvent?.type == .leftMouseDragged)
+      {
+        holdWidths(.columnMotion, true)
+      }
+      if widHolds.contains(.columnMotion) { scheduleColumnMotionEnd(after: 0.15) }
+      if textStyle.isLiveResizing,
+        isCLI
+          ? cli.style.column(width: wid) != cli.style.column(width: wid, exact: true)
+          : textStyle.metrics(width: wid) != textStyle.exactMetrics(width: wid)
+      {
+        heldDiff = true
+      }
       takeWidth(keeping: anchor)
-    }
-    private func takeScrollbarResize() {
-      guard awaitsScrollbarResize else { return }
-      awaitsScrollbarResize = false
-      guard isShown else { return }
-      if !tableView.isSettingFrameSize { resizeAnchor = resizeAnchor ?? widthAnchor() }
-      viewportResized()
     }
     func liveResizeChanged(_ isResizing: Bool) { holdWidths(.liveResize, isResizing) }
     func holdWidths(_ hold: WidthHold, _ isHeld: Bool) {
-      if isHeld { widthHolds.insert(hold) } else { widthHolds.remove(hold) }
-      let isHolding = !widthHolds.isEmpty
-      let restyles = isHolding || heldTextDiffered
-      guard textStyle.setLiveResizing(isHolding, restyles: restyles), !isHolding else { return }
-      heldTextDiffered = false
+      widHolds.setMember(hold, present: isHeld)
+      let (holding, restyles) = (!widHolds.isEmpty, !widHolds.isEmpty || heldDiff)
+      guard textStyle.setLiveResizing(holding, restyles: restyles), !holding else { return }
+      heldDiff = false
       guard restyles else {
-        measuredWhileResizing = []
+        resizeMeas = []
         return
       }
-      let anchor = widthAnchor()
-      model.markStale(measuredWhileResizing)
-      measuredWhileResizing = []
+      let (anchor, stale) = (widthAnchor(), resizeMeas)
+      resizeMeas = []
+      model.markStale(stale)
       var noted = IndexSet()
-      tableView.enumerateAvailableRowViews { _, row in
-        if let cell = realizedCell(at: row), model.needsMeasure(at: row), measure(row, with: cell) {
-          noted.insert(row)
-        }
+      eachCell(valid: true) { row, cell in
+        if needsMeas(row), measure(row, with: cell) { noted.insert(row) }
       }
-      noteHeightsInPlace(noted)
-      schedulePrefetch()
+      noteInPlace(noted)
+      queuePrefetch()
       if follow.layoutGrew() { pinBottom() } else { restore(anchor) }
     }
     func takeWidth(keeping anchor: WidthAnchor?) {
       var measured = IndexSet()
-      tableView.enumerateAvailableRowViews { _, row in
-        if let cell = realizedCell(at: row), measure(row, with: cell) { measured.insert(row) }
-      }
-      probeRowHeights(measured)
-      let changed = follow.follows ? IndexSet(integersIn: 0..<model.rows.count) : measured
-      if !changed.isEmpty {
-        withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: changed) }
-      }
-      schedulePrefetch()
+      eachCell(valid: true) { row, cell in if measure(row, with: cell) { measured.insert(row) } }
+      probeHeights(measured)
+      let chg = follow.follows ? IndexSet(integersIn: 0..<rowCnt) : measured
+      if !chg.isEmpty { withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: chg) } }
+      queuePrefetch()
       defer {
-        placeRowViews()
-        reportFooterViewport()
+        placeRows()
+        reportFooter()
       }
       if frameIfReady() { return }
       if follow.layoutGrew() { pinBottom() } else { restore(anchor) }
     }
-    @discardableResult func syncWidth() -> Bool {
-      let width = clipView.bounds.width
-      guard width > 0, model.setWidth(width) else { return false }
-      (column.width, prefetchCursor) = (width, nil)
-      probe("transcript width", "\(width), \(follow)")
-      return true
-    }
     func setShown(_ isShown: Bool) {
       guard isShown != self.isShown else {
-        if isShown { schedulePrefetch() }
+        if isShown { queuePrefetch() }
         return
       }
       probe("transcript tab", isShown ? "shown, \(follow)" : "hidden")
       if !isShown {
-        if activeJump != nil { cancelJump() }
-        saveReadingPlace()
-        hiddenAnchor = widthAnchor()
-        self.isShown = false
+        if curJump != nil { cancelJump() }
+        savePlace()
+        (hiddenAnc, self.isShown) = (widthAnchor(), false)
         resumeCursorRects()
         return
       }
-      self.isShown = true
+      let anchor = hiddenAnc
+      (self.isShown, hiddenAnc) = (true, nil)
       defer {
-        if !needsFraming { frameLinkedMessage() }
+        if !needsFraming { frameLinked() }
         checkOlderHistory()
       }
-      let anchor = hiddenAnchor
-      hiddenAnchor = nil
       if syncWidth() {
         takeWidth(keeping: anchor)
       } else {
         if follow.layoutGrew(), !isNearBottom { pinBottom() }
-        schedulePrefetch()
+        queuePrefetch()
       }
     }
     func probe(_ name: String, _ detail: @autoclosure () -> String) {
       LoopProbe.record(name, tag: probeTag, detail())
     }
-    func probeRowHeights(_ indexes: IndexSet) {
+    func probeHeights(_ indexes: IndexSet) {
       #if DEBUG
-        for index in indexes where model.rows.indices.contains(index) {
-          let id = model.rows[index].id
+        for idx in indexes where hasRow(idx) {
+          let id = rowID(idx)
           HangTrace.pass("row \(id)")
-          probe("transcript row height", "\(id) \(model.width)x\(model.height(at: index))")
+          probe("transcript row height", "\(id) \(wid)x\(rowH(idx))")
         }
       #endif
     }
-    static let columnMotionQuiet: TimeInterval = 0.15
-    static let columnMotionLimit: TimeInterval = 0.4
-    static let holdsColumnMotion = holdsColumnMotion(in: .standard)
-    static func holdsColumnMotion(in defaults: UserDefaults) -> Bool {
-      defaults.string(forKey: "omnigent:transcript-column-motion") != "exact"
-    }
     func watchColumns() {
-      columnWatches = []
+      colWatch = []
       guard unsafe scrollView.window != nil else { return }
-      var ancestor = unsafe scrollView.superview
-      while let view = ancestor {
-        if let split = view as? NSSplitView,
-          let controller = split.delegate as? NSSplitViewController
-        {
-          for item in controller.splitViewItems
+      var anc = unsafe scrollView.superview
+      while let view = anc {
+        if let split = view as? NSSplitView, let ctrl = split.delegate as? NSSplitViewController {
+          for item in ctrl.splitViewItems
           where
             !(item.viewController.isViewLoaded
             && scrollView.isDescendant(of: item.viewController.view))
           {
-            columnWatches.append(
-              item.observe(\.isCollapsed, options: [.old, .new]) { [weak self] item, change in
-                guard change.oldValue != change.newValue, !SidebarSlide.collapsesAtOnce(item) else {
+            colWatch.append(
+              item.observe(\.isCollapsed, options: [.old, .new]) { [weak self] item, chg in
+                guard chg.oldValue != chg.newValue, !SidebarSlide.collapsesAtOnce(item) else {
                   return
                 }
-                MainActor.assumeIsolated { self?.columnMotionBegan() }
+                MainActor.assumeIsolated {
+                  guard let self, Self.holdsColumnMotion, self.isShown else { return }
+                  self.probe("transcript column motion", "began")
+                  if !self.widHolds.contains(.columnMotion), self.wid > 0 {
+                    (self.textStyle.columnCeiling, self.cli.style.contentCeiling) = (
+                      self.textStyle.metrics(width: self.wid).columnWidth,
+                      self.cli.style.column(width: self.wid).width
+                    )
+                  }
+                  self.holdWidths(.columnMotion, true)
+                  self.scheduleColumnMotionEnd(after: 0.4)
+                }
               })
           }
         }
-        ancestor = unsafe view.superview
+        anc = unsafe view.superview
       }
-    }
-    func columnMotionBegan() {
-      guard Self.holdsColumnMotion, isShown else { return }
-      probe("transcript column motion", "began")
-      if !widthHolds.contains(.columnMotion), model.width > 0 {
-        textStyle.columnCeiling = textStyle.metrics(width: model.width).columnWidth
-        cli.style.contentCeiling = cli.style.column(width: model.width).width
-      }
-      holdWidths(.columnMotion, true)
-      scheduleColumnMotionEnd(after: Self.columnMotionLimit)
-    }
-    func columnMotionStepped() {
-      if widthHolds.isEmpty, Self.holdsColumnMotion, let window = unsafe scrollView.window,
-        (window.firstResponder as? WorkspaceDividerGrip)?.isDraggingColumn == true
-          || (!columnWatches.isEmpty && window.currentEvent?.type == .leftMouseDragged)
-      {
-        holdWidths(.columnMotion, true)
-      }
-      if widthHolds.contains(.columnMotion) {
-        scheduleColumnMotionEnd(after: Self.columnMotionQuiet)
-      }
-    }
-    func heldTextDiffers(at width: CGFloat) -> Bool {
-      isCLI
-        ? cli.style.column(width: width) != cli.style.column(width: width, exact: true)
-        : textStyle.metrics(width: width) != textStyle.exactMetrics(width: width)
     }
     private func scheduleColumnMotionEnd(after delay: TimeInterval) {
-      columnMotionGeneration += 1
-      let generation = columnMotionGeneration
-      MainRunLoop.onMain(after: delay) { [weak self] in
-        guard let self, generation == columnMotionGeneration else { return }
-        probe("transcript column motion", "ended")
-        (textStyle.columnCeiling, cli.style.contentCeiling) = (nil, nil)
-        holdWidths(.columnMotion, false)
+      columnGen += 1
+      let gen = columnGen
+      after(delay) { ctrl in
+        guard gen == ctrl.columnGen else { return }
+        ctrl.probe("transcript column motion", "ended")
+        (ctrl.textStyle.columnCeiling, ctrl.cli.style.contentCeiling) = (nil, nil)
+        ctrl.holdWidths(.columnMotion, false)
       }
     }
-  }
-  extension TranscriptTableController {
-    enum PrefetchStep {
-      case next
-      case stop
-      case wait
-    }
-    static let pausesCursorRects = pausesCursorRects(in: .standard)
-    static func pausesCursorRects(in defaults: UserDefaults) -> Bool {
-      defaults.string(forKey: "omnigent:transcript-cursor-rects") == "paused"
-    }
-    static let offerBudget: CFTimeInterval = 0.002
-    func schedulePrefetch() {
-      prefetchGeneration += 1
-      let generation = prefetchGeneration
-      MainRunLoop.onMain(after: Self.prefetchDelay) { [weak self] in self?.prefetch(generation) }
-    }
-    func prefetch(_ generation: Int) {
-      guard generation == prefetchGeneration, isShown, !follow.isUserScrolling, model.width > 0,
-        tableView.numberOfRows == model.rows.count
-      else { return }
-      var cursor = prefetchCursor ?? startingCursor()
-      let shown = clipView.bounds
-      let reach = shown.insetBy(dx: 0, dy: -shown.height * Self.prefetchReach)
-      let kept = shown.insetBy(dx: 0, dy: -shown.height * Self.keptReach)
-      let deadline = CACurrentMediaTime() + Self.prefetchBudget
-      var noted = IndexSet()
-      var awaited: [String] = []
-      var awaitedAt: [Double] = []
-      func visit(_ index: Int) -> PrefetchStep {
-        let rect = tableView.rect(ofRow: index)
-        guard rect.maxY >= reach.minY, rect.minY <= reach.maxY else { return .stop }
-        guard model.needsMeasure(at: index) else { return .next }
-        if let text = answerLaidOutAhead(at: index) {
-          awaited.append(text)
-          awaitedAt.append(Double(rect.midY))
-          return .wait
-        }
-        let isNear = rect.maxY >= kept.minY && rect.minY <= kept.maxY
-        if isNear ? measureKeeping(index) : measureAway(index) { noted.insert(index) }
-        return .next
-      }
-      let count = model.rows.count
-      var waits = false
+    func prefetch(_ gen: Int) {
+      guard canPrefetch(gen) else { return }
+      var cur = prefetchCur ?? startingCursor()
+      let ((shown, reach, kept), stop) = (prefetchRegions(), nowTime() + 0.004)
+      var (noted, awaited, awaitedAt) = (IndexSet(), [] as [String], [] as [Double])
       preservingReadingPosition {
-        while CACurrentMediaTime() < deadline, !waits, cursor.above >= 0 || cursor.below < count {
-          if cursor.below < count { waits = step(&cursor.below, by: 1, end: count, visit) }
-          if !waits, cursor.above >= 0 { waits = step(&cursor.above, by: -1, end: -1, visit) }
+        cur = runPrefetch(cur, until: stop) { idx in
+          let res = visitPrefetch(idx, reach, kept) { rowIdx, rect, _ in
+            guard let text = answerLaidOutAhead(at: rowIdx) else { return nil }
+            awaited.append(text)
+            awaitedAt.append(Double(rect.midY))
+            return .wait
+          }
+          if res.changed { noted.insert(idx) }
+          return res.step
         }
-        focusPrewarms(at: Double(shown.midY), direction: 0)
-        prewarmAnswers(in: kept)
-        offerCLI(in: reach, around: shown.midY)
-        prioritizeAwaited(awaited, at: awaitedAt)
+        focusPrewarms(at: Double(shown.midY), dir: 0)
+        prewarmRows(in: kept)
+        if isCLI, cli.style.isEnabled, CLIPw.shared.context != nil, tableView.numberOfRows > 0 {
+          let span = rowRange(reach.minY, reach.maxY)
+          if !span.isEmpty {
+            let (ctr, colW, end) = (
+              max(span.lowerBound, tableView.row(at: cgPoint(1, shown.midY))),
+              cli.style.column(width: wid).width, nowTime() + 0.002
+            )
+            var specs: [CLITextSpec] = []
+            for idx in span.sorted(by: { abs($0 - ctr) < abs($1 - ctr) }) where hasRow(idx) {
+              guard nowTime() < end else { break }
+              let (id, ver) = (rowID(idx), rowVer(idx))
+              guard cli.offered[id] != ver else { continue }
+              cli.offered[id] = ver
+              if let text = cliText(at: idx),
+                cli.style.builtDocument(for: text.spec, width: colW) == nil
+              {
+                specs.append(text.spec)
+              }
+            }
+            CLIPw.shared.offer(specs)
+          }
+        }
+        if isCLI {
+          let pairs = zip(awaited, awaitedAt).compactMap { key, pos in
+            cli.awaitedSpecs[key].map { ($0, pos) }
+          }
+          cli.awaitedSpecs = [:]
+          CLIPw.shared.prioritize(pairs.map(\.0), at: pairs.map(\.1))
+        } else {
+          MsgPw.shared.prioritize(awaited, at: awaitedAt)
+        }
       }
-      prefetchCursor = cursor
+      prefetchCur = cur
       noteHeights(noted)
-      guard cursor.above >= 0 || cursor.below < model.rows.count else { return }
-      MainRunLoop.onMain(after: awaited.isEmpty ? 0 : Self.prewarmWait) { [weak self] in
-        self?.prefetch(generation)
+      if cur.above >= 0 || cur.below < rowCnt {
+        after(awaited.isEmpty ? 0 : 0.03) { $0.prefetch(gen) }
       }
     }
-    func step(_ position: inout Int, by delta: Int, end: Int, _ visit: (Int) -> PrefetchStep)
+    private func awaitsToken(_ slot: inout (id: String, since: CFTimeInterval)?, _ id: String)
       -> Bool
     {
-      switch visit(position) {
-      case .next:
-        position += delta
-        return false
-      case .stop:
-        position = end
-        return false
-      case .wait: return true
-      }
+      let now = nowTime()
+      if let hit = slot, hit.id == id { return now - hit.since < 0.5 }
+      slot = (id, now)
+      return true
     }
-    func answerLaidOutAhead(at index: Int) -> String? {
-      if isCLI { return cliLaidOutAhead(at: index) }
-      guard MessageTextPrewarm.isEnabled, MessageTextPrewarm.shared.hasContext,
-        let message = textMessage(at: index), message.role == .answer, let run = message.runs.first,
-        let style = textStyle.style
+    private func answerLaidOutAhead(at idx: Int) -> String? {
+      if isCLI {
+        guard let ctx = CLIPw.shared.context, let text = cliText(at: idx) else { return nil }
+        let col = cli.style.column(width: wid)
+        guard ctx.width == col.width,
+          cli.style.builtDocument(for: text.spec, width: col.width) == nil
+        else {
+          cli.awaited = nil
+          return nil
+        }
+        guard awaitsToken(&cli.awaited, rowID(idx)) else { return nil }
+        cli.awaitedSpecs[text.spec.key] = text.spec
+        return text.spec.key
+      }
+      guard MsgPw.isEnabled, MsgPw.shared.hasContext, let msg = txtMsg(idx), msg.role == .answer,
+        let run = msg.runs.first, let style = textStyle.style
       else { return nil }
-      let math = TranscriptTableTextCell.typesetMath(run.inlineMath, ramp: style.ramp)
+      let math = TranscriptNativeTextStyle.typesetMath(run.inlineMath, ramp: style.ramp)
       let key = MessageTextDocumentKey(
-        text: message.markdown, piece: run.id, style: style, linked: [], math: math.keys.sorted())
+        text: msg.markdown, piece: run.id, style: style, linked: [], math: math.keys.sorted())
       guard MessageTextDocuments.shared.cached(key) == nil else {
-        prewarmAwaited = nil
+        prewarmWait = nil
         return nil
       }
-      let (id, now) = (model.rows[index].id, CACurrentMediaTime())
-      if let awaited = prewarmAwaited, awaited.id == id {
-        guard now - awaited.since < Self.prewarmPatience else { return nil }
-      } else {
-        prewarmAwaited = (id, now)
-      }
-      return message.markdown
-    }
-    func pauseCursorRects(_ paused: Bool) {
-      guard paused else {
-        resumeCursorRects()
-        return
-      }
-      guard Self.pausesCursorRects, isShown, cursorRectsWindow == nil,
-        let window = unsafe scrollView.window
-      else { return }
-      cursorRectsWindow = window
-      window.disableCursorRects()
+      return awaitsToken(&prewarmWait, rowID(idx)) ? msg.markdown : nil
     }
     func resumeCursorRects() {
-      guard let window = cursorRectsWindow else { return }
-      cursorRectsWindow = nil
-      window.enableCursorRects()
-      window.resetCursorRects()
+      guard let win = cursorWin else { return }
+      cursorWin = nil
+      win.enableCursorRects()
+      win.resetCursorRects()
     }
     private func preservingReadingPosition(_ warm: () -> Void) {
-      let wasAdjusting = isAdjusting
-      isAdjusting = true
-      defer { isAdjusting = wasAdjusting }
-      let top = clipView.bounds.minY
-      let anchor = readingAnchor()
-      let oldHeight = tableView.frame.height
-      warm()
-      if tableView.frame.height != oldHeight, let anchor {
-        move(to: top, keeping: anchor)
-        prewarmTop = clipView.bounds.minY
+      adjusting {
+        let (top, anc, oldH) = (offY, readingAnchor(), tableView.frame.height)
+        warm()
+        if tableView.frame.height != oldH, let anc {
+          move(to: top, keeping: anc)
+          prewarmTop = offY
+        }
       }
     }
     func prewarmFromViewport() {
-      let (top, height) = (clipView.bounds.minY, clipView.bounds.height)
-      guard top != prewarmTop, height > 0, model.width > 0, !model.rows.isEmpty else { return }
+      let (top, hgt) = (offY, bnd.height)
+      guard top != prewarmTop, hgt > 0, wid > 0, rowCnt > 0 else { return }
       let upward = prewarmTop.map { top < $0 } ?? true
       prewarmTop = top
-      let edge = upward ? top : top + height
-      let reach = height * (Self.lookahead + Self.prewarmReach)
+      let (edge, reach) = (upward ? top : top + hgt, hgt * (Self.lookahead + 2))
       preservingReadingPosition {
-        focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
-        prewarmAnswers(
-          in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
-          upward: upward, scrolling: true)
+        focusPrewarms(at: Double(edge), dir: upward ? -1 : 1)
+        prewarmRows(
+          in: cgRect(0, upward ? edge - reach : edge, wid, reach), upward: upward, scroll: true)
       }
     }
-    func prewarmAnswers(in rect: NSRect, upward: Bool = false, scrolling: Bool = false) {
+    func prewarmRows(in rect: NSRect, upward: Bool = false, scroll: Bool = false) {
+      let span = rowRange(rect.minY, rect.maxY)
       if isCLI {
-        prewarmCLI(in: rect, upward: upward)
+        guard cli.style.isEnabled, tableView.numberOfRows > 0, !span.isEmpty else { return }
+        var (specs, places) = ([] as [CLITextSpec], [] as [Double])
+        for idx in upward ? Array(span.reversed()) : Array(span) where hasRow(idx) {
+          let (id, ver) = (rowID(idx), rowVer(idx))
+          guard cli.prewarmed[id] != ver, let text = cliText(at: idx) else { continue }
+          cli.prewarmed[id] = ver
+          specs.append(text.spec)
+          places.append(Double(rowRect(idx).midY))
+        }
+        CLIPw.shared.prioritize(specs, at: places)
         return
       }
-      guard textStyle.isEnabled, MessageTextPrewarm.isEnabled, tableView.numberOfRows > 0 else {
-        return
-      }
-      let range = tableView.rows(in: rect)
-      var prepareGrid =
-        scrolling && textStyle.defersTableFields && textStyle.usesNativeTableGrid
+      guard textStyle.isEnabled, MsgPw.isEnabled, tableView.numberOfRows > 0 else { return }
+      var prepGrid =
+        scroll && textStyle.defersTableFields && textStyle.usesNativeTableGrid
         && !textStyle.isLiveResizing
-      let (answers, prompts) = prewarmBuckets(
-        in: range.location..<(range.location + range.length), upward: upward, scrolling: scrolling,
-        message: { index in
-          guard let message = prewarmMessage(at: index, prepareGrid: &prepareGrid),
-            !message.runs.isEmpty, message.role == .answer || message.avatar == nil
-          else { return nil }
-          return message
-        }, position: { Double(tableView.rect(ofRow: $0).midY) })
-      if scrolling { checkGridAtScrollStart = false }
-      MessageTextPrewarm.shared.prioritize(answers.texts, at: answers.positions)
-      MessageTextPrewarm.prompts.prioritize(prompts.texts, at: prompts.positions)
-    }
-    private func prewarmMessage(at index: Int, prepareGrid: inout Bool)
-      -> TranscriptTableTextMessage?
-    {
-      let (id, version) = (model.rows[index].id, model.version(at: index))
-      let needsText = prewarmed[id] != version
-      guard needsText || (checkGridAtScrollStart && prepareGrid),
-        let message = textMessage(at: index)
-      else { return nil }
-      if prepareGrid, pool.parkedCell(for: id) == nil, realizedCell(at: index) == nil,
-        TranscriptTableGridView.prepare(message, style: textStyle, width: model.width)
-      {
-        prepareGrid = false
+      prewarmMessages(span, upward: upward, scroll: scroll) { idx in
+        let (id, ver) = (rowID(idx), rowVer(idx))
+        let needsText = prewarmed[id] != ver
+        guard needsText || (checkGrid && prepGrid), let msg = txtMsg(idx) else { return nil }
+        if prepGrid, pool.parkedCell(for: id) == nil, realizedCell(at: idx) == nil,
+          TranscriptTableGridView.prepare(msg, style: textStyle, width: wid)
+        {
+          prepGrid = false
+        }
+        guard needsText else { return nil }
+        prewarmed[id] = ver
+        return !msg.runs.isEmpty && (msg.role == .answer || msg.avatar == nil) ? msg : nil
       }
-      guard needsText else { return nil }
-      prewarmed[id] = version
-      return message
+      if scroll { checkGrid = false }
     }
-    func cliText(at index: Int) -> TranscriptTableCLIText? {
+    func cliText(at idx: Int) -> TranscriptTableCLIText? {
       guard isCLI, cli.style.isEnabled else { return nil }
-      let (row, version, opened) = (
-        model.rows[index], model.version(at: index), cli.expansions.serial
-      )
-      if let known = cli.texts[row.id], known.version == version, known.opened == opened {
-        return known.text
-      }
+      let (row, ver, opened) = (model.rows[idx], rowVer(idx), cli.expansions.serial)
+      if let hit = cli.texts[row.id], hit.version == ver, hit.opened == opened { return hit.text }
       let text = cli.style.text.flatMap {
         TranscriptTableCLIText.make(
           row, rendering: cli.style.rendering, palette: $0.palette, expansions: cli.expansions)
       }
-      cli.texts[row.id] = TranscriptTableCLIState.Known(
-        version: version, opened: opened, text: text)
+      cli.texts[row.id] = (ver, opened, text)
       return text
     }
-    func cliMeasuredHeight(at index: Int) -> CGFloat? {
-      cliText(at: index).flatMap {
-        TranscriptTableCLICell.measuredHeight(of: $0, style: cli.style, width: model.width)
-      }
-    }
-    func prewarmCLI(in rect: NSRect, upward: Bool) {
-      guard cli.style.isEnabled, tableView.numberOfRows > 0 else { return }
-      let range = tableView.rows(in: rect)
-      guard range.length > 0 else { return }
-      var indexes = Array(range.location..<(range.location + range.length))
-      if upward { indexes.reverse() }
-      var (specs, positions): ([CLITextSpec], [Double]) = ([], [])
-      for index in indexes where model.rows.indices.contains(index) {
-        let (id, version) = (model.rows[index].id, model.version(at: index))
-        guard cli.prewarmed[id] != version, let text = cliText(at: index) else { continue }
-        cli.prewarmed[id] = version
-        specs.append(text.spec)
-        positions.append(Double(tableView.rect(ofRow: index).midY))
-      }
-      CLITextPrewarm.shared.prioritize(specs, at: positions)
-    }
-    func offerCLI(in rect: NSRect, around position: CGFloat) {
-      guard isCLI, cli.style.isEnabled, CLITextPrewarm.shared.context != nil,
-        tableView.numberOfRows > 0
-      else { return }
-      let range = tableView.rows(in: rect)
-      guard range.length > 0 else { return }
-      let center = max(range.location, tableView.row(at: NSPoint(x: 1, y: position)))
-      let indexes = (range.location..<(range.location + range.length)).sorted {
-        abs($0 - center) < abs($1 - center)
-      }
-      let width = cli.style.column(width: model.width).width
-      let deadline = CACurrentMediaTime() + Self.offerBudget
-      var specs: [CLITextSpec] = []
-      for index in indexes where model.rows.indices.contains(index) {
-        guard CACurrentMediaTime() < deadline else { break }
-        let (id, version) = (model.rows[index].id, model.version(at: index))
-        guard cli.offered[id] != version else { continue }
-        cli.offered[id] = version
-        guard let text = cliText(at: index),
-          cli.style.builtDocument(for: text.spec, width: width) == nil
-        else { continue }
-        specs.append(text.spec)
-      }
-      CLITextPrewarm.shared.offer(specs)
-    }
-    func cliLaidOutAhead(at index: Int) -> String? {
-      guard let context = CLITextPrewarm.shared.context, let text = cliText(at: index) else {
-        return nil
-      }
-      let column = cli.style.column(width: model.width)
-      guard context.width == column.width,
-        cli.style.builtDocument(for: text.spec, width: column.width) == nil
-      else {
-        cli.awaited = nil
-        return nil
-      }
-      let (id, now) = (model.rows[index].id, CACurrentMediaTime())
-      if let awaited = cli.awaited, awaited.id == id {
-        guard now - awaited.since < Self.prewarmPatience else { return nil }
-      } else {
-        cli.awaited = (id, now)
-      }
-      cli.awaitedSpecs[text.spec.key] = text.spec
-      return text.spec.key
-    }
-    func focusPrewarms(at position: Double, direction: Int) {
-      for prewarm in [MessageTextPrewarm.shared, .prompts] {
-        prewarm.focus(at: position, direction: direction)
-      }
-      CLITextPrewarm.shared.focus(at: position, direction: direction)
-    }
-    func prioritizeAwaited(_ texts: [String], at positions: [Double]) {
-      guard isCLI else {
-        MessageTextPrewarm.shared.prioritize(texts, at: positions)
-        return
-      }
-      var (specs, places): ([CLITextSpec], [Double]) = ([], [])
-      for (key, position) in zip(texts, positions) {
-        guard let spec = cli.awaitedSpecs[key] else { continue }
-        specs.append(spec)
-        places.append(position)
-      }
-      cli.awaitedSpecs = [:]
-      CLITextPrewarm.shared.prioritize(specs, at: places)
+    func focusPrewarms(at pos: Double, dir: Int) {
+      for pwr in [MsgPw.shared, .prompts] { pwr.focus(at: pos, direction: dir) }
+      CLIPw.shared.focus(at: pos, direction: dir)
     }
   }
   @MainActor final class TranscriptTableCLIState {
-    let style: TranscriptTableCLIStyle
-    let expansions = CLIWorkExpansions()
-    var texts: [String: Known] = [:]
-    struct Known {
-      var version: Int
-      var opened: Int
-      var text: TranscriptTableCLIText?
-    }
-    var prewarmed: [String: Int] = [:]
-    var offered: [String: Int] = [:]
-    var awaited: (id: String, since: CFTimeInterval)?
-    var awaitedSpecs: [String: CLITextSpec] = [:]
-    init(environment: TranscriptTableEnvironment, textStyle: TranscriptTableTextStyle) {
-      style = TranscriptTableCLIStyle(environment: environment, textStyle: textStyle)
+    let (style, expansions): (TranscriptTableCLIStyle, CLIWorkExpansions)
+    var (texts, prewarmed, offered, awaited, awaitedSpecs) = (
+      [:] as [String: (version: Int, opened: Int, text: TranscriptTableCLIText?)],
+      [:] as [String: Int], [:] as [String: Int],
+      nil as (id: String, since: CFTimeInterval)?, [:] as [String: CLITextSpec]
+    )
+    init(environment: TrEnv, textStyle: TranscriptTableTextStyle) {
+      (style, expansions) = (.init(environment: environment, textStyle: textStyle), .init())
     }
     func forget() { (texts, prewarmed, offered) = ([:], [:], [:]) }
   }

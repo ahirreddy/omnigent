@@ -10,41 +10,29 @@ import OmnigentUIComponents
 
 final class ConversationHost: NativeSlot {
   private(set) var input: ConversationContainer
-  private let body = NativeSlot(content: nil)
-  private let display = NativeObservation()
-  private let terminal = NativeObservation()
-  private let running = NativeObservation()
-  private let configuration = NativeObservation()
   private let preferences: ComposerPreferencesReader
-  private let tasks = TasksTabOnOpen()
-  private let goal = SessionGoalObservation()
-  private let rewind = SessionRewindPresenter()
-  private let queueWatch = VisibleActivity()
-  private let queueChanges = NativeObservation()
-  private var activeQueue: QueueRead?
-  private let media = MessageMediaEnvironment()
-  private let prLinks = NativeObservation()
-  private let prLoading = ConversationRead<ObjectIdentifier>()
-  private let panel = ConversationPanelEffects()
-  private let dialogs = ConversationDialogs()
-  private let watch = VisibleActivity()
-  private let taskList = ConversationRead<ObjectIdentifier>()
-  private let sharing = ConversationRead<ObjectIdentifier>()
-  private var settings: Task<Void, Never>?
-  private let modes = VisibleActivity()
-  private let submission = NativeObservation()
-  private var attached = false
-  private var active = false
+  private let (body, tasks, goal, rewind, media, panel, dialogs) = (
+    Slot(), TasksTabOnOpen(), SessionGoalObservation(), SessionRewindPresenter(),
+    MessageMediaEnvironment(), ConversationPanelEffects(), ConversationDialogs()
+  )
+  private let (display, terminal, running, configuration, queueChanges, prLinks, submission) = (
+    Watch(), Watch(), Watch(), Watch(), Watch(), Watch(), Watch()
+  )
+  private let (queueWatch, watch, modes, prLoading, taskList, sharing) = (
+    VisibleActivity(), VisibleActivity(), VisibleActivity(), ConversationRead<ObjectIdentifier>(),
+    ConversationRead<ObjectIdentifier>(), ConversationRead<ObjectIdentifier>()
+  )
+  private var (activeQueue, settings): (QueueRead?, Task<Void, Never>?) = (nil, nil)
+  private var (attached, active) = (false, false)
   #if DEBUG
     private var hooks: PerfConversationHooks?
   #endif
   private struct QueueRead: Equatable {
     let owner: ObjectIdentifier
-    let running: Bool
-    let waiting: Bool
+    let running, waiting: Bool
     let reconnections: Int
   }
-  init(_ input: ConversationContainer, in context: NativeViewContext) {
+  init(_ input: ConversationContainer, in context: ViewContext) {
     self.input = input
     preferences = ComposerPreferencesReader(
       preferences: input.local.composerPreferences, defaults: context.settingsDefaults)
@@ -87,8 +75,7 @@ final class ConversationHost: NativeSlot {
           })
         refresh()
       } else {
-        configuration.cancel()
-        running.cancel()
+        cancelAll(configuration, running)
         settings?.cancel()
         sharing.stop()
         taskList.stop()
@@ -98,9 +85,9 @@ final class ConversationHost: NativeSlot {
     apply(input, in: context)
   }
   deinit { settings?.cancel() }
-  func apply(_ next: ConversationContainer, in context: NativeViewContext) {
-    (input, input.context) = (next.keepingState(of: input), context)
-    input.context.presentationAnchor = self
+  func apply(_ next: ConversationContainer, in context: ViewContext) {
+    input = next.keepingState(of: input)
+    (input.context, input.context.presentationAnchor) = (context, self)
     if attached { refresh() }
   }
   private func refresh() {
@@ -143,9 +130,7 @@ final class ConversationHost: NativeSlot {
         await panel?.loadChatReferenceInfo()
       }
     }
-    let report: @MainActor (String) -> Void = { [list = chat.failureList] in
-      list.messages.append($0)
-    }
+    let report: IDAction = { [list = chat.failureList] in list.messages.append($0) }
     var values = context
     values.setWorkspaceComposerOwner(store)
     media.update(
@@ -170,9 +155,9 @@ final class ConversationHost: NativeSlot {
     display.start {
       let state = chat.state
       var local = values
-      (local.chatPullRequestScope, local.taskMarkerLinks, local.openDecisionBrowser) = (
-        state.chatPullRequestReferences, chat.taskMarkerLinks, chat.decisionBrowserAction
-      )
+      local.chatPullRequestScope = state.chatPullRequestReferences
+      local.taskMarkerLinks = chat.taskMarkerLinks
+      local.openDecisionBrowser = chat.decisionBrowserAction
       return (chat.screen(state), local, state.terminalAvailable, chat.composerWatch)
     } deliver: { [weak self] screen, local, available, watchComposer in
       guard let self else { return }
@@ -209,9 +194,8 @@ final class ConversationHost: NativeSlot {
   }
   private func stop() {
     guard active else { return }
-    active = false
-    for observer in [display, terminal, submission, queueChanges, prLinks] { observer.cancel() }
-    activeQueue = nil
+    (active, activeQueue) = (false, nil)
+    cancelAll(display, terminal, submission, queueChanges, prLinks)
     modes.update(nil, attached: false, in: input.context)
     watch.update(nil, attached: false, in: input.context)
     queueWatch.update(nil, attached: false, in: .init())
@@ -234,14 +218,14 @@ struct ConversationHarnessTerminal: PageContent {
   var terminals: TerminalStore?
   var split: TerminalSplitPanes?
   var attachShell: @MainActor (String) -> TerminalSurfaceController? = { _ in nil }
-  var report: @MainActor (String) -> Void = { _ in }
+  var report: IDAction = { _ in }
   var opener: TerminalLinkOpener?
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let host = HarnessTerminalHost(frame: .zero)
     update(host, in: context)
     return host
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: ViewContext) {
     (view as? HarnessTerminalHost)?.apply(self, in: context)
   }
   fileprivate var closePrompt: ShellClosePrompt {
@@ -265,14 +249,12 @@ struct ConversationHarnessTerminal: PageContent {
   }
 }
 private final class HarnessTerminalHost: NativeSlot {
-  private let changes = NativeObservation()
-  private let prompt = ConversationRead<String>()
-  private let pruning = ConversationRead<String>()
-  private var splitView: NativeView?
-  private var focusedPane: TerminalPaneKey?
-  private var focusTask: Task<Void, Never>?
-  private var input: ConversationHarnessTerminal?
-  private var context = NativeViewContext()
+  private let (changes, prompt, pruning) = (
+    Watch(), ConversationRead<String>(), ConversationRead<String>()
+  )
+  private var (splitView, focusedPane): (NativeView?, TerminalPaneKey?) = (nil, nil)
+  private var (focusTask, input): (Task<Void, Never>?, ConversationHarnessTerminal?) = (nil, nil)
+  private var context = ViewContext()
   override init(frame: CGRect) {
     super.init(frame: frame)
     attachmentDidChange = { [weak self] attached in
@@ -287,7 +269,7 @@ private final class HarnessTerminalHost: NativeSlot {
       }
     }
   }
-  func apply(_ input: ConversationHarnessTerminal, in context: NativeViewContext) {
+  func apply(_ input: ConversationHarnessTerminal, in context: ViewContext) {
     (self.input, self.context) = (input, context)
     let split = input.split
     changes.start {
@@ -307,15 +289,16 @@ private final class HarnessTerminalHost: NativeSlot {
       }
       guard input.surface != nil || snapshot.0 != nil else {
         (splitView, focusedPane) = (nil, nil)
-        let body = NativeStack()
-        body.append(TerminalPlaceholderView(harness: input.harness).makeView(in: context), share: 1)
-        if let error = input.error {
-          body.append(
-            contentCaption(
-              String(describing: error), symbol: "exclamationmark.triangle", in: context,
-              color: .errorRed))
-        }
-        content = body
+        let tail =
+          input.error.map {
+            [
+              contentCaption(
+                String(describing: $0), symbol: "exclamationmark.triangle", in: context,
+                color: .errorRed)
+            ]
+          } ?? []
+        content = NativeStack.filling(
+          fill: TerminalPlaceholderView(harness: input.harness).makeView(in: context), tail: tail)
         return
       }
       let selected = snapshot.0?.focused ?? .agent
@@ -352,11 +335,11 @@ private final class HarnessTerminalHost: NativeSlot {
   }
 }
 private final class HarnessPane: NativeSlot {
-  private let focus = NativeObservation()
+  private let focus = Watch()
   private weak var controller: TerminalSurfaceController?
   func update(
     _ key: TerminalPaneKey, input: ConversationHarnessTerminal, selected: TerminalPaneKey,
-    in context: NativeViewContext
+    in context: ViewContext
   ) {
     let next: TerminalSurfaceController? =
       if case .shell(let id) = key { controller ?? input.attachShell(id) } else { input.surface }
@@ -392,8 +375,7 @@ struct ClaudeTerminalQueue: Equatable {
     let rendered = screen.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map {
       ScreenLine($0, faint: &faint)
     }
-    let lines = rendered.map(\.text)
-    let hintText = "ctrl+x ctrl+s to send now"
+    let (lines, hintText) = (rendered.map(\.text), "ctrl+x ctrl+s to send now")
     guard let bottom = Self.lastRule(in: lines[...]),
       let top = Self.lastRule(in: lines[..<bottom.lowerBound]),
       lines[top].elementsEqual(lines[bottom]),
@@ -402,8 +384,7 @@ struct ClaudeTerminalQueue: Equatable {
         let first = lines[index]
         guard !first.isEmpty, hintText.hasPrefix(first) else { return false }
         return Self.displayEnd(
-          of: hintText, in: lines[index..<top.lowerBound].prefix { !$0.isEmpty })
-          != nil
+          of: hintText, in: lines[index..<top.lowerBound].prefix { !$0.isEmpty }) != nil
       })
     else {
       (ids, canSubmit) = ([], false)
@@ -477,8 +458,7 @@ struct ClaudeTerminalQueue: Equatable {
     return lines[first].count >= 3 ? first..<(last + 1) : nil
   }
 }
-@Observable @MainActor
-final class ClaudeQueuePresentation {
+@Observable @MainActor final class ClaudeQueuePresentation {
   var visible: ClaudeTerminalQueue?
   var pressedIDs: [String] = []
 }
@@ -574,9 +554,8 @@ extension ConversationContainer {
   }
   func legacyClaudeQueue() -> ClaudeTerminalQueue? {
     guard let queue = conversation.composer.nativeQueue, queue.scope == "pending",
-      !queue.items.isEmpty, usesClaudeTerminal,
-      let surface = harnessSurface, case .attached = surface.connection?.state,
-      let screen = surface.styledScreenTailForQueue()
+      !queue.items.isEmpty, usesClaudeTerminal, let surface = harnessSurface,
+      case .attached = surface.connection?.state, let screen = surface.styledScreenTailForQueue()
     else { return nil }
     return ClaudeTerminalQueue(screen: screen, pending: queue.items)
   }

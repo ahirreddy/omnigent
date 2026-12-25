@@ -3,81 +3,92 @@ import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
-  public import AppKit
+  import AppKit
 #else
-  public import UIKit
+  import UIKit
 #endif
-/// A native message editor and its surrounding conversation controls.
-public struct ComposerView {
+struct ComposerView {
   let draft: NativeValue<String>
   let state: ComposerViewState
   let actions: ComposerActions
-  let focusRequest: Int
-  let showsContextDetails: Bool
+  var focusRequest = 0
+  var showsContextDetails = false
   var isCLI = false
   var isStartCard = false
   var hasTextChanged: (@MainActor (Bool) -> Void)?
-  /// Binds the editor to a draft, conversation state, actions and focus requests.
-  public init(
+  init(
     draft: NativeValue<String>, state: ComposerViewState, actions: ComposerActions,
     focusRequest: Int = 0, showsContextDetails: Bool = false
   ) {
-    (self.draft, self.state, self.actions, self.focusRequest, self.showsContextDetails) = (
-      draft, state, actions, focusRequest, showsContextDetails
-    )
+    (self.draft, self.state, self.actions) = (draft, state, actions)
+    (self.focusRequest, self.showsContextDetails) = (focusRequest, showsContextDetails)
   }
-  /// Creates one editor for the lifetime of this conversation.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
     NativeComposerView(self, in: context)
   }
-  /// Updates controls while preserving the text input, selection and undo history.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? NativeComposerView)?.apply(self, in: context)
   }
 }
 extension NativeViewContext {
+  private enum ClaimsEscape {}
+  private enum FillsWindow {}
+  private enum LayoutStyleKey: NativeContextKey {
+    static let defaultValue = ComposerLayoutStyle.platformDefault
+  }
   /// Lets a floating composer close its suggestions before Escape closes its window.
   public var composerClaimsEscape: (@MainActor (Bool) -> Void)? {
-    get { self[ClaimsEscapeKey.self] }
-    set { self[ClaimsEscapeKey.self] = newValue }
+    get { self[NilContextKey<ClaimsEscape, @MainActor (Bool) -> Void>.self] }
+    set { self[NilContextKey<ClaimsEscape, @MainActor (Bool) -> Void>.self] = newValue }
   }
-  private enum ClaimsEscapeKey: NativeContextKey {
-    static let defaultValue: (@MainActor (Bool) -> Void)? = nil
+  var composerLayoutStyle: ComposerLayoutStyle {
+    get { self[LayoutStyleKey.self] }
+    set { self[LayoutStyleKey.self] = newValue }
+  }
+  /// Whether the composer fills its entire window (for example, the floating New Agent panel).
+  public var composerFillsWindow: Bool {
+    get { self[FalseContextKey<FillsWindow>.self] }
+    set { self[FalseContextKey<FillsWindow>.self] = newValue }
   }
 }
+nonisolated enum ComposerLayoutStyle: Hashable, Sendable {
+  case card, touch
+  static var platformDefault: Self { platformValue(mac: .card, ios: .touch) }
+  @MainActor var sendCircle: CGFloat { self == .touch ? 36 : 28 }
+  @MainActor var sendTarget: CGFloat { self == .touch ? max(Theme.Control.target, 36) : 32 }
+  @MainActor var sendCornerRadius: CGFloat { self == .touch ? 18 : 8 }
+}
+enum ComposerBarMetrics {
+  static let (outerPadding, maxLines, modeWidth): (CGFloat, Int, CGFloat) = (6, 6, 96)
+  static let openPadding = ContentInsets(top: 6, leading: 10, bottom: 4, trailing: 6)
+}
+enum ComposerPillMetrics {
+  static let (padding, row, button): (CGFloat, CGFloat, CGFloat) = (8, 32, 28)
+}
 final class NativeComposerView: NativeSlot {
-  private let editing: ComposerEditing
-  private let changes = NativeObservation()
-  private var requests = ComposerPickerRequests()
-  private var hideMode: Task<Void, Never>?
+  private let (editing, changes) = (ComposerEditing(), NativeObservation())
+  private var (requests, hideMode): (ComposerPickerRequests, Task<Void, Never>?) = (.init(), nil)
   private var last: ComposerEditing.Edit?
   private var (hasPublished, lastClaim, hadText, targeted) = (false, false, false, false)
-  private let (drop, stack) = (ChatDropTarget(frame: .zero), NativeStack())
-  private let messages = NativeStack(spacing: Theme.Spacing.small)
-  private let messageColumn: ContentColumn
-  private let (delivery, error) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
-  private let (designs, harness) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
-  private let (queued, tray) = (QueueStripHost(frame: .zero), NativeSlot(frame: .zero))
-  private let suggestions = SuggestionList(frame: .zero)
-  private let (surface, band) = (ComposerCardSurface(frame: .zero), NativeStack())
-  private let cardColumn: ContentColumn
-  private let unavailable = NativeSlot(frame: .zero)
-  private let accessories = DraftAccessories(frame: .zero)
-  private let (pill, buttons) = (ComposerPillLayout(frame: .zero), ComposerInputButtons())
-  private let below = NativeStack(spacing: Theme.Spacing.small)
-  private let belowColumn: ContentColumn
-  private let (hint, footer) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
-  private let (connection, liveness) = (NativeSlot(frame: .zero), LivenessHost(frame: .zero))
+  private let (drop, stack, messages, below) = (ChatDropTarget(), NativeStack(), vCol(), vCol())
+  private let messageColumn, belowColumn, cardColumn: ContentColumn
+  private let (delivery, error) = (NativeSlot(), NativeSlot())
+  private let (designs, harness) = (NativeSlot(), NativeSlot())
+  private let (queued, tray) = (QueueStripHost(), NativeSlot())
+  private let (suggestions, surface) = (SuggestionList(), ComposerCardSurface())
+  private let (band, unavailable, accessories) = (NativeStack(), NativeSlot(), DraftAccessories())
+  private let (pill, buttons) = (ComposerPillLayout(), ComposerInputButtons())
+  private let (hint, footer) = (NativeSlot(), NativeSlot())
+  private let (connection, liveness) = (NativeSlot(), LivenessHost())
   private var input: ComposerView { editing.input }
-  private var context: NativeViewContext { editing.context }
-  init(_ configuration: ComposerView, in context: NativeViewContext) {
-    let model = ComposerEditing(configuration, in: context)
-    editing = model
-    (messageColumn, belowColumn) = (
-      ContentColumn(messages, maximum: .infinity), ContentColumn(below, maximum: .infinity)
-    )
-    let hovered = ComposerHover(surface) { [weak model] inside in
-      if let model, model.input.isCLI { model.hovering.value = inside }
+  private var ctx: NativeViewContext { editing.context }
+  init(_ configuration: ComposerView, in ctx: NativeViewContext) {
+    editing.configure(configuration, in: ctx)
+    messageColumn = ContentColumn(messages, maximum: .infinity)
+    belowColumn = ContentColumn(below, maximum: .infinity)
+    let model = editing
+    let hovered = ComposerHover(surface) { [weak model] in
+      if let model, model.input.isCLI { model.hovering.value = $0 }
     }
     cardColumn = ContentColumn(hovered, maximum: .infinity)
     super.init(frame: .zero)
@@ -88,138 +99,108 @@ final class NativeComposerView: NativeSlot {
     below.setViews([hint, footer, connection, liveness])
     stack.setViews([messageColumn, band, belowColumn])
     drop.content = stack
-    drop.targetChanged = { [weak self] targeted in
-      guard let self, self.targeted != targeted else { return }
-      self.targeted = targeted
+    drop.targetChanged = { [weak self] hit in
+      guard let self, targeted != hit else { return }
+      targeted = hit
       decorate(editing.read())
     }
     attachmentDidChange = { [weak self] _ in self?.updateFocus() }
-    apply(configuration, in: context)
-    addSubview(
-      ComposerAttachmentPickers(
-        isImporting: model.importing, isPickingPhotos: model.pickingPhotos, loaded: model.apply
-      ).makeView(in: editing.context))
+    apply(configuration, in: ctx)
+    addSubview(ComposerAttachmentHost(editing: model))
   }
   override func arrange(in rect: CGRect) { content?.place(in: rect) }
   func apply(_ configuration: ComposerView, in values: NativeViewContext) {
-    (editing.input, editing.context) = (configuration, values)
+    editing.configure(configuration, in: values)
     editing.context.presentationAnchor = self
     let (state, actions) = (input.state, input.actions)
-    if context.composerLayoutStyle == .touch, state.isReadOnly {
+    if ctx.composerLayoutStyle == .touch, state.isReadOnly {
       changes.cancel()
       updateFocus()
-      content = ReadOnlyComposerBar(
-        reason: state.availability.reason, isCLI: input.isCLI, fork: actions.extras.forkToContinue
-      ).makeView(in: context)
+      content = readOnlyComposerBar(
+        reason: state.availability.reason, isCLI: input.isCLI, fork: actions.extras.forkToContinue,
+        in: ctx)
       return
     }
     if content !== drop { content = drop }
     updateFocus()
-    requests.apply(state, actions: actions, in: context)
+    requests.apply(state, actions: actions, in: ctx)
+    let onFail: @MainActor (String) -> Void = { [weak editing] in
+      editing?.attachmentError.value = $0
+    }
     drop.configure(
-      isEnabled: editing.canAttach, in: context, add: actions.addAttachments,
-      failure: { [weak editing] in editing?.attachmentError.value = $0 })
+      isEnabled: editing.canAttach, in: ctx, add: actions.addAttachments, failure: onFail)
     configureColumns()
     updateMessages(state, actions: actions)
     last = nil
     changes.bind({ [editing] in editing.read() }, update: { [weak self] in self?.refresh($0) })
   }
   private func updateMessages(_ state: ComposerViewState, actions: ComposerActions) {
-    delivery.content = DeliveryBanner(
-      delivery: state.delivery, acknowledge: actions.acknowledgeUncertainDelivery,
-      dismiss: actions.dismissDeliveryError,
-      restore: state.offersUnsentMessage ? actions.extras.restoreUnsent : nil
-    ).makeView(in: context)
-    designs.content =
-      state.designRequests.isEmpty
-      ? nil
-      : DesignRequestStrip(rows: state.designRequests, actions: actions.extras.designRequests)
-        .makeView(in: context)
-    let status = HarnessInputStatus(state: state, actions: actions.extras)
-    if status.isEmpty { harness.content = nil } else { harness.mount(status, in: context) }
-    queued.apply(
-      QueueStrip(
-        queue: state.queue, isRunning: state.isRunning, canSteer: state.canSteer,
-        actions: actions.extras), in: context)
+    let ext = actions.extras
+    delivery.content = composerDeliveryBanner(state, actions, in: ctx)
+    designs.content = designRequestStrip(
+      rows: state.designRequests, actions: ext.designRequests, in: ctx)
+    harness.show(when: !state.harnessQueue.isEmpty, make: HarnessInputStatusView()) {
+      $0.apply(state, start: ext.startHarnessQueue, in: ctx)
+    }
+    queued.apply(state, actions: ext, in: ctx)
+    let (fork, reason) = (ext.forkToContinue, state.availability.reason)
     unavailable.display(
       input.isCLI
-        ? (state.isReadOnly
-          ? actions.extras.forkToContinue.map {
-            ForkToContinueButton(action: $0).makeView(in: context)
-          } : nil)
-        : state.availability.reason.map {
-          UnavailableComposerNotice(reason: $0, fork: actions.extras.forkToContinue).makeView(
-            in: context)
-        })
-    accessories.refresh(ComposerDraftAccessories(state: state, actions: actions), in: context)
-    connection.content = state.connection.map {
-      ConnectionNoticeRow(notice: $0, reconnect: actions.extras.reconnect).makeView(in: context)
-    }
-    if state.connection == nil, let notice = state.liveness,
-      !input.isCLI || notice.liveness.isUnreachable
-    {
-      liveness.update(
-        SessionLivenessRow(notice: notice, actions: actions.extras.liveness), in: context)
-    } else {
-      liveness.content = nil
-    }
+        ? (state.isReadOnly ? fork.map { forkToContinueButton(action: $0, in: ctx) } : nil)
+        : reason.map { unavailableComposerNotice(reason: $0, fork: fork, in: ctx) })
+    accessories.refresh(state: state, actions: actions, in: ctx)
+    connection.content = composerConnectionNotice(
+      state.connection, reconnect: ext.reconnect, in: ctx)
+    let live = state.connection == nil ? state.liveness : nil
+    let shown = live.flatMap { !input.isCLI || $0.liveness.isUnreachable ? $0 : nil }
+    liveness.update(notice: shown, actions: ext.liveness, in: ctx)
   }
   private func configureColumns() {
-    let (touch, cli) = (context.composerLayoutStyle == .touch, input.isCLI)
+    let (touch, cli, card) = (ctx.composerLayoutStyle == .touch, input.isCLI, input.isStartCard)
     let sides = TranscriptColumnInsets(
-      layoutWidth: context.layoutWidth, hasHinge: context.hasDeviceHinge,
-      cliPoints: cli ? CLIFontSize(context).points : nil)
-    let maximum =
-      context.layoutWidth == .compact
-      ? CGFloat.infinity : context.transcriptAppearance.contentWidth.maxWidth
-    for column in [messageColumn, cardColumn, belowColumn] {
-      (column.maximum, column.insets) = (
-        input.isStartCard ? .infinity : maximum,
-        input.isStartCard ? .zero : .init(leading: sides.leading, trailing: sides.trailing)
-      )
+      layoutWidth: ctx.layoutWidth, hasHinge: ctx.hasDeviceHinge,
+      cliPoints: cli ? CLIFontSize(ctx).points : nil)
+    let maxW =
+      ctx.layoutWidth == .compact
+      ? CGFloat.infinity : ctx.transcriptAppearance.contentWidth.maxWidth
+    let insets: ContentInsets =
+      card ? .zero : .init(leading: sides.leading, trailing: sides.trailing)
+    for col in [messageColumn, cardColumn, belowColumn] {
+      (col.maximum, col.insets) = (card ? .infinity : maxW, insets)
     }
-    band.backdrop =
-      cli
-      ? ThemeBackdrop(.card(tint: .system(context.cliPalette.composerBand.color)), in: context)
-      : nil
-    stack.spacing = cli ? Theme.Spacing.extraSmall : Theme.Spacing.small
-    stack.insets = .init(
-      horizontal: 0,
-      vertical: cli || input.isStartCard
-        ? 0 : (touch ? ComposerBarMetrics.outerPadding : Theme.Spacing.medium))
-    (pill.usesPill, pill.minimumEditorHeight, pill.spacing) = (
-      !touch && !cli && !input.isStartCard,
-      input.isStartCard ? max(52, context.font(.body).pointSize * 3.5) : 0,
-      touch ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
-    )
+    let bandTint = ThemeColor.system(ctx.cliPalette.composerBand.color)
+    band.backdrop = cli ? ThemeBackdrop(.card(tint: bandTint), in: ctx) : nil
+    stack.spacing = cli ? Gap.extraSmall : Gap.small
+    let vert = cli || card ? 0 : (touch ? ComposerBarMetrics.outerPadding : Gap.medium)
+    stack.insets = .edges(0, vert)
+    (pill.usesPill, pill.spacing) = (!touch && !cli && !card, touch ? Gap.tiny : Gap.extraSmall)
+    pill.minimumEditorHeight = card ? max(52, ctx.font(.body).pointSize * 3.5) : 0
   }
   private func updateFocus() {
     editing.focus.update(
       attached: contentIsAttached && content === drop, editable: editing.isEditable,
-      focusRequest: input.focusRequest, in: context)
+      focusRequest: input.focusRequest, in: ctx)
   }
   private func refresh(_ edit: ComposerEditing.Edit) {
     _ = countsRenders("composer")
-    let previous = last
+    let prev = last
     last = edit
     editing.sync(edit)
     let rules = editing.rules(edit)
-    let (first, oldCollapsed, folded) = (previous == nil, previous.map(collapsed), collapsed(edit))
-    let typing = first || previous?.draft != edit.draft
-    if first || oldCollapsed != folded || previous?.error != edit.error {
+    let (first, oldFold, folded) = (prev == nil, prev.map(collapsed), collapsed(edit))
+    let typing = first || prev?.draft != edit.draft
+    if first || oldFold != folded || prev?.error != edit.error {
       updateSurroundings(edit, folded: folded)
     }
-    if first || previous?.shell != edit.shell {
-      hint.content =
-        input.isCLI ? nil : edit.shell.map { ComposerShellHintRow(hint: $0).makeView(in: context) }
+    if first || prev?.shell != edit.shell {
+      hint.content = input.isCLI ? nil : edit.shell.map { composerShellHint($0, in: ctx) }
     }
-    if typing || previous?.dismissed != edit.dismissed || previous?.highlighted != edit.highlighted
-    {
-      suggestions.refresh(editing.suggestions, in: context)
+    if typing || prev?.dismissed != edit.dismissed || prev?.highlighted != edit.highlighted {
+      editing.refreshSuggestions(suggestions)
       let claimed = editing.keyboard(rules: rules).claimsEscape
       if !hasPublished || claimed != lastClaim {
         lastClaim = claimed
-        context.composerClaimsEscape?(claimed)
+        ctx.composerClaimsEscape?(claimed)
       }
     }
     if typing {
@@ -230,18 +211,17 @@ final class NativeComposerView: NativeSlot {
       }
     }
     hasPublished = true
-    pill.editor.mount(
-      editing.editor(edit, rules: rules), in: context.setting(\.isEnabled, editing.isEditable))
+    let editorEnv = ctx.setting(\.isEnabled, editing.isEditable)
+    pill.editor.mount(editing.editor(edit, rules: rules), in: editorEnv)
     buttons.apply(
-      editing.controls(rules), to: pill, editing: editing, folded: folded,
-      active: edit.hovered || edit.focused)
+      rules, to: pill, editing: editing, folded: folded, active: edit.hovered || edit.focused)
     pill.invalidateMeasurement()
-    if first || previous?.mode != edit.mode || previous?.focused != edit.focused
-      || previous?.shell != edit.shell || oldCollapsed != folded
+    if first || prev?.mode != edit.mode || prev?.focused != edit.focused
+      || prev?.shell != edit.shell || oldFold != folded
     {
       decorate(edit)
     }
-    if first || previous?.mode != edit.mode {
+    if first || prev?.mode != edit.mode {
       hideMode?.cancel()
       if edit.mode != nil {
         hideMode = Task { [weak editing] in
@@ -250,93 +230,146 @@ final class NativeComposerView: NativeSlot {
         }
       }
     }
-    for region in [
+    let slots = [
       delivery, error, designs, harness, queued, tray, hint, footer, connection, liveness,
-    ] {
-      let hidden = region.content == nil
-      if region.isHidden != hidden { region.isHidden = hidden }
-    }
-    (messageColumn.isHidden, belowColumn.isHidden) = (
-      messages.subviews.allSatisfy(\.isHidden), below.subviews.allSatisfy(\.isHidden)
-    )
+    ]
+    for slot in slots where slot.isHidden != (slot.content == nil) { slot.isHidden.toggle() }
+    messageColumn.isHidden = messages.subviews.allSatisfy(\.isHidden)
+    belowColumn.isHidden = below.subviews.allSatisfy(\.isHidden)
   }
   private func collapsed(_ edit: ComposerEditing.Edit) -> Bool {
-    guard context.composerLayoutStyle == .touch, input.state.purpose == .session, !edit.expanded
-    else { return false }
-    return context.usesCompactHeightComposer || (!edit.focused && !editing.rules(edit).hasContent)
+    guard ctx.composerLayoutStyle == .touch, input.state.purpose == .session, !edit.expanded else {
+      return false
+    }
+    return ctx.usesCompactHeightComposer || (!edit.focused && !editing.rules(edit).hasContent)
   }
   private func decorate(_ edit: ComposerEditing.Edit) {
     surface.configure(
-      in: context, cli: input.isCLI, startCard: input.isStartCard,
-      collapsed: collapsed(edit) && !context.usesPhonePortraitComposer, targeted: targeted,
-      edit: edit)
+      in: ctx, cli: input.isCLI, startCard: input.isStartCard,
+      collapsed: collapsed(edit) && !ctx.usesPhonePortraitComposer, targeted: targeted, edit: edit)
+  }
+  private func mountStatus(
+    in slot: NativeSlot, kind: ComposerStatus.Kind, update: (ComposerStatus) -> Void
+  ) {
+    let cur = (slot.content as? ComposerStatus).flatMap { $0.kind == kind ? $0 : nil }
+    let status = cur ?? ComposerStatus(kind)
+    update(status)
+    if slot.content !== status { slot.content = status }
   }
   private func updateSurroundings(_ edit: ComposerEditing.Edit, folded: Bool) {
-    let (state, actions, touch) = (
-      input.state, input.actions, context.composerLayoutStyle == .touch
-    )
+    let (state, actions, touch) = (input.state, input.actions, ctx.composerLayoutStyle == .touch)
     error.content = edit.error.map {
       ErrorBanner(
         message: $0, dismiss: { [weak editing] in editing?.attachmentError.value = nil },
         identifier: "composer-attachment-error"
-      ).makeView(in: context)
+      ).makeView(in: ctx)
     }
-    if touch && !input.isCLI && (state.tray != nil || state.context != nil)
+    let showTray =
+      touch && !input.isCLI && (state.tray != nil || state.context != nil)
       && (!folded || state.context?.unavailableReason != nil)
-    {
-      let source = ComposerTrayView(
+    if showTray {
+      let model = ComposerTrayView(
         tray: state.tray ?? ComposerTray(), context: state.context, actions: actions.extras,
         showsContextDetails: input.showsContextDetails)
-      if let current = tray.content as? ComposerStatus {
-        source.update(current, in: context)
-      } else {
-        tray.content = source.makeView(in: context)
-      }
+      mountStatus(in: tray, kind: .tray) { model.update($0, in: ctx) }
     } else {
       tray.content = nil
     }
     if input.isCLI {
-      let source = CLIStatusLine(
+      let cli = CLIStatusLine(
         state: state, actions: actions, warnings: editing.warnings,
         showsWarnings: editing.warningsShown)
-      if let current = footer.content as? ComposerStatus, current.kind == .cli {
-        source.update(current, in: context)
-      } else {
-        footer.content = source.makeView(in: context)
-      }
+      mountStatus(in: footer, kind: .cli) { cli.update($0, in: ctx) }
     } else if !touch {
       let target = input.isStartCard ? buttons.startFooter : footer
       if input.isStartCard { footer.content = nil } else { buttons.startFooter.content = nil }
-      let source = ComposerFooter(
-        state: state, actions: actions, isEditable: editing.isEditable,
-        showsContextDetails: input.showsContextDetails, startCard: input.isStartCard)
-      if let current = target.content as? ComposerStatus, current.kind == .footer {
-        source.update(current, in: context)
-      } else {
-        target.content = source.makeView(in: context)
+      mountStatus(in: target, kind: .footer) { status in
+        status.apply(
+          state, actions: actions, in: ctx, isEditable: editing.isEditable,
+          details: input.showsContextDetails
+        ) {
+          let row = footerRow(status)
+          return ctx.composerFillsWindow ? vCol([contentDivider(), row]) : row
+        }
       }
     } else {
       footer.content = nil
     }
   }
+  private func footerRow(_ status: ComposerStatus) -> NativeView {
+    let (state, actions) = (input.state, status.menus.forwarded)
+    let trayView = ComposerTrayView(
+      tray: state.tray ?? ComposerTray(), context: state.context, actions: input.actions.extras,
+      showsContextDetails: input.showsContextDetails)
+    let choosableHosts = state.hosts.flatMap { $0.isLocked ? nil : $0 }
+    if input.isStartCard {
+      let lead = hRow(Gap.medium)
+      if let hosts = choosableHosts, !input.showsContextDetails {
+        lead.append(HostChip(hosts: hosts, actions: actions.extras).makeView(in: ctx))
+      } else if trayView.hasLeadingItems {
+        lead.append(trayView.leadingItems(status, in: ctx))
+      }
+      if state.approvalModes != nil { lead.append(status.approvals) }
+      lead.identify("composer-tray")
+      let minW = lead.contentSizeThatFits().width
+      return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small)
+        .named("composer-footer")
+    }
+    let (indicators, lead) = (state.tray?.indicators ?? .init(), hRow(Gap.medium))
+    if let hosts = choosableHosts {
+      lead.append(
+        HostChip(hosts: hosts, actions: actions.extras, showsName: false).makeView(in: ctx))
+    }
+    if trayView.hasLeadingItems {
+      lead.append(trayView.leadingItems(status, in: ctx), share: 1, hugs: true)
+    }
+    if !indicators.isEmpty { lead.append(status.indicators) }
+    let trail = FlowLayout(spacing: Gap.medium)
+    if actions.extras.isPlanOn, state.purpose == .session {
+      let cap = ctx.note("Plan mode", "doc.text", color: .primaryText)
+      cap.explain("The agent plans and asks before making changes")
+      let badge = ContentMenuHost(cap) { _ in
+        actions.extras.togglePlan.map { [.item("Exit Plan mode", run: $0)] } ?? []
+      }
+      badge.configureAccessibility(
+        id: "composer-plan-mode", label: "Plan mode", role: .group, isElement: true)
+      trail.addSubview(badge)
+    }
+    if state.configuration != nil { trail.addSubview(status.model) }
+    if state.approvalModes != nil { trail.addSubview(status.approvals) }
+    if state.tray?.contextFraction != nil { trail.addSubview(status.usage) }
+    let hasLead =
+      choosableHosts != nil || !indicators.isEmpty
+      || ((state.tray != nil || state.context != nil) && trayView.hasLeadingItems)
+    let bar = NativeStack(insets: .edges(Gap.small, 0))
+    if hasLead {
+      var minW: CGFloat = 140
+      if !indicators.isEmpty {
+        let fixed = status.indicators.contentSizeThatFits().width
+        let hasOther = trayView.hasLeadingItems || choosableHosts != nil
+        minW = hasOther ? minW + lead.spacing + fixed : max(minW, fixed)
+      }
+      bar.append(
+        ContentPair(lead.named("composer-tray"), trail, minimumLeading: minW, spacing: Gap.small))
+    } else {
+      bar.alignment = .end
+      bar.append(trail)
+    }
+    return bar.named("composer-footer")
+  }
   #if os(iOS)
     override var keyCommands: [UIKeyCommand] {
-      guard !context.isTabContentHidden, context.isActiveTabPane, editing.isEditable else {
-        return []
-      }
-      var commands = [
-        AppShortcuts.dictate.command("Dictate", action: #selector(dictate)),
-        AppShortcuts.expandEditor.command("Expand Editor", action: #selector(expand)),
+      guard !ctx.isTabContentHidden, ctx.isActiveTabPane, editing.isEditable else { return [] }
+      let cmds: [(Bool, AppShortcut, String, Selector)] = [
+        (true, AppShortcuts.dictate, "Dictate", #selector(dictate)),
+        (true, AppShortcuts.expandEditor, "Expand Editor", #selector(expand)),
+        (
+          input.state.isRunning && !input.state.isStopping, AppShortcuts.stopAgent, "Stop",
+          #selector(stop)
+        ), (ctx.commandReturnOwner != .approve, AppShortcuts.send, "Send", #selector(send)),
+        (true, AppShortcuts.sendAlternative, "Alternate Send", #selector(alternate)),
       ]
-      if input.state.isRunning && !input.state.isStopping {
-        commands.append(AppShortcuts.stopAgent.command("Stop", action: #selector(stop)))
-      }
-      if context.commandReturnOwner != .approve {
-        commands.append(AppShortcuts.send.command("Send", action: #selector(send)))
-      }
-      commands.append(
-        AppShortcuts.sendAlternative.command("Alternate Send", action: #selector(alternate)))
-      return commands
+      return cmds.compactMap { $0.0 ? $0.1.command($0.2, action: $0.3) : nil }
     }
     @objc private func dictate() { editing.dictate() }
     @objc private func expand() { editing.expanded.value.toggle() }
@@ -345,61 +378,12 @@ final class NativeComposerView: NativeSlot {
     @objc private func alternate() { _ = editing.keyboard.handleReturn([.command, .option]) }
   #endif
 }
-/// Composer layout style for desktop card or touch bar presentation.
-nonisolated public enum ComposerLayoutStyle: Hashable, Sendable {
-  /// Desktop card layout.
-  case card
-  /// Compact touch bar layout that expands when active.
-  case touch
-  /// Default layout style for the current platform.
-  public static var platformDefault: Self { platformValue(mac: .card, ios: .touch) }
-  @MainActor var sendCircle: CGFloat {
-    self == .touch ? ComposerBarMetrics.sendCircle : ComposerPillMetrics.button
-  }
-  @MainActor var sendTarget: CGFloat {
-    self == .touch
-      ? max(Theme.Control.target, ComposerBarMetrics.sendCircle) : ComposerPillMetrics.row
-  }
-  @MainActor var sendCornerRadius: CGFloat {
-    self == .touch ? sendCircle / 2 : ComposerPillMetrics.buttonRadius
-  }
-}
-extension NativeViewContext {
-  /// Composer layout style override.
-  public var composerLayoutStyle: ComposerLayoutStyle {
-    get { self[ComposerLayoutStyleOption.self] }
-    set { self[ComposerLayoutStyleOption.self] = newValue }
-  }
-  private enum ComposerLayoutStyleOption: NativeContextKey {
-    static let defaultValue: ComposerLayoutStyle = .platformDefault
-  }
-  /// Whether the composer fills its entire window (for example, the floating New Agent panel).
-  public var composerFillsWindow: Bool {
-    get { self[ComposerFillsWindowOption.self] }
-    set { self[ComposerFillsWindowOption.self] = newValue }
-  }
-  private enum ComposerFillsWindowOption: NativeContextKey { static let defaultValue = false }
-}
-enum ComposerBarMetrics {
-  static let (collapsedVerticalPadding, collapsedHorizontalPadding): (CGFloat, CGFloat) = (2, 6)
-  static let openPadding = ContentInsets(top: 6, leading: 10, bottom: 4, trailing: 6)
-  static let outerPadding: CGFloat = 6
-  static let maxLines = 6
-  static let (sendCircle, modeWidth): (CGFloat, CGFloat) = (36, 96)
-}
-enum ComposerPillMetrics {
-  static let (padding, row, button): (CGFloat, CGFloat, CGFloat) = (8, 32, 28)
-  static let buttonRadius: CGFloat = 8
-}
 final class ComposerPillLayout: NativeLayoutView {
-  let (leading, editor) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
-  let trailing = NativeSlot(frame: .zero)
-  var spacing: CGFloat = Theme.Spacing.extraSmall
-  var usesPill = true
-  var minimumEditorHeight: CGFloat = 0
+  let (leading, editor, trailing) = (NativeSlot(), NativeSlot(), NativeSlot())
+  var (spacing, usesPill, minimumEditorHeight): (CGFloat, Bool, CGFloat) = (Gap.extraSmall, true, 0)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for child in [leading, editor, trailing] { addSubview(child) }
+    addSubviews([leading, editor, trailing])
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layout(width: limit.width, rect: nil)
@@ -407,142 +391,36 @@ final class ComposerPillLayout: NativeLayoutView {
   override func arrange(in rect: CGRect) { _ = layout(width: rect.width, rect: rect) }
   private func layout(width proposal: CGFloat?, rect: CGRect?) -> CGSize {
     let (left, right) = (leading.contentSizeThatFits(), trailing.contentSizeThatFits())
-    let (leadingGap, trailingGap) = (left.width > 0 ? spacing : 0, right.width > 0 ? spacing : 0)
-    let controlWidth = left.width + right.width + leadingGap + trailingGap
-    let width = proposal ?? controlWidth + 320
-    let stacked = controlWidth > 0 && width - controlWidth < 96
-    let editorWidth = max(0, stacked ? width : width - controlWidth)
-    let measured = max(minimumEditorHeight, editor.contentSizeThatFits(width: editorWidth).height)
-    let padding = usesPill ? Theme.Spacing.small - Theme.Spacing.tiny : 0
-    let line = max(usesPill ? ComposerPillMetrics.row : 0, measured + 2 * padding)
-    let available = max(0, width - left.width - leadingGap)
-    let controls = stacked ? trailing.contentSizeThatFits(width: available) : right
-    let height =
-      stacked
-      ? line + spacing + max(left.height, controls.height) : max(line, left.height, controls.height)
+    let (leadGap, trailGap) = (left.width > 0 ? spacing : 0, right.width > 0 ? spacing : 0)
+    let ctrlW = left.width + right.width + leadGap + trailGap
+    let width = proposal ?? ctrlW + 320
+    let stacked = ctrlW > 0 && width - ctrlW < 96
+    let editorW = max(0, stacked ? width : width - ctrlW)
+    let measured = max(minimumEditorHeight, editor.contentSizeThatFits(width: editorW).height)
+    let pad = usesPill ? Gap.small - Gap.tiny : 0
+    let line = max(usesPill ? ComposerPillMetrics.row : 0, measured + 2 * pad)
+    let avail = max(0, width - left.width - leadGap)
+    let ctrls = stacked ? trailing.contentSizeThatFits(width: avail) : right
+    let ctrlH = max(left.height, ctrls.height)
+    let height = stacked ? line + spacing + ctrlH : max(line, ctrlH)
     if let rect {
       let rtl = isLayoutRightToLeft
-      let offset = stacked ? 0 : (rtl ? right.width + trailingGap : left.width + leadingGap)
-      let endWidth = min(available, controls.width)
-      let rowHeight = max(
-        left.height, controls.height, usesPill && !stacked ? ComposerPillMetrics.row : 0)
-      let center = rect.maxY - rowHeight / 2
-      leading.place(
-        x: rtl ? rect.maxX - left.width : rect.minX, y: center - left.height / 2, width: left.width,
-        height: left.height)
-      trailing.place(
-        x: rtl ? rect.minX : rect.maxX - endWidth, y: center - controls.height / 2, width: endWidth,
-        height: controls.height)
-      editor.place(
-        x: rect.minX + offset, y: rect.minY + (stacked ? 0 : height - line) + (line - measured) / 2,
-        width: editorWidth, height: measured)
+      let offset = stacked ? 0 : (rtl ? right.width + trailGap : left.width + leadGap)
+      let endW = min(avail, ctrls.width)
+      let mid = rect.maxY - max(ctrlH, usesPill && !stacked ? ComposerPillMetrics.row : 0) / 2
+      let leftX = rtl ? rect.maxX - left.width : rect.minX
+      let rightX = rtl ? rect.minX : rect.maxX - endW
+      leading.place(x: leftX, y: mid - left.height / 2, width: left.width, height: left.height)
+      trailing.place(x: rightX, y: mid - ctrls.height / 2, width: endW, height: ctrls.height)
+      let top = rect.minY + (stacked ? 0 : height - line) + (line - measured) / 2
+      editor.place(x: rect.minX + offset, y: top, width: editorW, height: measured)
     }
     return CGSize(width: width, height: height)
   }
 }
-struct ComposerFooter {
-  let state: ComposerViewState
-  let actions: ComposerActions
-  let isEditable: Bool
-  let showsContextDetails: Bool
-  var startCard = false
-  private var tray: ComposerTrayView {
-    ComposerTrayView(
-      tray: state.tray ?? ComposerTray(), context: state.context, actions: actions.extras,
-      showsContextDetails: showsContextDetails)
-  }
-  private var choosableHosts: ComposerHosts? { state.hosts.flatMap { $0.isLocked ? nil : $0 } }
-  private var indicators: ComposerTaskIndicators { state.tray?.indicators ?? .init() }
-  private var hasLeading: Bool {
-    choosableHosts != nil || !indicators.isEmpty
-      || ((state.tray != nil || state.context != nil) && tray.hasLeadingItems)
-  }
-  static let shortestLeadingWidth: CGFloat = 140
-  func makeView(in context: NativeViewContext) -> ComposerStatus {
-    let status = ComposerStatus(.footer)
-    update(status, in: context)
-    return status
-  }
-  func update(_ status: ComposerStatus, in context: NativeViewContext) {
-    status.apply(
-      state, actions: actions, in: context, isEditable: isEditable, details: showsContextDetails
-    ) {
-      let content = row(status, in: context)
-      return context.composerFillsWindow
-        ? NativeStack(spacing: Theme.Spacing.small, views: [contentDivider(), content]) : content
-    }
-  }
-  private func row(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView {
-    if startCard { return startControls(status, in: context) }
-    let actions = status.menus.forwarded
-    let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
-    if let hosts = choosableHosts {
-      leading.append(
-        HostChip(hosts: hosts, actions: actions.extras, showsName: false).makeView(in: context))
-    }
-    if tray.hasLeadingItems {
-      leading.append(tray.leadingItems(status, in: context), share: 1, hugs: true)
-    }
-    if !indicators.isEmpty { leading.append(status.indicators) }
-    let trailing = FlowLayout(spacing: Theme.Spacing.medium)
-    if actions.extras.isPlanOn, state.purpose == .session {
-      trailing.addSubview(PlanModeBadge(exit: actions.extras.togglePlan).makeView(in: context))
-    }
-    if state.configuration != nil { trailing.addSubview(status.model) }
-    if state.approvalModes != nil { trailing.addSubview(status.approvals) }
-    if state.tray?.contextFraction != nil { trailing.addSubview(status.usage) }
-    let footer = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 0))
-    if hasLeading {
-      var minimum = Self.shortestLeadingWidth
-      if !indicators.isEmpty {
-        let fixed = status.indicators.contentSizeThatFits().width
-        minimum =
-          tray.hasLeadingItems || choosableHosts != nil
-          ? minimum + leading.spacing + fixed : max(minimum, fixed)
-      }
-      footer.append(
-        ContentPair(
-          leading.named("composer-tray"), trailing, minimumLeading: minimum,
-          spacing: Theme.Spacing.small))
-    } else {
-      footer.alignment = .end
-      footer.append(trailing)
-    }
-    return footer.named("composer-footer")
-  }
-  private func startControls(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView
-  {
-    let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
-    if let hosts = choosableHosts, !showsContextDetails {
-      leading.append(
-        HostChip(hosts: hosts, actions: status.menus.forwarded.extras).makeView(in: context))
-    } else if tray.hasLeadingItems {
-      leading.append(tray.leadingItems(status, in: context))
-    }
-    if state.approvalModes != nil { leading.append(status.approvals) }
-    leading.identify("composer-tray")
-    return ContentPair(
-      leading, status.model, minimumLeading: leading.contentSizeThatFits().width,
-      spacing: Theme.Spacing.small
-    ).named("composer-footer")
-  }
-}
-struct PlanModeBadge {
-  let exit: (@MainActor () -> Void)?
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let label = contentCaption("Plan mode", symbol: "doc.text", in: context, color: .primaryText)
-    label.explain("The agent plans and asks before making changes")
-    let badge = ContentMenuHost(label) { _ in
-      exit.map { [.action(.init(title: "Exit Plan mode", run: $0))] } ?? []
-    }
-    badge.configureAccessibility(
-      id: "composer-plan-mode", label: "Plan mode", role: .group, isElement: true)
-    return badge
-  }
-}
 final class ComposerCardSurface: NativeSlot {
-  let card = NativeStack(spacing: Theme.Spacing.small)
-  private let (background, hud) = (ThemeBackdrop(.glass(), in: .init()), NativeSlot(frame: .zero))
+  let card = vCol()
+  private let (background, hud) = (ThemeBackdrop(.glass(), in: .init()), NativeSlot())
   override init(frame: CGRect) {
     super.init(frame: frame)
     content = card
@@ -550,68 +428,66 @@ final class ComposerCardSurface: NativeSlot {
     hud.setInteractionEnabled(false)
   }
   func configure(
-    in context: NativeViewContext, cli: Bool, startCard: Bool = false, collapsed: Bool,
-    targeted: Bool, edit: ComposerEditing.Edit
+    in ctx: NativeViewContext, cli: Bool, startCard: Bool = false, collapsed: Bool, targeted: Bool,
+    edit: ComposerEditing.Edit
   ) {
-    let (touch, shell, fills) = (
-      context.composerLayoutStyle == .touch, edit.shell != nil && !cli, context.composerFillsWindow
-    )
+    let touch = ctx.composerLayoutStyle == .touch
+    let (shell, fills) = (edit.shell != nil && !cli, ctx.composerFillsWindow)
+    let startPad = ContentInsets(
+      top: Gap.medium, leading: Gap.medium, bottom: Gap.small, trailing: Gap.medium)
+    let cliVert = touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding
+    let touchPad = collapsed ? .edges(6, 2) : ComposerBarMetrics.openPadding
     card.insets =
       cli
-      ? .init(
-        horizontal: 0, vertical: touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding)
-      : startCard
-        ? .init(
-          top: Theme.Spacing.medium, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-          trailing: Theme.Spacing.medium)
-        : touch
-          ? (collapsed
-            ? .init(
-              horizontal: ComposerBarMetrics.collapsedHorizontalPadding,
-              vertical: ComposerBarMetrics.collapsedVerticalPadding)
-            : ComposerBarMetrics.openPadding) : .init(ComposerPillMetrics.padding)
-    card.spacing = collapsed || context.usesPhonePortraitComposer ? 0 : Theme.Spacing.small
+      ? .edges(0, cliVert)
+      : (startCard ? startPad : (touch ? touchPad : .init(ComposerPillMetrics.padding)))
+    card.spacing = collapsed || ctx.usesPhonePortraitComposer ? 0 : Gap.small
     let radius: CGFloat =
       cli || fills ? 0 : (startCard ? Theme.Radius.large : Theme.Radius.composer)
-    let style: ThemeBackdrop.Style =
-      cli ? .card(tint: .system(context.cliPalette.composerBand.color)) : .glass()
     if fills && !cli {
       if card.backdrop != nil { card.backdrop = nil }
     } else if startCard && !cli {
-      ComposerPlatform.configureStartCardSurface(
-        on: card, background: background, radius: radius, focused: edit.focused, in: context)
+      #if os(macOS)
+        if let surf = card.backdrop as? NewSessionSurface {
+          surf.configure(in: ctx, focused: edit.focused)
+        } else {
+          card.backdrop = NewSessionSurface(.prompt, in: ctx, focused: edit.focused)
+        }
+      #else
+        background.configure(.card(), in: ctx, radius: radius)
+        card.backdrop = background
+      #endif
     } else {
-      background.configure(style, in: context, radius: radius)
+      let style: ThemeBackdrop.Style =
+        cli ? .card(tint: .system(ctx.cliPalette.composerBand.color)) : .glass()
+      background.configure(style, in: ctx, radius: radius)
       if card.backdrop !== background { card.backdrop = background }
     }
-    guard let layer = composerLayer else { return }
+    guard let layer = backingLayer else { return }
     let stroke: ThemeColor = shell ? .accent : (targeted ? Theme.focus : .border)
-    (layer.cornerRadius, layer.cornerCurve, layer.borderColor) = (
-      radius, .continuous, stroke.resolve(in: context).cgColor
-    )
-    let fallback = context.flattensGlass || context.accessibilityReduceTransparency
+    (layer.cornerRadius, layer.cornerCurve) = (radius, .continuous)
+    layer.borderColor = ctx.tint(stroke).cgColor
+    let fallback = ctx.flattensGlass || ctx.accessibilityReduceTransparency
     layer.borderWidth =
       shell || targeted ? 1.5 : (!startCard && !fills && !cli && edit.focused ? 1 : 0)
-    (layer.shadowColor, layer.shadowRadius, layer.shadowOffset) = (
-      NativeColor.black.cgColor, 10, .init(width: 0, height: 3)
-    )
+    layer.shadowOffset = .init(width: 0, height: 3)
     if startCard && !cli {
-      (layer.shadowColor, layer.shadowRadius, layer.shadowOpacity) = (
-        (context.isDark ? NativeColor.black : ThemeColor.accent.resolve(in: context)).cgColor,
-        context.isDark ? 8 : 18,
-        context.isDark ? (edit.focused ? 0.42 : 0.34) : (edit.focused ? 0.16 : 0.12)
-      )
+      let tint = ctx.isDark ? NativeColor.black : ctx.tint(.accent)
+      (layer.shadowColor, layer.shadowRadius) = (tint.cgColor, ctx.isDark ? 8 : 18)
+      layer.shadowOpacity =
+        ctx.isDark ? (edit.focused ? 0.42 : 0.34) : (edit.focused ? 0.16 : 0.12)
     } else {
-      layer.shadowOpacity = fallback && !fills && !cli ? (context.isDark ? 0.3 : 0.08) : 0
+      (layer.shadowColor, layer.shadowRadius) = (NativeColor.black.cgColor, 10)
+      layer.shadowOpacity = fallback && !fills && !cli ? (ctx.isDark ? 0.3 : 0.08) : 0
     }
-    hud.content = edit.mode.map { ApprovalModeHUD(option: $0).makeView(in: context) }
+    hud.content = edit.mode.map { composerApprovalModeHUD($0, in: ctx) }
   }
   override func arrange(in rect: CGRect) {
     card.place(in: rect)
     guard hud.content != nil else { return }
     let size = hud.contentSizeThatFits(width: rect.width)
     hud.place(
-      x: rect.midX - size.width / 2, y: rect.minY - Theme.Spacing.extraLarge, width: size.width,
+      x: rect.midX - size.width / 2, y: rect.minY - Gap.extraLarge, width: size.width,
       height: size.height)
   }
 }

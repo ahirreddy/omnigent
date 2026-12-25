@@ -51,8 +51,8 @@ private func fixture(_ name: String) throws -> Data {
     let oidc = try await oidcHost.core().discoverServer(serverUrl: "localhost:6767/omnigent")
     let unk = try await TestHost(.success(jsonResp(try fixture("unknown-mode.json")))).core()
       .discoverServer(serverUrl: srv)
-    let miss = try await TestHost(.success(jsonResp(Data("{}".utf8), 404))).core()
-      .discoverServer(serverUrl: srv + "/")
+    let miss = try await TestHost(.success(jsonResp(Data("{}".utf8), 404))).core().discoverServer(
+      serverUrl: srv + "/")
     let exp = ServerDiscovery(
       baseUrl: "http://localhost:6767/omnigent", serverName: "Omnigent Dev",
       serverVersion: "0.18.0", minClientVersion: nil, authMode: .oidc,
@@ -71,8 +71,7 @@ private func fixture(_ name: String) throws -> Data {
       (
         Result<HttpResponse, TransportError>.failure(.Offline(message: msg)), srv,
         CoreError.Transport(kind: .offline, message: "offline: \(msg)")
-      ),
-      (.success(jsonResp(Data("boom".utf8), 503)), srv, .HttpStatus(status: 503, body: "boom")),
+      ), (.success(jsonResp(Data("boom".utf8), 503)), srv, .HttpStatus(status: 503, body: "boom")),
       (.success(jsonResp(Data())), "  ", .InvalidUrl(message: "Server URL is empty.")),
     ]
     for (reply, url, err) in errCases {

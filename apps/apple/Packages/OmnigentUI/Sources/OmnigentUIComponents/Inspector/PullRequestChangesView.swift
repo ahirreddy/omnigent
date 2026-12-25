@@ -33,17 +33,15 @@ public struct PullRequestChangesView {
   }
 }
 private final class RequestChangesContent: NativeLayoutView {
-  private var input: PullRequestChangesView?
-  private var ctx = NativeViewContext()
-  private var manualSidebar: Bool?
+  private var (input, ctx) = (nil as PullRequestChangesView?, NativeViewContext())
+  private var (manualSidebar, inlineFilterOpen, showingDiff) = (nil as Bool?, false, false)
   private let width = NativeValue<CGFloat>.local(192)
-  private var inlineFilterOpen = false
-  private let (findFocused, notices) = (NativeValue<Bool>.local(false), NativeSlot())
-  private let (bar, inline, filter) = (PullRequestChangesToolbar(), NativeSlot(), NativeSlot())
+  private let findFocused = NativeValue<Bool>.local(false)
+  private let (notices, bar) = (NativeSlot(), PullRequestChangesToolbar())
+  private let (inline, filter) = (NativeSlot(), NativeSlot())
   private let (commit, tree) = (NativeSlot(), NativeSlot())
-  private let (divider, document) = (contentDivider(vertical: true), NativeSlot())
-  private var showingDiff = false
-  private let failure = NativeSlot()
+  private let (document, failure) = (NativeSlot(), NativeSlot())
+  private let divider = contentDivider(vertical: true)
   private var showsSidebar: Bool { manualSidebar ?? !isCompactHorizontalSizeClass }
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -51,14 +49,12 @@ private final class RequestChangesContent: NativeLayoutView {
     inline.content = NativeStack(views: [filter, contentDivider()])
     let row = NativeStack(.horizontal, views: [tree, divider])
     row.append(document, share: 1)
-    let column = NativeStack(views: [notices, bar, inline, commit])
-    column.append(row, share: 1)
-    column.append(failure)
-    addSubview(column)
+    let top: [NativeView] = [notices, bar, inline, commit]
+    addSubview(NativeStack.columnFilling(top, fill: row, trailing: [failure]))
     onHorizontalSizeClassChange { [weak self] in
-      guard let self, self.manualSidebar == nil, let input = self.input else { return }
-      self.inlineFilterOpen = !self.showsSidebar && !input.state.pathFilter.isEmpty
-      self.refreshSidebar(input)
+      guard let self, manualSidebar == nil, let input else { return }
+      inlineFilterOpen = !showsSidebar && !input.state.pathFilter.isEmpty
+      refreshSidebar(input)
     }
   }
   func show(_ input: PullRequestChangesView, in ctx: NativeViewContext) {
@@ -69,16 +65,10 @@ private final class RequestChangesContent: NativeLayoutView {
     }
     refreshSidebar(input)
     updateDocument(input)
-    if input.state.localCommentsFailed {
-      let row = prRow(insets: .init(Theme.Spacing.small))
-      row.append(ctx.prLabel("Local comments could not be loaded.", color: .primaryText), share: 1)
-      if let retry = input.actions.retryLocalComments {
-        row.append(ContentAction("Retry", in: ctx, action: retry))
-      }
-      failure.content = row
-    } else {
-      failure.content = nil
-    }
+    let retry = input.actions.retryLocalComments.map { ContentAction("Retry", in: ctx, action: $0) }
+    let errLabel = ctx.prLabel("Local comments could not be loaded.", color: .primaryText)
+    failure.content =
+      input.state.localCommentsFailed ? NativeStack.spread(errLabel, [retry], insets: .small) : nil
     requestLayout()
   }
   private func buildNotices(
@@ -86,7 +76,7 @@ private final class RequestChangesContent: NativeLayoutView {
   ) -> NativeView {
     let column = NativeStack()
     func addRow() -> NativeStack {
-      let row = prRow(insets: .init(Theme.Spacing.small))
+      let row = hRow(insets: .small)
       column.append(row)
       column.append(contentDivider())
       return row
@@ -96,14 +86,10 @@ private final class RequestChangesContent: NativeLayoutView {
       if state.hasMoreThreads, let load = actions.loadMoreThreads {
         notice.append(ContentAction("Load more conversations", in: ctx, action: load))
       }
-      if let text = state.reviewNotice {
-        notice.append(ctx.prLabel(text, color: Theme.failure.resolve(in: ctx)), share: 1)
-      }
+      if let text = state.reviewNotice { notice.append(ctx.prErr(text), share: 1) }
     }
     if let text = state.listingNotice { addRow().append(ctx.prLabel(text), share: 1) }
-    if let text = state.coverageNote {
-      addRow().append(ctx.prLabel(text, style: .caption1), share: 1)
-    }
+    if let text = state.coverageNote { addRow().append(ctx.prCap(text), share: 1) }
     if state.showsResetNotice {
       let reset = addRow().named("pr-viewed-reset")
       reset.append(
@@ -116,33 +102,32 @@ private final class RequestChangesContent: NativeLayoutView {
     return column
   }
   private func refreshSidebar(_ input: PullRequestChangesView) {
+    let state = input.state
     bar.isHidden = !input.showsToolbar
     if input.showsToolbar {
       bar.show(
         input, sidebar: showsSidebar, inline: inlineFilterOpen, focus: findFocused,
         toggleSidebar: { [weak self] in
-          guard let self, let input = self.input else { return }
-          self.manualSidebar = !self.showsSidebar
-          self.inlineFilterOpen = !self.showsSidebar && !input.state.pathFilter.isEmpty
-          self.refreshSidebar(input)
+          guard let self, let cur = self.input else { return }
+          manualSidebar = !showsSidebar
+          inlineFilterOpen = !showsSidebar && !cur.state.pathFilter.isEmpty
+          refreshSidebar(cur)
         },
         toggleInline: { [weak self] in
-          guard let self, let input = self.input else { return }
-          self.inlineFilterOpen.toggle()
-          if !self.inlineFilterOpen { input.actions.setPathFilter?("") }
-          self.refreshSidebar(input)
+          guard let self, let cur = self.input else { return }
+          inlineFilterOpen.toggle()
+          if !inlineFilterOpen { cur.actions.setPathFilter?("") }
+          refreshSidebar(cur)
         }, in: ctx)
     }
-    inline.isHidden =
-      showsSidebar || !inlineFilterOpen || !input.state.offersFilter || input.showsCommits
+    inline.isHidden = showsSidebar || !inlineFilterOpen || !state.offersFilter || input.showsCommits
     if !inline.isHidden {
-      showPathFilter(input.state.pathFilter, set: input.actions.setPathFilter, in: filter, ctx: ctx)
+      showPathFilter(state.pathFilter, set: input.actions.setPathFilter, in: filter, ctx: ctx)
     }
     let hideTree = !showsSidebar || input.showsCommits
     (tree.isHidden, divider.isHidden) = (hideTree, hideTree)
     if !hideTree {
-      tree.reuse { RequestFileTree() }.show(
-        input.state, actions: input.actions, width: width, in: ctx)
+      tree.reuse(RequestFileTree.init).show(state, actions: input.actions, width: width, in: ctx)
     }
     invalidateMeasurement()
   }
@@ -150,14 +135,12 @@ private final class RequestChangesContent: NativeLayoutView {
     switch input.state.body {
     case .commits(let state):
       showingDiff = false
-      document.reuse { RequestCommitContent() }.show(state, actions: input.actions, in: ctx)
+      document.reuse(RequestCommitContent.init).show(state, actions: input.actions, in: ctx)
     case .message(let text, let loading, let action):
       showingDiff = false
-      let body = prCol(insets: .init(Theme.Spacing.large), alignment: .center)
-      if loading { body.append(inspectorSpinner()) }
-      body.append(ctx.prLabel(text))
-      if let action { body.append(ContentAction(action.title, in: ctx, action: action.run)) }
-      document.content = inspectorCentered(body)
+      let btn = action.map { ContentAction($0.title, in: ctx, action: $0.run) }
+      let items: [NativeView?] = [loading ? inspectorSpinner() : nil, ctx.prLabel(text), btn]
+      document.content = inspectorCentered(vCol(items, insets: .large, alignment: .center))
     case .diff(let diff):
       let list = StackedDiffList(content: diff, actions: input.actions.diff)
       document.mountOrUpdate(
@@ -198,16 +181,14 @@ private final class RequestChangesContent: NativeLayoutView {
 }
 private final class PullRequestChangesToolbar: NativeSlot {
   private let (mode, since, buttons) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let (progress, options, find) = (NativeSlot(), NativeSlot(), RequestFindBar())
-  private let divider = contentDivider()
+  private let (progress, options) = (NativeSlot(), NativeSlot())
+  private let (find, divider) = (RequestFindBar(), contentDivider())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let controls = NativeStack(
-      insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall),
-      views: [
-        FlowLayout(spacing: Theme.Spacing.small, views: [mode, since, buttons, progress, options])
-      ])
-    content = NativeStack(views: [controls, divider, find, contentDivider()])
+    let flow = FlowLayout(spacing: Space.small, views: [mode, since, buttons, progress, options])
+    content = NativeStack(views: [
+      NativeStack(insets: .compactBar, views: [flow]), divider, find, contentDivider(),
+    ])
     identify("pr-changes-toolbar")
   }
   func show(
@@ -218,29 +199,29 @@ private final class PullRequestChangesToolbar: NativeSlot {
     let (state, actions) = (input.state, input.actions)
     mode.isHidden = !state.offersCommits || actions.showCommits == nil
     if !mode.isHidden, let show = actions.showCommits {
-      let segments = ContentSegments(
-        "Show changes or commits", labels: ["Changes", "Commits"],
-        selection: NativeValue({ state.showsCommitList ? 1 : 0 }, { show($0 == 1) }), in: ctx)
-      segments.content?.identify("pr-changes-mode")
-      mode.content = segments
+      let sel = NativeValue({ state.showsCommitList ? 1 : 0 }, { show($0 == 1) })
+      let seg = ContentSegments(
+        "Show changes or commits", labels: ["Changes", "Commits"], selection: sel, in: ctx)
+      seg.content?.identify("pr-changes-mode")
+      mode.content = seg
     }
     since.isHidden = state.changesSince == nil
-    if let value = state.changesSince {
-      PullRequestChangesSincePicker(state: value, actions: actions).mount(in: since, context: ctx)
+    if let val = state.changesSince {
+      PullRequestChangesSincePicker(state: val, actions: actions).mount(in: since, context: ctx)
     }
-    let bar = prRow()
+    let bar = hRow()
     if state.showsFileControls {
-      bar.append(
-        ctx.prIcon(
-          sidebar ? "Hide file list" : "Show file list",
-          sidebar ? "controls.sidebar.leading" : "controls.sidebar.squares.leading",
-          action: toggleSidebar))
+      let (label, sym) =
+        sidebar
+        ? ("Hide file list", "controls.sidebar.leading")
+        : ("Show file list", "controls.sidebar.squares.leading")
+      bar.append(ctx.prIcon(label, sym, action: toggleSidebar))
     }
-    if state.canNavigateThreads, let navigate = actions.navigateThread {
-      for (label, symbol, next) in [
+    if state.canNavigateThreads, let nav = actions.navigateThread {
+      for (label, sym, next) in [
         ("Previous unresolved conversation", "chevron.up", false),
         ("Next unresolved conversation", "chevron.down", true),
-      ] { bar.append(ctx.prIcon(label, symbol) { navigate(next) }) }
+      ] { bar.append(ctx.prIcon(label, sym) { nav(next) }) }
     }
     if state.showsFileControls, !sidebar, state.offersFilter, !input.showsCommits {
       bar.append(
@@ -257,27 +238,28 @@ private final class PullRequestChangesToolbar: NativeSlot {
     }
     (buttons.content, buttons.isHidden) = (bar, bar.subviews.isEmpty)
     progress.display(
-      state.progress.map { viewedProgressView($0, setHide: actions.setHideViewed, in: ctx) })
-    let trailing = prRow()
+      state.progress.map { viewedProgress($0, setHide: actions.setHideViewed, in: ctx) })
+    let trailing = hRow()
     if state.isLoadingThreads {
-      trailing.append(ctx.prLabel("Loading review threads", style: .caption1))
+      trailing.append(ctx.prCap("Loading review threads"))
       trailing.append(inspectorSpinner(compact: true))
     }
     if state.showsFileControls, !input.showsCommits {
       if let setLayout = actions.setLayout {
         let split = state.layout == .split
+        let (label, sym) =
+          split
+          ? ("Switch to unified view", "rectangle.split.1x2")
+          : ("Switch to split view", "rectangle.split.2x1")
         trailing.append(
-          ctx.prIcon(
-            split ? "Switch to unified view" : "Switch to split view",
-            split ? "rectangle.split.1x2" : "rectangle.split.2x1", id: "pr-diff-layout"
-          ) { setLayout(split ? .unified : .split) })
+          ctx.prIcon(label, sym, id: "pr-diff-layout") { setLayout(split ? .unified : .split) })
       }
       if let toggleAll = actions.toggleAll {
-        trailing.append(
-          ctx.prIcon(
-            state.allCollapsed ? "Expand all diffs" : "Collapse all diffs",
-            state.allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
-            action: toggleAll))
+        let (label, sym) =
+          state.allCollapsed
+          ? ("Expand all diffs", "rectangle.expand.vertical")
+          : ("Collapse all diffs", "rectangle.compress.vertical")
+        trailing.append(ctx.prIcon(label, sym, action: toggleAll))
       }
     }
     (options.content, options.isHidden) = (trailing, trailing.subviews.isEmpty)
@@ -290,24 +272,28 @@ private final class PullRequestChangesToolbar: NativeSlot {
     }
     invalidateMeasurement()
   }
-}
-private func viewedProgressView(
-  _ progress: PullRequestViewedProgress, setHide: (@MainActor (Bool) -> Void)?,
-  in ctx: NativeViewContext
-) -> NativeView {
-  let bar = makeProgressBar(fraction: Double(progress.viewed) / Double(max(progress.total, 1)))
-  bar.describeContent("Files viewed")
-  let row = FlowLayout(
-    spacing: Theme.Spacing.small,
-    views: [
-      ctx.prLabel(progress.label, style: .caption1),
-      NativeStack(alignment: .center, views: [SizedContent(bar, width: 48)]),
-    ])
-  if let setHide {
-    row.addSubview(
-      ctx.prCheck("Hide viewed", isOn: progress.hideViewed) { setHide(!progress.hideViewed) })
+  private func viewedProgress(
+    _ progress: PullRequestViewedProgress, setHide: (@MainActor (Bool) -> Void)?,
+    in ctx: NativeViewContext
+  ) -> NativeView {
+    let fraction = Double(progress.viewed) / Double(max(progress.total, 1))
+    #if os(macOS)
+      let meter = NSProgressIndicator()
+      (meter.isIndeterminate, meter.style) = (false, .bar)
+      (meter.maxValue, meter.doubleValue) = (1, fraction)
+    #else
+      let meter = UIProgressView(progressViewStyle: .default)
+      meter.progress = Float(fraction)
+    #endif
+    meter.describeContent("Files viewed")
+    let box = NativeStack(alignment: .center, views: [SizedContent(meter, width: 48)])
+    let row = FlowLayout(spacing: Space.small, views: [ctx.prCap(progress.label), box])
+    if let setHide {
+      row.addSubview(
+        ctx.prCheck("Hide viewed", isOn: progress.hideViewed) { setHide(!progress.hideViewed) })
+    }
+    return row.named("pr-viewed-progress")
   }
-  return row.named("pr-viewed-progress")
 }
 extension NativeViewContext {
   func prCheck(
@@ -315,7 +301,20 @@ extension NativeViewContext {
     toggle: @escaping @MainActor () -> Void
   ) -> ContentAction {
     let button = prAction(title, label: label ?? title, action: toggle)
-    applyCheckbox(button, isOn: isOn, buttonStyle: buttonStyle, in: self)
+    #if os(macOS)
+      button.setButtonType(buttonStyle ? .pushOnPushOff : .switch)
+      button.setSmallControlSize()
+      (button.isBordered, button.state) = (buttonStyle, isOn ? .on : .off)
+      button.contentTintColor = nil
+      if buttonStyle {
+        button.font = .monospaced(size: font(.caption1).pointSize, weight: .semibold)
+      }
+    #else
+      button.isSelected = isOn
+      button.configuration?.background.backgroundColor =
+        isOn ? controlAccent.withAlphaComponent(0.17) : nil
+      button.accessibilityValue = isOn ? "On" : "Off"
+    #endif
     return button
   }
 }
@@ -323,60 +322,55 @@ private final class RequestFindBar: NativeSlot {
   private let (field, status, controls) = (NativeSlot(), NativeSlot(), NativeSlot())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    content = NativeStack(
-      insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall),
-      views: [
-        FlowLayout(
-          spacing: Theme.Spacing.small, views: [SizedContent(field, width: 160), status, controls])
-      ])
+    let flow = FlowLayout(
+      spacing: Space.small, views: [SizedContent(field, width: 160), status, controls])
+    content = NativeStack(insets: .compactBar, views: [flow])
     identify("pr-find-bar")
   }
   func show(
     _ state: PullRequestFindState, actions: PullRequestChangesActions, focused: NativeValue<Bool>,
     in ctx: NativeViewContext
   ) {
-    field.mount(
-      SearchField(
-        "Find in changes…", text: NativeValue({ state.query }, { actions.setFindQuery?($0) }),
-        identifier: "pr-find-field", isFocused: focused,
-        submit: { actions.stepFind?(!isShiftHeld) },
-        escape: {
-          focused.value = false
-          actions.setFindOpen?(false)
-          return true
-        }), in: ctx)
+    let query = NativeValue({ state.query }, { actions.setFindQuery?($0) })
+    let search = SearchField(
+      "Find in changes…", text: query, identifier: "pr-find-field", isFocused: focused,
+      submit: {
+        #if os(macOS)
+          let shifted = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+        #else
+          let shifted = false
+        #endif
+        actions.stepFind?(!shifted)
+      },
+      escape: {
+        focused.value = false
+        actions.setFindOpen?(false)
+        return true
+      })
+    field.mount(search, in: ctx)
     (field.content as? BoundControl<SearchField>)?.control.describeContent("Find in changes")
-    let messages = prRow([
-      contentLabel(
-        state.status, font: .monospacedDigit(size: ctx.font(.caption1).pointSize),
-        color: .secondaryText
-      ).named("pr-find-status")
-    ])
-    if let hidden = state.hidden {
-      messages.append(ctx.prLabel(hidden, style: .caption1))
-      if let show = actions.showHidden {
-        messages.append(ContentAction("Show", in: ctx, action: show))
-      }
-    }
-    status.content = messages
-    let buttons = prRow()
+    let countFont = NativeFont.monospacedDigit(size: ctx.font(.caption1).pointSize)
+    let countLbl = contentLabel(state.status, font: countFont, color: .secondaryText).named(
+      "pr-find-status")
+    let showBtn =
+      state.hidden == nil
+      ? nil : actions.showHidden.map { ContentAction("Show", in: ctx, action: $0) }
+    status.content = hRow([countLbl, state.hidden.map { ctx.prCap($0) }, showBtn])
+    let buttons = hRow()
     for (title, label, selected, toggle) in [
       ("Aa", "Match case", state.matchCase, actions.toggleMatchCase),
       (".*", "Regular expression", state.regex, actions.toggleRegex),
     ] {
-      let control = ctx.prCheck(title, isOn: selected, label: label, buttonStyle: true) {
-        toggle?()
-      }
-      control.isEnabled = ctx.isEnabled && toggle != nil
-      control.explain(label)
-      buttons.append(control)
+      let ctrl = ctx.prCheck(title, isOn: selected, label: label, buttonStyle: true) { toggle?() }
+      ctrl.isEnabled = ctx.isEnabled && toggle != nil
+      ctrl.explain(label)
+      buttons.append(ctrl)
     }
+    let hasHits = ctx.isEnabled && state.total > 0
     for next in [false, true] {
-      buttons.append(
-        ctx.prIcon(
-          next ? "Next match" : "Previous match", next ? "chevron.down" : "chevron.up",
-          enabled: ctx.isEnabled && state.total > 0
-        ) { actions.stepFind?(next) })
+      let label = next ? "Next match" : "Previous match"
+      let sym = next ? "chevron.down" : "chevron.up"
+      buttons.append(ctx.prIcon(label, sym, enabled: hasHits) { actions.stepFind?(next) })
     }
     buttons.append(ctx.prIcon("Close find", "xmark") { actions.setFindOpen?(false) })
     controls.content = buttons
@@ -385,9 +379,8 @@ private final class RequestFindBar: NativeSlot {
 private final class RequestFileTree: NativeLayoutView {
   static let widths: ClosedRange<CGFloat> = 140...560
   private let (filter, list, resize) = (NativeSlot(), NativeSlot(), TreeResizeHandle())
-  private let collapsed = NativeValue<Set<String>>.local([])
+  private let (collapsed, body) = (NativeValue<Set<String>>.local([]), NativeStack())
   private var width = NativeValue<CGFloat>.local(192)
-  private let body = NativeStack()
   override init(frame: CGRect) {
     super.init(frame: frame)
     body.append(filter)
@@ -396,9 +389,9 @@ private final class RequestFileTree: NativeLayoutView {
     identify("pr-file-tree")
     resize.change = { [weak self] delta in
       guard let self else { return }
-      let adjusted = self.width.value + (self.isLayoutRightToLeft ? -delta : delta)
-      self.width.value = min(max(adjusted, Self.widths.lowerBound), Self.widths.upperBound)
-      self.invalidateMeasurement()
+      let adjusted = width.value + (isLayoutRightToLeft ? -delta : delta)
+      width.value = min(max(adjusted, Self.widths.lowerBound), Self.widths.upperBound)
+      invalidateMeasurement()
     }
   }
   func show(
@@ -414,10 +407,10 @@ private final class RequestFileTree: NativeLayoutView {
     } else if let message = state.treeMessage {
       list.content = NativeScrollPane(content: prPadded(ctx.prLabel(message)))
     } else {
-      list.mount(
-        PullRequestFileOutline(
-          files: state.treeFiles, activePath: state.activePath, viewedPaths: state.viewedPaths,
-          collapsed: collapsed, jump: actions.jumpToFile), in: ctx)
+      let outline = PullRequestFileOutline(
+        files: state.treeFiles, activePath: state.activePath, viewedPaths: state.viewedPaths,
+        collapsed: collapsed, jump: actions.jumpToFile)
+      list.mount(outline, in: ctx)
     }
     invalidateMeasurement()
   }
@@ -435,7 +428,12 @@ private final class TreeResizeHandle: NativeView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(label: "Resize file list", isElement: true)
-    configureResizeControl()
+    #if os(macOS)
+      setAccessibilityRole(.splitter)
+    #else
+      accessibilityTraits = .adjustable
+      addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag)))
+    #endif
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   private func nudge(_ forward: Bool) {
@@ -443,7 +441,6 @@ private final class TreeResizeHandle: NativeView {
   }
   #if os(macOS)
     private var previous: CGFloat?
-    private func configureResizeControl() { setAccessibilityRole(.splitter) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
     override func mouseDown(with event: NSEvent) { previous = event.locationInWindow.x }
     override func mouseUp(with event: NSEvent) { previous = nil }
@@ -461,10 +458,6 @@ private final class TreeResizeHandle: NativeView {
       return true
     }
   #else
-    private func configureResizeControl() {
-      accessibilityTraits = .adjustable
-      addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag)))
-    }
     @objc private func drag(_ gesture: UIPanGestureRecognizer) {
       guard gesture.state == .changed else { return }
       change?(gesture.translation(in: window).x)
@@ -477,7 +470,7 @@ private final class TreeResizeHandle: NativeView {
 private func showPathFilter(
   _ value: String, set: (@MainActor (String) -> Void)?, in slot: NativeSlot, ctx: NativeViewContext
 ) {
-  let small = smallControlContext(ctx)
+  let small = platformValue(mac: ctx.setting(\.controlSize, .small), ios: ctx)
   let field = SearchField(
     "Filter files…", text: NativeValue({ value }, { set?($0) }), identifier: "pr-path-filter",
     escape: {
@@ -496,72 +489,20 @@ private func showPathFilter(
   controls.control.describeContent("Filter changed files")
 }
 enum PullRequestFileGlyph {
-  static func symbol(_ kind: ChangedFileKind) -> String {
-    switch kind {
-    case .added: "doc.badge.plus"
-    case .modified: "doc.badge.ellipsis"
-    case .deleted: "doc.badge.minus"
-    case .renamed: "arrow.right.doc.on.clipboard"
-    }
-  }
-  static func color(_ kind: ChangedFileKind) -> NativeColor {
-    switch kind {
-    case .added: .systemGreen
-    case .modified: .systemOrange
-    case .deleted: .systemRed
-    case .renamed: .systemBlue
-    }
-  }
+  private static let specs: [ChangedFileKind: (symbol: String, color: NativeColor)] = [
+    .added: ("doc.badge.plus", .systemGreen), .modified: ("doc.badge.ellipsis", .systemOrange),
+    .deleted: ("doc.badge.minus", .systemRed),
+    .renamed: ("arrow.right.doc.on.clipboard", .systemBlue),
+  ]
+  static func symbol(_ kind: ChangedFileKind) -> String { specs[kind]?.symbol ?? "doc" }
+  static func color(_ kind: ChangedFileKind) -> NativeColor { specs[kind]?.color ?? .systemOrange }
 }
-#if os(macOS)
-  private func makeProgressBar(fraction: Double) -> NativeView {
-    let bar = NSProgressIndicator()
-    (bar.isIndeterminate, bar.style, bar.maxValue, bar.doubleValue) = (false, .bar, 1, fraction)
-    return bar
-  }
-  private func applyCheckbox(
-    _ button: ContentAction, isOn: Bool, buttonStyle: Bool, in ctx: NativeViewContext
-  ) {
-    button.setButtonType(buttonStyle ? .pushOnPushOff : .switch)
-    button.setSmallControlSize()
-    (button.isBordered, button.state, button.contentTintColor) = (
-      buttonStyle, isOn ? .on : .off, nil
-    )
-    if buttonStyle {
-      button.font = .monospaced(size: ctx.font(.caption1).pointSize, weight: .semibold)
-    }
-  }
-  private var isShiftHeld: Bool { NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false }
-  private func smallControlContext(_ ctx: NativeViewContext) -> NativeViewContext {
-    var small = ctx
-    small.controlSize = .small
-    return small
-  }
-#else
-  private func makeProgressBar(fraction: Double) -> NativeView {
-    let bar = UIProgressView(progressViewStyle: .default)
-    bar.progress = Float(fraction)
-    return bar
-  }
-  private func applyCheckbox(
-    _ button: ContentAction, isOn: Bool, buttonStyle: Bool, in ctx: NativeViewContext
-  ) {
-    button.isSelected = isOn
-    button.configuration?.background.backgroundColor =
-      isOn ? ctx.controlAccent.withAlphaComponent(0.17) : nil
-    button.accessibilityValue = isOn ? "On" : "Off"
-  }
-  private var isShiftHeld: Bool { false }
-  private func smallControlContext(_ ctx: NativeViewContext) -> NativeViewContext { ctx }
-#endif
 struct PullRequestCommitHistory {
   static let openInTabTitle = "Open Commit in New Tab"
   let rows: [PullRequestCommitRow]
-  let open: (@MainActor (String) -> Void)?
-  let openInTab: (@MainActor (String) -> Void)?
+  let (open, openInTab): ((@MainActor (String) -> Void)?, (@MainActor (String) -> Void)?)
   func activate(_ sha: String, newTab: Bool) {
-    guard let open else { return }
-    (newTab ? openInTab ?? open : open)(sha)
+    if let open { (newTab ? openInTab ?? open : open)(sha) }
   }
 }
 extension PullRequestCommitRow {
@@ -577,9 +518,7 @@ final class RequestCommitContent: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     controls.setViews([header, prPadded(search, divider: true)])
-    let stack = NativeStack(views: [controls])
-    stack.append(list, share: 1)
-    addSubview(stack)
+    addSubview(NativeStack.columnFilling([controls], fill: list))
     identify("pr-commits")
   }
   func show(
@@ -595,14 +534,13 @@ final class RequestCommitContent: NativeLayoutView {
       list.content = inspectorCentered(inspectorSpinner(), ctx.prLabel("Loading commits…"))
     } else {
       header.content = heading(state, in: ctx)
-      search.mount(
-        SearchField(
-          "Find commits…", text: NativeValue({ state.query }, { actions.setCommitQuery?($0) }),
-          escape: {
-            guard !state.query.isEmpty else { return false }
-            actions.setCommitQuery?("")
-            return true
-          }), in: ctx)
+      let query = NativeValue({ state.query }, { actions.setCommitQuery?($0) })
+      let field = SearchField("Find commits…", text: query, escape: {
+        guard !state.query.isEmpty else { return false }
+        actions.setCommitQuery?("")
+        return true
+      })
+      search.mount(field, in: ctx)
       (search.content as? BoundControl<SearchField>)?.control.describeContent("Find commits")
       let visible = PullRequestCommitRow.filter(state.commits, query: state.query)
       if state.commits.isEmpty {
@@ -611,62 +549,48 @@ final class RequestCommitContent: NativeLayoutView {
         let among = state.hasMore ? " among the first \(state.limit)" : ""
         message("No commits match \"\(state.query.trimmedSpaces)\"\(among)", in: ctx)
       } else {
-        list.reuse { PullRequestCommitListView() }.update(
-          PullRequestCommitHistory(
-            rows: visible, open: actions.openCommit, openInTab: actions.openCommitInTab),
-          environment: ctx)
+        let history = PullRequestCommitHistory(
+          rows: visible, open: actions.openCommit, openInTab: actions.openCommitInTab)
+        list.reuse(PullRequestCommitListView.init).update(history, environment: ctx)
       }
     }
     requestLayout()
   }
   private func heading(_ state: PullRequestCommitsState, in ctx: NativeViewContext) -> NativeView {
     let count = state.commits.count == 1 ? "1 commit" : "\(state.commits.count) commits"
-    let row = prRow(
-      insets: .init(Theme.Spacing.small),
+    let row = hRow(
       [
         ctx.prLabel("History", style: .headline, color: .primaryText),
         ctx.prLabel(count, weight: .medium, color: .primaryText),
-      ])
+      ], insets: .small)
     row.appendSpace()
     if state.hasMore {
-      row.append(
-        ctx.prLabel("History limited to \(state.limit) commits", style: .caption1), share: 1)
+      row.append(ctx.prCap("History limited to \(state.limit) commits"), share: 1)
     }
-    let column = NativeStack(views: [row, contentDivider()])
-    if let error = state.error {
-      column.append(
-        prPadded(
-          ctx.prLabel(error, style: .caption1, color: Theme.failure.resolve(in: ctx)), divider: true
-        ))
-    }
-    return column
+    let err = state.error.map { prPadded(ctx.prErr($0, style: .caption1), divider: true) }
+    return NativeStack(views: [row, contentDivider(), err].compactMap(\.self))
   }
   private func message(_ text: String, failure: Bool = false, in ctx: NativeViewContext) {
-    list.content = prPadded(
-      ctx.prLabel(text, color: failure ? Theme.failure.resolve(in: ctx) : .secondaryText),
-      Theme.Spacing.medium)
+    list.content = prPadded(failure ? ctx.prErr(text) : ctx.prLabel(text), Space.medium)
   }
 }
 func prCommitBar(
   _ state: PullRequestCommitBarState, actions: PullRequestChangesActions, in ctx: NativeViewContext
 ) -> NativeView {
-  let row = prRow(
-    insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
-  if let back = actions.backToCommits {
-    row.append(ctx.prAction("Back", label: "Back to commits", action: back))
+  let back = actions.backToCommits.map {
+    ctx.prAction("Back", label: "Back to commits", action: $0)
   }
+  let row = hRow([back], insets: .compactBar)
   let title = ctx.prLabel(state.title ?? "Commit", color: .primaryText, lines: 1)
   title.explain(state.title)
   row.append(title, share: 1)
-  row.append(
-    contentLabel(
-      String(state.sha.prefix(7)), font: .monospaced(size: ctx.font(.caption1).pointSize),
-      color: .secondaryText))
-  for (label, symbol, sha) in [
+  let shaFont = NativeFont.monospaced(size: ctx.font(.caption1).pointSize)
+  row.append(contentLabel(String(state.sha.prefix(7)), font: shaFont, color: .secondaryText))
+  for (label, sym, sha) in [
     ("Previous commit", "chevron.up", state.previous), ("Next commit", "chevron.down", state.next),
   ] {
     row.append(
-      ctx.prIcon(label, symbol, enabled: ctx.isEnabled && sha != nil) {
+      ctx.prIcon(label, sym, enabled: ctx.isEnabled && sha != nil) {
         if let sha { actions.openCommit?(sha) }
       })
   }
@@ -680,13 +604,13 @@ struct PullRequestChangesSincePicker: PRMountable {
 final class RequestSincePicker: NativeSlot, PRViewHost {
   private let (popover, list) = (PullRequestPopover(), PullRequestSinceListView())
   func show(_ input: PullRequestChangesSincePicker, in ctx: NativeViewContext) {
-    let button = reuse { ContentAction(input.state.label, symbol: "chevron.down", in: ctx) {} }
+    let label = input.state.label
+    let button = reuse { ContentAction(label, symbol: "chevron.down", in: ctx) {} }
     button.configureAccessibility(
-      id: "pr-changes-since", label: "Changes since", value: input.state.label,
-      help: "Changes since")
+      id: "pr-changes-since", label: "Changes since", value: label, help: "Changes since")
     button.setToolTip("Changes since")
     button.isEnabled = ctx.isEnabled
-    button.setTrailingImageTitle(input.state.label)
+    button.setTrailingImageTitle(label)
     button.invoke = { [weak self, weak button] in
       guard let self, let button else { return }
       if popover.isShown {
@@ -711,32 +635,34 @@ final class RequestSincePicker: NativeSlot, PRViewHost {
 final class PullRequestCommitListView: NativeLayoutView {
   let list = NativeListView<Int, String>(style: .plain, rowHeight: .fixed(52))
   private var history: PullRequestCommitHistory?
-  private var commits: [String: PullRequestCommitRow] = [:]
+  private var commits = [String: PullRequestCommitRow]()
   private var style: CommitHistoryRowView.Style?
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
     prConfigureList(list, label: "Commit history", reuseID: "commit-row")
     list.canSelect = { [weak self] _ in self?.history?.open != nil }
-    list.onActivate = { [weak self] sha, activation in
-      self?.history?.activate(sha, newTab: activation.commandModifier)
+    list.onActivate = { [weak self] sha, act in
+      self?.history?.activate(sha, newTab: act.commandModifier)
     }
     list.typeSelectString = { [weak self] sha in self?.commits[sha]?.historyTitle }
     list.contextMenu = { [weak self] sha in
-      guard let openInTab = self?.history?.openInTab else { return [] }
-      return [NativeListAction(title: PullRequestCommitHistory.openInTabTitle) { openInTab(sha) }]
+      self?.history?.openInTab.map { open in
+        [NativeListAction(title: PullRequestCommitHistory.openInTabTitle) { open(sha) }]
+      }
+        ?? []
     }
     list.makeRow = { _ in CommitHistoryRowView() }
     list.configureRow = { [weak self] view, sha, _ in
-      guard let self, let history = self.history, let style = self.style,
-        let commit = self.commits[sha], let cell = view as? CommitHistoryRowView
-      else { return }
-      cell.show(commit, style: style, history: history, now: .now)
+      if let self, let history, let style, let commit = commits[sha],
+        let cell = view as? CommitHistoryRowView
+      {
+        cell.show(commit, style: style, history: history, now: .now)
+      }
     }
   }
   func update(_ next: PullRequestCommitHistory, environment env: NativeViewContext) {
-    history = next
-    commits = Dictionary(next.rows.map { ($0.sha, $0) }, uniquingKeysWith: { first, _ in first })
+    (history, commits) = (next, next.rows.keyed(by: \.sha))
     let nextStyle = CommitHistoryRowView.Style(env)
     if style?.rowHeight != nextStyle.rowHeight { list.rowHeight = .fixed(nextStyle.rowHeight) }
     style = nextStyle
@@ -746,39 +672,34 @@ final class PullRequestCommitListView: NativeLayoutView {
 typealias MacCommitHistoryCell = CommitHistoryRowView
 final class CommitHistoryRowView: PullRequestPressableRow {
   struct Style: Equatable {
-    let titleFont: PlatformFont
-    let detailFont: PlatformFont
-    let surface: PlatformColor
-    let border: PlatformColor
-    let text: PlatformColor
-    let secondary: PlatformColor
-    let rightToLeft: Bool
-    let borderWidth: CGFloat
+    let (titleFont, detailFont): (PlatformFont, PlatformFont)
+    let (surface, border, text, secondary):
+      (PlatformColor, PlatformColor, PlatformColor, PlatformColor)
+    let (rightToLeft, borderWidth): (Bool, CGFloat)
     init(_ env: NativeViewContext) {
       (titleFont, detailFont) = (env.font(.callout), env.font(.caption1))
-      surface = ThemeColor.surface.resolve(in: env)
-      border = ThemeColor.border.resolve(in: env)
-      text = ThemeColor.primary.resolve(in: env)
-      secondary = ThemeColor.secondary.resolve(in: env)
+      (surface, border) = (env.tint(.surface), env.tint(.border))
+      (text, secondary) = (env.tint(.primary), env.tint(.secondary))
       rightToLeft = env.isRightToLeft
       borderWidth = env.colorSchemeContrast == .increased ? 1.5 : 0.5
     }
     var rowHeight: CGFloat {
-      titleFont.lineHeight + detailFont.lineHeight + Theme.Spacing.tiny + 4 * Theme.Spacing.small
+      titleFont.lineHeight + detailFont.lineHeight + Space.tiny + 4 * Space.small
     }
   }
-  private var (style, commit): (Style?, PullRequestCommitRow?) = (nil, nil)
-  private var dateText: String?
-  private var heading = NSAttributedString(string: "")
-  private var details = NSAttributedString(string: "")
+  private let (rail, dot) = (NativeView(), NativeView())
+  private let (heading, details) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
+  private let card = vCol(Space.tiny, insets: .small)
+  private var (style, commit, dateText): (Style?, PullRequestCommitRow?, String?) = (nil, nil, nil)
   private var open: (@MainActor (String) -> Void)?
   private var openInTab: (@MainActor (String) -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    makeTransparentDrawing(redraw: true)
+    card.setViews([heading, details])
+    addPassive([rail, dot, card], interactive: false)
     configureAccessibility(role: .button, isElement: true)
     attachContextMenu { [weak self] in
-      guard let self, let openInTab = self.openInTab, let sha = self.commit?.sha else { return [] }
+      guard let self, let openInTab, let sha = commit?.sha else { return [] }
       return [NativeMenuItem(title: PullRequestCommitHistory.openInTabTitle) { openInTab(sha) }]
     }
   }
@@ -793,63 +714,43 @@ final class CommitHistoryRowView: PullRequestPressableRow {
         || hadOpen != (open != nil) || hadTab != (openInTab != nil)
     else { return }
     (self.commit, self.style, dateText) = (commit, style, nextDate)
-    let p = prParagraph(rtl: style.rightToLeft)
-    heading = prText(commit.historyTitle, font: style.titleFont, color: style.text, paragraph: p)
+    let para = prParagraph(rtl: style.rightToLeft)
+    heading.attributedText = prText(
+      commit.historyTitle, font: style.titleFont, color: style.text, paragraph: para)
+    let shaFont = NativeFont.monospaced(size: style.detailFont.pointSize)
     let value = NSMutableAttributedString(
       attributedString: prText(
-        commit.shortSha, font: .monospaced(size: style.detailFont.pointSize),
-        color: style.secondary, paragraph: p))
+        commit.shortSha, font: shaFont, color: style.secondary, paragraph: para))
     for field in [commit.author, nextDate].compactMap(\.self) {
       value.append(
-        prText("  " + field, font: style.detailFont, color: style.secondary, paragraph: p))
+        prText("  " + field, font: style.detailFont, color: style.secondary, paragraph: para))
     }
-    details = value
+    details.attributedText = value
+    rail.setSurface(background: style.text.withAlphaComponent(0.13))
+    dot.setSurface(background: style.secondary, cornerRadius: 3.5)
+    card.setSurface(
+      background: style.surface, border: style.border, borderWidth: style.borderWidth,
+      cornerRadius: Theme.Radius.small)
+    setOpacity(open == nil ? 0.5 : 1)
     configureAccessibility(
       id: "pr-commit-\(commit.shortSha)", label: commit.historyLabel(now: now), role: .button)
     setToolTip(commit.authoredDate?.formatted(date: .abbreviated, time: .shortened))
     setAccessibilityActive(open != nil)
-    let actions: [(name: String, perform: @MainActor @Sendable () -> Bool)] =
-      openInTab == nil
-      ? []
-      : [
-        (
-          PullRequestCommitHistory.openInTabTitle,
-          { @MainActor [weak self] in self?.openTab() ?? false }
-        )
-      ]
+    let title = PullRequestCommitHistory.openInTabTitle
+    let actions: [(String, @MainActor @Sendable () -> Bool)] =
+      openInTab == nil ? [] : [(title, { @MainActor [weak self] in self?.openTab() ?? false })]
     setCustomAccessibilityActions(actions)
-    setNeedsRedraw()
+    requestLayout()
   }
-  override func draw(_ rect: CGRect) {
-    guard let style, let cg = currentGraphicsContext else { return }
-    let (edge, inset) = (Theme.Spacing.medium, Theme.Spacing.small)
-    let axis = style.rightToLeft ? bounds.maxX - edge : bounds.minX + edge
-    cg.saveGState()
-    defer { cg.restoreGState() }
-    if open == nil { cg.setAlpha(0.5) }
-    cg.setFillColor(style.text.withAlphaComponent(0.13).cgColor)
-    cg.fill(CGRect(x: axis - 0.5, y: inset, width: 1, height: max(0, bounds.height - 2 * inset)))
-    cg.setFillColor(style.secondary.cgColor)
-    cg.fillEllipse(in: CGRect(x: axis - 3.5, y: bounds.midY - 3.5, width: 7, height: 7))
-    var card = bounds.insetBy(dx: edge, dy: inset)
-    card.size.width = max(0, card.width - inset - 1)
-    if !style.rightToLeft { card.origin.x += inset + 1 }
-    guard card.width > 2 * inset else { return }
-    let path = CGMutablePath()
-    path.addRoundedRect(in: card, cornerWidth: Theme.Radius.small, cornerHeight: Theme.Radius.small)
-    cg.addPath(path)
-    cg.setFillColor(style.surface.cgColor)
-    cg.setStrokeColor(style.border.cgColor)
-    cg.setLineWidth(style.borderWidth)
-    cg.drawPath(using: .fillStroke)
-    let text = card.insetBy(dx: inset, dy: 0)
-    let (titleH, detailH) = (style.titleFont.lineHeight, style.detailFont.lineHeight)
-    let titleTop = text.midY - (titleH + Theme.Spacing.tiny + detailH) / 2
-    heading.draw(in: CGRect(x: text.minX, y: titleTop, width: text.width, height: titleH))
-    details.draw(
-      in: CGRect(
-        x: text.minX, y: titleTop + titleH + Theme.Spacing.tiny, width: text.width, height: detailH)
-    )
+  override func arrange(in rect: CGRect) {
+    let rtl = style?.rightToLeft ?? false
+    let axis = rtl ? rect.maxX - Space.medium : rect.minX + Space.medium
+    let innerH = max(0, rect.height - 2 * Space.small)
+    rail.place(x: axis - 0.5, y: Space.small, width: 1, height: innerH)
+    dot.place(x: axis - 3.5, y: rect.midY - 3.5, width: 7, height: 7)
+    let cardW = max(0, rect.width - 2 * Space.medium - Space.small - 1)
+    let cardX = rtl ? Space.medium : Space.medium + Space.small + 1
+    card.place(x: cardX, y: Space.small, width: cardW, height: innerH)
   }
   private func openTab() -> Bool {
     guard let openInTab, let sha = commit?.sha else { return false }
@@ -864,45 +765,50 @@ final class CommitHistoryRowView: PullRequestPressableRow {
 }
 struct PullRequestSinceOptions {
   nonisolated enum Row: Hashable {
-    case base
+    case base, loading
     case commit(PullRequestCommitRow, numberPrefix: String = "#")
     case note(String)
     case failure(String)
-    case loading
     var label: String {
       switch self {
       case .base: "PR base (all changes)"
       case .commit(let commit, let prefix):
-        [commit.headOfLabel(numberPrefix: prefix), commit.shortSha, commit.historyTitle].compactMap(
-          \.self
-        ).joined(separator: ", ")
+        [commit.headOfLabel(numberPrefix: prefix), commit.shortSha, commit.historyTitle]
+          .compactMap(\.self).joined(separator: ", ")
       case .note(let text), .failure(let text): text
       case .loading: "Loading commits\u{2026}"
       }
     }
     var isChoice: Bool {
-      if case .base = self { return true }
-      if case .commit = self { return true }
-      return false
+      switch self {
+      case .base, .commit: true
+      default: false
+      }
     }
     func choose(_ select: (String?) -> Void) {
-      if case .base = self { select(nil) } else if case .commit(let c, _) = self { select(c.sha) }
+      switch self {
+      case .base: select(nil)
+      case .commit(let row, _): select(row.sha)
+      default: break
+      }
     }
     func isCurrent(_ selected: String?) -> Bool {
-      if case .base = self { return selected == nil }
-      if case .commit(let c, _) = self { return c.sha == selected }
-      return false
+      switch self {
+      case .base: selected == nil
+      case .commit(let row, _): row.sha == selected
+      default: false
+      }
     }
   }
   let state: PullRequestChangesSinceState
   private let prefix: [Row]
   init(_ state: PullRequestChangesSinceState) {
     self.state = state
-    var items: [Row] = [.base]
-    if let note = state.limitNote { items.append(.note(note)) }
-    if let error = state.error { items.append(.failure("\(error) Open this list again to retry.")) }
-    if state.isLoading && state.commits.isEmpty { items.append(.loading) }
-    prefix = items
+    prefix = [
+      .base, state.limitNote.map(Row.note),
+      state.error.map { .failure("\($0) Open this list again to retry.") },
+      state.isLoading && state.commits.isEmpty ? .loading : nil,
+    ].compactMap(\.self)
   }
   var count: Int { prefix.count + state.commits.count }
   subscript(index: Int) -> Row {
@@ -920,47 +826,38 @@ struct PullRequestSinceOptions {
       width: width, height: min(320, notes + CGFloat(state.commits.count) * style.rowHeight))
   }
   struct Style: Equatable {
-    let font: PlatformFont
-    let caption: PlatformFont
-    let text: PlatformColor
-    let secondary: PlatformColor
-    let failure: PlatformColor
-    let tint: PlatformColor
+    let (font, caption): (PlatformFont, PlatformFont)
+    let (text, secondary, failure, tint):
+      (PlatformColor, PlatformColor, PlatformColor, PlatformColor)
     init(_ env: NativeViewContext) {
       (font, caption) = (env.font(.callout), env.font(.caption1))
-      text = ThemeColor.primary.resolve(in: env)
-      secondary = ThemeColor.secondary.resolve(in: env)
-      failure = Theme.failure.resolve(in: env)
-      tint = ThemeColor.controlTint.resolve(in: env)
+      (text, secondary) = (env.tint(.primary), env.tint(.secondary))
+      (failure, tint) = (env.tint(Theme.failure), env.tint(.controlTint))
     }
     var rowHeight: CGFloat {
-      let height = font.lineHeight + Theme.Spacing.extraSmall * 2
+      let height = font.lineHeight + Space.extraSmall * 2
       return platformValue(mac: height, ios: max(44, height))
     }
     func height(of row: Row, width: CGFloat) -> CGFloat {
       switch row {
       case .failure, .note:
-        title(for: row).prHeight(for: width - Theme.Spacing.small * 2) + Theme.Spacing.extraSmall
-          * 2
+        title(for: row).prHeight(for: width - Space.small * 2) + Space.extraSmall * 2
       default: rowHeight
       }
     }
     func title(for row: Row) -> NSAttributedString {
       switch row {
       case .commit(let commit, let prefix):
-        let result = NSMutableAttributedString(string: "")
+        let result = NSMutableAttributedString()
         if let headOf = commit.headOfLabel(numberPrefix: prefix) {
-          result.append(
-            NSAttributedString(
-              string: " \(headOf) ",
-              attributes: [
-                .font: caption, .foregroundColor: PlatformColor.white, .backgroundColor: tint,
-              ]))
+          let attrs: [NSAttributedString.Key: Any] = [
+            .font: caption, .foregroundColor: PlatformColor.white, .backgroundColor: tint,
+          ]
+          result.append(NSAttributedString(string: " \(headOf) ", attributes: attrs))
           result.append(prText("  ", font: caption, color: secondary))
         }
-        result.append(
-          prText(
-            commit.shortSha + "  ", font: .monospaced(size: caption.pointSize), color: secondary))
+        let shaFont = NativeFont.monospaced(size: caption.pointSize)
+        result.append(prText(commit.shortSha + "  ", font: shaFont, color: secondary))
         result.append(prText(commit.historyTitle, font: font, color: text))
         return result
       case .base: return prText(row.label, font: font, color: text)
@@ -980,18 +877,15 @@ final class PullRequestSinceListView: NativeLayoutView {
     super.init(frame: frame)
     addSubview(list)
     prConfigureList(list, label: "Changes since", reuseID: "since-option")
-    list.canSelect = { $0.isChoice }
-    list.typeSelectString = { $0.label }
+    (list.canSelect, list.typeSelectString) = ({ $0.isChoice }, { $0.label })
     list.onActivate = { [weak self] row, _ in if let select = self?.select { row.choose(select) } }
-    list.rowHeight = .measured(estimated: 30) { [weak self] row, width in
-      self?.style?.height(of: row, width: width) ?? 30
+    list.rowHeight = .measured(estimated: 30) { [weak self] in
+      self?.style?.height(of: $0, width: $1) ?? 30
     }
     list.makeRow = { _ in PullRequestSinceRowView() }
     list.configureRow = { [weak self] view, row, _ in
-      guard let self, let style = self.style, let cell = view as? PullRequestSinceRowView else {
-        return
-      }
-      cell.show(row, selected: self.options?.state.selected, style: style)
+      guard let self, let style, let cell = view as? PullRequestSinceRowView else { return }
+      cell.show(row, selected: options?.state.selected, style: style)
       cell.choose = { [weak self] in if let select = self?.select { row.choose(select) } }
     }
   }
@@ -1008,8 +902,7 @@ final class PullRequestSinceListView: NativeLayoutView {
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    guard let options, let style else { return .zero }
-    return options.size(for: limit, style: style)
+    options.flatMap { opts in style.map { opts.size(for: limit, style: $0) } } ?? .zero
   }
 }
 typealias MacPullRequestSinceCell = PullRequestSinceRowView
@@ -1017,8 +910,7 @@ final class PullRequestSinceRowView: PullRequestPressableRow {
   private let title = NativeLabel(lines: 1)
   private let indicator = NativeIcon(symbol: "checkmark", pointSize: 12)
   private let (spinner, leading) = (NativeSpinner(size: .small, spinning: false), NativeSlot())
-  private let rowStack = prRow(
-    insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
+  private let rowStack = hRow(insets: .compactBar)
   private var row: PullRequestSinceOptions.Row = .base
   var choose: (() -> Void)?
   override init(frame: CGRect) {
@@ -1036,11 +928,11 @@ final class PullRequestSinceRowView: PullRequestPressableRow {
   ) {
     self.row = row
     let current = row.isCurrent(selected)
-    title.maximumNumberOfLines = row.isChoice ? 1 : 0
-    title.attributedText = style.title(for: row)
+    (title.maximumNumberOfLines, title.attributedText) = (
+      row.isChoice ? 1 : 0, style.title(for: row)
+    )
     indicator.show(symbol: "checkmark", pointSize: 12, tintColor: style.text)
-    spinner.isSpinning = row == .loading
-    leading.isHidden = !row.isChoice && row != .loading
+    (spinner.isSpinning, leading.isHidden) = (row == .loading, !row.isChoice && row != .loading)
     leading.content = row == .loading ? spinner : (current ? indicator : nil)
     configureAccessibility(
       label: row.label, role: row.isChoice ? .button : .staticText, selected: current)

@@ -3,7 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// The Canvas page.
-@Observable public final class CanvasStore {
+@Observable public final class CanvasStore: CoreBackedStore {
   /// The caller's canvas sessions.
   public private(set) var sessions: CreationLoad<[SessionSummary]> = .idle
   /// The rest of the list is loading behind the sidebar's rows on screen.
@@ -24,7 +24,7 @@ public import OmnigentCoreFFI
   public private(set) var projectBoards: [String] = []
   /// The board, and the session beside it, a `/canvas` link asks the page to show.
   public var requestedLink: CanvasLinkRequest?
-  private let core: ClientCore
+  let core: ClientCore
   private let defaults: UserDefaults
   @ObservationIgnored private var loadID: UUID?
   @ObservationIgnored private var partialCount = 0
@@ -38,9 +38,8 @@ public import OmnigentCoreFFI
   public func bind(key: String) {
     guard self.key != key else { return }
     if self.key != nil {
-      (loadID, sessions, isRefreshing, isPreview, refreshError, boardOf) = (
-        nil, .idle, false, false, nil, [:]
-      )
+      (loadID, sessions, isRefreshing) = (nil, .idle, false)
+      (isPreview, refreshError, boardOf) = (false, nil, [:])
     }
     (self.key, positions) = (key, [:])
     let stored = defaults.dictionary(forKey: "\(key).positions") as? [String: [Int]] ?? [:]
@@ -85,7 +84,7 @@ public import OmnigentCoreFFI
         sessions = .loaded(loaded)
         relayout(projects: projects, viewerID: viewerID)
       }
-      setIfChanged(on: self, \.refreshError, to: nil)
+      set(\.refreshError, nil)
     } catch {
       guard loadID == id, !Task.isCancelled else { return }
       if sessions.value == nil {
@@ -104,15 +103,15 @@ public import OmnigentCoreFFI
   /// Places every listed card on its board and, once the full list is known, saves each spot.
   public func relayout(projects: [ProjectSummary], viewerID: String?) {
     (self.projects, self.viewerID) = (projects, viewerID)
-    setIfChanged(on: self, \.projectBoards, to: projects.map { projectCanvasId(project: $0) })
+    set(\.projectBoards, projects.map { projectCanvasId(project: $0) })
     guard let listed = sessions.value else { return }
     let shown = saved.merging(positions) { _, onScreen in onScreen }
     let next = canvasPositions(
       sessions: listed, projects: projects, saved: shown, viewerId: viewerID)
-    setIfChanged(on: self, \.positions, to: next)
-    setIfChanged(
-      on: self, \.boardOf,
-      to: listed.keyedFirst {
+    set(\.positions, next)
+    set(
+      \.boardOf,
+      listed.keyedFirst {
         ($0.id, canvasIdFor(session: $0, projects: projects, viewerId: viewerID))
       })
     guard !isPreview, next != saved else { return }
@@ -121,11 +120,11 @@ public import OmnigentCoreFFI
   }
   /// Drops `sessionID`'s card with its top-left corner at `(left, top)`, snapped to the grid.
   public func move(_ sessionID: String, left: Int64, top: Int64) {
-    let position = snapCanvasPosition(x: left, y: top)
-    guard saved[sessionID] != position else { return }
-    saved[sessionID] = position
+    let pos = snapCanvasPosition(x: left, y: top)
+    guard saved[sessionID] != pos else { return }
+    saved[sessionID] = pos
     persist()
-    if positions[sessionID] != nil { positions[sessionID] = position }
+    if positions[sessionID] != nil { positions[sessionID] = pos }
   }
   /// Lays the active board's cards out afresh.
   public func resetLayout() {
@@ -188,14 +187,13 @@ private nonisolated final class CanvasPageRelay: CanvasPageListener, Sendable {
     notifications: [AttentionNotification], failures: [CoreError]
   ) {
     let previewed = ownTurnEnds
-    var notifications = take()
-    var failures: [CoreError] = []
-    for index in previewed.sorted() where notifications.indices.contains(index) {
+    var (notifications, failures) = (take(), [CoreError]())
+    for idx in previewed.sorted() where notifications.indices.contains(idx) {
       do {
-        if let preview = try await core.latestOutput(sessionId: notifications[index].sessionId)?
+        if let preview = try await core.latestOutput(sessionId: notifications[idx].sessionId)?
           .preview, !preview.isEmpty
         {
-          notifications[index].body = preview
+          notifications[idx].body = preview
         }
       } catch { failures.append(coreError(error)) }
     }
@@ -247,21 +245,20 @@ public struct ChildNotificationRollup: Sendable {
       return
     }
     let key = Key(parent: parent.id, kind: notification.kind)
-    let name = notification.title ?? childTitle ?? "A subagent"
-    let previous = children[key] ?? []
-    var names = previous
+    let (name, prev) = (notification.title ?? childTitle ?? "A subagent", children[key] ?? [])
+    var names = prev
     if !names.contains(name) { names.append(name) }
     children[key] = names
     let rolled = AttentionNotification(
       sessionId: parent.id, kind: notification.kind, title: parent.title,
       body: Self.body(kind: notification.kind, names: names))
-    let earlier = previous.isEmpty ? nil : Self.body(kind: notification.kind, names: previous)
+    let earlier = prev.isEmpty ? nil : Self.body(kind: notification.kind, names: prev)
     if let earlier,
-      let index = pending.firstIndex(where: {
+      let idx = pending.firstIndex(where: {
         $0.sessionId == parent.id && $0.kind == notification.kind && $0.body == earlier
       })
     {
-      pending[index] = rolled
+      pending[idx] = rolled
     } else {
       pending.append(rolled)
     }
@@ -291,8 +288,7 @@ struct HostOfflineWatch: Equatable {
   private var online: [String: Bool] = [:]
   mutating func observe(_ hosts: [CreationHost]) -> [HostWentOffline] {
     guard !hosts.isEmpty else { return [] }
-    var wentOffline: [HostWentOffline] = []
-    var next: [String: Bool] = [:]
+    var (wentOffline, next) = ([HostWentOffline](), [String: Bool]())
     for host in hosts where host.sandboxProvider == nil {
       let isOnline = host.status == "online"
       next[host.hostId] = isOnline
@@ -348,9 +344,8 @@ struct HostOfflineWatch: Equatable {
   public func resolve(_ card: DecisionCard, with response: DecisionResponse) async {
     guard answers[card.id] == nil else { return }
     let othersPending = pending.contains { $0.id != card.id }
-    (answers[card.id], answeredAttempts[card.id], errors[card.id]) = (
-      response, card.permissions.nativeDelivery?.attempt, nil
-    )
+    answers[card.id] = response
+    (answeredAttempts[card.id], errors[card.id]) = (card.permissions.nativeDelivery?.attempt, nil)
     let expectation = othersPending ? nil : listStatus.expect(.running)
     do {
       try await core.resolveDecision(sessionId: sessionID, decisionId: card.id, response: response)
@@ -365,7 +360,6 @@ struct HostOfflineWatch: Equatable {
     let ids = Set(cards.map(\.id))
     errors = errors.filter { ids.contains($0.key) }
     for id in answers.keys where !ids.contains(id) { answers[id] = nil }
-    // Reopen a card when an unconfirmed terminal verdict returns under a new attempt.
     for card in cards where answers[card.id] != nil {
       guard let delivery = card.permissions.nativeDelivery, delivery.state == .unconfirmed,
         delivery.attempt != answeredAttempts[card.id]
@@ -376,7 +370,7 @@ struct HostOfflineWatch: Equatable {
   }
 }
 /// One conversation's Add menu tools through the core.
-@Observable public final class SessionToolsStore: CoreBackedStore {
+@Observable public final class SessionToolsStore: SessionCoreStore {
   /// The session.
   public let sessionID: String
   /// The goal, once read; `nil` when there is none.
@@ -402,9 +396,9 @@ struct HostOfflineWatch: Equatable {
   init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   func scopeGoal(to next: SessionGoalScope) {
     guard next != .unknown, next != goalScope else { return }
-    let previous = goalScope
+    let prev = goalScope
     (goalScope, goalRevision) = (next, goalRevision &+ 1)
-    if previous == .unknown, lastGoalObservation.map({ next.accepts($0.source) }) ?? !isGoalLoaded {
+    if prev == .unknown, lastGoalObservation.map({ next.accepts($0.source) }) ?? !isGoalLoaded {
       return
     }
     (lastGoalObservation, goal, isGoalLoaded) = (nil, nil, false)
@@ -428,16 +422,15 @@ struct HostOfflineWatch: Equatable {
   @discardableResult public func refreshGoal(quietly: Bool) async -> Bool {
     guard !isBusy else { return false }
     goalReadSequence &+= 1
-    let (sequence, revision) = (goalReadSequence, goalRevision)
+    let (seq, rev) = (goalReadSequence, goalRevision)
     do {
       let result = try await core.refreshSessionGoal(sessionId: sessionID, strict: !quietly)
-      guard sequence == goalReadSequence, revision == goalRevision, !Task.isCancelled
-      else { return true }
+      guard seq == goalReadSequence, rev == goalRevision, !Task.isCancelled else { return true }
       setGoal(result)
       if !quietly { dismissError() }
       return true
     } catch {
-      if !quietly, sequence == goalReadSequence, revision == goalRevision, !Task.isCancelled {
+      if !quietly, seq == goalReadSequence, rev == goalRevision, !Task.isCancelled {
         lastError = coreError(error)
       }
       return false
@@ -466,16 +459,15 @@ struct HostOfflineWatch: Equatable {
   }
   /// Turns Codex plan mode on or off; the session's sections report the result.
   public func setPlanMode(_ enabled: Bool) async {
-    await run { _ = try await $0.setPlanMode(sessionId: sessionID, on: enabled) }
+    await write { _ = try await $0.setPlanMode(sessionId: sessionID, on: enabled) }
   }
   /// Sends a new side chat's first message the way this session's `harness` takes it.
   public func startSideChat(
     text: String, harness: String?, model: String? = nil, effort: String? = nil
   ) async throws(CoreError) -> StartedSideChat {
-    try await coreCall {
+    try await sessionCall {
       try await $0.startSideChat(
-        sessionId: sessionID, harness: harness, text: text, modelOverride: model,
-        reasoningEffort: effort)
+        sessionId: $1, harness: harness, text: text, modelOverride: model, reasoningEffort: effort)
     }
   }
   /// Reads the spawn tree. A read already in flight is not repeated.
@@ -483,33 +475,33 @@ struct HostOfflineWatch: Equatable {
     guard !isReadingAgentTree else { return }
     isReadingAgentTree = true
     defer { isReadingAgentTree = false }
-    await runCatching(error: \.agentTreeError) {
-      setIfChanged(on: self, \.agentTree, to: try await $0.agentTree(sessionId: sessionID))
+    await run(error: \.agentTreeError) {
+      set(\.agentTree, try await $0.agentTree(sessionId: sessionID))
     }
   }
   /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() { setIfChanged(on: self, \.lastError, to: nil) }
-  @discardableResult private func changeGoal(_ write: (ClientCore) async throws -> SessionGoal?)
+  public func dismissError() { set(\.lastError, nil) }
+  @discardableResult private func changeGoal(_ writeBody: (ClientCore) async throws -> SessionGoal?)
     async -> Bool
   {
     guard !isBusy else { return false }
     goalRevision &+= 1
-    let revision = goalRevision
-    return await run {
-      let result = try await write($0)
-      if revision == goalRevision { setGoal(result) }
+    let rev = goalRevision
+    return await write {
+      let result = try await writeBody($0)
+      if rev == goalRevision { setGoal(result) }
     }
   }
   private func setGoal(_ goal: SessionGoal?) {
-    setIfChanged(on: self, \.goal, to: goal)
-    setIfChanged(on: self, \.isGoalLoaded, to: true)
+    set(\.goal, goal)
+    set(\.isGoalLoaded, true)
     goalChanged?(
       .init(
         goal: goal, reportedAt: lastGoalObservation?.reportedAt ?? .min,
         source: lastGoalObservation?.source ?? goalScope.source))
   }
-  @discardableResult private func run(_ body: (ClientCore) async throws -> Void) async -> Bool {
-    await performSaving(busy: \.isBusy, error: \.lastError, rejectIfBusy: true, body) != nil
+  @discardableResult private func write(_ body: (ClientCore) async throws -> Void) async -> Bool {
+    await save(busy: \.isBusy, error: \.lastError, reject: true, body) != nil
   }
 }
 /// One session's journal for the Tasks tab (web `useSessionJournal`).
@@ -536,79 +528,70 @@ struct HostOfflineWatch: Equatable {
   @ObservationIgnored private var settlement = PlanStopSettlement()
   init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   /// The entries read, oldest first; none until the journal is read.
-  public var entries: [JournalEntry] {
-    if case .loaded(let entries) = journal { entries } else { [] }
-  }
+  public var entries: [JournalEntry] { if case .loaded(let rows) = journal { rows } else { [] } }
   /// Learns whether the server keeps journals, then reads this one; once, until a failure.
   public func load() async { if journal == .idle { await start(refresh: false) } }
   /// Reads the journal again, after a failure.
   public func retry() async { await start(refresh: true) }
   private func start(refresh: Bool) async {
-    generation += 1
-    let current = generation
+    let cur = bump(\.generation)
     let features: PanelFeatures
     do {
-      if let panel {
-        features = try await panel.readFeatures(forJournal: true, refresh: refresh)
-      } else {
-        features = try await core.panelFeatures()
-      }
+      features =
+        if let panel { try await panel.readFeatures(forJournal: true, refresh: refresh) } else {
+          try await core.panelFeatures()
+        }
     } catch is CancellationError { return } catch {
-      if current == generation { journal = .failed(coreError(error)) }
+      if cur == generation { journal = .failed(coreError(error)) }
       return
     }
-    guard current == generation else { return }
-    if features.sessionJournal {
-      await read()
-    } else {
-      setIfChanged(on: self, \.journal, to: .unsupported)
-    }
+    guard cur == generation else { return }
+    if features.sessionJournal { await read() } else { set(\.journal, .unsupported) }
   }
   func entryAppended(_ entry: JournalEntry?) async {
-    guard case .loaded(let entries) = journal else { return }
+    guard case .loaded(let rows) = journal else { return }
     guard let entry else {
       await catchUp()
       return
     }
-    journal = .loaded(mergeJournalEntries(entries: entries, added: [entry]))
+    journal = .loaded(mergeJournalEntries(entries: rows, added: [entry]))
   }
   func streamReopened() async { await catchUp() }
   func journalAppended(_ entry: JournalEntry?) { Task { await entryAppended(entry) } }
   func linkChanged(_ state: LinkState) { if state == .live { Task { await streamReopened() } } }
   private func read() async {
-    generation += 1
-    let current = generation
+    let cur = bump(\.generation)
     journal = .loading
-    let result = await coreTry { try await $0.sessionJournal(sessionId: sessionID) }
-    guard current == generation else { return }
-    switch result {
-    case .success(let entries): journal = .loaded(entries)
-    case .failure(let error): journal = .failed(error)
+    let res = await tryCore { try await $0.sessionJournal(sessionId: sessionID) }
+    guard cur == generation else { return }
+    switch res {
+    case .success(let rows): journal = .loaded(rows)
+    case .failure(let err): journal = .failed(err)
     }
   }
   private func catchUp() async {
-    guard !catchingUp, case .loaded(let entries) = journal else { return }
-    guard let newest = entries.last else {
+    guard !catchingUp, case .loaded(let rows) = journal else { return }
+    guard let newest = rows.last else {
       await read()
       return
     }
     catchingUp = true
     defer { catchingUp = false }
-    let current = generation
+    let cur = generation
     let missed: [JournalEntry]
     do {
       guard
         let caught = try await core.sessionJournalSince(sessionId: sessionID, afterId: newest.id)
       else {
-        if current == generation { await read() }
+        if cur == generation { await read() }
         return
       }
       missed = caught
     } catch {
-      if current == generation { journal = .failed(coreError(error)) }
+      if cur == generation { journal = .failed(coreError(error)) }
       return
     }
-    if current == generation, case .loaded(let known) = journal, !missed.isEmpty {
+    if cur == generation, case .loaded(let known) = journal, !missed.isEmpty {
       journal = .loaded(mergeJournalEntries(entries: known, added: missed))
     }
   }
@@ -631,9 +614,8 @@ struct HostOfflineWatch: Equatable {
 }
 extension ConnectionStore {
   func dropStores(of sessionID: String) {
-    (workspaceStores[sessionID], terminalStores[sessionID], tasksStores[sessionID]) = (
-      nil, nil, nil
-    )
+    (workspaceStores[sessionID], terminalStores[sessionID]) = (nil, nil)
+    tasksStores[sessionID] = nil
   }
   /// The Tasks tab's journal of `sessionID`, created on first use.
   public func tasks(_ sessionID: String, sharingFeaturesWith panel: SessionPanelStore? = nil)
@@ -672,20 +654,20 @@ extension ConnectionStore {
   public func refresh() { core.refreshTerminals(sessionId: sessionID) }
   /// Reads every terminal now, an authoritative list (the events may still be refilling it).
   public func list() async -> Result<[TerminalResource], CoreError> {
-    let result = await coreTry { try await $0.listTerminals(sessionId: sessionID) }
-    lastError = if case .failure(let failure) = result { failure } else { nil }
-    return result
+    let res = await tryCore { try await $0.listTerminals(sessionId: sessionID) }
+    lastError = if case .failure(let err) = res { err } else { nil }
+    return res
   }
   /// Reads ``declaredTerminalNames`` from the session's agent.
   public func loadDeclaredTerminalNames() async {
-    await runCatching(error: \.lastError) {
+    await run(error: \.lastError) {
       let names = try await $0.declaredTerminalNames(sessionId: sessionID)
       (declaredTerminalNames, knowsDeclaredTerminalNames) = (names ?? [], names != nil)
     }
   }
   /// Launches a terminal (for example a host shell such as `zsh`).
   @discardableResult public func create(_ name: String) async -> TerminalResource? {
-    await performSaving(busy: \.isBusy, error: \.lastError) {
+    await save(busy: \.isBusy, error: \.lastError) {
       try await $0.createTerminal(sessionId: sessionID, terminalName: name)
     }
   }
@@ -696,7 +678,7 @@ extension ConnectionStore {
   }
   /// Closes a terminal.
   public func delete(_ terminalID: String) async {
-    await performSaving(busy: \.isBusy, error: \.lastError) {
+    await save(busy: \.isBusy, error: \.lastError) {
       _ = try await $0.deleteTerminal(sessionId: sessionID, terminalId: terminalID)
     }
   }

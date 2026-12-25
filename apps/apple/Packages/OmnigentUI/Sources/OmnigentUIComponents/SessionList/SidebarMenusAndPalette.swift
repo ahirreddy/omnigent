@@ -7,110 +7,75 @@ import OmnigentPlatform
 #if os(macOS)
   import AppKit
 #endif
-struct SidebarHeader: NativeControlConfiguration {
-  typealias Control = SidebarHeaderView
-  typealias Coordinator = Void
-  let state: SidebarViewState
-  let actions: SidebarActions
-  var phoneStyle = false
-  var insets: ContentInsets {
-    .init(
-      top: Theme.Spacing.small, leading: phoneStyle ? 28 : Theme.Spacing.large,
-      bottom: Theme.Spacing.small, trailing: phoneStyle ? Theme.Spacing.small : Theme.Spacing.large)
-  }
-  func makeControl(context: Context) -> SidebarHeaderView { SidebarHeaderView() }
-  func refresh(_ view: SidebarHeaderView, context: Context) {
-    view.show(state: state, actions: actions, in: context.environment)
-  }
-  func measure(_ proposal: ControlSizeLimit, control view: SidebarHeaderView, context: Context)
-    -> CGSize?
-  { view.frames(width: proposal.width).size }
+nonisolated func sloc(_ key: String.LocalizationValue) -> String { String(localized: key) }
+extension Array where Element == PagePaletteAction {
+  @MainActor mutating func add(
+    _ id: String, _ title: String, _ sym: String, detail: String? = "Sidebar",
+    enabled: Bool = true, _ run: @escaping @MainActor () -> Void
+  ) { append(.init(id, title, symbol: sym, detail: detail ?? "", enabled: enabled, run: run)) }
 }
 struct DisplayMenu {
   let options: SessionDisplayOptions
   var showsShared = true
   var savedViews: SidebarSavedViewMenu?
   let set: @MainActor (SessionDisplayOptions) -> Void
-  var displayItems: DisplayMenuItems {
-    DisplayMenuItems(options: options, showsShared: showsShared, set: set)
-  }
-}
-struct DisplayMenuItems {
-  let options: SessionDisplayOptions
-  let showsShared: Bool
-  let set: @MainActor (SessionDisplayOptions) -> Void
   var scopes: [SessionShowScope] {
     SessionShowScope.allCases.filter { showsShared || $0 != .shared }
   }
-  func detailBinding(_ detail: SessionRowDetail) -> NativeValue<Bool> {
-    NativeValue(
-      get: { options.details.contains(detail) },
-      set: { isOn in
-        var copy = options
-        if isOn { copy.details.insert(detail) } else { copy.details.remove(detail) }
-        set(copy)
-      })
+  private func mutate(_ edit: (inout SessionDisplayOptions) -> Void) {
+    var copy = options
+    edit(&copy)
+    set(copy)
   }
-  func binding<Value>(_ keyPath: WritableKeyPath<SessionDisplayOptions, Value>) -> NativeValue<
-    Value
-  > {
-    NativeValue(
-      get: { options[keyPath: keyPath] },
-      set: {
-        var copy = options
-        copy[keyPath: keyPath] = $0
-        set(copy)
-      })
+  func detailBinding(_ det: SessionRowDetail) -> NativeValue<Bool> {
+    NativeValue({ options.details.contains(det) }, { val in mutate { $0.details.set(det, val) } })
+  }
+  func binding<Value>(_ path: WritableKeyPath<SessionDisplayOptions, Value>) -> NativeValue<Value> {
+    NativeValue({ options[keyPath: path] }, { val in mutate { $0[keyPath: path] = val } })
   }
   var paletteActions: [PagePaletteAction] {
-    func entry(
-      _ id: String, _ title: String, _ symbol: String, _ detail: String = "Sidebar",
-      _ run: @escaping @MainActor () -> Void
-    ) -> PagePaletteAction { .init(id, title, symbol: symbol, detail: detail, run: run) }
-    return scopes.map { choice in
-      entry(
-        "show-\(choice.rawValue)", "Session list: \(choice.title)", "line.3.horizontal.decrease",
-        "Display"
-      ) { binding(\.show).wrappedValue = choice }
+    var out: [PagePaletteAction] = []
+    for item in scopes {
+      out.add(
+        "show-\(item.rawValue)", "Session list: \(item.title)", "line.3.horizontal.decrease",
+        detail: "Display"
+      ) { binding(\.show).value = item }
     }
-      + SessionGrouping.allCases.map { choice in
-        entry("group-\(choice.rawValue)", "Group sessions: \(choice.title)", "rectangle.3.group") {
-          binding(\.groupBy).wrappedValue = choice
-        }
+    for item in SessionGrouping.allCases {
+      out.add("group-\(item.rawValue)", "Group sessions: \(item.title)", "rectangle.3.group") {
+        binding(\.groupBy).value = item
       }
-      + SessionSort.allCases.map { choice in
-        entry("sort-\(choice.rawValue)", "Order sessions: \(choice.title)", "arrow.up.arrow.down") {
-          binding(\.sortBy).wrappedValue = choice
-        }
+    }
+    for item in SessionSort.allCases {
+      out.add("sort-\(item.rawValue)", "Order sessions: \(item.title)", "arrow.up.arrow.down") {
+        binding(\.sortBy).value = item
       }
-      + SessionRowDetail.allCases.map { detail in
-        let selected = options.details.contains(detail)
-        return entry(
-          "detail-\(detail.rawValue)-\(selected)",
-          "Session list: \(selected ? "Hide" : "Show") \(detail.title)", "list.bullet"
-        ) { detailBinding(detail).wrappedValue = !selected }
+    }
+    for det in SessionRowDetail.allCases {
+      let has = options.details.contains(det)
+      let act = has ? "Hide" : "Show"
+      out.add("detail-\(det.rawValue)-\(has)", "Session list: \(act) \(det.title)", "list.bullet") {
+        detailBinding(det).value.toggle()
       }
+    }
+    return out
   }
 }
 struct UndoBar {
   let banner: UndoBanner
   let actions: SidebarActions
   var bar: SidebarNativeBar {
-    var result: [SidebarBarAction] = []
-    if case .archived = banner.kind, let viewArchived = actions.viewArchived {
-      result.append(
-        .init(
-          id: "undo-view-archived", title: String(localized: "View archived"), run: viewArchived))
+    var items: [SidebarBarAction] = []
+    if case .archived = banner.kind, let view = actions.viewArchived {
+      items.append(.init(id: "undo-view-archived", title: sloc("View archived"), run: view))
     }
     if let undo = actions.undo {
-      result.append(.init(id: "undo-action", title: String(localized: "Undo")) { undo(banner) })
+      items.append(.init(id: "undo-action", title: sloc("Undo")) { undo(banner) })
     }
     if let dismiss = actions.dismissUndo {
-      result.append(
-        .init(
-          id: "undo-dismiss", title: String(localized: "Dismiss"), symbol: "xmark", run: dismiss))
+      items.append(.init(id: "undo-dismiss", title: sloc("Dismiss"), symbol: "xmark", run: dismiss))
     }
-    return SidebarNativeBar(.undo, message: banner.message, note: banner.note, controls: result)
+    return .init(.undo, message: banner.message, note: banner.note, controls: items)
   }
 }
 struct GroupSortPicker {
@@ -118,14 +83,8 @@ struct GroupSortPicker {
   let sort: SessionGroupSort
   let set: @MainActor (SessionGroupSort) -> Void
   var selection: NativeValue<SessionGroupSort> {
-    NativeValue(get: { sort }, set: { if $0 != sort { set($0) } })
+    NativeValue({ sort }, { if $0 != sort { set($0) } })
   }
-}
-struct MoveMenu<Item: Identifiable> {
-  var title = "Move"
-  let items: () -> [Item]
-  let id: Item.ID
-  let save: @MainActor ([Item]) -> Void
 }
 struct SessionRowMove {
   let rows: () -> [SessionSummary]
@@ -137,11 +96,12 @@ nonisolated struct GroupSortChoice: Hashable, Identifiable {
   let sort: SessionGroupSort
   var id: SessionGroup { group }
   static func choices(_ state: SidebarViewState) -> [Self] {
-    (state.pinnedCount > 0
-      ? [Self(group: .pinned, title: "Pinned", sort: state.sort(of: .pinned))] : [])
+    let pin: [Self] =
+      state.pinnedCount > 0
+      ? [.init(group: .pinned, title: "Pinned", sort: state.sort(of: .pinned))] : []
+    return pin
       + state.projects.map {
-        let group = SessionGroup.project($0.id)
-        return Self(group: group, title: $0.name, sort: state.sort(of: group))
+        .init(group: .project($0.id), title: $0.name, sort: state.sort(of: .project($0.id)))
       }
   }
 }
@@ -155,81 +115,63 @@ nonisolated struct GroupSortChoice: Hashable, Identifiable {
     var identifier: String?
     let perform: @MainActor (SidebarServerMenu) -> Void
   }
-  enum SectionID { case organization, recents, account, settings }
-  struct Group: Identifiable {
-    let id: SectionID
+  struct Group {
     let title: String?
     let items: [Item]
   }
-  let state: SidebarViewState
-  let actions: SidebarActions
-  let locale: Locale
-  let openSettingsScreen: OpenSettingsScreenAction?
-  let openAppearanceSettings: OpenAppearanceSettingsAction?
-  let openNotificationSettings: OpenNotificationSettingsAction?
+  let (state, actions, locale): (SidebarViewState, SidebarActions, Locale)
+  let (openSettingsScreen, openAppearanceSettings, openNotificationSettings):
+    (
+      OpenSettingsScreenAction?, OpenAppearanceSettingsAction?, OpenNotificationSettingsAction?
+    )
   var groups: [Group] {
-    let current = state.currentServerID
-    func loc(_ key: String.LocalizationValue) -> String { String(localized: key, locale: locale) }
-    func entry(
-      _ id: String, _ title: String.LocalizationValue, _ symbol: String, identifier: String? = nil,
-      _ perform: @escaping @MainActor (SidebarServerMenu) -> Void
-    ) -> Item {
-      Item(id: id, title: loc(title), symbol: symbol, identifier: identifier, perform: perform)
+    let (cur, name) = (state.currentServerID, state.currentServer?.name ?? "none")
+    func item(
+      _ ok: Bool, _ id: String, _ title: String.LocalizationValue, _ sym: String,
+      _ acc: String? = nil, _ run: @escaping @MainActor (Self) -> Void
+    ) -> Item? {
+      ok ? Item(id: id, title: locale.loc(title), symbol: sym, identifier: acc, perform: run) : nil
     }
-    var (account, settings) = ([Item](), [Item]())
-    if actions.addServer != nil {
-      account.append(entry("connect", "Connect to New Server…", "plus") { $0.actions.addServer?() })
-    }
-    if actions.signOut != nil {
-      let name = state.currentServer?.name ?? "none"
-      account.append(
-        entry(
-          "sign-out", "Sign Out of \(name)", "rectangle.portrait.and.arrow.right",
-          identifier: "sidebar-sign-out"
-        ) { if $0.state.currentServerID == current { $0.actions.signOut?() } })
-    }
-    if actions.openServerSettings != nil {
-      settings.append(
-        entry("server-settings", "Server Settings…", "gearshape") {
-          if $0.state.currentServerID == current { $0.actions.openServerSettings?() }
-        })
-    }
-    if openSettingsScreen != nil {
-      settings.append(
-        entry("settings", "Settings…", "gearshape", identifier: "sidebar-settings-screen") {
-          $0.openSettingsScreen?()
-        })
-    } else {
-      if openAppearanceSettings != nil {
-        settings.append(
-          entry("appearance", "Appearance…", "paintpalette", identifier: "sidebar-appearance") {
-            if $0.openSettingsScreen == nil { $0.openAppearanceSettings?() }
-          })
-      }
-      if openNotificationSettings != nil {
-        settings.append(
-          entry(
-            "notifications", "Notifications…", "bell.badge", identifier: "sidebar-notifications"
-          ) { if $0.openSettingsScreen == nil { $0.openNotificationSettings?() } })
-      }
-    }
+    let outSym = "rectangle.portrait.and.arrow.right"
+    let account = [
+      item(actions.addServer != nil, "connect", "Connect to New Server…", "plus") {
+        $0.actions.addServer?()
+      },
+      item(actions.signOut != nil, "sign-out", "Sign Out of \(name)", outSym, "sidebar-sign-out") {
+        if $0.state.currentServerID == cur { $0.actions.signOut?() }
+      },
+    ].compactMap(\.self)
+    let hasScreen = openSettingsScreen != nil
+    let settings = [
+      item(actions.openServerSettings != nil, "server-settings", "Server Settings…", "gearshape") {
+        if $0.state.currentServerID == cur { $0.actions.openServerSettings?() }
+      },
+      item(hasScreen, "settings", "Settings…", "gearshape", "sidebar-settings-screen") {
+        $0.openSettingsScreen?()
+      },
+      item(
+        !hasScreen && openAppearanceSettings != nil, "appearance", "Appearance…", "paintpalette",
+        "sidebar-appearance"
+      ) { if $0.openSettingsScreen == nil { $0.openAppearanceSettings?() } },
+      item(
+        !hasScreen && openNotificationSettings != nil, "notifications", "Notifications…",
+        "bell.badge", "sidebar-notifications"
+      ) { if $0.openSettingsScreen == nil { $0.openNotificationSettings?() } },
+    ].compactMap(\.self)
     return [
       Group(
-        id: .organization, title: loc("Provided by your organization"),
+        title: locale.loc("Provided by your organization"),
         items: state.servers.filter(\.isOrganization).map(serverItem)),
       Group(
-        id: .recents, title: loc("Recents"),
+        title: locale.loc("Recents"),
         items: state.servers.filter { !$0.isOrganization }.map(serverItem)),
-      Group(id: .account, title: nil, items: account),
-      Group(id: .settings, title: nil, items: settings),
+      Group(title: nil, items: account), Group(title: nil, items: settings),
     ]
   }
   private func serverItem(_ server: ServerChoice) -> Item {
-    let (id, selected) = (server.id, server.id == state.currentServerID)
-    return Item(
-      id: id, title: server.name, checked: selected,
-      enabled: !selected && actions.switchServer != nil
-    ) { latest in
+    let (id, sel) = (server.id, server.id == state.currentServerID)
+    let enabled = !sel && actions.switchServer != nil
+    return Item(id: id, title: server.name, checked: sel, enabled: enabled) { latest in
       guard latest.state.currentServerID != id,
         let choice = latest.state.servers.first(where: { $0.id == id })
       else { return }
@@ -239,13 +181,13 @@ nonisolated struct GroupSortChoice: Hashable, Identifiable {
   func menuItems(run: @escaping @MainActor (Item) -> Void) -> [NativeMenuItem] {
     var result: [NativeMenuItem] = []
     for group in groups where !group.items.isEmpty {
-      let needsDivider = group.title == nil && !result.isEmpty
-      for (index, item) in group.items.enumerated() {
+      let sep = group.title == nil && !result.isEmpty
+      for (idx, item) in group.items.enumerated() {
         result.append(
           NativeMenuItem(
             title: item.title, symbol: item.symbol, identifier: item.identifier,
             isEnabled: item.enabled, isSelected: item.checked, group: group.title,
-            separatorBefore: needsDivider && index == 0
+            separatorBefore: sep && idx == 0
           ) { run(item) })
       }
     }
@@ -257,9 +199,7 @@ struct SidebarGadgets {
     var account: String?
     var pins: [GadgetPin] = []
     var failure: String?
-    func forViewer(_ account: String) -> Self {
-      self.account == account ? self : Self(account: account)
-    }
+    func forViewer(_ acc: String) -> Self { account == acc ? self : Self(account: acc) }
     func refreshed(using action: OpenGadgetsAction) async -> Self {
       var next = forViewer(action.shelfID.account)
       do { (next.pins, next.failure) = (try await action.loadPins(), nil) } catch {
@@ -268,7 +208,7 @@ struct SidebarGadgets {
       return next
     }
   }
-  static var refreshTitle: String { String(localized: "Refresh Pinned Gadgets") }
+  static var refreshTitle: String { sloc("Refresh Pinned Gadgets") }
   let action: OpenGadgetsAction
   let snapshot: Snapshot
   init(_ action: OpenGadgetsAction, snapshot: Snapshot) {
@@ -276,91 +216,79 @@ struct SidebarGadgets {
   }
 }
 struct SidebarPaletteControls {
-  let state: SidebarViewState
-  let actions: SidebarActions
-  let selection: SidebarDestination?
+  let (state, actions, selection): (SidebarViewState, SidebarActions, SidebarDestination?)
   @NativeValue var bulk: SidebarBulkSelection
   @NativeValue var projectName: String
   @NativeValue var projectPrompt: ProjectPrompt?
   @NativeValue var confirmingProjectDelete: SessionProject?
-  let visibleSessionIDs: () -> [String]
-  let expandedProjects: Set<String>
-  let setExpandedProjects: (Set<String>) -> Void
+  let (visibleSessionIDs, expandedProjects, setExpandedProjects):
+    (
+      () -> [String], Set<String>, (Set<String>) -> Void
+    )
   func beginNewProject() { (projectName, projectPrompt) = ("", .create(moving: nil)) }
   var projectsMenu: ProjectsHeaderMenu {
-    ProjectsHeaderMenu(
+    .init(
       state: state, actions: actions, expanded: expandedProjects, setExpanded: setExpandedProjects,
       selectSessions: { bulk.begin() })
   }
   func projectMenu(_ project: SessionProject) -> ProjectMenu {
-    ProjectMenu(
+    .init(
       project: project, projects: state.filingProjects, sort: state.sort(of: .project(project.id)),
       actions: actions, rename: { (projectName, projectPrompt) = (project.name, .rename(project)) },
       confirmDelete: { confirmingProjectDelete = project })
   }
   var sidebarCommands: [PagePaletteAction] {
-    var entries = projectsMenu.paletteActions
+    var out = projectsMenu.paletteActions
     if actions.createProject != nil {
-      entries.append(
-        .init(
-          "new-project", "New project…", symbol: "folder.badge.plus", detail: "Sidebar",
-          run: beginNewProject))
+      out.add("new-project", "New project…", "folder.badge.plus", beginNewProject)
     }
     if bulk.isActive {
       let ids = Set(visibleSessionIDs())
-      entries += [
-        .init(
-          "select-all", "Select all sessions", symbol: "checklist", detail: "Sidebar",
-          enabled: !ids.isEmpty && !ids.isSubset(of: bulk.ids)
-        ) { bulk.ids.formUnion(ids) },
-        .init(
-          "clear-selection", "Deselect all sessions", symbol: "square", detail: "Sidebar",
-          enabled: !bulk.ids.isEmpty
-        ) { bulk.clear() },
-      ]
+      let canAll = !ids.isEmpty && !ids.isSubset(of: bulk.ids)
+      out.add("select-all", "Select all sessions", "checklist", enabled: canAll) {
+        bulk.ids.formUnion(ids)
+      }
+      out.add("clear-selection", "Deselect all sessions", "square", enabled: !bulk.ids.isEmpty) {
+        bulk.clear()
+      }
     } else if !state.list.sessions.isEmpty {
-      entries.append(
-        .init("select", "Select Sessions", symbol: "checklist", detail: "Sidebar") { bulk.begin() })
+      out.add("select", "Select Sessions", "checklist") { bulk.begin() }
     }
     if let set = actions.setDisplay {
-      entries +=
-        DisplayMenuItems(options: state.display, showsShared: state.showsSharedScope, set: set)
+      out +=
+        DisplayMenu(options: state.display, showsShared: state.showsSharedScope, set: set)
         .paletteActions
     }
-    if let project = ProjectMenu.inView(selection, state: state) {
-      let menu = projectMenu(project)
-      if case .project = selection {
-        entries += menu.orderCommands
-      } else {
-        entries += menu.paletteActions(newSession: selection != .newSession)
-      }
+    if let proj = ProjectMenu.inView(selection, state: state) {
+      let menu = projectMenu(proj)
+      let isProj = if case .project = selection { true } else { false }
+      out += isProj ? menu.orderCommands : menu.paletteActions(newSession: selection != .newSession)
     }
-    return entries
+    return out
   }
 }
 extension ProjectsHeaderMenu {
   var paletteActions: [PagePaletteAction] {
     let ids = Set(state.projects.map(\.id))
     guard !ids.isEmpty else { return [] }
-    var commands = [
-      PagePaletteAction(
-        "expand-projects", "Expand all projects", symbol: "arrow.down.right.and.arrow.up.left",
-        detail: "Sidebar", enabled: !ids.isSubset(of: expanded)
-      ) { setExpanded(expanded.union(ids)) },
-      PagePaletteAction(
-        "collapse-projects", "Collapse all projects", symbol: "arrow.up.left.and.arrow.down.right",
-        detail: "Sidebar", enabled: !ids.isDisjoint(with: expanded)
-      ) { setExpanded(expanded.subtracting(ids)) },
-    ]
+    var out: [PagePaletteAction] = []
+    let (exp, col) = ("arrow.down.right.and.arrow.up.left", "arrow.up.left.and.arrow.down.right")
+    out.add("expand-projects", "Expand all projects", exp, enabled: !ids.isSubset(of: expanded)) {
+      setExpanded(expanded.union(ids))
+    }
+    out.add(
+      "collapse-projects", "Collapse all projects", col, enabled: !ids.isDisjoint(with: expanded)
+    ) { setExpanded(expanded.subtracting(ids)) }
     if let sort = actions.setProjectSort {
-      commands += ProjectSort.allCases.map { choice in
-        PagePaletteAction(
-          "project-sort-\(choice.rawValue)", "Sort projects: \(choice.title)",
-          symbol: "arrow.up.arrow.down", detail: "Sidebar", enabled: state.projectSort != nil
-        ) { if choice != state.projectSort { sort(choice) } }
+      let enabled = state.projectSort != nil
+      for item in ProjectSort.allCases {
+        out.add(
+          "project-sort-\(item.rawValue)", "Sort projects: \(item.title)", "arrow.up.arrow.down",
+          enabled: enabled
+        ) { if item != state.projectSort { sort(item) } }
       }
     }
-    return commands
+    return out
   }
 }
 extension ProjectMenu {
@@ -373,11 +301,11 @@ extension ProjectMenu {
     }
   }
   func paletteActions(newSession: Bool) -> [PagePaletteAction] {
-    let startAction: (@MainActor () -> Void)? =
-      newSession ? actions.newSessionInProject.map { start in { start(project) } } : nil
-    return Self.managementActions(
-      for: project, actions: actions, start: startAction, rename: rename,
-      confirmDelete: confirmDelete) + orderCommands
+    let start: (@MainActor () -> Void)? =
+      newSession ? actions.newSessionInProject.map { run in { @MainActor in run(project) } } : nil
+    let base = Self.managementActions(
+      for: project, actions: actions, start: start, rename: rename, confirmDelete: confirmDelete)
+    return base + orderCommands
   }
   var orderCommands: [PagePaletteAction] {
     guard let reorder = actions.reorderProjects, projects.count > 1 else { return [] }
@@ -394,28 +322,23 @@ extension ProjectMenu {
     rename: @escaping @MainActor () -> Void, confirmDelete: @escaping @MainActor () -> Void
   ) -> [PagePaletteAction] {
     let (id, name) = (project.id, project.name)
-    func entry(
-      _ key: String, _ title: String, _ symbol: String, _ run: @escaping @MainActor () -> Void
-    ) -> PagePaletteAction {
-      .init("\(key)-\(id)", title, symbol: symbol, detail: "Project", run: run)
-    }
-    var commands: [PagePaletteAction] = []
+    var out: [PagePaletteAction] = []
     if let start {
-      commands.append(entry("new-session", "New session in \(name)", "plus.bubble", start))
+      out.add(
+        "new-session-\(id)", "New session in \(name)", "plus.bubble", detail: "Project", start)
     }
-    if let settings = actions.openProjectSettings {
-      commands.append(
-        entry("settings", "Project settings for \(name)…", "slider.horizontal.3") {
-          settings(project)
-        })
+    if let open = actions.openProjectSettings {
+      out.add(
+        "settings-\(id)", "Project settings for \(name)…", "slider.horizontal.3", detail: "Project"
+      ) { open(project) }
     }
     if actions.renameProject != nil {
-      commands.append(entry("rename", "Rename project \(name)…", "pencil", rename))
+      out.add("rename-\(id)", "Rename project \(name)…", "pencil", detail: "Project", rename)
     }
     if actions.deleteProject != nil {
-      commands.append(entry("delete", "Delete project \(name)…", "trash", confirmDelete))
+      out.add("delete-\(id)", "Delete project \(name)…", "trash", detail: "Project", confirmDelete)
     }
-    return commands
+    return out
   }
 }
 nonisolated struct SidebarBulkSelection: Hashable {
@@ -443,37 +366,9 @@ nonisolated struct SidebarBulkSelection: Hashable {
     #endif
   }
 }
-struct SidebarBottomBars {
-  let state: SidebarViewState
-  let actions: SidebarActions
-  @NativeValue var bulk: SidebarBulkSelection
-  let confirmDelete: ([SessionSummary]) -> Void
-  var selection: BulkActionBar? {
-    guard bulk.isActive else { return nil }
-    return BulkActionBar(
-      selected: state.list.sessions.filter { bulk.ids.contains($0.id) }, state: state,
-      actions: actions, exit: { bulk.end() }, clear: { bulk.clear() }, confirmDelete: confirmDelete)
-  }
-  var notice: SidebarNativeBar? {
-    switch state.savedListNotice {
-    case .offline(let message): .init(.offline, message: message, retry: actions.sessions.retry)
-    case .refreshing(let message): .init(.refreshing, message: message)
-    case nil:
-      if case .failed(let message) = state.list.phase {
-        .init(.error, message: message, retry: actions.sessions.retry)
-      } else {
-        nil
-      }
-    }
-  }
-}
 struct BulkActionBar {
-  let selected: [SessionSummary]
-  let state: SidebarViewState
-  let actions: SidebarActions
-  let exit: @MainActor () -> Void
-  let clear: () -> Void
-  let confirmDelete: ([SessionSummary]) -> Void
+  let (selected, state, actions): ([SessionSummary], SidebarViewState, SidebarActions)
+  let (exit, clear, confirmDelete): (@MainActor () -> Void, () -> Void, ([SessionSummary]) -> Void)
   var rows: [SidebarRowContent] {
     selected.map { actions.live?.row($0.id, false) ?? state.rowContent($0) }
   }
@@ -482,170 +377,133 @@ struct BulkActionBar {
   var archived: [SessionSummary] { owned.filter(\.isArchived) }
   var active: [SessionSummary] { owned.filter { !$0.isArchived } }
   private func unreadRows(from rows: [SidebarRowContent]) -> [SessionSummary] {
-    let mutedUnseen = actions.sessions.hasUnseenWhileMuted
-    return rows.filter {
-      $0.isUnread || ($0.session.isMuted && mutedUnseen?($0.session.id) == true)
-    }.map(\.session)
+    let muted = actions.sessions.hasUnseenWhileMuted
+    return rows.compactMap {
+      ($0.isUnread || ($0.session.isMuted && muted?($0.session.id) == true)) ? $0.session : nil
+    }
   }
   var bar: SidebarNativeBar {
-    SidebarNativeBar(
-      .bulk, message: String(localized: "\(selected.count) selected"), controls: controls)
+    .init(.bulk, message: sloc("\(selected.count) selected"), controls: controls)
   }
-  var controls: [SidebarBarAction] {
-    var result = [
-      SidebarBarAction(
-        id: "bulk-exit", title: String(localized: "Exit selection"), symbol: "xmark", run: exit)
-    ]
-    let rows = self.rows
-    let owned = rows.filter { !$0.info.isShared }.map(\.session)
-    if let set = actions.sessions.setUnread, !rows.isEmpty {
-      let unread = unreadRows(from: rows)
-      if !unread.isEmpty {
-        result.append(
-          .init(
-            id: "bulk-mark-read", title: String(localized: "Mark as read"), symbol: "envelope.open"
-          ) { mark(unread, false, using: set) })
-      } else {
-        let flaggable = rows.map(\.session).filter { !$0.isMuted }
-        result.append(
-          .init(
-            id: "bulk-mark-unread", title: String(localized: "Mark as unread"),
-            symbol: "envelope.badge", enabled: !flaggable.isEmpty
-          ) { mark(flaggable, true, using: set) })
-      }
-    }
-    guard !owned.isEmpty else { return result }
-    if let set = actions.setArchivedMany, let first = owned.first,
-      owned.allSatisfy({ $0.isArchived == first.isArchived })
-    {
-      let restore = first.isArchived
-      result.append(
-        .init(
-          id: restore ? "bulk-unarchive" : "bulk-archive",
-          title: restore ? String(localized: "Unarchive") : String(localized: "Archive"),
-          symbol: restore ? "tray.and.arrow.up" : "archivebox"
-        ) { archive(restore ? archived : active, !restore, using: set) })
-    }
-    if let move = actions.moveMany, !state.filingProjects.isEmpty {
-      let allowed = actions.canMoveTogether(owned)
-      let choices =
-        state.filingProjects.map { project in
-          SidebarBarAction.Choice(id: project.id, title: project.name) {
-            file(in: project, using: move)
-          }
-        } + [
-          .init(id: nil, title: String(localized: "Remove from project")) {
-            file(in: nil, using: move)
-          }
-        ]
-      result.append(
-        SidebarBarAction(
-          id: "bulk-move-to-project", title: String(localized: "Move to project"), symbol: "folder",
-          enabled: allowed,
-          hint: allowed ? nil : "A nested agent moves with its parent session; select that too",
-          choices: choices))
-    }
-    if actions.sessions.delete != nil {
-      result.append(
-        .init(
-          id: "bulk-delete",
-          title: owned.count == selected.count ? "Delete" : "Delete \(owned.count)", symbol: "trash"
-        ) { confirmDelete(self.owned) })
-    }
-    return result
-  }
-  func archive(
-    _ sessions: [SessionSummary], _ value: Bool, using set: ([SessionSummary], Bool) -> Void
-  ) {
-    set(sessions, value)
+  private func archive(_ list: [SessionSummary], _ val: Bool) {
+    actions.setArchivedMany?(list, val)
     clear()
   }
-  func mark(_ sessions: [SessionSummary], _ value: Bool, using set: (SessionSummary, Bool) -> Void)
-  {
-    for session in sessions { set(session, value) }
+  private func mark(_ list: [SessionSummary], _ val: Bool) {
+    for row in list { actions.sessions.setUnread?(row, val) }
     exit()
   }
-  func file(in project: SessionProject?, using move: ([SessionSummary], SessionProject?) -> Void) {
-    move(owned, project)
+  private func file(_ proj: SessionProject?) {
+    actions.moveMany?(owned, proj)
     exit()
+  }
+  var controls: [SidebarBarAction] {
+    var res: [SidebarBarAction] = []
+    func add(
+      _ id: String, _ title: String.LocalizationValue, _ sym: String, enabled: Bool = true,
+      _ run: @escaping @MainActor () -> Void
+    ) { res.append(.init(id: id, title: sloc(title), symbol: sym, enabled: enabled, run: run)) }
+    add("bulk-exit", "Exit selection", "xmark", exit)
+    let curRows = rows
+    let curOwned = curRows.filter { !$0.info.isShared }.map(\.session)
+    if actions.sessions.setUnread != nil, !curRows.isEmpty {
+      let items = unreadRows(from: curRows)
+      if !items.isEmpty {
+        add("bulk-mark-read", "Mark as read", "envelope.open") { mark(items, false) }
+      } else {
+        let flag = curRows.map(\.session).filter { !$0.isMuted }
+        add("bulk-mark-unread", "Mark as unread", "envelope.badge", enabled: !flag.isEmpty) {
+          mark(flag, true)
+        }
+      }
+    }
+    guard !curOwned.isEmpty else { return res }
+    if actions.setArchivedMany != nil, let first = curOwned.first,
+      curOwned.allSatisfy({ $0.isArchived == first.isArchived })
+    {
+      let rev = first.isArchived
+      let id = rev ? "bulk-unarchive" : "bulk-archive"
+      let sym = rev ? "tray.and.arrow.up" : "archivebox"
+      add(id, rev ? "Unarchive" : "Archive", sym) { archive(rev ? archived : active, !rev) }
+    }
+    if actions.moveMany != nil, !state.filingProjects.isEmpty {
+      let ok = actions.canMoveTogether(curOwned)
+      let rmv = SidebarBarAction.Choice(id: nil, title: sloc("Remove from project")) { file(nil) }
+      let choices =
+        state.filingProjects.map { proj in
+          SidebarBarAction.Choice(id: proj.id, title: proj.name) { file(proj) }
+        } + [rmv]
+      let hint = ok ? nil : "A nested agent moves with its parent session; select that too"
+      res.append(
+        .init(
+          id: "bulk-move-to-project", title: sloc("Move to project"), symbol: "folder",
+          enabled: ok, hint: hint, choices: choices))
+    }
+    if actions.sessions.delete != nil {
+      let label = curOwned.count == selected.count ? "Delete" : "Delete \(curOwned.count)"
+      res.append(.init(id: "bulk-delete", title: label, symbol: "trash") { confirmDelete(owned) })
+    }
+    return res
   }
   var paletteActions: [PagePaletteAction] {
     let key = selected.map(\.id).sorted().map { "\($0.utf8.count):\($0)" }.joined()
-    func action(
-      _ id: String, _ label: String, _ icon: String, enabled: Bool = true,
-      run: @escaping @MainActor () -> Void
-    ) -> PagePaletteAction {
-      PagePaletteAction(
-        "\(id)/\(key)", label, symbol: icon, detail: "\(selected.count) selected", enabled: enabled,
-        run: run)
-    }
-    var commands = [action("exit", "Exit selection", "xmark", run: exit)]
-    if let set = actions.sessions.setUnread, !selected.isEmpty {
+    let det = "\(selected.count) selected"
+    var out: [PagePaletteAction] = []
+    func add(
+      _ id: String, _ label: String, _ sym: String, enabled: Bool = true,
+      _ run: @escaping @MainActor () -> Void
+    ) { out.add("\(id)/\(key)", label, sym, detail: det, enabled: enabled, run) }
+    add("exit", "Exit selection", "xmark", exit)
+    if actions.sessions.setUnread != nil, !selected.isEmpty {
       if unread.isEmpty {
-        let rows = selected.filter { !$0.isMuted }
-        commands.append(
-          action("unread", "Mark selected as unread", "envelope.badge", enabled: !rows.isEmpty) {
-            mark(rows, true, using: set)
-          })
+        let items = selected.filter { !$0.isMuted }
+        add("unread", "Mark selected as unread", "envelope.badge", enabled: !items.isEmpty) {
+          mark(items, true)
+        }
       } else {
-        commands.append(
-          action("read", "Mark selected as read", "envelope.open") {
-            mark(unread, false, using: set)
-          })
+        add("read", "Mark selected as read", "envelope.open") { mark(unread, false) }
       }
     }
-    if let set = actions.setArchivedMany {
-      commands += [
-        action(
-          "archive", "Archive selected", "archivebox", enabled: !active.isEmpty && archived.isEmpty
-        ) { archive(active, true, using: set) },
-        action(
-          "restore", "Unarchive selected", "tray.and.arrow.up",
-          enabled: !archived.isEmpty && active.isEmpty
-        ) { archive(archived, false, using: set) },
-      ]
+    if actions.setArchivedMany != nil {
+      add("archive", "Archive selected", "archivebox", enabled: !active.isEmpty && archived.isEmpty)
+      { archive(active, true) }
+      add(
+        "restore", "Unarchive selected", "tray.and.arrow.up",
+        enabled: !archived.isEmpty && active.isEmpty
+      ) { archive(archived, false) }
     }
-    if let move = actions.moveMany, !owned.isEmpty, !state.filingProjects.isEmpty {
-      let allowed = actions.canMoveTogether(owned)
-      commands +=
-        state.filingProjects.map { project in
-          action(
-            "move-\(project.id)", "Move selected to project: \(project.name)", "folder",
-            enabled: allowed
-          ) { file(in: project, using: move) }
-        } + [
-          action("remove", "Remove selected from project", "folder", enabled: allowed) {
-            file(in: nil, using: move)
-          }
-        ]
+    if actions.moveMany != nil, !owned.isEmpty, !state.filingProjects.isEmpty {
+      let ok = actions.canMoveTogether(owned)
+      for proj in state.filingProjects {
+        add("move-\(proj.id)", "Move selected to project: \(proj.name)", "folder", enabled: ok) {
+          file(proj)
+        }
+      }
+      add("remove", "Remove selected from project", "folder", enabled: ok) { file(nil) }
     }
     if actions.sessions.delete != nil {
-      commands.append(
-        action("delete", "Delete selected…", "trash", enabled: !owned.isEmpty) {
-          confirmDelete(owned)
-        })
+      add("delete", "Delete selected…", "trash", enabled: !owned.isEmpty) { confirmDelete(owned) }
     }
-    return commands
+    return out
   }
 }
 struct SidebarInlineEdit {
   var session: SessionSummary?
   var text = ""
   mutating func begin(_ session: SessionSummary) { (text, self.session) = (session.title, session) }
-  static func field(_ edit: NativeValue<Self>, rename: ((SessionSummary, String) -> Void)?)
+  static func field(_ val: NativeValue<Self>, rename: ((SessionSummary, String) -> Void)?)
     -> InlineRename
   {
-    let id = edit.wrappedValue.session?.id
+    let id = val.value.session?.id
     let text = NativeValue(
-      get: { edit.wrappedValue.text },
-      set: { if id == edit.wrappedValue.session?.id { edit.wrappedValue.text = $0 } })
+      { val.value.text }, { if id == val.value.session?.id { val.value.text = $0 } })
+    let commit: () -> Void = {
+      guard id == val.value.session?.id, let (session, title) = val.value.finish() else { return }
+      rename?(session, title)
+    }
     return InlineRename(
-      text: text,
-      commit: {
-        guard id == edit.wrappedValue.session?.id, let (session, title) = edit.wrappedValue.finish()
-        else { return }
-        rename?(session, title)
-      }, cancel: { if id == edit.wrappedValue.session?.id { edit.wrappedValue.session = nil } })
+      text: text, commit: commit,
+      cancel: { if id == val.value.session?.id { val.value.session = nil } })
   }
   mutating func finish() -> (session: SessionSummary, title: String)? {
     guard let session else { return nil }

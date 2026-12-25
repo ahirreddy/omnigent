@@ -11,9 +11,9 @@
     init(seed: UInt64) { state = seed }
     mutating func next() -> UInt64 {
       state &+= 0x9E37_79B9_7F4A_7C15
-      var mixed = (state ^ (state >> 30)) &* 0xBF58_476D_1CE4_E5B9
-      mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-      return mixed ^ (mixed >> 31)
+      var mix = (state ^ (state >> 30)) &* 0xBF58_476D_1CE4_E5B9
+      mix = (mix ^ (mix >> 27)) &* 0x94D0_49BB_1331_11EB
+      return mix ^ (mix >> 31)
     }
     mutating func int(below bound: Int) -> Int { bound > 0 ? Int(next() % UInt64(bound)) : 0 }
     var unit: CGFloat { mutating get { CGFloat(next() >> 11) / CGFloat(UInt64(1) << 53) } }
@@ -72,9 +72,8 @@
       case 1: act("window zoom") { win.zoom(nil) }
       case 2: act("window full screen") { win.toggleFullScreen(nil) }
       case 3:
-        act("window smallest") {
-          win.setFrame(CGRect(origin: win.frame.origin, size: smallestSize(of: win)), display: true)
-        }
+        let rect = CGRect(origin: win.frame.origin, size: smallestSize(of: win))
+        act("window smallest") { win.setFrame(rect, display: true) }
       case 4:
         let looks: [NSAppearance.Name?] = [nil, .aqua, .darkAqua]
         let name = looks[look % looks.count]
@@ -90,23 +89,23 @@
     }
     static func smallestSize(of win: NSWindow) -> CGSize {
       let box = win.frameRect(forContentRect: CGRect(origin: .zero, size: win.contentMinSize)).size
+      let chrome = win.frame.height - win.contentLayoutRect.height + 40
       return CGSize(
         width: max(win.minSize.width, box.width, 100),
-        height: max(
-          win.minSize.height, box.height, win.frame.height - win.contentLayoutRect.height + 40))
+        height: max(win.minSize.height, box.height, chrome))
     }
     nonisolated static func sweepHeights(from start: CGFloat, to end: CGFloat, steps: Int)
       -> [CGFloat]
     {
-      let count = max(1, steps)
-      return (0...count).map { (start + (end - start) * CGFloat($0) / CGFloat(count)).rounded() }
+      let cnt = max(1, steps)
+      return (0...cnt).map { (start + (end - start) * CGFloat($0) / CGFloat(cnt)).rounded() }
     }
     static func sweep(_ win: NSWindow, width: CGFloat, heights: [CGFloat], pause: TimeInterval) {
       let top = win.frame.maxY
-      for (idx, height) in heights.enumerated() {
+      for (idx, hgt) in heights.enumerated() {
         ChaosInput.after(pause * Double(idx)) {
           win.setFrame(
-            CGRect(x: win.frame.minX, y: top - height, width: width, height: height), display: true)
+            CGRect(x: win.frame.minX, y: top - hgt, width: width, height: hgt), display: true)
         }
       }
     }
@@ -115,53 +114,50 @@
   @MainActor final class ChaosDriver {
     private static var shared: ChaosDriver?
     private lazy var toolbar = ChaosToolbarProbe { [weak self] in self?.write($0) }
-    private let (seed, steps, interval, pressesUndo): (UInt64, Int, TimeInterval, Bool)
-    private let (sessions, serverURL, router, log):
-      (
-        [String], () -> URL?, DesktopRouter, ChaosLogFile?
-      )
+    private let (seed, steps): (UInt64, Int)
+    private let (interval, pressesUndo): (TimeInterval, Bool)
+    private let (sessions, router): ([String], DesktopRouter)
+    private let log: ChaosLogFile?
+    private let serverURL: () -> URL?
     private var (random, step): (SplitMix, Int)
     static func observeToolbar(in window: NSWindow) { shared?.toolbar.observe(window) }
-
     private init(
       seed: UInt64, defaults: UserDefaults, router: DesktopRouter, serverURL: @escaping () -> URL?
     ) {
-      let count =
-        defaults.object(forKey: "OmnigentChaosSteps") == nil
-        ? 400 : defaults.integer(forKey: "OmnigentChaosSteps")
-      let pause = max(
-        0.01,
-        defaults.object(forKey: "OmnigentChaosInterval") == nil
-          ? 0.2 : defaults.double(forKey: "OmnigentChaosInterval"))
-      let listed = (defaults.string(forKey: "OmnigentChaosSessions") ?? "")
-        .split(separator: ",").map(String.init)
+      let has = { defaults.object(forKey: $0) != nil }
+      let count = has("OmnigentChaosSteps") ? defaults.integer(forKey: "OmnigentChaosSteps") : 400
+      let rawPause =
+        has("OmnigentChaosInterval") ? defaults.double(forKey: "OmnigentChaosInterval") : 0.2
+      let listed = (defaults.string(forKey: "OmnigentChaosSessions") ?? "").split(separator: ",")
+        .map(String.init)
       (self.seed, steps, interval, pressesUndo) = (
-        seed, count, pause, defaults.bool(forKey: "OmnigentChaosUndo")
+        seed, count, max(0.01, rawPause), defaults.bool(forKey: "OmnigentChaosUndo")
       )
-      (sessions, self.serverURL, self.router, log) = (
-        listed.isEmpty ? ["demo-notes", "demo-design", "demo-question"] : listed, serverURL, router,
+      (sessions, self.router, log) = (
+        listed.isEmpty ? ["demo-notes", "demo-design", "demo-question"] : listed, router,
         defaults.string(forKey: "OmnigentChaosLog").flatMap(ChaosLogFile.init)
       )
+      self.serverURL = serverURL
       (random, step) = (SplitMix(seed: seed), 0)
     }
     static func startIfRequested(router: DesktopRouter, serverURL: @escaping () -> URL?) {
-      let defaults = UserDefaults.standard
-      guard shared == nil, let seed = defaults.string(forKey: "OmnigentChaos").flatMap(UInt64.init)
+      let def = UserDefaults.standard
+      guard shared == nil, let seed = def.string(forKey: "OmnigentChaos").flatMap(UInt64.init)
       else { return }
-      let driver = ChaosDriver(seed: seed, defaults: defaults, router: router, serverURL: serverURL)
-      shared = driver
-      driver.toolbar.start()
-      ChaosLog.startDiagnostics { driver.write($0) }
+      let drv = ChaosDriver(seed: seed, defaults: def, router: router, serverURL: serverURL)
+      shared = drv
+      drv.toolbar.start()
+      ChaosLog.startDiagnostics { drv.write($0) }
       Task {
-        driver.write(
-          "start seed=\(driver.seed) steps=\(driver.steps) sessions=\(driver.sessions.joined(separator: ","))"
+        drv.write(
+          "start seed=\(drv.seed) steps=\(drv.steps) sessions=\(drv.sessions.joined(separator: ","))"
         )
         await ChaosWindows.launch(
-          maxAttempts: 120, log: driver.log, onError: "STOPPED before the first step"
+          maxAttempts: 120, log: drv.log, onError: "STOPPED before the first step"
         ) {
           // Common run-loop modes keep stepping inside modal alerts and menu tracking.
-          let timer = Timer(timeInterval: driver.interval, repeats: true) { _ in
-            MainActor.assumeIsolated { driver.tick() }
+          let timer = Timer(timeInterval: drv.interval, repeats: true) { _ in
+            MainActor.assumeIsolated { drv.tick() }
           }
           RunLoop.main.add(timer, forMode: .common)
         }
@@ -170,7 +166,6 @@
     private func write(_ line: String) { log?.write(line) }
     private func pick(_ bound: Int) -> Int { random.int(below: bound) }
     private func pick<Item>(_ items: [Item]) -> Item { items[random.int(below: items.count)] }
-
     private func tick() {
       guard step < steps else {
         write("DONE steps=\(step) windows=\(ChaosWindows.visibleWindows.count)")
@@ -206,95 +201,75 @@
           ChaosInput.drag(from: start, to: end, steps: 4 + pick(12), in: win)
         }
       }
-      let actions: [(Int, () -> Void)] = [
-        (
-          11,
-          {
-            let items = ChaosMenu.items()
-            if items.isEmpty {
-              logStep("menu none")
-            } else {
-              let choice = self.pick(items)
-              logStep("menu \(choice.path)")
-              DispatchQueue.main.async { choice.menu.performActionForItem(at: choice.index) }
-            }
-          }
-        ),
-        (
-          16,
-          {
-            let item = self.pick(ChaosMenu.shortcuts)
-            logStep("shortcut \(item.name)")
-            ChaosInput.press(item.key, item.modifiers, in: win)
-          }
-        ),
-        (20, { doClick("click") }), (3, { doClick("doubleclick", count: 2) }),
-        (3, { doClick("rightclick", right: true) }), (4, { doPointer(hover: false) }),
-        (
-          11,
-          {
-            let text = self.pick(ChaosText.snippets) + (self.pick(4) == 0 ? "\r" : "")
-            logStep("type \(text.debugDescription), focus \(ChaosLog.focus(in: win))")
-            ChaosInput.type(text, in: win)
-          }
-        ),
-        (
-          3,
-          {
-            let text = ChaosText.paste(lines: 1 + self.pick(800), seed: self.random.next())
-            logStep("paste \(text.count) characters")
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            ChaosInput.press(.shortcut("v"), .command, in: win)
-          }
-        ),
-        (
-          9,
-          {
-            let (name, key) = self.pick(ChaosKey.allNamed)
-            let mods: NSEvent.ModifierFlags = self.pick(4) == 0 ? .shift : []
-            logStep("key \(name)\(mods.isEmpty ? "" : " shift")")
-            ChaosInput.press(key, mods, in: win)
-          }
-        ),
-        (
-          11,
-          {
-            let (pos, upward) = (self.randomPoint(in: win), self.pick(3) != 0)
-            let (speed, ticks, coast) = (
-              CGFloat(20 + self.pick(400)), 1 + self.pick(30), self.pick(2) == 0
-            )
-            logStep(
-              "scroll \(upward ? "up" : "down") \(Int(speed))x\(ticks)\(coast ? " coasting" : "") at \(Int(pos.x)),\(Int(pos.y)) in \(ChaosLog.describe(win))"
-            )
-            ChaosInput.scroll(
-              at: pos, by: CGVector(dx: 0, dy: upward ? speed : -speed), ticks: ticks,
-              momentum: coast, in: win)
-          }
-        ),
-        (3, { self.resize(win, sweep: false) }), (4, { self.openSession() }),
-        (
-          1,
-          {
-            let num = self.step
-            LoopProbe.quiet(for: 2)
-            ChaosWindows.change(win, choice: self.pick(ChaosWindows.changes), look: self.pick(3)) {
-              self.write("\(num) \($0)")
-            }
-          }
-        ),
-        (4, { doPointer(hover: true) }), (3, { self.compose(in: win) }),
-        (3, { self.resize(win, sweep: true) }),
-        (3, { ChaosAccessibility.act(in: win, pick: { self.pick($0) }, log: logStep) }),
-      ]
-      var roll = pick(actions.reduce(0) { $0 + $1.0 })
-      for (weight, perform) in actions {
-        if roll < weight {
-          perform()
-          break
+      var roll = pick(112)
+      func tryAct(_ wgt: Int, _ body: () -> Void) {
+        guard roll >= 0 else { return }
+        if roll < wgt {
+          roll = -1
+          body()
+        } else {
+          roll -= wgt
         }
-        roll -= weight
       }
+      tryAct(11) {
+        let items = ChaosMenu.items()
+        guard !items.isEmpty else {
+          logStep("menu none")
+          return
+        }
+        let choice = pick(items)
+        logStep("menu \(choice.path)")
+        DispatchQueue.main.async { choice.menu.performActionForItem(at: choice.index) }
+      }
+      tryAct(16) {
+        let item = pick(ChaosMenu.shortcuts)
+        logStep("shortcut \(item.name)")
+        ChaosInput.press(item.key, item.modifiers, in: win)
+      }
+      tryAct(20) { doClick("click") }
+      tryAct(3) { doClick("doubleclick", count: 2) }
+      tryAct(3) { doClick("rightclick", right: true) }
+      tryAct(4) { doPointer(hover: false) }
+      tryAct(11) {
+        let text = pick(ChaosText.snippets) + (pick(4) == 0 ? "\r" : "")
+        logStep("type \(text.debugDescription), focus \(ChaosLog.focus(in: win))")
+        ChaosInput.type(text, in: win)
+      }
+      tryAct(3) {
+        let text = ChaosText.paste(lines: 1 + pick(800), seed: random.next())
+        logStep("paste \(text.count) characters")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        ChaosInput.press(.shortcut("v"), .command, in: win)
+      }
+      tryAct(9) {
+        let (name, key) = pick(ChaosKey.allNamed)
+        let mods: NSEvent.ModifierFlags = pick(4) == 0 ? .shift : []
+        logStep("key \(name)\(mods.isEmpty ? "" : " shift")")
+        ChaosInput.press(key, mods, in: win)
+      }
+      tryAct(11) {
+        let (pos, upward) = (randomPoint(in: win), pick(3) != 0)
+        let (spd, tks, cst) = (CGFloat(20 + pick(400)), 1 + pick(30), pick(2) == 0)
+        logStep(
+          "scroll \(upward ? "up" : "down") \(Int(spd))x\(tks)\(cst ? " coasting" : "") at \(Int(pos.x)),\(Int(pos.y)) in \(ChaosLog.describe(win))"
+        )
+        ChaosInput.scroll(
+          at: pos, by: CGVector(dx: 0, dy: upward ? spd : -spd), ticks: tks, momentum: cst, in: win)
+      }
+      tryAct(3) { resize(win, sweep: false) }
+      tryAct(4) { openSession() }
+      tryAct(1) {
+        let num = step
+        LoopProbe.quiet(for: 2)
+        ChaosWindows.change(win, choice: pick(ChaosWindows.changes), look: pick(3)) {
+          self.write("\(num) \($0)")
+        }
+      }
+      tryAct(4) { doPointer(hover: true) }
+      tryAct(3) { compose(in: win) }
+      tryAct(3) { resize(win, sweep: true) }
+      tryAct(3) { ChaosAccessibility.act(in: win, pick: { self.pick($0) }, log: logStep) }
       if pressesUndo, pick(4) == 0, let active = ChaosWindows.activeWindow {
         logStep("undo, focus \(ChaosLog.focus(in: active))")
         ChaosInput.press(.shortcut("z"), .command, in: active)
@@ -309,36 +284,36 @@
     private func resize(_ win: NSWindow, sweep: Bool) {
       guard let scr = (win.screen ?? NSScreen.main)?.visibleFrame else { return }
       let min = ChaosWindows.smallestSize(of: win)
-      let width = min.width + random.unit * max(0, scr.width - min.width)
+      let wid = min.width + random.unit * max(0, scr.width - min.width)
       guard sweep else {
-        let height = min.height + random.unit * max(0, scr.height - min.height)
-        write("\(step) resize \(Int(width))x\(Int(height))")
+        let hgt = min.height + random.unit * max(0, scr.height - min.height)
+        write("\(step) resize \(Int(wid))x\(Int(hgt))")
         LoopProbe.quiet(for: 1)
         win.setFrame(
-          CGRect(x: scr.minX, y: scr.maxY - height, width: width, height: height), display: true,
+          CGRect(x: scr.minX, y: scr.maxY - hgt, width: wid, height: hgt), display: true,
           animate: pick(4) == 0)
         return
       }
-      let tallest = min.height + (0.3 + 0.7 * random.unit) * max(0, scr.height - min.height)
-      let (upward, count, roundedWidth) = (pick(2) == 0, 10 + pick(40), width.rounded())
+      let tall = min.height + (0.3 + 0.7 * random.unit) * max(0, scr.height - min.height)
+      let (upward, cnt, rwid) = (pick(2) == 0, 10 + pick(40), wid.rounded())
       let heights = ChaosWindows.sweepHeights(
-        from: upward ? min.height : tallest, to: upward ? tallest : min.height, steps: count)
+        from: upward ? min.height : tall, to: upward ? tall : min.height, steps: cnt)
       guard let first = heights.first, let last = heights.last else { return }
       let pause = 0.05 + 0.3 * random.unit
       write(
-        "\(step) sweep \(Int(roundedWidth)) wide, \(Int(first)) to \(Int(last)) high, \(count) steps \(Int(pause * 1000)) ms apart"
+        "\(step) sweep \(Int(rwid)) wide, \(Int(first)) to \(Int(last)) high, \(cnt) steps \(Int(pause * 1000)) ms apart"
       )
       LoopProbe.quiet(for: pause * Double(heights.count) + 1)
-      ChaosWindows.sweep(win, width: roundedWidth, heights: heights, pause: pause)
+      ChaosWindows.sweep(win, width: rwid, heights: heights, pause: pause)
     }
     private func openSession() {
-      if let server = serverURL() {
-        let session = pick(sessions)
-        write("\(step) session \(session)")
-        router.open(.conversation(sessionID: session), onServer: server)
-      } else {
+      guard let srv = serverURL() else {
         write("\(step) session: no server")
+        return
       }
+      let ses = pick(sessions)
+      write("\(step) session \(ses)")
+      router.open(.conversation(sessionID: ses), onServer: srv)
     }
     private func compose(in win: NSWindow) {
       let word = pick(["かんじ", "漢字かな", "한국어", "中文输入法", "ㅎㅏㄴ", "にほんご"])
@@ -348,12 +323,11 @@
       let fields = ChaosTargets.controls(in: win).filter {
         $0.name.hasPrefix("AXTextField") || $0.name.hasPrefix("AXTextArea")
       }
-      if fields.isEmpty {
-        ChaosInput.press(.shortcut("l"), [.control, .shift], in: win)
+      if let fld = fields.isEmpty ? nil : pick(fields) {
+        write("\(step) compose: click \(Int(fld.point.x)),\(Int(fld.point.y)) on \(fld.name)")
+        ChaosInput.click(at: fld.point, in: win)
       } else {
-        let field = pick(fields)
-        write("\(step) compose: click \(Int(field.point.x)),\(Int(field.point.y)) on \(field.name)")
-        ChaosInput.click(at: field.point, in: win)
+        ChaosInput.press(.shortcut("l"), [.control, .shift], in: win)
       }
       let num = step
       ChaosInput.after(0.2) { [self] in
@@ -377,14 +351,15 @@
     }
     struct Malformed: Error, Equatable { let line: String }
     private static var shared: ChaosScript?
-    private let (steps, log, router, serverURL):
-      (
-        [Step], ChaosLogFile?, DesktopRouter, () -> URL?
-      )
+    private let (steps, log): ([Step], ChaosLogFile?)
+    private let router: DesktopRouter
+    private let serverURL: () -> URL?
     private init(
       steps: [Step], log: ChaosLogFile?, router: DesktopRouter, serverURL: @escaping () -> URL?
-    ) { (self.steps, self.log, self.router, self.serverURL) = (steps, log, router, serverURL) }
-
+    ) {
+      (self.steps, self.log, self.router) = (steps, log, router)
+      self.serverURL = serverURL
+    }
     nonisolated static func parse(_ text: String) throws(Malformed) -> [Step] {
       var parsed: [Step] = []
       for line in text.split(whereSeparator: \.isNewline) {
@@ -406,8 +381,7 @@
             }
           case ("key", 1): ChaosKey.scriptKeys[args[0]] != nil ? .key(args[0]) : nil
           case ("scroll", 2):
-            Double(args[0]).flatMap { delta in Int(args[1]).map { .scroll(delta: delta, ticks: $0) }
-            }
+            Double(args[0]).flatMap { dlt in Int(args[1]).map { .scroll(delta: dlt, ticks: $0) } }
           default: nil
           }
         guard let item else { throw Malformed(line: String(line)) }
@@ -416,40 +390,40 @@
       return parsed
     }
     static func startIfRequested(router: DesktopRouter, serverURL: @escaping () -> URL?) -> Bool {
-      let defaults = UserDefaults.standard
-      guard shared == nil, let path = defaults.string(forKey: "OmnigentChaosScript") else {
+      let def = UserDefaults.standard
+      guard shared == nil, let path = def.string(forKey: "OmnigentChaosScript") else {
         return false
       }
-      let log = defaults.string(forKey: "OmnigentChaosLog").flatMap(ChaosLogFile.init)
+      let log = def.string(forKey: "OmnigentChaosLog").flatMap(ChaosLogFile.init)
       let steps: [Step]
       do { steps = try parse(try String(contentsOfFile: path, encoding: .utf8)) } catch {
         log?.write("SCRIPT \(path) cannot run: \(error)")
         exit(2)
       }
-      let script = ChaosScript(steps: steps, log: log, router: router, serverURL: serverURL)
-      shared = script
+      let scr = ChaosScript(steps: steps, log: log, router: router, serverURL: serverURL)
+      shared = scr
       ChaosLog.startDiagnostics { log?.write($0) }
       Task {
         await ChaosWindows.launch(log: log, onError: "SCRIPT stopped") {
-          for (idx, step) in script.steps.enumerated() {
+          for (idx, step) in scr.steps.enumerated() {
             log?.write("\(idx + 1) \(step)")
-            try await script.perform(step)
+            try await scr.perform(step)
             try await Task.sleep(for: .milliseconds(300))
           }
         }
-        log?.write("DONE steps=\(script.steps.count) windows=\(NSApp.windows.count)")
+        log?.write("DONE steps=\(scr.steps.count) windows=\(NSApp.windows.count)")
         exit(0)
       }
       return true
     }
     private func perform(_ step: Step) async throws {
       switch step {
-      case .wait(let seconds):
-        try await Task.sleep(for: .seconds(seconds))
+      case .wait(let sec):
+        try await Task.sleep(for: .seconds(sec))
         return
       case .session(let id):
-        if let server = serverURL() {
-          router.open(.conversation(sessionID: id), onServer: server)
+        if let srv = serverURL() {
+          router.open(.conversation(sessionID: id), onServer: srv)
         } else {
           log?.write("session: no server")
         }
@@ -462,34 +436,32 @@
       }
       if !win.isKeyWindow { win.makeKeyAndOrderFront(nil) }
       switch step {
-      case .resize(let width, let height):
+      case .resize(let wid, let hgt):
         win.setFrame(
-          CGRect(origin: win.frame.origin, size: CGSize(width: width, height: height)),
-          display: true)
-      case .click(let ident, let count):
-        let controls = ChaosTargets.controls(in: win)
-        if let hit = controls.first(where: { $0.name.split(separator: " ").contains("#\(ident)") })
-        {
-          ChaosInput.click(at: hit.point, in: win, count: count)
+          CGRect(origin: win.frame.origin, size: CGSize(width: wid, height: hgt)), display: true)
+      case .click(let ident, let cnt):
+        let ctls = ChaosTargets.controls(in: win)
+        if let hit = ctls.first(where: { $0.name.split(separator: " ").contains("#\(ident)") }) {
+          ChaosInput.click(at: hit.point, in: win, count: cnt)
         } else {
-          let named = controls.map(\.name).filter { $0.contains("#") }.prefix(40)
+          let named = ctls.map(\.name).filter { $0.contains("#") }.prefix(40).joined(
+            separator: "; ")
           log?.write(
-            "click: no control \(ident) among \(controls.count) in \(ChaosLog.describe(win)): \(named.joined(separator: "; "))"
-          )
+            "click: no control \(ident) among \(ctls.count) in \(ChaosLog.describe(win)): \(named)")
         }
-      case .shortcut(let name, let count):
+      case .shortcut(let name, let cnt):
         if let item = ChaosMenu.shortcuts.first(where: { $0.name == name }) {
-          for _ in 0..<count { ChaosInput.press(item.key, item.modifiers, in: win) }
+          for _ in 0..<cnt { ChaosInput.press(item.key, item.modifiers, in: win) }
         } else {
           log?.write("shortcut: no shortcut \(name)")
         }
       case .type(let text): ChaosInput.type(text, in: win)
       case .key(let name):
         if let key = ChaosKey.scriptKeys[name] { ChaosInput.press(key, [], in: win) }
-      case .scroll(let delta, let ticks):
+      case .scroll(let dlt, let tks):
         let box = win.contentView?.bounds ?? .zero
         ChaosInput.scroll(
-          at: CGPoint(x: box.midX, y: box.midY), by: CGVector(dx: 0, dy: delta), ticks: ticks,
+          at: CGPoint(x: box.midX, y: box.midY), by: CGVector(dx: 0, dy: dlt), ticks: tks,
           momentum: true, in: win)
       case .session, .wait: break
       }
@@ -503,7 +475,6 @@
     nonisolated(unsafe) private static var thrownCount = 0
     @MainActor private static var oversizedWindows = 0
     @MainActor private static var lastEditedField: String?
-
     static func focus(in win: NSWindow) -> String {
       guard let resp = win.firstResponder else { return "none" }
       let text = resp as? NSTextView
@@ -519,8 +490,8 @@
     }
     static func startDiagnostics(write: @escaping @MainActor (String) -> Void) {
       NSSetUncaughtExceptionHandler {
-        let stack = $0.callStackSymbols.prefix(40).joined(separator: "\n")
-        Self.append("EXCEPTION \($0.name.rawValue): \($0.reason ?? "no reason")\n\(stack)\n")
+        let stk = $0.callStackSymbols.prefix(40).joined(separator: "\n")
+        Self.append("EXCEPTION \($0.name.rawValue): \($0.reason ?? "no reason")\n\(stk)\n")
       }
       objc_setExceptionPreprocessor { raw in
         if let exc = raw as? NSException { Self.recordThrown(exc) }
@@ -533,8 +504,9 @@
       LoopProbe.sink = { write("\($0)\n  \(ChaosWindows.frames())") }
     }
     nonisolated private static func appendStack(_ header: String, limit: Int) {
-      let stack = Thread.callStackSymbols.dropFirst(2).prefix(limit).joined(separator: "\n")
-      append("\(header)\n\(stack)\n")
+      append(
+        "\(header)\n\(Thread.callStackSymbols.dropFirst(2).prefix(limit).joined(separator: "\n"))\n"
+      )
     }
     nonisolated private static func recordThrown(_ exc: NSException) {
       unsafe thrownCount += 1
@@ -545,8 +517,9 @@
       }
     }
     @MainActor static func recordIfOversized(_ win: NSWindow) {
-      guard let scr = win.screen, win.frame.width > scr.frame.width * 2, oversizedWindows < 5
-      else { return }
+      guard let scr = win.screen, win.frame.width > scr.frame.width * 2, oversizedWindows < 5 else {
+        return
+      }
       oversizedWindows += 1
       appendStack("OVERSIZED \(describe(win)) \(win.frame)", limit: 150)
     }
@@ -571,30 +544,30 @@
       func visit(_ view: NSView, depth: Int) {
         guard lines.count < 40 else { return }
         if view.needsUpdateConstraints {
-          let type = String(describing: Swift.type(of: view)).prefix(400)
+          let kind = String(describing: Swift.type(of: view)).prefix(400)
           lines.append(
-            "  depth=\(depth) \(Int(view.frame.width))x\(Int(view.frame.height)) \(type)")
+            "  depth=\(depth) \(Int(view.frame.width))x\(Int(view.frame.height)) \(kind)")
           deepest = view
         }
-        for subview in view.subviews { visit(subview, depth: depth + 1) }
+        for sub in view.subviews { visit(sub, depth: depth + 1) }
       }
       for win in NSApp.windows where win.isVisible {
         lines.append("NEEDS CONSTRAINTS in \(describe(win))")
         deepest = nil
         if let frame = unsafe win.contentView?.superview { visit(frame, depth: 0) }
         guard let deepest else { continue }
-        let name = { (target: NSView) in
-          "\(String(describing: Swift.type(of: target)).prefix(120)) \(target.frame)"
+        let name = { (tgt: NSView) in
+          "\(String(describing: Swift.type(of: tgt)).prefix(120)) \(tgt.frame)"
         }
-        var (ancestors, cur): ([String], NSView?) = ([], unsafe deepest.superview)
+        var (ancs, cur): ([String], NSView?) = ([], unsafe deepest.superview)
         while let anc = cur {
-          ancestors.append("    in " + name(anc))
+          ancs.append("    in " + name(anc))
           cur = unsafe anc.superview
         }
         let ins = deepest.safeAreaInsets
         lines +=
           ["  deepest \(name(deepest)) safeArea=\(ins.top),\(ins.left),\(ins.bottom),\(ins.right)"]
-          + deepest.subviews.map { "    child " + name($0) } + ancestors
+          + deepest.subviews.map { "    child " + name($0) } + ancs
         lines += NSApp.windows.compactMap(\.toolbar).flatMap(\.items).compactMap { item in
           guard let view = item.view, deepest === view || deepest.isDescendant(of: view) else {
             return nil
@@ -607,10 +580,10 @@
       return lines.joined(separator: "\n") + "\n"
     }
     @MainActor static func describeTextFocus(in win: NSWindow) -> String {
-      let focused = win.firstResponder.map { "\(Swift.type(of: $0))" } ?? "nothing"
+      let foc = win.firstResponder.map { "\(Swift.type(of: $0))" } ?? "nothing"
       let enabled = ChaosMenu.items().contains { $0.path.hasSuffix("> Focus Composer") }
-      return "\(focused) takes no text in \(describe(win)), "
-        + "Focus Composer \(enabled ? "enabled" : "disabled")"
+      return
+        "\(foc) takes no text in \(describe(win)), Focus Composer \(enabled ? "enabled" : "disabled")"
     }
     @MainActor static func changedEditedField() -> String? {
       let field: String? = {
@@ -690,25 +663,25 @@
           }
           guard !isHung, reported < 3 else { continue }
           (isHung, reported) = (true, reported + 1)
-          let (before, sampleFile) = (HangTrace.passCounts(), "\(path).hang-\(reported).txt")
+          let (before, sample) = (HangTrace.passCounts(), "\(path).hang-\(reported).txt")
           let proc = Process()
-          (proc.executableURL, proc.arguments, proc.standardOutput, proc.standardError) = (
-            URL(filePath: "/usr/bin/sample"),
-            ["\(ProcessInfo.processInfo.processIdentifier)", "5", "-file", sampleFile],
-            FileHandle.nullDevice, FileHandle.nullDevice
-          )
+          proc.executableURL = URL(filePath: "/usr/bin/sample")
+          proc.arguments = ["\(ProcessInfo.processInfo.processIdentifier)", "5", "-file", sample]
+          (proc.standardOutput, proc.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice)
           let sampler = Result {
             try proc.run()
             return proc
           }
           Thread.sleep(forTimeInterval: 5)
-          let tail: String
-          switch sampler {
-          case .success(let running):
-            running.waitUntilExit()
-            tail = "sample: \(sampleFile), exit \(running.terminationStatus)\n"
-          case .failure(let error): tail = "sample failed: \(error.localizedDescription)\n"
-          }
+          let tail: String =
+            switch sampler {
+            case .success(let run):
+              {
+                run.waitUntilExit()
+                return "sample: \(sample), exit \(run.terminationStatus)\n"
+              }()
+            case .failure(let err): "sample failed: \(err.localizedDescription)\n"
+            }
           do {
             try ChaosLog.appendFile(
               "HANG main thread silent for \(Int(silent)) s; over the next 5.0 s, \(HangTrace.report(since: before))\n\(tail)",
@@ -728,26 +701,26 @@
     init(write: @escaping (String) -> Void) { self.write = write }
     func start() {
       for win in NSApp.windows { observe(win) }
-      let center = NotificationCenter.default
+      let ctr = NotificationCenter.default
+      func add(_ name: Notification.Name, _ act: @escaping @MainActor (Self, NSWindow) -> Void) {
+        _ = ctr.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          if let win = note.object as? NSWindow {
+            MainActor.assumeIsolated { if let self { act(self, win) } }
+          }
+        }
+      }
       for name in [NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
-        _ = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-          if let win = note.object as? NSWindow { MainActor.assumeIsolated { self?.observe(win) } }
-        }
+        add(name) { $0.observe($1) }
       }
-      _ = center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
-        [weak self] note in
-        if let win = note.object as? NSWindow {
-          MainActor.assumeIsolated { self?.observers[ObjectIdentifier(win)] = nil }
-        }
-      }
+      add(NSWindow.willCloseNotification) { $0.observers[ObjectIdentifier($1)] = nil }
     }
     func observe(_ win: NSWindow) {
       let id = ObjectIdentifier(win)
       guard observers[id] == nil else { return }
       observers[id] = win.observe(\.toolbar, options: [.prior, .old, .new]) {
-        [weak self] win, change in
+        [weak self] win, chg in
         let (prior, old, new) = (
-          change.isPrior, change.oldValue.flatMap { $0 }, change.newValue.flatMap { $0 }
+          chg.isPrior, chg.oldValue.flatMap { $0 }, chg.newValue.flatMap { $0 }
         )
         MainActor.assumeIsolated {
           guard let self else { return }

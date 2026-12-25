@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 struct NestedComposer: Equatable {
   enum Phase: Equatable {
     case loading, unavailable, sourceUnavailable
-    case ready(OmnigentCoreFFI.SessionSummary)
+    case ready(CoreSession)
   }
   static let heading = "Add nested agent"
   static let placeholder = "What should this agent work on?"
@@ -17,9 +17,7 @@ struct NestedComposer: Equatable {
   var phase = Phase.loading
   var token = CreationStore.newCreateToken()
   let draftKey = "nested-draft-\(UUID().uuidString.lowercased())"
-  var source: OmnigentCoreFFI.SessionSummary? {
-    if case .ready(let source) = phase { source } else { nil }
-  }
+  var source: CoreSession? { if case .ready(let source) = phase { source } else { nil } }
   var sourceHostID: String? { source?.configuration?.hostId }
   var notice: String {
     phase == .unavailable
@@ -80,7 +78,7 @@ struct LaunchSkillsRequest: Hashable {
   func offersMachine(_ hostID: String) -> Bool {
     !limitsMachines || allowedMachineIDs.contains(hostID)
   }
-  func selectedAgent(_ creation: CreationStore?) -> OmnigentCoreFFI.CreationAgent? {
+  func selectedAgent(_ creation: CreationStore?) -> CoreAgent? {
     pendingCreationAgent ?? creation?.catalog.value?.agents.first { $0.id == selection.agentId }
   }
   func selectedHost(_ creation: CreationStore) -> OmnigentCoreFFI.CreationHost? {
@@ -93,7 +91,7 @@ struct LaunchSkillsRequest: Hashable {
     await reloadChoices(creation, selection)
     await loadMcpServices(creation)
   }
-  func applyDefaults(_ catalog: OmnigentCoreFFI.CreationCatalog) {
+  func applyDefaults(_ catalog: CoreCatalog) {
     let rememberedHost = preferences.string(forKey: DefaultsKey.host).flatMap { id in
       catalog.hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
     }
@@ -104,9 +102,8 @@ struct LaunchSkillsRequest: Hashable {
       if !hostWasChosen, !isSandbox, !startsPendingAgent, !offered.isEmpty, rememberedHost == nil,
         last != nil || !catalog.hosts.contains(where: \.isAvailable)
       {
-        (sandbox.provider, isSandbox) = (
-          (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider, true
-        )
+        sandbox.provider = (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider
+        isSandbox = true
       }
     }
     let hosts = catalog.hosts.filter { offersMachine($0.hostId) }
@@ -162,10 +159,8 @@ struct LaunchSkillsRequest: Hashable {
     scheduleReload(creation)
   }
   func resetAgent(_ agentID: String, in selection: inout OmnigentCoreFFI.CreationSelection) {
-    (
-      selection.agentId, selection.model, selection.reasoningEffort, selection.approvalMode,
-      selection.planMode
-    ) = (agentID, nil, nil, nil, false)
+    (selection.agentId, selection.model, selection.reasoningEffort) = (agentID, nil, nil)
+    (selection.approvalMode, selection.planMode) = (nil, false)
   }
   func reloadCatalog(_ creation: CreationStore) async {
     await creation.loadCatalog()
@@ -204,9 +199,8 @@ struct LaunchSkillsRequest: Hashable {
     }
     rememberAgent()
     var selection = startingSelection(creation)
-    (selection.projectId, selection.mcpRegistryServices) = (
-      project?.id, mcpLaunchServices(creation)
-    )
+    selection.projectId = project?.id
+    selection.mcpRegistryServices = mcpLaunchServices(creation)
     let (title, message) = workflowStart(text: text, selection: &selection)
     let target = isSandbox ? sandbox.target(creation.catalog.value) : nil
     Task {
@@ -251,7 +245,7 @@ struct LaunchSkillsRequest: Hashable {
   func setupHarness(_ creation: CreationStore) -> String? {
     selectedAgent(creation).flatMap { $0.harness ?? ($0.harnessId.isEmpty ? nil : $0.harnessId) }
   }
-  func planToggle(_ creation: CreationStore) -> (@MainActor () -> Void)? {
+  func planToggle(_ creation: CreationStore) -> VoidAction? {
     guard !isSandbox, let agent = selectedAgent(creation), let catalog = creation.catalog.value
     else { return nil }
     if creationApprovalModeMenu(agent: agent)?.options.contains(where: { $0.value == "plan" })
@@ -294,10 +288,10 @@ struct LaunchSkillsRequest: Hashable {
       worktrees: NewSessionAdapter.worktrees(creation.worktrees.value ?? []), worktree: worktree,
       harnessNotice: notice?.text, setUpName: notice?.name, isPlanMode: isPlanOn,
       defaultBaseBranch: nested?.source?.configuration?.gitBranch ?? worktreeDefaults.base)
-    (options.needsHost, options.project, options.projects, options.name, options.mcpServices) = (
-      needsHost(creation), nested == nil ? project?.name : nil,
-      nested == nil ? projects.map(\.name) : [], name, mcpChip(creation)
-    )
+    (options.needsHost, options.name) = (needsHost(creation), name)
+    options.mcpServices = mcpChip(creation)
+    options.project = nested == nil ? project?.name : nil
+    options.projects = nested == nil ? projects.map(\.name) : []
     return options
   }
   func reloadChoices(_ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection)
@@ -313,7 +307,7 @@ struct LaunchSkillsRequest: Hashable {
       sandbox: NewSandboxChoice(
         provider: sandbox.option(catalog)?.provider ?? catalog?.defaultSandboxProvider))
   }
-  func defaultSandboxProfile(_ catalog: OmnigentCoreFFI.CreationCatalog?) async {
+  func defaultSandboxProfile(_ catalog: CoreCatalog?) async {
     guard isSandbox, sandbox.profile == nil, let sandboxes,
       let provider = sandbox.profileProvider(catalog),
       let offered = sandbox.profilesState(catalog, sandboxes: sandboxes)?.profiles
@@ -355,14 +349,14 @@ struct LaunchSkillsRequest: Hashable {
       preferences.set(selection.agentId, forKey: DefaultsKey.agent)
     }
   }
-  func folderSeedTrigger(_ creation: CreationStore, list: SessionListStore) -> String {
+  func folderSeedTrigger(_ creation: CreationStore, list: ListStore) -> String {
     let isOnline = creation.catalog.value?.hosts.contains {
       $0.hostId == selection.hostId && $0.isAvailable
     }
     return
       "\(selection.hostId)/\(isOnline == true)/\(isSandbox)/\(list.isLoaded || list.lastError != nil)"
   }
-  func seedFolder(_ creation: CreationStore, list: SessionListStore) async {
+  func seedFolder(_ creation: CreationStore, list: ListStore) async {
     let hostID = selection.hostId
     guard !isSandbox, folder.isEmpty, !hostID.isEmpty, seededFolderHost != hostID,
       list.isLoaded || list.lastError != nil
@@ -451,13 +445,11 @@ struct LaunchSkillsRequest: Hashable {
               pendingAgentProblem(creation)
             } else if needsHost(creation) {
               "Connect a host to run agents on."
-            } else if selection.workspace.isEmpty {
-              "Choose the folder the session works in."
-            } else {
+            } else if selection.workspace.isEmpty { "Choose the folder the session works in." } else
+            {
               nested.map {
                 creation.nestedUnavailableReason(selection, sourceHostID: $0.sourceHostID)
-              }
-                ?? creation.unavailableReason(selection)
+              } ?? creation.unavailableReason(selection)
             }
           return problem.map { .unavailable(reason: $0) } ?? .available
         }()
@@ -490,23 +482,18 @@ struct LaunchSkillsRequest: Hashable {
     var state = ComposerViewState(
       availability: availability, delivery: delivery, attachments: attachmentChips(creation),
       acceptsAttachments: !isSandbox, configuration: config, placeholder: placeholder,
-      hosts: ComposerHosts(hosts: hosts, selectedID: hostID),
-      approvalModes: approvalChoices(agent), purpose: .start, context: context)
-    (state.submitWithCommandReturn, state.sendsWithoutText) = (
-      submitWithCommandReturn, sendsWorkflowWithoutText
-    )
+      hosts: ComposerHosts(hosts: hosts, selectedID: hostID), approvalModes: approvalChoices(agent),
+      purpose: .start, context: context)
+    state.submitWithCommandReturn = submitWithCommandReturn
+    state.sendsWithoutText = sendsWorkflowWithoutText
     if let launch {
-      (
-        state.slashCommands, state.slashCommandsNote, state.mentionCandidates, state.mentionsNote,
-        state.mentions
-      ) = (
-        launch.skills, launch.skillsNote, launch.mentionCandidates, launch.mentionProblem,
-        launch.mentions
-      )
+      (state.slashCommands, state.slashCommandsNote) = (launch.skills, launch.skillsNote)
+      state.mentionCandidates = launch.mentionCandidates
+      (state.mentionsNote, state.mentions) = (launch.mentionProblem, launch.mentions)
     }
     return state
   }
-  func smartRouting(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> SmartRoutingState {
+  func smartRouting(_ catalog: CoreCatalog?) -> SmartRoutingState {
     guard !isSandbox, !startsPendingAgent, let catalog,
       creationOffersSmartRouting(catalog: catalog, agentId: selection.agentId)
     else { return .unavailable }
@@ -547,7 +534,7 @@ struct LaunchSkillsRequest: Hashable {
       projectError = "Could not read \(project.name)'s defaults: \(error.message)"
     }
   }
-  func fileInLabelProject(_ sessionID: String, list: SessionListStore) {
+  func fileInLabelProject(_ sessionID: String, list: ListStore) {
     guard let project, project.id == nil, filedSessionID != sessionID else { return }
     filedSessionID = sessionID
     Task { _ = await list.move(sessionID, to: project) }
@@ -580,9 +567,10 @@ extension NewSessionForm {
     }
     return selection
   }
-  func approvalChoices(_ agent: OmnigentCoreFFI.CreationAgent?) -> ApprovalModes? {
-    guard var menu = NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode)
-    else { return nil }
+  func approvalChoices(_ agent: CoreAgent?) -> ApprovalModes? {
+    guard var menu = NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode) else {
+      return nil
+    }
     guard let agent, let parent = nested?.source?.configuration,
       let inherited = nestedInheritedApprovalMode(
         parent: parent, child: agent, sameHost: !isSandbox && parent.hostId == selection.hostId),
@@ -735,9 +723,9 @@ extension NewSessionForm {
     case nil: return (typed, text)
     }
   }
-  func workflowControls(
-    clearDraft: @escaping @MainActor () -> Void, openWorkflow: (@MainActor (String) -> Void)?
-  ) -> NewSessionWorkflowControls? {
+  func workflowControls(clearDraft: @escaping VoidAction, openWorkflow: IDAction?)
+    -> NewSessionWorkflowControls?
+  {
     guard let launch = workflow?.launch else { return nil }
     var review: NativeValue<Bool>?
     if case .run = launch {
@@ -753,7 +741,7 @@ extension NewSessionForm {
   }
   func planningStarted(
     _ sessionID: String, creation: CreationStore, workflows: WorkflowsStore?,
-    openWorkflow: (@MainActor (String) -> Void)?
+    openWorkflow: IDAction?
   ) -> Bool {
     guard case .plan(let target, _) = workflow?.launch, let workflows else { return false }
     if let draft = workflow?.plannerDraft { creation.leaveDraft(draft, inSession: sessionID) }
@@ -765,9 +753,8 @@ extension NewSessionForm {
   }
   func loadMcpServices(_ creation: CreationStore) async {
     if !didReadMcpServices {
-      (didReadMcpServices, mcpServices) = (
-        true, preferences.stringArray(forKey: Self.mcpServicesKey) ?? []
-      )
+      didReadMcpServices = true
+      mcpServices = preferences.stringArray(forKey: Self.mcpServicesKey) ?? []
     }
     await creation.loadMcpServices()
   }
@@ -841,9 +828,9 @@ extension NewSessionForm {
       id: Self.pendingAgentID, name: pendingAgent.name, harness: pendingAgent.harness,
       builtin: false)
   }
-  var pendingCreationAgent: OmnigentCoreFFI.CreationAgent? {
+  var pendingCreationAgent: CoreAgent? {
     guard let pendingAgent, selection.agentId == Self.pendingAgentID else { return nil }
-    return OmnigentCoreFFI.CreationAgent(
+    return CoreAgent(
       id: Self.pendingAgentID, name: pendingAgent.name, harness: pendingAgent.harness,
       description: pendingAgent.description.isEmpty ? nil : pendingAgent.description,
       harnessId: pendingAgent.harness, harnessLabel: pendingAgent.harness, supportsCreation: true,
@@ -889,10 +876,9 @@ final class NestedComposerDrafts {
   }
   func discard(_ sourceID: String) { (forms[sourceID], files[sourceID]) = (nil, nil) }
 }
-@MainActor @Observable
-final class NestPickerFlow: Identifiable {
+@MainActor @Observable final class NestPickerFlow: Identifiable {
   typealias Search = @MainActor (String, String?) async throws(CoreError) -> SessionSearchPage
-  let session: OmnigentUIComponents.SessionSummary
+  let session: UISession
   var query = "" {
     didSet {
       guard query != oldValue else { return }
@@ -915,18 +901,19 @@ final class NestPickerFlow: Identifiable {
   @ObservationIgnored private var pending: Task<Void, Never>?
   @ObservationIgnored private var reading: Task<Void, Never>?
   @ObservationIgnored private let search: Search
-  @ObservationIgnored private let isOwned: @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
+  @ObservationIgnored private let isOwned: @MainActor (CoreSession) -> Bool
   @ObservationIgnored private let debounce: Duration
   nonisolated var id: String { session.id }
   init(
-    session: OmnigentUIComponents.SessionSummary, debounce: Duration = .milliseconds(300),
-    search: @escaping Search, isOwned: @escaping @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
+    session: UISession, debounce: Duration = .milliseconds(300), search: @escaping Search,
+    isOwned: @escaping @MainActor (CoreSession) -> Bool
   ) {
     (self.session, self.debounce, self.search, self.isOwned) = (session, debounce, search, isOwned)
   }
   func more() {
-    guard !results.isSearching, results.hasMore || results.failed, !results.query.isEmpty
-    else { return }
+    guard !results.isSearching, results.hasMore || results.failed, !results.query.isEmpty else {
+      return
+    }
     read(results.query)
   }
   func close() {
@@ -942,7 +929,7 @@ final class NestPickerFlow: Identifiable {
       guard !Task.isCancelled, results.query == text else { return }
       results.isSearching = false
       if let page {
-        results.found += page.sessions.filter(isOwned).map(OmnigentUIComponents.SessionSummary.init)
+        results.found += page.sessions.filter(isOwned).map(UISession.init)
         (cursor, results.hasMore) = (page.nextCursor, page.nextCursor != nil)
       } else {
         results.failed = true

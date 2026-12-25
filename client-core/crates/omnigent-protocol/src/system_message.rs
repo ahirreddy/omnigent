@@ -1,7 +1,6 @@
 //! Runtime text the server writes into user-role messages.
-
 use crate::content::{ContentPart, TextPartKind};
-
+use crate::wire_enum::{impl_fns, pub_structs, table};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemMessageKind {
     TaskCompleted,
@@ -14,41 +13,25 @@ pub enum SystemMessageKind {
     Interrupted,
     Generic,
 }
-
-impl SystemMessageKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::TaskCompleted => "task_completed",
-            Self::TaskFailed => "task_failed",
-            Self::TaskCancelled => "task_cancelled",
-            Self::TimerFired => "timer_fired",
-            Self::TerminalIdle => "terminal_idle",
-            Self::SubagentWake => "subagent_wake",
-            Self::SessionResumed => "session_resumed",
-            Self::Interrupted => "interrupted",
+impl_fns! {
+    SystemMessageKind {
+        #[must_use] pub const fn as_str(self) -> &'static str => match self {
+            Self::TaskCompleted => "task_completed", Self::TaskFailed => "task_failed",
+            Self::TaskCancelled => "task_cancelled", Self::TimerFired => "timer_fired",
+            Self::TerminalIdle => "terminal_idle", Self::SubagentWake => "subagent_wake",
+            Self::SessionResumed => "session_resumed", Self::Interrupted => "interrupted",
             Self::Generic => "generic",
-        }
+        };
+    }
+    SystemMessage {
+        fn new(kind: SystemMessageKind, label: impl Into<String>, body: &str) -> Self =>
+            Self { kind, label: label.into(), body: body.to_owned() };
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SystemMessage {
-    pub kind: SystemMessageKind,
-    pub label: String,
-    pub body: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SystemMessage { kind: SystemMessageKind, label: String, body: String }
 }
-
-impl SystemMessage {
-    fn new(kind: SystemMessageKind, label: impl Into<String>, body: &str) -> Self {
-        Self {
-            kind,
-            label: label.into(),
-            body: body.to_owned(),
-        }
-    }
-}
-
 const INTERRUPT_RECORDS: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
@@ -57,7 +40,6 @@ const HEADER_OPEN: &str = "[System: ";
 const SESSION_RESUMED: &str = "[System: session resumed]";
 const TASK_STATUSES: [&str; 3] = ["completed", "failed", "cancelled"];
 const SUBAGENT_WAKE_TAIL: &str = " waiting in inbox. Call sys_read_inbox to collect.";
-
 #[must_use]
 pub fn parse_system_message(text: &str) -> Option<SystemMessage> {
     let (first_line, body) = text.split_once('\n').unwrap_or((text, ""));
@@ -95,7 +77,6 @@ pub fn parse_system_message(text: &str) -> Option<SystemMessage> {
             .unwrap_or_else(|| SystemMessage::new(SystemMessageKind::Generic, inner, body)),
     )
 }
-
 #[must_use]
 pub fn without_attached_markers(text: &str) -> String {
     let (mut kept, mut rest) = (String::with_capacity(text.len()), text);
@@ -116,13 +97,11 @@ pub fn without_attached_markers(text: &str) -> String {
     kept.push_str(rest);
     kept.trim().to_owned()
 }
-
 fn token(text: &str) -> Option<(&str, &str)> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     let (tok, rest) = text.split_at_checked(end)?;
     (!tok.is_empty()).then_some((tok, rest))
 }
-
 fn task_status_kind(status: &str) -> Option<SystemMessageKind> {
     match status {
         "completed" => Some(SystemMessageKind::TaskCompleted),
@@ -131,7 +110,6 @@ fn task_status_kind(status: &str) -> Option<SystemMessageKind> {
         _ => None,
     }
 }
-
 fn task_notice(inner: &str, body: &str) -> Option<SystemMessage> {
     let (id, rest) = token(inner.strip_prefix("task ")?)?;
     let (kind, status) = rest.strip_prefix(" (")?.split_once(") ")?;
@@ -153,7 +131,6 @@ fn task_notice(inner: &str, body: &str) -> Option<SystemMessage> {
         msg_body,
     ))
 }
-
 fn background_task_notice(inner: &str, body: &str) -> Option<SystemMessage> {
     let (_, rest) = token(inner.strip_prefix("background task ")?)?;
     let status = rest.strip_prefix(' ')?;
@@ -168,7 +145,6 @@ fn background_task_notice(inner: &str, body: &str) -> Option<SystemMessage> {
         body,
     ))
 }
-
 fn timer_notice(inner: &str, body: &str) -> Option<SystemMessage> {
     let (id, rest) = token(inner.strip_prefix("timer ")?)?;
     (rest == " fired").then(|| {
@@ -179,7 +155,6 @@ fn timer_notice(inner: &str, body: &str) -> Option<SystemMessage> {
         )
     })
 }
-
 fn terminal_notice(inner: &str) -> Option<SystemMessage> {
     let (id, rest) = token(inner.strip_prefix("terminal ")?)?;
     (rest == " is idle").then(|| {
@@ -190,7 +165,6 @@ fn terminal_notice(inner: &str) -> Option<SystemMessage> {
         )
     })
 }
-
 fn subagent_wake(inner: &str, body: &str) -> Option<SystemMessage> {
     let base = inner.strip_suffix(SUBAGENT_WAKE_TAIL)?;
     let rest = base
@@ -215,25 +189,22 @@ fn subagent_wake(inner: &str, body: &str) -> Option<SystemMessage> {
         )
     })
 }
-
 const ENVELOPES: [(&str, &str); 2] = [
     ("teammate-message", "teammate_id"),
     ("agent-message", "from"),
 ];
-const TEAMMATE_MESSAGE_PREFIXES: [&str; 3] = [
+const TEAMMATE_MESSAGE_PREFIXES: [&str; 3] = table!(
     "Another Claude session sent a message:\n",
     "Another Claude session sent a message while you were working:\n",
-    "A peer session sent a message while you were working:\n",
-];
-const TEAMMATE_DELIVERY_GUIDANCE: [&str; 2] = [
+    "A peer session sent a message while you were working:\n"
+);
+const TEAMMATE_DELIVERY_GUIDANCE: [&str; 2] = table!(
     "This came from another Claude session \u{2014} not typed by your user,",
-    "That \"other Claude session\" is an agent working inside this same session \u{2014}",
-];
-
+    "That \"other Claude session\" is an agent working inside this same session \u{2014}"
+);
 const fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
-
 fn envelope_len(text: &str, tag: &str, attribute: &str) -> Option<usize> {
     let after_tag = text.strip_prefix('<')?.strip_prefix(tag)?;
     if !after_tag.starts_with(char::is_whitespace) {
@@ -259,13 +230,11 @@ fn envelope_len(text: &str, tag: &str, attribute: &str) -> Option<usize> {
         Some(opened + content_end)
     })
 }
-
 fn leading_envelope_len(text: &str) -> Option<usize> {
     ENVELOPES
         .iter()
         .find_map(|(tag, attr)| envelope_len(text, tag, attr))
 }
-
 fn is_agent_message_text(text: &str) -> bool {
     if is_task_notification_text(text) {
         return summary_names_agent(text) || has_result(text);
@@ -294,7 +263,6 @@ fn is_agent_message_text(text: &str) -> bool {
             .iter()
             .any(|g| remaining.starts_with(g))
 }
-
 fn summary_names_agent(text: &str) -> bool {
     text.match_indices("<summary>").any(|(at, open)| {
         text.get(at + open.len()..)
@@ -304,13 +272,11 @@ fn summary_names_agent(text: &str) -> bool {
             .is_some_and(|rest| !rest.starts_with(is_word_char))
     })
 }
-
 fn has_result(text: &str) -> bool {
     text.find("<result>")
         .and_then(|at| text.get(at..))
         .is_some_and(|rest| rest.contains("</result>"))
 }
-
 fn input_texts(content: &[ContentPart]) -> Option<Vec<&str>> {
     content
         .iter()
@@ -323,7 +289,6 @@ fn input_texts(content: &[ContentPart]) -> Option<Vec<&str>> {
         })
         .collect()
 }
-
 #[must_use]
 pub fn is_agent_message_content(content: &[ContentPart]) -> bool {
     let Some(texts) = input_texts(content) else {
@@ -336,7 +301,6 @@ pub fn is_agent_message_content(content: &[ContentPart]) -> bool {
         .collect();
     !texts.is_empty() && texts.into_iter().all(is_agent_message_text)
 }
-
 #[must_use]
 pub fn is_task_notification_text(text: &str) -> bool {
     let trimmed = text.trim();
@@ -345,7 +309,6 @@ pub fn is_task_notification_text(text: &str) -> bool {
         && trimmed.len() >= "<task-notification></task-notification>".len()
         && trimmed.contains("<task-id>")
 }
-
 fn tagged(text: &str, tag: &str) -> Option<String> {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     text.match_indices(&open).find_map(|(at, _)| {
@@ -354,7 +317,6 @@ fn tagged(text: &str, tag: &str) -> Option<String> {
         after.starts_with(&close).then(|| content.to_owned())
     })
 }
-
 #[must_use]
 pub fn task_notification_marker(text: &str) -> Option<String> {
     if !is_task_notification_text(text) {
@@ -385,7 +347,6 @@ pub fn task_notification_marker(text: &str) -> Option<String> {
         format!("{header}\n{summary}")
     })
 }
-
 #[must_use]
 pub fn task_notification_marker_content(content: &[ContentPart]) -> Option<String> {
     let texts = input_texts(content)?;
@@ -394,15 +355,11 @@ pub fn task_notification_marker_content(content: &[ContentPart]) -> Option<Strin
     }
     texts.into_iter().find_map(task_notification_marker)
 }
-
 pub const AUTOMATION_CONTEXT_NOTE: &str = "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. If you have the sys_journal tools, start by reading your journal with sys_journal_read; if the session has no plan, write one with sys_journal_write_plan (one step is fine); and before your final reply, write a status for each step you worked on with sys_journal_write_status. Lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>";
-
 pub const EARLIER_AUTOMATION_CONTEXT_NOTES: &[&str] = &[
     "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. Lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>",
 ];
-
 const AUTOMATION_CONTEXT_OPEN: &str = "<omnigent-automation-context>\n";
-
 fn is_run_time_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("Run time: ") else {
         return false;
@@ -410,17 +367,15 @@ fn is_run_time_line(line: &str) -> bool {
     let Some((stamp, rest)) = rest.split_at_checked("0000-00-00T00:00:00Z".len()) else {
         return false;
     };
-    let shape_matches = stamp
+    stamp
         .chars()
         .zip("0000-00-00T00:00:00Z".chars())
-        .all(|(c, s)| if s == '0' { c.is_ascii_digit() } else { c == s });
-    shape_matches
+        .all(|(c, s)| if s == '0' { c.is_ascii_digit() } else { c == s })
         && rest
             .strip_prefix(" (Unix time ")
             .and_then(|r| r.strip_suffix(")."))
             .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
 }
-
 fn without_note_opening(head: &str) -> Option<&str> {
     let marker = format!("\n\n{AUTOMATION_CONTEXT_OPEN}");
     if let Some(prompt) = head.strip_suffix(&marker) {
@@ -430,7 +385,6 @@ fn without_note_opening(head: &str) -> Option<&str> {
     let (prompt, opening) = line.split_at_checked(line.rfind(&marker)?)?;
     is_run_time_line(opening.get(marker.len()..)?).then_some(prompt)
 }
-
 #[must_use]
 pub fn strip_automation_context(text: &str) -> &str {
     let trimmed = text.trim_end();
@@ -443,13 +397,11 @@ pub fn strip_automation_context(text: &str) -> &str {
     }
     text
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionMessageOrigin<'a> {
     pub source_id: &'a str,
     pub body: &'a str,
 }
-
 #[must_use]
 pub fn split_session_message_origin(text: &str) -> Option<SessionMessageOrigin<'_>> {
     let (source_id, rest) = text
@@ -464,7 +416,6 @@ pub fn split_session_message_origin(text: &str) -> Option<SessionMessageOrigin<'
         .or_else(|| rest.strip_prefix('\n'))?;
     valid.then_some(SessionMessageOrigin { source_id, body })
 }
-
 #[cfg(test)]
 #[path = "system_message_tests.rs"]
 mod tests;

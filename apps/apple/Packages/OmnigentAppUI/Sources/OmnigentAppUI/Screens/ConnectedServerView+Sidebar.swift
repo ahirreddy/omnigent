@@ -30,9 +30,8 @@ public struct ServerSwitching {
     servers: [URL], organizationServers: [URL] = [], switchTo: @escaping @MainActor (URL) -> Void,
     addServer: @escaping @MainActor () -> Void, openSettings: (@MainActor () -> Void)? = nil
   ) {
-    (self.servers, self.organizationServers, self.switchTo, self.addServer, self.openSettings) = (
-      servers, organizationServers, switchTo, addServer, openSettings
-    )
+    (self.servers, self.organizationServers) = (servers, organizationServers)
+    (self.switchTo, self.addServer, self.openSettings) = (switchTo, addServer, openSettings)
   }
   var choices: [ServerChoice] {
     let org = Set(organizationServers.map { ServerChoice.normalizedID($0.absoluteString) })
@@ -64,7 +63,7 @@ extension ServerChoice {
   var archiveRequest: ArchiveWorktreeRequest?
   var archiveRunningRequest: ArchiveRunningRequest?
   var projectDeleteRunning: ProjectDeleteRunningRequest?
-  var renamingFromTab: OmnigentUIComponents.SessionSummary?
+  var renamingFromTab: UISession?
   var renameText = ""
   let families: SidebarFamilyDisclosures
   var nestPicker: NestPickerFlow?
@@ -72,9 +71,9 @@ extension ServerChoice {
     groupSorts: SidebarGroupSortStore = SidebarGroupSortStore(),
     families: SidebarFamilyDisclosures = .shared
   ) { (self.groupSorts, self.families) = (groupSorts, families) }
-  func askToRename(tabID: String, tabs: SessionTabGroups, list: SessionListStore) {
+  func askToRename(tabID: String, tabs: SessionTabGroups, list: ListStore) {
     guard let id = tabs.tab(tabID)?.sessionID, let summary = list.session(id) else { return }
-    (renameText, renamingFromTab) = (summary.title, OmnigentUIComponents.SessionSummary(summary))
+    (renameText, renamingFromTab) = (summary.title, UISession(summary))
   }
   func binding<Value>(_ field: ReferenceWritableKeyPath<SidebarModel, Value>) -> NativeValue<Value>
   { NativeValue.bind(self, field) }
@@ -115,21 +114,20 @@ extension ConnectedServerView {
       }, dismissUndo: { (model.undo, model.deletedView) = (nil, nil) },
       viewArchived: { setDisplay(model.display.with(show: .archived)) })
     actions.savedViews = savedViewActions
-    if let serverSwitching {
-      actions.switchServer = { if let url = URL(string: $0.url) { serverSwitching.switchTo(url) } }
-      (actions.addServer, actions.openServerSettings) = (
-        serverSwitching.addServer, serverSwitching.openSettings
-      )
+    if let switcher = serverSwitching {
+      actions.switchServer = { if let url = URL(string: $0.url) { switcher.switchTo(url) } }
+      (actions.addServer, actions.openServerSettings) = (switcher.addServer, switcher.openSettings)
     }
     if signOutAccount != nil { actions.signOut = session.signIn.actions.signOut }
-    (actions.setArchivedMany, actions.moveMany, actions.canMoveTogether) = (
-      { requestArchive($0.map(\.id), archived: $1) },
-      { ids, project in
-        runWithRetry("Could Not Move the Sessions") {
-          await list.move(ids.map(\.id), to: project.map(ProjectSummary.init)).isEmpty
-        }
-      }, { sessionsCanMoveTogether(sessions: $0.compactMap { list.session($0.id) }) }
-    )
+    actions.setArchivedMany = { requestArchive($0.map(\.id), archived: $1) }
+    actions.moveMany = { ids, project in
+      runWithRetry("Could Not Move the Sessions") {
+        await list.move(ids.map(\.id), to: project.map(ProjectSummary.init)).isEmpty
+      }
+    }
+    actions.canMoveTogether = {
+      sessionsCanMoveTogether(sessions: $0.compactMap { list.session($0.id) })
+    }
     actions.setFamilyCollapsed = { key, collapsed in
       if collapsed {
         model.families[disclosureAccount].insert(key)
@@ -137,14 +135,12 @@ extension ConnectedServerView {
         model.families[disclosureAccount].remove(key)
       }
     }
-    (actions.creatorLookup, actions.dropSession, actions.retryPages, actions.live) = (
-      SidebarAdapter.creatorLookup(connection), drop, connection.reloadOfferedPages,
-      SidebarAdapter.live(list, pages: connection.pages)
-    )
+    (actions.creatorLookup, actions.dropSession) = (SidebarAdapter.creatorLookup(connection), drop)
+    actions.retryPages = connection.reloadOfferedPages
+    actions.live = SidebarAdapter.live(list, pages: connection.pages)
     let paging = list.paging
-    (actions.loadMoreSessions, actions.setOpenProjects, actions.deleteGrid) = (
-      paging.loadMore, paging.setOpenFolders, session.tabs.deleteGrid
-    )
+    (actions.loadMoreSessions, actions.setOpenProjects) = (paging.loadMore, paging.setOpenFolders)
+    actions.deleteGrid = session.tabs.deleteGrid
     actions.loadProjectPage = { paging.loadProject(ProjectSummary($0)) }
     actions = withProjectActions(actions)
     if sidebarGroupingEnabled {
@@ -172,14 +168,13 @@ extension ConnectedServerView {
       connection.connectedServer, selectionBinding, connection.pages?.offered,
       sidebarModel.paletteMatches
     )
-    let deleteSession: @MainActor (OmnigentUIComponents.SessionSummary, Bool) -> Void = {
-      summary, deleteBranch in
+    let deleteSession: @MainActor (UISession, Bool) -> Void = { summary, deleteBranch in
       let automation = offered?.automations == true ? summary.automationSourceID : nil
       removeSession(summary.id) {
         await list.delete($0, deleteBranch: deleteBranch, automation: automation)
       }
     }
-    let shareAction: (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)? =
+    let shareAction: (@MainActor (UISession) -> Void)? =
       ShareAdapter.offered(offered)
       ? { @MainActor [model = sidebarModel] summary in
         guard let store = connection.share(sessionID: summary.id) else { return }
@@ -198,18 +193,15 @@ extension ConnectedServerView {
       leave: { removeSession($0.id) { await list.leave($0) } },
       openInNewWindow: openInNewWindow.map { open in { @MainActor session in open(session.id) } },
       webURL: { SidebarAdapter.webURL(server: server, sessionID: $0.id) },
-      newSession: { selection.wrappedValue = .newSession },
+      newSession: { selection.value = .newSession },
       retry: {
         if connection.isOffline { session.reconnect() } else { connection.refreshSessions() }
       })
-    (
-      actions.deleteWithBranch, actions.deletesSourceAutomations, actions.isUnread,
-      actions.hasUnseenWhileMuted, actions.deleteNestedDraft, actions.shareUnavailableReason
-    ) = (
-      deleteSession, offered?.automations == true, list.isUnread,
-      { [connection] in connection.mutedUnseenIDs.contains($0) },
-      { deleteNestedDraft(rowID: $0.id) }, ShareAdapter.unavailableReason(offered)
-    )
+    (actions.deleteWithBranch, actions.isUnread) = (deleteSession, list.isUnread)
+    actions.deletesSourceAutomations = offered?.automations == true
+    actions.shareUnavailableReason = ShareAdapter.unavailableReason(offered)
+    actions.hasUnseenWhileMuted = { [connection] in connection.mutedUnseenIDs.contains($0) }
+    actions.deleteNestedDraft = { deleteNestedDraft(rowID: $0.id) }
     if offered?.sessionMute == true {
       actions.setMuted = { summary, muted in
         runWithRetry(muted ? "Could Not Mute the Session" : "Could Not Unmute the Session") {
@@ -220,23 +212,20 @@ extension ConnectedServerView {
     let nested = NestedAgentGate.offered(connection)
     if nested { actions.addNestedAgent = { addNestedAgent(beside: $0.id) } }
     if offered?.sessionNestMoves == true {
-      (actions.moveToNest, actions.canJoinNests, actions.searchNests) = (
-        { moveToNest($0.id, destination: $1?.id) }, nested, openNestPicker(for:)
-      )
+      actions.moveToNest = { moveToNest($0.id, destination: $1?.id) }
+      (actions.canJoinNests, actions.searchNests) = (nested, openNestPicker(for:))
     }
-    (actions.createAutomation, actions.offersCreateAutomation, actions.forkUnavailableReason) = (
-      AutomationsAdapter.createFromSession(connection, matches: matches) {
-        selection.wrappedValue = .automations
-      },
-      {
-        AutomationsAdapter.offersAutomation(
-          from: matches.record($0.id, connection: connection, includingActivity: false))
-      },
-      {
-        matches.record($0.id, connection: connection, includingActivity: false).flatMap(
-          forkUnavailableReason(source:))
-      }
-    )
+    actions.createAutomation = AutomationsAdapter.createFromSession(connection, matches: matches) {
+      selection.value = .automations
+    }
+    actions.offersCreateAutomation = {
+      AutomationsAdapter.offersAutomation(
+        from: matches.record($0.id, connection: connection, includingActivity: false))
+    }
+    actions.forkUnavailableReason = {
+      matches.record($0.id, connection: connection, includingActivity: false).flatMap(
+        forkUnavailableReason(source:))
+    }
     configureGridMenu(&actions)
     return actions
   }
@@ -254,7 +243,7 @@ extension ConnectedServerView {
     if sidebarModel.display.show == .archived { setDisplay(sidebarModel.display.with(show: .all)) }
     connection.sessionList.filter = filter ?? .all
   }
-  func showInPlace(_ sessionID: String) { selectionBinding.wrappedValue = .session(sessionID) }
+  func showInPlace(_ sessionID: String) { selectionBinding.value = .session(sessionID) }
   func navigation(from id: String) -> SessionCommandActions {
     guard connection.sessionList.hasSeveralVisible else { return SessionCommandActions() }
     var actions = SessionCommandActions()
@@ -311,12 +300,10 @@ extension ConnectedServerView {
     let list = connection.sessionList
     Task { if !(await operation()) { list.offerRetry(title) { runWithRetry(title, operation) } } }
   }
-  func drop(_ session: OmnigentUIComponents.SessionSummary, _ action: SidebarDropAction) {
+  func drop(_ session: UISession, _ action: SidebarDropAction) {
     let list = connection.sessionList
     let title =
-      if case .pin = action {
-        "Could Not Pin the Session"
-      } else if case .unpin = action {
+      if case .pin = action { "Could Not Pin the Session" } else if case .unpin = action {
         "Could Not Unpin the Session"
       } else { "Could Not Move the Session" }
     runWithRetry(title) {
@@ -387,7 +374,7 @@ extension ConnectedServerView {
       }
     }
   }
-  func presentSidebarAlerts(in context: NativeViewContext) {
+  func presentSidebarAlerts(in context: ViewContext) {
     let model = sidebarModel
     let handled =
       context.archiveRunningPrompt(model.binding(\.archiveRunningRequest)) {
@@ -410,8 +397,7 @@ extension ConnectedServerView {
       UserDefaults.standard.set(
         delete ? "true" : "false", forKey: GitPreferences.deleteWorktreesOnArchiveKey)
     }
-    edit(
-      .archive(req.sessionIDs, true), deletingWorktrees: delete ? req.worktreeSessionIDs : [])
+    edit(.archive(req.sessionIDs, true), deletingWorktrees: delete ? req.worktreeSessionIDs : [])
   }
   func requestArchive(_ sessionIDs: [String], archived: Bool, confirmedRunning: Bool = false) {
     guard archived else {
@@ -454,16 +440,14 @@ extension ConnectedServerView {
 extension NestPickerSheet: PageContent {}
 extension ShareSheet: PageContent {}
 final class ConnectedSidebarEffects {
-  private var polling: InboxFeedsPolling?
-  private let drafts = NativeObservation()
-  private let groups = NativeObservation()
-  private let forms = NativeObservation()
-  private let alerts = NativeObservation()
-  private let presentation = PageAdapterSheet()
+  private let (drafts, groups, forms, alerts, presentation) = (
+    Watch(), Watch(), Watch(), Watch(), PageAdapterSheet()
+  )
+  private var (polling, groupAccount, savedAccount): (InboxFeedsPolling?, String?, String?) = (
+    nil, nil, nil
+  )
   private weak var connection: ConnectionStore?
   private weak var model: SidebarModel?
-  private var groupAccount: String?
-  private var savedAccount: String?
   func update(_ window: ConnectedServerView) {
     let source = window.sidebarModel
     if source !== model || connection !== window.connection {
@@ -503,7 +487,7 @@ final class ConnectedSidebarEffects {
       }
       @MainActor func present<Content: PageContent>(
         _ content: Content, id: AnyHashable, _ title: String, _ width: CGFloat, _ height: CGFloat,
-        onDismiss: @escaping @MainActor () -> Void
+        onDismiss: @escaping VoidAction
       ) {
         presentation.show(
           content, id: id, layout: (title, CGSize(width: width, height: height)), in: context,
@@ -536,7 +520,7 @@ final class ConnectedSidebarEffects {
     alerts.observe { window.presentSidebarAlerts(in: context) }
   }
   func stop() {
-    for observation in [groups, drafts, forms, alerts] { observation.cancel() }
+    cancelAll(groups, drafts, forms, alerts)
     polling = nil
     presentation.dismiss()
     (groupAccount, savedAccount, model, connection) = (nil, nil, nil, nil)
@@ -604,8 +588,9 @@ enum DefaultsJSON {
     return views(account).contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
       ? "A view with that name already exists." : nil
   }
-  @discardableResult
-  func save(_ view: SidebarSavedView, in account: String, at index: Int? = nil) -> Bool {
+  @discardableResult func save(_ view: SidebarSavedView, in account: String, at index: Int? = nil)
+    -> Bool
+  {
     guard problem(view.name, in: account) == nil, var records = try? records(account) else {
       return false
     }
@@ -696,7 +681,7 @@ extension ConnectedServerView {
 struct SidebarSavedViewPrompt: PageContent {
   let model: SidebarModel
   let account: String
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let form = NamePromptForm(
       placeholder: "View name", text: model.binding(\.savedViewName),
       fieldID: "sidebar-saved-view-name", saveID: "sidebar-saved-view-confirm",
@@ -711,7 +696,7 @@ struct SidebarSavedViewPrompt: PageContent {
     update(form, in: context)
     return form
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: ViewContext) {
     guard let form = view as? NamePromptForm else { return }
     let problem = model.savedViews.problem(model.savedViewName, in: account)
     form.save.isEnabled = context.isEnabled && problem == nil
@@ -721,12 +706,12 @@ struct SidebarSavedViewPrompt: PageContent {
   }
 }
 final class NamePromptForm: NativeSlot {
-  let message = NativeSlot(content: nil)
+  let message = Slot()
   let save: ContentAction
   init(
     placeholder: String, text: NativeValue<String>, fieldID: String, saveID: String? = nil,
-    buttonSpacing: CGFloat = 8, cancel: @escaping @MainActor () -> Void,
-    save performSave: @escaping @MainActor () -> Void, in context: NativeViewContext
+    buttonSpacing: CGFloat = 8, cancel: @escaping VoidAction,
+    save performSave: @escaping VoidAction, in context: ViewContext
   ) {
     save = ContentAction("Save", in: context, action: performSave)
     super.init(frame: .zero)
@@ -873,8 +858,7 @@ struct SidebarUndo: Identifiable {
       }
       if flags == [.command, .control], let key = input?.first, input?.count == 1,
         let index = Self.numberedKeys.firstIndex(
-          of: AppShortcut(ShortcutKey(key), modifiers: flags)),
-        let openNumbered
+          of: AppShortcut(ShortcutKey(key), modifiers: flags)), let openNumbered
       {
         openNumbered(index)
         return true
@@ -883,8 +867,7 @@ struct SidebarUndo: Identifiable {
     }
   }
 #endif
-@MainActor @Observable
-final class SidebarFamilyDisclosures {
+@MainActor @Observable final class SidebarFamilyDisclosures {
   static let shared = SidebarFamilyDisclosures()
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private var loaded: [String: Set<String>] = [:]

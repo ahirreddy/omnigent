@@ -7,19 +7,16 @@ import OmnigentPlatform
   import AppKit
 #endif
 struct ProjectFolder {
-  let project: SessionProject
-  let sessions: [SessionSummary]
-  let expansion: NativeValue<Bool>
+  let (project, sessions, expansion): (SessionProject, [SessionSummary], NativeValue<Bool>)
   var isExpanded: Bool { expansion.wrappedValue }
-  let pages: ProjectFolderPages
-  let menu: ProjectMenu
-  let drop: (SidebarDragItem) -> Bool
+  let (pages, menu, drop): (ProjectFolderPages, ProjectMenu, (SidebarDragItem) -> Bool)
   var folderMarker: SidebarHiddenMarker?
   var moreMarker: SidebarHiddenMarker?
   let layout: SidebarFamilyLayout
-  private var listed: [SessionSummary] { layout.visible }
   var isComposing = false
   var boardsEnabled = false
+  var box: SidebarBoxPart { isExpanded || isComposing ? .top : .single }
+  private var listed: [SessionSummary] { layout.visible }
   var entries: [ProjectFolderEntry] {
     var result = ProjectFolderEntry.collapsed(isComposing: isComposing)
     guard isExpanded else { return result }
@@ -34,7 +31,7 @@ struct ProjectFolder {
   func toggle() { expansion.wrappedValue.toggle() }
   var folderMenu: ProjectMenu {
     var menu = menu
-    menu.showAll = NativeValue(get: { pages.showsAll }, set: { pages.setShowsAll($0) })
+    menu.showAll = NativeValue({ pages.showsAll }, { pages.setShowsAll($0) })
     return menu
   }
   private var showsMore: Bool {
@@ -42,52 +39,68 @@ struct ProjectFolder {
   }
   var isWaitingForMore: Bool { pages.isLoading && pages.visibleCount >= sessions.count }
   var moreTitle: String { isWaitingForMore ? "Loading\u{2026}" : "Show more" }
-  var nativeHeader: SidebarProjectSource {
-    SidebarProjectSource(
-      project: project, expanded: isExpanded, composing: isComposing, opensBoard: boardsEnabled,
-      memberCount: sessions.count, pages: pages, marker: folderMarker, menu: folderMenu,
-      toggle: toggle, drop: drop)
-  }
   var nativeMore: SidebarProjectMore {
-    SidebarProjectMore(
+    .init(
       projectID: project.id, title: moreTitle, isWaiting: isWaitingForMore, marker: moreMarker,
       more: pages.showMore)
   }
+  enum PageRequest: Equatable {
+    case first(String)
+    case remaining(String, Int)
+  }
+  private var pageRequest: PageRequest? {
+    guard isExpanded, pages.load != nil else { return nil }
+    if !pages.isLoaded { return .first(project.id) }
+    return pages.showsAll && pages.hasMore && !pages.isLoading
+      ? .remaining(project.id, sessions.count) : nil
+  }
+  final class Pager {
+    private var (request, load, task): (PageRequest?, (() -> Void)?, Task<Void, Never>?) = (
+      nil, nil, nil
+    )
+    deinit { task?.cancel() }
+    func update(_ source: ProjectFolder?) {
+      load = source?.pages.load
+      let next = source?.pageRequest
+      if source?.pages.isLoading == true {
+        task?.cancel()
+        request = next
+        return
+      }
+      guard next != request else { return }
+      task?.cancel()
+      request = next
+      guard next != nil else { return }
+      task = Task { @MainActor [weak self] in if !Task.isCancelled { self?.load?() } }
+    }
+  }
 }
 struct ProjectsHeaderMenu {
-  let state: SidebarViewState
-  let actions: SidebarActions
-  let expanded: Set<String>
-  let setExpanded: (Set<String>) -> Void
-  let selectSessions: () -> Void
+  let (state, actions, expanded): (SidebarViewState, SidebarActions, Set<String>)
+  let (setExpanded, selectSessions): ((Set<String>) -> Void, () -> Void)
   var sortSelection: NativeValue<ProjectSort>? {
     actions.setProjectSort.map { setSort in
       NativeValue(
-        get: { state.projectSort ?? .alphabetical },
-        set: { if $0 != state.projectSort { setSort($0) } })
+        { state.projectSort ?? .alphabetical }, { if $0 != state.projectSort { setSort($0) } })
     }
   }
   var listActions: [PagePaletteAction] {
     let ids = state.projects.map(\.id)
-    var commands: [PagePaletteAction] = []
+    var cmds: [PagePaletteAction] = []
     if ids.isEmpty || !ids.allSatisfy(expanded.contains) {
-      commands.append(
-        .init("expand-projects", "Expand all", symbol: "arrow.up.left.and.arrow.down.right") {
-          setExpanded(expanded.union(ids))
-        })
+      cmds.add("expand-projects", "Expand all", "arrow.up.left.and.arrow.down.right", detail: nil) {
+        setExpanded(expanded.union(ids))
+      }
     }
     if ids.contains(where: expanded.contains) {
-      commands.append(
-        .init("collapse-projects", "Collapse all", symbol: "arrow.down.right.and.arrow.up.left") {
-          setExpanded(expanded.subtracting(ids))
-        })
+      cmds.add(
+        "collapse-projects", "Collapse all", "arrow.down.right.and.arrow.up.left", detail: nil
+      ) { setExpanded(expanded.subtracting(ids)) }
     }
     if state.projects.contains(where: { !$0.sessionIds.isEmpty }) {
-      let runSelect = selectSessions
-      commands.append(
-        .init("select-sessions", "Select sessions", symbol: "checklist") { runSelect() })
+      cmds.add("select-sessions", "Select sessions", "checklist", detail: nil) { selectSessions() }
     }
-    return commands
+    return cmds
   }
 }
 struct ListedProject {
@@ -110,69 +123,20 @@ extension SidebarView {
     }
   }
 }
-struct SidebarProjectSource {
-  let project: SessionProject
-  let expanded: Bool
-  let composing: Bool
-  let opensBoard: Bool
-  let memberCount: Int
-  let pages: ProjectFolderPages
-  let marker: SidebarHiddenMarker?
-  let menu: ProjectMenu
-  let toggle: () -> Void
-  let drop: (SidebarDragItem) -> Bool
-  var box: SidebarBoxPart { expanded || composing ? .top : .single }
-  enum PageRequest: Equatable {
-    case first(String)
-    case remaining(String, Int)
-  }
-  final class Pager {
-    private var request: PageRequest?
-    private var load: (() -> Void)?
-    private var task: Task<Void, Never>?
-    deinit { task?.cancel() }
-    func update(_ source: SidebarProjectSource?) {
-      load = source?.pages.load
-      let next = source?.pageRequest
-      if source?.pages.isLoading == true {
-        task?.cancel()
-        request = next
-        return
-      }
-      guard next != request else { return }
-      task?.cancel()
-      request = next
-      guard next != nil else { return }
-      task = Task { @MainActor [weak self] in if !Task.isCancelled { self?.load?() } }
-    }
-  }
-  private var pageRequest: PageRequest? {
-    guard expanded, pages.load != nil else { return nil }
-    if !pages.isLoaded { return .first(project.id) }
-    return pages.showsAll && pages.hasMore && !pages.isLoading
-      ? .remaining(project.id, memberCount) : nil
-  }
-}
 enum SidebarBoxPart: Hashable {
   case top, middle, bottom, single
   var opens: Bool { self == .top || self == .single }
   var closes: Bool { self == .bottom || self == .single }
 }
 enum SidebarBoxMetrics {
-  static let (padding, gap) = (Theme.Spacing.extraSmall, Theme.Spacing.tiny)
-  static let rowInset = Theme.Spacing.medium
-  static let inset = rowInset - padding
-  static let contentInset = rowInset + padding
-  #if os(macOS)
-    static let radius = Theme.Radius.small + padding
-  #else
-    static let radius = Theme.Radius.large
-  #endif
+  static let (padding, gap, rowInset) = (Space.extraSmall, Space.tiny, Space.medium)
+  static let (inset, contentInset) = (rowInset - padding, rowInset + padding)
+  static let radius: CGFloat = platformValue(
+    mac: Theme.Radius.small + padding, ios: Theme.Radius.large)
 }
 enum ProjectFolderEntry: Identifiable {
-  case folder, composing, notice
+  case folder, composing, notice, more
   case session(SessionSummary)
-  case more
   nonisolated enum ID: Hashable, Sendable {
     case folder, composing, notice, more
     case session(String)
@@ -193,55 +157,34 @@ enum ProjectFolderEntry: Identifiable {
 #if os(macOS)
   extension SidebarBoxPart {
     func draw(in bounds: CGRect, context: CGContext) {
-      let (inset, top, bottom) = (
-        SidebarBoxMetrics.inset, opens ? SidebarBoxMetrics.gap : 0,
-        closes ? SidebarBoxMetrics.gap : 0
-      )
+      let inset = SidebarBoxMetrics.inset
+      let (top, bot) = (opens ? SidebarBoxMetrics.gap : 0, closes ? SidebarBoxMetrics.gap : 0)
       let fill = CGRect(
-        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bottom)
+        x: inset, y: top, width: bounds.width - 2 * inset, height: bounds.height - top - bot)
       guard !fill.isEmpty else { return }
       context.saveGState()
       defer { context.restoreGState() }
       context.clip(to: fill)
-      let (radius, primary) = (SidebarBoxMetrics.radius, NSColor.primaryText)
-      let (start, end): (CGFloat, CGFloat) = (opens ? 0 : radius, closes ? 0 : radius)
+      let (rad, ink) = (SidebarBoxMetrics.radius, NSColor.primaryText)
+      let (start, end): (CGFloat, CGFloat) = (opens ? 0 : rad, closes ? 0 : rad)
       let box = CGRect(
         x: fill.minX, y: fill.minY - start, width: fill.width, height: fill.height + start + end)
       context.setBlendMode(.normal)
-      context.setFillColor(primary.withAlphaComponent(0.04).cgColor)
-      context.addPath(NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).cgPath)
+      context.setFillColor(ink.withAlphaComponent(0.04).cgColor)
+      context.addPath(NSBezierPath(roundedRect: box, xRadius: rad, yRadius: rad).cgPath)
       context.fillPath()
-      context.setStrokeColor(primary.withAlphaComponent(0.10).cgColor)
+      context.setStrokeColor(ink.withAlphaComponent(0.10).cgColor)
       context.setLineWidth(1)
+      let stroke = box.insetBy(dx: 0.5, dy: 0.5)
       context.addPath(
-        NSBezierPath(
-          roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5
-        ).cgPath)
+        NSBezierPath(roundedRect: stroke, xRadius: rad - 0.5, yRadius: rad - 0.5).cgPath)
       context.strokePath()
-    }
-  }
-  extension ProjectFolderEntry {
-    func tableRow(
-      project: SessionProject, opensBoard: Bool, destination: (SessionSummary) -> SidebarDestination
-    ) -> MacSidebarTable.Row {
-      let (tag, title): (SidebarDestination?, String?) =
-        switch self {
-        case .folder: (opensBoard ? .project(project.id) : nil, project.name)
-        case .composing: (.newSession, "New session")
-        case .session(let session): (destination(session), session.title)
-        case .notice, .more: (nil, nil)
-        }
-      return .init(id: .projectEntry(project.id, id), destination: tag, title: title)
     }
   }
 #endif
 struct ProjectFolderPages {
-  let visibleCount: Int
-  let hasMore: Bool
-  let isLoading: Bool
-  let isLoaded: Bool
-  let showMore: () -> Void
-  let load: (() -> Void)?
+  let (visibleCount, hasMore, isLoading, isLoaded): (Int, Bool, Bool, Bool)
+  let (showMore, load): (() -> Void, (() -> Void)?)
   var waitsForSessions: Bool { isLoading || (load != nil && !isLoaded) }
   var isBoardShown = false
   var showsAll = false
@@ -252,16 +195,15 @@ struct ProjectFolderPages {
     load: (@MainActor (SessionProject) -> Void)?, setShown: @escaping (Int) -> Void
   ) {
     let shown = shown ?? ProjectShowAll.shown(project.id, account: account)
-    let selectedIndex = selection?.sessionID.flatMap { id in sessions.firstIndex { $0.id == id } }
+    let selIdx = selection?.sessionID.flatMap { id in sessions.firstIndex { $0.id == id } }
     let visible = ProjectFolderPaging.visibleCount(
-      count: sessions.count, shown: shown, selectedIndex: selectedIndex)
-    let loadPage: (() -> Void)? = project.isPlaceholder ? nil : load.map { fn in { fn(project) } }
-    (visibleCount, hasMore, isLoading, isLoaded, isBoardShown, showsAll) = (
-      visible, paging.projectsWithMore.contains(project.id),
-      paging.loadingProjects.contains(project.id),
-      project.isPlaceholder || paging.loadedProjects.contains(project.id),
-      selection == .project(project.id), shown == ProjectFolderPaging.all
-    )
+      count: sessions.count, shown: shown, selectedIndex: selIdx)
+    let loadPage: (() -> Void)? =
+      project.isPlaceholder ? nil : load.map { run in { @MainActor in run(project) } }
+    (visibleCount, hasMore) = (visible, paging.projectsWithMore.contains(project.id))
+    isLoading = paging.loadingProjects.contains(project.id)
+    isLoaded = project.isPlaceholder || paging.loadedProjects.contains(project.id)
+    (isBoardShown, showsAll) = (selection == .project(project.id), shown == ProjectFolderPaging.all)
     self.load = loadPage
     showMore = {
       let next = visible + ProjectFolderPaging.pageSize
@@ -276,50 +218,38 @@ struct ProjectFolderPages {
   }
 }
 struct SidebarProjectMore {
-  let projectID: String
-  let title: String
-  let isWaiting: Bool
-  let marker: SidebarHiddenMarker?
-  let more: () -> Void
+  let (projectID, title, isWaiting): (String, String, Bool)
+  let (marker, more): (SidebarHiddenMarker?, () -> Void)
 }
 struct ProjectMenu {
-  let project: SessionProject
-  let projects: [SessionProject]
-  let sort: SessionGroupSort
-  let actions: SidebarActions
-  let rename: @MainActor () -> Void
-  let confirmDelete: @MainActor () -> Void
+  let (project, projects, sort, actions):
+    (
+      SessionProject, [SessionProject], SessionGroupSort, SidebarActions
+    )
+  let (rename, confirmDelete): (@MainActor () -> Void, @MainActor () -> Void)
   var showAll: NativeValue<Bool>?
   var commands: [PagePaletteAction] {
-    var commands: [PagePaletteAction] = []
-    if let newSession = actions.newSessionInProject {
-      commands.append(
-        .init("new-session", "New session", symbol: "plus.bubble") { newSession(project) })
+    var items: [PagePaletteAction] = []
+    if let run = bindAction(project, to: actions.newSessionInProject) {
+      items.add("new-session", "New session", "plus.bubble", detail: nil, run)
     }
     if actions.renameProject != nil {
-      commands.append(.init("rename", "Rename project…", symbol: "pencil", run: rename))
+      items.add("rename", "Rename project…", "pencil", detail: nil, rename)
     }
-    if let setMuted = actions.setProjectMuted {
-      commands.append(
-        .init(
-          "mute", project.isMuted ? "Unmute project" : "Mute project",
-          symbol: project.isMuted ? "bell" : "bell.slash"
-        ) { setMuted(project, !project.isMuted) })
+    if let mute = actions.setProjectMuted {
+      let title = project.isMuted ? "Unmute project" : "Mute project"
+      items.add("mute", title, project.isMuted ? "bell" : "bell.slash", detail: nil) {
+        mute(project, !project.isMuted)
+      }
     }
-    if let settings = actions.openProjectSettings {
-      commands.append(
-        .init("settings", "Project settings…", symbol: "slider.horizontal.3") { settings(project) })
+    if let run = bindAction(project, to: actions.openProjectSettings) {
+      items.add("settings", "Project settings…", "slider.horizontal.3", detail: nil, run)
     }
-    return commands
+    return items
   }
   var sortPicker: GroupSortPicker? {
-    actions.setGroupSort.map { setSort in
-      GroupSortPicker(sort: sort) { setSort(.project(project.id), $0) }
+    actions.setGroupSort.map { run in GroupSortPicker(sort: sort) { run(.project(project.id), $0) }
     }
-  }
-  var moveMenu: MoveMenu<SessionProject>? {
-    guard let reorder = actions.reorderProjects, projects.count > 1 else { return nil }
-    return MoveMenu(items: { projects }, id: project.id, save: reorder)
   }
   var deleteCommand: PagePaletteAction? {
     actions.deleteProject == nil
@@ -382,8 +312,8 @@ nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
   }
   func projectIDs(in state: SidebarViewState) -> [String: String] {
     guard project != nil else { return [:] }
-    return state.projects.reduce(into: [:]) { folders, project in
-      for id in project.sessionIds { folders[id] = project.id }
+    return state.projects.reduce(into: [:]) { folders, proj in
+      for id in proj.sessionIds { folders[id] = proj.id }
     }
   }
   func matches(_ row: SessionSummary, in state: SidebarViewState, projectID: String?) -> Bool {
@@ -443,15 +373,14 @@ nonisolated struct SidebarSavedMenuState: Hashable {
     let id: String?
     let title: String
     func label(locale: Locale) -> String {
-      id.map { !$0.isEmpty } == true
-        ? title : String(localized: String.LocalizationValue(title), locale: locale)
+      id.map { !$0.isEmpty } == true ? title : locale.locText(title)
     }
   }
-  let savedFilters: SidebarSessionFilters
-  let savedViews: [SidebarSavedView]
-  let display: SessionDisplayOptions
-  let harnesses: [String]
-  let projects: [Project]
+  let (savedFilters, savedViews, display):
+    (
+      SidebarSessionFilters, [SidebarSavedView], SessionDisplayOptions
+    )
+  let (harnesses, projects): ([String], [Project])
   var statusChoices: [FilterChoice] {
     [.init(id: nil, title: "Any status")]
       + SidebarSections.statusTitles.map { .init(id: $0, title: $0) }
@@ -468,11 +397,9 @@ nonisolated struct SidebarSavedMenuState: Hashable {
     view.display == display && view.filters == savedFilters
   }
   init(_ state: SidebarViewState) {
-    (savedFilters, savedViews, display, harnesses, projects) = (
-      state.savedFilters, state.savedViews, state.display,
-      Set(state.rowInfo.values.compactMap(\.harness)).filter { !$0.isEmpty }.sorted(),
-      state.filingProjects.map { Project(id: $0.id, name: $0.name) }
-    )
+    (savedFilters, savedViews, display) = (state.savedFilters, state.savedViews, state.display)
+    harnesses = Set(state.rowInfo.values.compactMap(\.harness)).filter { !$0.isEmpty }.sorted()
+    projects = state.filingProjects.map { Project(id: $0.id, name: $0.name) }
   }
 }
 struct SidebarSavedViewMenu {
@@ -480,8 +407,8 @@ struct SidebarSavedViewMenu {
   let actions: SidebarSavedViewActions
   func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> NativeValue<Value> {
     NativeValue(
-      get: { state.savedFilters[keyPath: key] },
-      set: {
+      { state.savedFilters[keyPath: key] },
+      {
         var changed = state.savedFilters
         changed[keyPath: key] = $0
         actions.choose(changed)
@@ -513,10 +440,10 @@ extension DisplayMenu {
     state: SidebarViewState, actions: SidebarActions,
     set: @escaping @MainActor (SessionDisplayOptions) -> Void
   ) {
+    let saved = actions.savedViews.map {
+      SidebarSavedViewMenu(state: SidebarSavedMenuState(state), actions: $0)
+    }
     self.init(
-      options: state.display, showsShared: state.showsSharedScope,
-      savedViews: actions.savedViews.map {
-        SidebarSavedViewMenu(state: SidebarSavedMenuState(state), actions: $0)
-      }, set: set)
+      options: state.display, showsShared: state.showsSharedScope, savedViews: saved, set: set)
   }
 }

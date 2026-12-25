@@ -1,78 +1,13 @@
 //! A JSON reader for previews the server cut off at a fixed length.
 
-crate::macros::pub_enums! {
+use crate::macros::{lut, methods, pub_enums};
+
+pub_enums! {
     #[derive(Debug, Clone, PartialEq)] pub(super) enum Json { Null, Bool(bool), Number(String), String(String), Array(Vec<Self>, bool), Object(Vec<(String, Self)>, bool) }
-}
-
-impl Json {
-    pub(super) fn from_object(object: &serde_json::Map<String, serde_json::Value>) -> Self {
-        Self::Object(
-            object
-                .iter()
-                .map(|(key, value)| (key.clone(), Self::from_value(value)))
-                .collect(),
-            false,
-        )
-    }
-
-    fn from_value(value: &serde_json::Value) -> Self {
-        use serde_json::Value;
-        match value {
-            Value::Null => Self::Null,
-            Value::Bool(flag) => Self::Bool(*flag),
-            Value::Number(number) => Self::Number(number.to_string()),
-            Value::String(text) => Self::String(text.clone()),
-            Value::Array(items) => Self::Array(items.iter().map(Self::from_value).collect(), false),
-            Value::Object(object) => Self::from_object(object),
-        }
-    }
-
-    pub(super) fn get(&self, key: &str) -> Option<&Self> {
-        match self {
-            Self::Object(members, _) => members
-                .iter()
-                .rev()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value),
-            _ => None,
-        }
-    }
-
-    pub(super) fn text(&self, keys: &[&str]) -> Option<&str> {
-        keys.iter()
-            .find_map(|key| self.get(key))
-            .and_then(Self::as_str)
-    }
-
-    pub(super) const fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(text) => Some(text.as_str()),
-            _ => None,
-        }
-    }
-
-    pub(super) const fn is_cut(&self) -> bool {
-        matches!(self, Self::Array(_, true) | Self::Object(_, true))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NotJson;
-
-pub(super) fn parse(text: &str) -> Result<Json, NotJson> {
-    let mut reader = Reader {
-        bytes: text.as_bytes(),
-        text,
-        at: 0,
-        depth: 0,
-    };
-    let value = reader.value()?.ok_or(NotJson)?;
-    reader.whitespace();
-    if !value.is_cut() && reader.at < reader.bytes.len() {
-        return Err(NotJson);
-    }
-    Ok(value)
-}
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -82,244 +17,171 @@ struct Reader<'a> {
 }
 
 const MAX_DEPTH: usize = 128;
-
 type Step = Result<Option<Json>, NotJson>;
 
+impl Json {
+    methods! {
+        pub(super) fn from_object(object: &serde_json::Map<String, serde_json::Value>) -> Self {
+            Self::Object(object.iter().map(|(k, v)| (k.clone(), Self::from_value(v))).collect(), false)
+        }
+        fn from_value(value: &serde_json::Value) -> Self {
+            use serde_json::Value;
+            lut! { value;
+                Value::Null => Self::Null; Value::Bool(f) => Self::Bool(*f);
+                Value::Number(n) => Self::Number(n.to_string()); Value::String(t) => Self::String(t.clone());
+                Value::Array(items) => Self::Array(items.iter().map(Self::from_value).collect(), false);
+                Value::Object(object) => Self::from_object(object);
+            }
+        }
+        pub(super) fn get(&self, key: &str) -> Option<&Self> {
+            lut! { self; Self::Object(members, _) => members.iter().rev().find(|(n, _)| n == key).map(|(_, v)| v); _ => None; }
+        }
+        pub(super) fn text(&self, keys: &[&str]) -> Option<&str> { keys.iter().find_map(|k| self.get(k)).and_then(Self::as_str) }
+        pub(super) const fn as_str(&self) -> Option<&str> { lut! { self; Self::String(t) => Some(t.as_str()); _ => None; } }
+        pub(super) const fn is_cut(&self) -> bool { matches!(self, Self::Array(_, true) | Self::Object(_, true)) }
+    }
+}
+
+methods! {
+    pub(super) fn parse(text: &str) -> Result<Json, NotJson> {
+        let mut reader = Reader { bytes: text.as_bytes(), text, at: 0, depth: 0 };
+        let value = reader.value()?.ok_or(NotJson)?;
+        reader.whitespace();
+        if !value.is_cut() && reader.at < reader.bytes.len() { return Err(NotJson); }
+        Ok(value)
+    }
+}
+
 impl Reader<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
-    }
-
-    fn rest(&self) -> Result<&str, NotJson> {
-        self.text.get(self.at..).ok_or(NotJson)
-    }
-
-    fn since(&self, start: usize) -> Result<&str, NotJson> {
-        self.text.get(start..self.at).ok_or(NotJson)
-    }
-
-    fn whitespace(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+    methods! {
+        fn peek(&self) -> Option<u8> { self.bytes.get(self.at).copied() }
+        fn rest(&self) -> Result<&str, NotJson> { self.text.get(self.at..).ok_or(NotJson) }
+        fn since(&self, start: usize) -> Result<&str, NotJson> { self.text.get(start..self.at).ok_or(NotJson) }
+        fn whitespace(&mut self) { while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) { self.at += 1; } }
+        fn value(&mut self) -> Step {
+            self.whitespace();
+            lut! { self.peek();
+                None => Ok(None);
+                Some(b'{' | b'[') if self.depth >= MAX_DEPTH => Err(NotJson);
+                Some(b'{') => self.nested(Self::object);
+                Some(b'[') => self.nested(Self::array);
+                Some(b'"') => Ok(self.string()?.map(Json::String));
+                Some(b't') => self.literal("true", Json::Bool(true));
+                Some(b'f') => self.literal("false", Json::Bool(false));
+                Some(b'n') => self.literal("null", Json::Null);
+                Some(b'-' | b'0'..=b'9') => self.number();
+                Some(_) => Err(NotJson);
+            }
+        }
+        fn nested(&mut self, container: fn(&mut Self) -> Result<Json, NotJson>) -> Step {
+            self.depth += 1;
+            let parsed = container(self);
+            self.depth -= 1;
+            parsed.map(Some)
+        }
+        fn literal(&mut self, word: &str, value: Json) -> Step {
+            let rest = self.rest()?;
+            if rest.starts_with(word) { self.at += word.len(); Ok(Some(value)) }
+            else if word.starts_with(rest) { self.at = self.bytes.len(); Ok(None) }
+            else { Err(NotJson) }
+        }
+        fn number(&mut self) -> Step {
+            let start = self.at;
+            while matches!(self.peek(), Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) { self.at += 1; }
+            if self.at == self.bytes.len() { return Ok(None); }
+            let raw = self.since(start)?;
+            if raw.parse::<f64>().is_err() { return Err(NotJson); }
+            Ok(Some(Json::Number(raw.to_owned())))
+        }
+        fn string(&mut self) -> Result<Option<String>, NotJson> {
             self.at += 1;
-        }
-    }
-
-    fn value(&mut self) -> Step {
-        self.whitespace();
-        match self.peek() {
-            None => Ok(None),
-            Some(b'{' | b'[') if self.depth >= MAX_DEPTH => Err(NotJson),
-            Some(b'{') => self.nested(Self::object),
-            Some(b'[') => self.nested(Self::array),
-            Some(b'"') => Ok(self.string()?.map(Json::String)),
-            Some(b't') => self.literal("true", Json::Bool(true)),
-            Some(b'f') => self.literal("false", Json::Bool(false)),
-            Some(b'n') => self.literal("null", Json::Null),
-            Some(b'-' | b'0'..=b'9') => self.number(),
-            Some(_) => Err(NotJson),
-        }
-    }
-
-    fn nested(&mut self, container: fn(&mut Self) -> Result<Json, NotJson>) -> Step {
-        self.depth += 1;
-        let parsed = container(self);
-        self.depth -= 1;
-        parsed.map(Some)
-    }
-
-    fn literal(&mut self, word: &str, value: Json) -> Step {
-        let rest = self.rest()?;
-        if rest.starts_with(word) {
-            self.at += word.len();
-            Ok(Some(value))
-        } else if word.starts_with(rest) {
-            self.at = self.bytes.len();
-            Ok(None)
-        } else {
-            Err(NotJson)
-        }
-    }
-
-    fn number(&mut self) -> Step {
-        let start = self.at;
-        while matches!(
-            self.peek(),
-            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
-        ) {
-            self.at += 1;
-        }
-        // A number that runs to the cut may have lost digits.
-        if self.at == self.bytes.len() {
-            return Ok(None);
-        }
-        let raw = self.since(start)?;
-        if raw.parse::<f64>().is_err() {
-            return Err(NotJson);
-        }
-        Ok(Some(Json::Number(raw.to_owned())))
-    }
-
-    fn string(&mut self) -> Result<Option<String>, NotJson> {
-        self.at += 1;
-        let mut out = String::new();
-        loop {
-            let Some(byte) = self.peek() else {
-                return Ok(None);
-            };
-            match byte {
-                b'"' => {
-                    self.at += 1;
-                    return Ok(Some(out));
-                }
-                b'\\' => {
-                    self.at += 1;
-                    let Some(escape) = self.peek() else {
-                        return Ok(None);
-                    };
-                    self.at += 1;
-                    let decoded = match escape {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => match self.unicode()? {
-                            Some(character) => character,
-                            None => return Ok(None),
-                        },
-                        _ => return Err(NotJson),
-                    };
-                    out.push(decoded);
-                }
-                0..=0x1f => return Err(NotJson),
-                _ => {
-                    let start = self.at;
-                    while matches!(self.peek(), Some(byte) if byte != b'"' && byte != b'\\' && byte >= 0x20)
-                    {
+            let mut out = String::new();
+            loop {
+                let Some(byte) = self.peek() else { return Ok(None); };
+                match byte {
+                    b'"' => { self.at += 1; return Ok(Some(out)); }
+                    b'\\' => {
                         self.at += 1;
+                        let Some(esc) = self.peek() else { return Ok(None); };
+                        self.at += 1;
+                        let ch = lut! { esc;
+                            b'"' => '"'; b'\\' => '\\'; b'/' => '/'; b'b' => '\u{8}';
+                            b'f' => '\u{c}'; b'n' => '\n'; b'r' => '\r'; b't' => '\t';
+                            b'u' => match self.unicode()? { Some(ch) => ch, None => return Ok(None) };
+                            _ => return Err(NotJson);
+                        };
+                        out.push(ch);
                     }
-                    out.push_str(self.since(start)?);
+                    0..=0x1f => return Err(NotJson),
+                    _ => {
+                        let start = self.at;
+                        while matches!(self.peek(), Some(b) if b != b'"' && b != b'\\' && b >= 0x20) { self.at += 1; }
+                        out.push_str(self.since(start)?);
+                    }
                 }
             }
         }
-    }
-
-    fn unicode(&mut self) -> Result<Option<char>, NotJson> {
-        let Some(high) = self.hex4()? else {
-            return Ok(None);
-        };
-        if !(0xD800..0xDC00).contains(&high) {
-            return char::from_u32(high).map(Some).ok_or(NotJson);
+        fn unicode(&mut self) -> Result<Option<char>, NotJson> {
+            let Some(high) = self.hex4()? else { return Ok(None); };
+            if !(0xD800..0xDC00).contains(&high) { return char::from_u32(high).map(Some).ok_or(NotJson); }
+            let rest = self.rest()?;
+            if rest.len() < 2 && "\\u".starts_with(rest) { return Ok(None); }
+            if !rest.starts_with("\\u") { return Err(NotJson); }
+            self.at += 2;
+            let Some(low) = self.hex4()? else { return Ok(None); };
+            if !(0xDC00..0xE000).contains(&low) { return Err(NotJson); }
+            char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)).map(Some).ok_or(NotJson)
         }
-        let rest = self.rest()?;
-        if rest.len() < 2 && "\\u".starts_with(rest) {
-            return Ok(None);
+        fn hex4(&mut self) -> Result<Option<u32>, NotJson> {
+            let digits: String = self.rest()?.chars().take(4).collect();
+            if !digits.chars().all(|d| d.is_ascii_hexdigit()) { return Err(NotJson); }
+            if digits.len() < 4 { self.at = self.bytes.len(); return Ok(None); }
+            self.at += 4;
+            u32::from_str_radix(&digits, 16).map(Some).map_err(|_| NotJson)
         }
-        if !rest.starts_with("\\u") {
-            return Err(NotJson);
-        }
-        self.at += 2;
-        let Some(low) = self.hex4()? else {
-            return Ok(None);
-        };
-        if !(0xDC00..0xE000).contains(&low) {
-            return Err(NotJson);
-        }
-        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
-            .map(Some)
-            .ok_or(NotJson)
-    }
-
-    fn hex4(&mut self) -> Result<Option<u32>, NotJson> {
-        let rest = self.rest()?;
-        let digits: String = rest.chars().take(4).collect();
-        if !digits.chars().all(|digit| digit.is_ascii_hexdigit()) {
-            return Err(NotJson);
-        }
-        if digits.len() < 4 {
-            self.at = self.bytes.len();
-            return Ok(None);
-        }
-        self.at += 4;
-        u32::from_str_radix(&digits, 16)
-            .map(Some)
-            .map_err(|_| NotJson)
-    }
-
-    fn array(&mut self) -> Result<Json, NotJson> {
-        self.at += 1;
-        let mut items = Vec::new();
-        self.whitespace();
-        if self.peek() == Some(b']') {
+        fn array(&mut self) -> Result<Json, NotJson> {
             self.at += 1;
-            return Ok(Json::Array(items, false));
-        }
-        loop {
-            match self.value()? {
-                Some(item) if item.is_cut() => {
-                    items.push(item);
-                    return Ok(Json::Array(items, true));
-                }
-                Some(item) => items.push(item),
-                None => return Ok(Json::Array(items, true)),
-            }
+            let mut items = Vec::new();
             self.whitespace();
-            match self.peek() {
-                None => return Ok(Json::Array(items, true)),
-                Some(b',') => self.at += 1,
-                Some(b']') => {
-                    self.at += 1;
-                    return Ok(Json::Array(items, false));
+            if self.peek() == Some(b']') { self.at += 1; return Ok(Json::Array(items, false)); }
+            loop {
+                match self.value()? {
+                    Some(item) if item.is_cut() => { items.push(item); return Ok(Json::Array(items, true)); }
+                    Some(item) => items.push(item),
+                    None => return Ok(Json::Array(items, true)),
                 }
-                Some(_) => return Err(NotJson),
+                self.whitespace();
+                match self.peek() {
+                    None => return Ok(Json::Array(items, true)),
+                    Some(b',') => self.at += 1,
+                    Some(b']') => { self.at += 1; return Ok(Json::Array(items, false)); }
+                    Some(_) => return Err(NotJson),
+                }
             }
         }
-    }
-
-    fn object(&mut self) -> Result<Json, NotJson> {
-        self.at += 1;
-        let mut members = Vec::new();
-        self.whitespace();
-        if self.peek() == Some(b'}') {
+        fn object(&mut self) -> Result<Json, NotJson> {
             self.at += 1;
-            return Ok(Json::Object(members, false));
-        }
-        loop {
+            let mut members = Vec::new();
             self.whitespace();
-            match self.peek() {
-                None => return Ok(Json::Object(members, true)),
-                Some(b'"') => {}
-                Some(_) => return Err(NotJson),
-            }
-            let Some(key) = self.string()? else {
-                return Ok(Json::Object(members, true));
-            };
-            self.whitespace();
-            match self.peek() {
-                None => return Ok(Json::Object(members, true)),
-                Some(b':') => self.at += 1,
-                Some(_) => return Err(NotJson),
-            }
-            match self.value()? {
-                Some(value) if value.is_cut() => {
-                    members.push((key, value));
-                    return Ok(Json::Object(members, true));
+            if self.peek() == Some(b'}') { self.at += 1; return Ok(Json::Object(members, false)); }
+            loop {
+                self.whitespace();
+                match self.peek() { None => return Ok(Json::Object(members, true)), Some(b'"') => {} Some(_) => return Err(NotJson) }
+                let Some(key) = self.string()? else { return Ok(Json::Object(members, true)); };
+                self.whitespace();
+                match self.peek() { None => return Ok(Json::Object(members, true)), Some(b':') => self.at += 1, Some(_) => return Err(NotJson) }
+                match self.value()? {
+                    Some(v) if v.is_cut() => { members.push((key, v)); return Ok(Json::Object(members, true)); }
+                    Some(v) => members.push((key, v)),
+                    None => return Ok(Json::Object(members, true)),
                 }
-                Some(value) => members.push((key, value)),
-                None => return Ok(Json::Object(members, true)),
-            }
-            self.whitespace();
-            match self.peek() {
-                None => return Ok(Json::Object(members, true)),
-                Some(b',') => self.at += 1,
-                Some(b'}') => {
-                    self.at += 1;
-                    return Ok(Json::Object(members, false));
+                self.whitespace();
+                match self.peek() {
+                    None => return Ok(Json::Object(members, true)),
+                    Some(b',') => self.at += 1,
+                    Some(b'}') => { self.at += 1; return Ok(Json::Object(members, false)); }
+                    Some(_) => return Err(NotJson),
                 }
-                Some(_) => return Err(NotJson),
             }
         }
     }
@@ -329,99 +191,43 @@ impl Reader<'_> {
 mod tests {
     use super::*;
     use crate::testing::{chk, eqs};
-
-    #[test]
-    fn complete_escapes_numbers_malformed_and_depth_limit() {
-        let (s, n) = (
-            |v: &str| Json::String(v.into()),
-            |v: &str| Json::Number(v.into()),
-        );
-        let obj = Json::Object(
-            vec![
-                ("a".into(), s("x\n\u{e9}\u{1f600}")),
-                (
-                    "b".into(),
-                    Json::Array(vec![n("1"), Json::Bool(true), Json::Null], false),
-                ),
-                ("c".into(), Json::Object(Vec::new(), false)),
-            ],
-            false,
-        );
-        let ok_d = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
-        let bad_d = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
-        eqs! {
-            parse(r#"{"a": "x\né😀", "b": [1, true, null], "c": {}}"#) => Ok(obj);
-            parse(r#""\" \\ \/ \b \f \n \r \t \u00e9 \ud83d\ude00""#) => Ok(s("\" \\ / \u{8} \u{c} \n \r \t \u{e9} \u{1f600}"));
-            parse("[1e999]") => Ok(Json::Array(vec![n("1e999")], false));
-            parse("[7]").unwrap().get("a") => None;
-            parse(&"[".repeat(2_000_000)) => Err(NotJson);
-            parse(&r#"{"a":"#.repeat(2_000_000)) => Err(NotJson);
-            parse(&bad_d) => Err(NotJson);
+    methods! {
+        #[test] fn complete_escapes_numbers_malformed_and_depth_limit() {
+            let (s, n) = (|v: &str| Json::String(v.into()), |v: &str| Json::Number(v.into()));
+            let obj = Json::Object(vec![("a".into(), s("x\n\u{e9}\u{1f600}")), ("b".into(), Json::Array(vec![n("1"), Json::Bool(true), Json::Null], false)), ("c".into(), Json::Object(Vec::new(), false))], false);
+            let ok_d = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+            let bad_d = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+            eqs! {
+                parse(r#"{"a": "x\né😀", "b": [1, true, null], "c": {}}"#) => Ok(obj);
+                parse(r#""\" \\ \/ \b \f \n \r \t \u00e9 \ud83d\ude00""#) => Ok(s("\" \\ / \u{8} \u{c} \n \r \t \u{e9} \u{1f600}"));
+                parse("[1e999]") => Ok(Json::Array(vec![n("1e999")], false));
+                parse("[7]").unwrap().get("a") => None;
+                parse(&"[".repeat(2_000_000)) => Err(NotJson); parse(&r#"{"a":"#.repeat(2_000_000)) => Err(NotJson); parse(&bad_d) => Err(NotJson);
+            }
+            chk! { parse(&ok_d) => Ok(Json::Array(_, false)); }
+            for bad in ["[] x", "Edit({})", "", "[-]", "[1.2.3]", "-", r#"{"a":1 x}"#, r#"{"a" 1}"#, r#"{"a": tru}"#, r#"["a" "b"]"#, "{a: 1}", r#""\q""#, r#""\uZZZZ""#, r#""\ud83dX""#, r#""\ud83d\u0041""#, r#""\ud83d\uZZZZ""#, r#""\udc00""#] {
+                assert_eq!(parse(bad), Err(NotJson), "{bad}");
+            }
         }
-        chk! { parse(&ok_d) => Ok(Json::Array(_, false)); }
-        for bad in [
-            "[] x",
-            "Edit({})",
-            "",
-            "[-]",
-            "[1.2.3]",
-            "-",
-            r#"{"a":1 x}"#,
-            r#"{"a" 1}"#,
-            r#"{"a": tru}"#,
-            r#"["a" "b"]"#,
-            "{a: 1}",
-            r#""\q""#,
-            r#""\uZZZZ""#,
-            r#""\ud83dX""#,
-            r#""\ud83d\u0041""#,
-            r#""\ud83d\uZZZZ""#,
-            r#""\udc00""#,
-        ] {
-            assert_eq!(parse(bad), Err(NotJson), "{bad}");
-        }
-    }
-
-    #[test]
-    fn cuts_keep_completed_values_and_drop_partial_scalars() {
-        let Ok(Json::Array(items, true)) = parse("[\"a\"  ") else {
-            panic!("cut array")
-        };
-        let cut =
-            parse(r#"{"file_path": "/repo/a.rs", "edits": [{"old_string": "a", "new_st"#).unwrap();
-        let Some(Json::Array(edits, true)) = cut.get("edits") else {
-            panic!("{cut:?}")
-        };
-        let kept = parse(r#"{"a": "b", "#).unwrap();
-        let n1 = Json::Number("1".into());
-        eqs! {
-            (items.len(), cut.is_cut(), cut.text(&["file_path"]), kept.is_cut(), kept.text(&["a"])) => (1, true, Some("/repo/a.rs"), true, Some("b"));
-            edits => &[Json::Object(vec![("old_string".into(), Json::String("a".into()))], true)];
-            parse(r#"{"file_path": "/repo/sr"#) => Ok(Json::Object(Vec::new(), true));
-            parse("[1,") => Ok(Json::Array(vec![n1.clone()], true));
-            parse(r#"{"a":1 "#) => Ok(Json::Object(vec![("a".into(), n1)], true));
-        }
-        for prefix in [
-            r#"{"a": tr"#,
-            r#"{"a": 12"#,
-            r#"{"a": "\u00"#,
-            r#"{"a": "\"#,
-            r#"{"a" "#,
-            r#"{"a": "#,
-        ] {
-            let p = parse(prefix).unwrap();
-            assert!(p.is_cut() && p.get("a").is_none(), "{prefix}");
-        }
-        for u in [
-            r#"["ab\u00"#,
-            r#"["ab\ud83d"#,
-            r#"["ab\ud83d\"#,
-            r#"["ab\ud83d\ude"#,
-            r#"["ab\"#,
-            "[1",
-            "[",
-        ] {
-            assert_eq!(parse(u), Ok(Json::Array(Vec::new(), true)), "{u}");
+        #[test] fn cuts_keep_completed_values_and_drop_partial_scalars() {
+            let Ok(Json::Array(items, true)) = parse("[\"a\"  ") else { panic!("cut array") };
+            let cut = parse(r#"{"file_path": "/repo/a.rs", "edits": [{"old_string": "a", "new_st"#).unwrap();
+            let Some(Json::Array(edits, true)) = cut.get("edits") else { panic!("{cut:?}") };
+            let (kept, n1) = (parse(r#"{"a": "b", "#).unwrap(), Json::Number("1".into()));
+            eqs! {
+                (items.len(), cut.is_cut(), cut.text(&["file_path"]), kept.is_cut(), kept.text(&["a"])) => (1, true, Some("/repo/a.rs"), true, Some("b"));
+                edits => &[Json::Object(vec![("old_string".into(), Json::String("a".into()))], true)];
+                parse(r#"{"file_path": "/repo/sr"#) => Ok(Json::Object(Vec::new(), true));
+                parse("[1,") => Ok(Json::Array(vec![n1.clone()], true));
+                parse(r#"{"a":1 "#) => Ok(Json::Object(vec![("a".into(), n1)], true));
+            }
+            for prefix in [r#"{"a": tr"#, r#"{"a": 12"#, r#"{"a": "\u00"#, r#"{"a": "\"#, r#"{"a" "#, r#"{"a": "#] {
+                let p = parse(prefix).unwrap();
+                assert!(p.is_cut() && p.get("a").is_none(), "{prefix}");
+            }
+            for u in [r#"["ab\u00"#, r#"["ab\ud83d"#, r#"["ab\ud83d\"#, r#"["ab\ud83d\ude"#, r#"["ab\"#, "[1", "["] {
+                assert_eq!(parse(u), Ok(Json::Array(Vec::new(), true)), "{u}");
+            }
         }
     }
 }

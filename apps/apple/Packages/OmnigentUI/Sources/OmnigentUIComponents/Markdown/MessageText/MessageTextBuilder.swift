@@ -6,445 +6,336 @@ import Foundation
 #else
   import UIKit
 #endif
+private typealias A11yMark = MessageAccessibilityMark
+private typealias Platform = MessageTextPlatform
+private typealias Met = MTMetrics
 
 nonisolated struct MessageTextBuilder {
-  let palette: MessageTextPalette
-  var output = NSMutableAttributedString()
-  var pendingGap: CGFloat = 0
-  var pendingMarker: Marker?
-  var lastBlock = 0
-  var chrome: [Int: MessageTextChrome] = [:]
-  var hasWideBlocks = false
-  var topInset: CGFloat = 0
-  var previousExtra: CGFloat = 0
-  var typesetMath: [String: RenderedRichBlock] = [:]
-  var lastBlockIsOpen = false
-  var codeIsPlain = false
-  var tailStart = 0
-  static let codeHeaderControlsWidth =
-    MessageTextMetrics.medium + 4.5 * MessageTextMetrics.controlTarget
-    + 3 * MessageTextMetrics.small
+  let palette: MTPalette
+  var output = MutAttrStr()
+  var (pendingGap, topInset, previousExtra) = (CGFloat(0), CGFloat(0), CGFloat(0))
+  var pendingMarker: (text: AttrStr, start: CGFloat, end: CGFloat)?
+  var (lastBlock, tailStart) = (0, 0)
+  var chrome: [Int: MTChrome] = [:]
+  var (hasWideBlocks, lastBlockIsOpen, codeIsPlain) = (false, false, false)
+  var typesetMath: [String: RichImg] = [:]
+  static let codeHeaderControlsWidth = Met.medium + 4.5 * Met.controlTarget + 3 * Met.small
   var ramp: TypeRamp { palette.style.ramp }
-  init(palette: MessageTextPalette) { self.palette = palette }
+  init(palette: MTPalette) { self.palette = palette }
   struct Context {
     var indent: CGFloat = 0
     var quotes: [MessageQuoteBar] = []
     var color: PlatformColor
   }
-  struct Marker {
-    var text: NSAttributedString
-    var start: CGFloat
-    var end: CGFloat
-  }
-  struct Paragraph {
-    var content: NSAttributedString
-    var lineHeight: CGFloat
-    var font: PlatformFont
-    var indent: CGFloat
-    var tailIndent: CGFloat = 0
-    var before: CGFloat = 0
-    var after: CGFloat = 0
-    var tabs: [NSTextTab] = []
-    var mark: MessageBlockMark?
-    var lineBreak: NSLineBreakMode = .byWordWrapping
-    var keepsDefaultTabs = false
-    var spacesUnderGlyphs = true
-    var isPlaceholder = false
-    var fitsMath = false
-  }
-  mutating func append(_ blocks: [MarkdownBlock], in context: Context) {
-    for (index, block) in blocks.enumerated() {
-      pendingGap += ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
-      append(block, in: context)
+  mutating func append(_ blocks: [MDBlock], in ctx: Context) {
+    for (idx, blk) in blocks.enumerated() {
+      pendingGap += ramp.spacing(above: blk, after: idx > 0 ? blocks[idx - 1] : nil)
+      append(blk, in: ctx)
     }
   }
-  mutating func append(_ block: MarkdownBlock, in context: Context) {
+  mutating func append(_ block: MDBlock, in ctx: Context) {
     switch block {
-    case .paragraph(let text): prose(text, level: nil, in: context)
-    case .heading(let level, let text): prose(text, level: level, in: context)
-    case .code(let language, let code): codeBlock(code, language: language, in: context)
+    case .paragraph(let text): prose(text, level: nil, in: ctx)
+    case .heading(let level, let text): prose(text, level: level, in: ctx)
+    case .code(let lang, let code): codeBlock(code, language: lang, in: ctx)
     case .quote(let inner):
-      var quoted = context
+      var quoted = ctx
       lastBlock += 1
-      quoted.quotes.append(MessageQuoteBar(id: lastBlock, leading: context.indent))
-      quoted.indent += MessageTextMetrics.quoteBarWidth + MessageTextMetrics.medium
-      quoted.color = palette.secondary
+      quoted.quotes.append(.init(id: lastBlock, leading: ctx.indent))
+      (quoted.indent, quoted.color) = (
+        ctx.indent + Met.quoteBarWidth + Met.medium, palette.secondary
+      )
       append(inner, in: quoted)
     case .list(let ordered, let start, let items):
-      list(ordered: ordered, start: start, items: items, in: context)
-    case .table(let table): self.table(table, in: context)
-    case .rule: rule(in: context)
-    case .html(let raw): lines(raw, font: palette.codeFont, color: palette.secondary, in: context)
+      list(ordered: ordered, start: start, items: items, in: ctx)
+    case .table(let tbl): self.table(tbl, in: ctx)
+    case .rule:
+      lastBlock += 1
+      let font = palette.font(size: ramp.body)
+      emit(
+        .styled(" ", font: font), lineH: 1 + 2 * Met.extraSmall, font: font, in: ctx,
+        mark: .init(block: lastBlock, role: .rule, indent: ctx.indent), glyphSpace: false,
+        placeholder: true)
+    case .html(let raw): lines(raw, font: palette.codeFont, color: palette.secondary, in: ctx)
     case .image, .videos:
       lines(
         block.mediaLabel(namingSource: false), font: palette.font(size: ramp.body),
-        color: palette.secondary, in: context)
+        color: palette.secondary, in: ctx)
     case .math(let tex):
-      lines(
-        MathText.unicode(tex), font: palette.math(size: ramp.body), color: context.color,
-        in: context)
+      lines(MathText.unicode(tex), font: palette.math(size: ramp.body), color: ctx.color, in: ctx)
     }
   }
-  private mutating func prose(_ text: AttributedString, level: Int?, in context: Context) {
+  private mutating func prose(_ text: AStr, level: Int?, in ctx: Context) {
     if level == nil, text.isQuestionReplyQuote {
       let size = ramp.questionQuote
-      emit(
-        Paragraph(
-          content: inline(text, size: size, color: palette.secondary),
-          lineHeight: ramp.questionQuoteLineHeight, font: palette.font(size: size),
-          indent: context.indent), in: context)
+      let content = inline(text, size: size, color: palette.secondary)
+      emit(content, lineH: ramp.questionQuoteLineHeight, font: palette.font(size: size), in: ctx)
       return
     }
     guard let level else {
-      let content = inline(text, size: ramp.body, color: context.color, setsMath: true)
+      let content = inline(text, size: ramp.body, color: ctx.color, setsMath: true)
+      let fitMath = !content.collect(.messageMath) { $0 }.isEmpty
       emit(
-        Paragraph(
-          content: content, lineHeight: ramp.bodyLineHeight, font: palette.font(size: ramp.body),
-          indent: context.indent, fitsMath: Self.holdsMath(content)), in: context)
+        content, lineH: ramp.bodyLineHeight, font: palette.font(size: ramp.body), in: ctx,
+        fitMath: fitMath)
       return
     }
     let size = ramp.heading(level)
-    let content = NSMutableAttributedString(
-      attributedString: inline(text, size: size, weight: .semibold, color: context.color))
+    let raw = inline(text, size: size, weight: .semibold, color: ctx.color)
+    let content = MutAttrStr(attributedString: raw)
     content.addAttribute(
-      .messageAccessibility, value: MessageAccessibilityMark(.heading(level: level)),
-      range: NSRange(location: 0, length: content.length))
-    MessageTextPlatform.markHeading(content, level: level)
-    emit(
-      Paragraph(
-        content: content, lineHeight: ramp.headingLineHeight(level),
-        font: palette.font(size: size, weight: .semibold), indent: context.indent), in: context)
-  }
-  private mutating func rule(in context: Context) {
-    lastBlock += 1
-    let font = palette.font(size: ramp.body)
-    emit(
-      Paragraph(
-        content: space(font), lineHeight: 1 + 2 * MessageTextMetrics.extraSmall, font: font,
-        indent: context.indent,
-        mark: MessageBlockMark(block: lastBlock, role: .rule, indent: context.indent),
-        spacesUnderGlyphs: false, isPlaceholder: true), in: context)
+      .messageAccessibility, value: A11yMark(.heading(level: level)), range: content.fullRange)
+    #if os(iOS)
+      content.addAttribute(.accessibilityTextHeadingLevel, value: level, range: content.fullRange)
+    #endif
+    let font = palette.font(size: size, weight: .semibold)
+    emit(content, lineH: ramp.headingLineHeight(level), font: font, in: ctx)
   }
   private mutating func lines(
-    _ text: String, font: PlatformFont, color: PlatformColor, in context: Context
+    _ text: String, font: PlatformFont, color: PlatformColor, in ctx: Context
   ) {
-    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      let content = NSAttributedString(
-        string: String(line), attributes: [.font: font, .foregroundColor: color])
+    for line in text.rawLines {
       emit(
-        Paragraph(
-          content: content, lineHeight: ramp.bodyLineHeight, font: font, indent: context.indent),
-        in: context)
+        .styled(String(line), font: font, color: color), lineH: ramp.bodyLineHeight, font: font,
+        in: ctx)
     }
   }
-  func space(_ font: PlatformFont) -> NSAttributedString {
-    NSAttributedString(string: " ", attributes: [.font: font])
-  }
-  mutating func emit(_ paragraph: Paragraph, in context: Context) {
-    let style = NSMutableParagraphStyle()
+  private mutating func emit(
+    _ content: AttrStr, lineH: CGFloat, font: PlatformFont, in ctx: Context,
+    indent: CGFloat? = nil, tail: CGFloat = 0, before: CGFloat = 0, after: CGFloat = 0,
+    tabs: [NSTextTab] = [], mark: MTMark? = nil, breakMode: NSLineBreakMode = .byWordWrapping,
+    keepTabs: Bool = false, glyphSpace: Bool = true, placeholder: Bool = false,
+    fitMath: Bool = false
+  ) {
+    let (style, lead) = (MutPara(), indent ?? ctx.indent)
     let glyphs =
-      paragraph.spacesUnderGlyphs
-      ? Self.glyphHeight(
-        paragraph.font, lineHeight: paragraph.lineHeight, scale: palette.style.scale)
-      : paragraph.lineHeight
-    let extra = paragraph.lineHeight - glyphs
-    (
-      style.minimumLineHeight, style.maximumLineHeight, style.lineSpacing,
-      style.firstLineHeadIndent, style.headIndent, style.tailIndent,
-      style.paragraphSpacingBefore, previousExtra, style.paragraphSpacing, style.lineBreakMode,
-      pendingGap
-    ) = (
-      glyphs, paragraph.fitsMath ? 0 : glyphs, extra, paragraph.indent, paragraph.indent,
-      paragraph.tailIndent,
-      max(0, pendingGap + paragraph.before + (output.length == 0 ? 0 : previousExtra - extra)),
-      extra, paragraph.after, paragraph.lineBreak, 0
-    )
-    if !paragraph.keepsDefaultTabs { style.tabStops = paragraph.tabs }
-    if output.length == 0 {
-      (topInset, style.paragraphSpacingBefore) = (style.paragraphSpacingBefore, 0)
+      glyphSpace ? Self.glyphHeight(font, lineHeight: lineH, scale: palette.style.scale) : lineH
+    let extra = lineH - glyphs
+    (style.minimumLineHeight, style.maximumLineHeight) = (glyphs, fitMath ? 0 : glyphs)
+    (style.lineSpacing, style.firstLineHeadIndent, style.headIndent) = (extra, lead, lead)
+    let gap = max(0, pendingGap + before + (output.length == 0 ? 0 : previousExtra - extra))
+    (style.tailIndent, style.paragraphSpacingBefore, previousExtra) = (tail, gap, extra)
+    (style.paragraphSpacing, style.lineBreakMode, pendingGap) = (after, breakMode, 0)
+    if !keepTabs { style.tabStops = tabs }
+    if output.length == 0 { (topInset, style.paragraphSpacingBefore) = (gap, 0) }
+    let built = MutAttrStr()
+    var markerLen = 0
+    if let marker = pendingMarker {
+      pendingMarker = nil
+      let tab = AttrStr.styled("\t", font: font)
+      for piece in [tab, marker.text, tab] { built.append(piece) }
+      style.firstLineHeadIndent = marker.start
+      let stops: [NSTextTab] = [
+        .init(textAlignment: .right, location: marker.end),
+        .init(textAlignment: .left, location: lead),
+      ]
+      (style.tabStops, markerLen) = (stops + tabs, built.length)
     }
-    let content = NSMutableAttributedString()
-    let markerLength = takeMarker(into: content, style: style, for: paragraph)
-    content.append(paragraph.content)
+    built.append(content)
     let start = output.length
-    output.append(content)
-    output.append(NSAttributedString(string: "\n", attributes: [.font: paragraph.font]))
-    let range = NSRange(location: start, length: output.length - start)
-    output.addAttribute(.paragraphStyle, value: style, range: range)
-    if let mark = paragraph.mark { output.addAttribute(.messageBlock, value: mark, range: range) }
-    let omitted =
-      paragraph.isPlaceholder ? range : NSRange(location: range.location, length: markerLength)
+    output.append(built)
+    output.add("\n", font: font)
+    let rng = nsRange(start, output.length - start)
+    output.addAttribute(.paragraphStyle, value: style, range: rng)
+    if let mark { output.addAttribute(.messageBlock, value: mark, range: rng) }
+    let omitted = placeholder ? rng : nsRange(rng.location, markerLen)
     if omitted.length > 0 {
       output.addAttribute(.messageCopy, value: MessageCopyText.omitted, range: omitted)
     }
-    if !context.quotes.isEmpty {
-      output.addAttribute(.messageQuotes, value: MessageQuoteMarks(context.quotes), range: range)
+    if !ctx.quotes.isEmpty {
+      output.addAttribute(.messageQuotes, value: MessageQuoteMarks(ctx.quotes), range: rng)
     }
-  }
-  private mutating func takeMarker(
-    into content: NSMutableAttributedString, style: NSMutableParagraphStyle,
-    for paragraph: Paragraph
-  ) -> Int {
-    guard let marker = pendingMarker else { return 0 }
-    pendingMarker = nil
-    let tab = NSAttributedString(string: "\t", attributes: [.font: paragraph.font])
-    content.append(tab)
-    content.append(marker.text)
-    content.append(tab)
-    style.firstLineHeadIndent = marker.start
-    style.tabStops =
-      [
-        NSTextTab(textAlignment: .right, location: marker.end),
-        NSTextTab(textAlignment: .left, location: paragraph.indent),
-      ] + paragraph.tabs
-    return content.length
   }
   static func glyphHeight(_ font: PlatformFont, lineHeight: CGFloat, scale: CGFloat) -> CGFloat {
     let scale = max(scale, 1)
     return min(lineHeight, (font.pointSize * scale).rounded() / scale + (-font.descender).rounded())
   }
-  static func holdsMath(_ content: NSAttributedString) -> Bool {
-    var found = false
-    unsafe content.enumerateAttribute(
-      .messageMath, in: NSRange(location: 0, length: content.length)
-    ) { value, _, _ in if value != nil { found = true } }
-    return found
-  }
   func inline(
-    _ linked: AttributedString, size: CGFloat, weight: PlatformFont.Weight = .regular,
-    color: PlatformColor, setsMath: Bool = false
-  ) -> NSAttributedString {
-    let result = NSMutableAttributedString()
+    _ linked: AStr, size: CGFloat, weight: PlatformFont.Weight = .regular, color: PlatformColor,
+    setsMath: Bool = false
+  ) -> AttrStr {
+    let res = MutAttrStr()
     for run in linked.runs {
       let intent = run.inlinePresentationIntent ?? []
       let strong = intent.contains(.stronglyEmphasized)
-      var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
-      if let url = run.link { attributes[.link] = url }
-      if let path = run[WorkspacePathAttribute.self] { attributes[.messageFileCitation] = path }
+      var attrs: AttrMap = [.foregroundColor: color]
+      if let url = run.link { attrs[.link] = url }
+      if let path = run[WorkspacePathAttribute.self] { attrs[.messageFileCitation] = path }
       if setsMath, let tex = run[MathSpanAttribute.self] {
-        attributes[.font] = palette.math(size: size)
+        attrs[.font] = palette.math(size: size)
         if let typeset = typesetMath[tex] {
-          result.append(
-            math(
-              typeset, unicode: String(linked[run.range].characters), color: color,
-              attributes: attributes))
+          let uni = String(linked[run.range].characters)
+          res.append(math(typeset, unicode: uni, color: color, attrs: attrs))
           continue
         }
       } else if intent.contains(.code) {
-        attributes[.font] = palette.inlineCode(size: size * TypeRamp.codeScale, strong: strong)
-        attributes[.backgroundColor] = palette.inlineCodeBackground
+        attrs[.font] = palette.inlineCode(size: size * TypeRamp.codeScale, strong: strong)
+        attrs[.backgroundColor] = palette.inlineCodeBackground
       } else {
-        attributes[.font] = palette.font(
+        attrs[.font] = palette.font(
           size: size, weight: strong ? .bold : weight, italic: intent.contains(.emphasized))
       }
-      if intent.contains(.strikethrough) {
-        attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-      }
-      if run[PromptCommandAttribute.self] == true { attributes[.foregroundColor] = palette.accent }
-      result.append(
-        NSAttributedString(string: String(linked[run.range].characters), attributes: attributes))
+      if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = singleUnderline }
+      if run[PromptCommandAttribute.self] == true { attrs[.foregroundColor] = palette.accent }
+      res.append(AttrStr(string: String(linked[run.range].characters), attributes: attrs))
     }
-    return result
+    return res
   }
   private func math(
-    _ typeset: RenderedRichBlock, unicode: String, color: PlatformColor,
-    attributes: [NSAttributedString.Key: Any]
-  ) -> NSAttributedString {
-    guard let image = MessageTextPlatform.tinted(typeset.image, color: color) else {
-      return NSAttributedString(string: unicode, attributes: attributes)
+    _ typeset: RichImg, unicode: String, color: PlatformColor, attrs: AttrMap
+  ) -> AttrStr {
+    guard let image = Platform.tinted(typeset.image, color: color) else {
+      return AttrStr(string: unicode, attributes: attrs)
     }
-    let attachment = NSTextAttachment()
-    (attachment.image, attachment.bounds) = (
-      MessageTextPlatform.clear(typeset.size), CGRect(origin: .zero, size: typeset.size)
+    let att = NSTextAttachment()
+    (att.image, att.bounds) = (
+      Platform.clear(typeset.size), CGRect(origin: .zero, size: typeset.size)
     )
-    let piece = NSMutableAttributedString(attachment: attachment)
-    var attributes = attributes
-    attributes[.messageCopy] = MessageCopyText(unicode)
-    attributes[.messageMath] = MessageMathMark(
+    let piece = MutAttrStr(attachment: att)
+    var attrs = attrs
+    attrs[.messageCopy] = MessageCopyText(unicode)
+    attrs[.messageMath] = MessageMathMark(
       image: image, size: typeset.size, baseline: typeset.baseline)
-    piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
+    piece.addAttributes(attrs, range: piece.fullRange)
     return piece
   }
-  mutating func list(ordered: Bool, start: Int, items: [MarkdownListItem], in context: Context) {
+  private mutating func list(ordered: Bool, start: Int, items: [MarkdownListItem], in ctx: Context)
+  {
     let font = palette.font(size: ramp.body)
-    for (index, item) in items.enumerated() {
-      if index > 0 { pendingGap += TypeRamp.listSpacing }
-      let marker = marker(ordered: ordered, number: start + index, task: item.task, font: font)
-      let width = max(ordered ? 22 : 12, marker.size().width.rounded(.up))
-      var inner = context
-      inner.indent = context.indent + width + MessageTextMetrics.small
-      pendingMarker = Marker(text: marker, start: context.indent, end: context.indent + width)
+    for (idx, item) in items.enumerated() {
+      if idx > 0 { pendingGap += TypeRamp.listSpacing }
+      let mark = marker(ordered: ordered, number: start + idx, task: item.task, font: font)
+      let wid = max(ordered ? 22 : 12, mark.size().width.rounded(.up))
+      var inner = ctx
+      inner.indent = ctx.indent + wid + Met.small
+      pendingMarker = (mark, ctx.indent, ctx.indent + wid)
       switch item.blocks.first {
       case .paragraph, .heading: break
-      default:
-        emit(
-          Paragraph(
-            content: NSAttributedString(), lineHeight: ramp.bodyLineHeight, font: font,
-            indent: inner.indent, isPlaceholder: true), in: inner)
+      default: emit(AttrStr(), lineH: ramp.bodyLineHeight, font: font, in: inner, placeholder: true)
       }
       append(item.blocks, in: inner)
     }
   }
-  private func marker(ordered: Bool, number: Int, task: MarkdownTask, font: PlatformFont)
-    -> NSAttributedString
+  private func marker(ordered: Bool, number: Int, task: MarkdownTask, font: PlatformFont) -> AttrStr
   {
-    if task != .none, let checkbox = checkbox(checked: task == .checked, font: font) {
-      let marked = NSMutableAttributedString(attributedString: checkbox)
-      marked.addAttribute(
-        .messageAccessibility,
-        value: MessageAccessibilityMark(.task(label: task == .checked ? "Done" : "Not done")),
-        range: NSRange(location: 0, length: marked.length))
-      return marked
+    if task != .none {
+      let chk = task == .checked
+      let (sym, color, label) = (
+        chk ? "checkmark.square.fill" : "square", chk ? palette.text : palette.secondary,
+        chk ? "Done" : "Not done"
+      )
+      if let img = Platform.symbol(sym, size: ramp.body, color: color, description: label) {
+        let att = NSTextAttachment()
+        let top = ((font.capHeight - img.size.height) / 2).rounded()
+        (att.image, att.bounds) = (img, cgRect(0, top, img.size.width, img.size.height))
+        let marked = MutAttrStr(attachment: att)
+        marked.addAttribute(
+          .messageAccessibility, value: A11yMark(.task(label: label)), range: marked.fullRange)
+        return marked
+      }
     }
     let text = ordered ? "\(number)." : "\u{2022}"
-    return NSAttributedString(
+    let markFont =
+      ordered
+      ? PlatformFont.monospacedDigitSystemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
+      : font
+    return AttrStr(
       string: text,
       attributes: [
-        .font: ordered
-          ? PlatformFont.monospacedDigitSystemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
-          : font,
-        .foregroundColor: palette.secondary,
-        .messageAccessibility: MessageAccessibilityMark(ordered ? .number(text) : .bullet),
+        .font: markFont, .foregroundColor: palette.secondary,
+        .messageAccessibility: A11yMark(ordered ? .number(text) : .bullet),
       ])
   }
-  private func checkbox(checked: Bool, font: PlatformFont) -> NSAttributedString? {
-    guard
-      let image = MessageTextPlatform.symbol(
-        checked ? "checkmark.square.fill" : "square", size: ramp.body,
-        color: checked ? palette.text : palette.secondary,
-        description: checked ? "Done" : "Not done")
-    else { return nil }
-    let attachment = NSTextAttachment()
-    attachment.image = image
-    attachment.bounds = CGRect(
-      x: 0, y: ((font.capHeight - image.size.height) / 2).rounded(),
-      width: image.size.width, height: image.size.height)
-    return NSAttributedString(attachment: attachment)
-  }
-  mutating func codeBlock(_ code: String, language: String?, in context: Context) {
+  private mutating func codeBlock(_ code: String, language: String?, in ctx: Context) {
     lastBlock += 1
-    let block = lastBlock
-    hasWideBlocks = true
-    chrome[block] = .code(code: code, language: language)
-    let label = NSAttributedString(
-      string: CodeLanguageName.label(for: language),
-      attributes: [.font: palette.sectionFont, .foregroundColor: palette.secondary])
+    let blk = lastBlock
+    (hasWideBlocks, chrome[blk]) = (true, .code(code: code, language: language))
     let glyphs = palette.codeHeaderBaseline + (-palette.sectionFont.descender).rounded()
+    let title = AttrStr.styled(
+      CodeLanguageName.label(for: language), font: palette.sectionFont, color: palette.secondary)
     emit(
-      Paragraph(
-        content: label, lineHeight: glyphs, font: palette.sectionFont,
-        indent: context.indent + MessageTextMetrics.medium,
-        tailIndent: -Self.codeHeaderControlsWidth,
-        after: MessageTextMetrics.codeHeaderHeight + 1 - glyphs,
-        mark: MessageBlockMark(block: block, role: .codeHeader, indent: context.indent),
-        lineBreak: .byTruncatingTail, spacesUnderGlyphs: false, isPlaceholder: true), in: context)
+      title, lineH: glyphs, font: palette.sectionFont, in: ctx, indent: ctx.indent + Met.medium,
+      tail: -Self.codeHeaderControlsWidth, after: Met.codeHeaderHeight + 1 - glyphs,
+      mark: .init(block: blk, role: .codeHeader, indent: ctx.indent), breakMode: .byTruncatingTail,
+      glyphSpace: false, placeholder: true)
     let colored = palette.highlighted(code, language: language, plain: codeIsPlain)
-    let lines = Self.lineRanges(in: colored.string)
-    for (index, range) in lines.enumerated() {
-      let isLast = index == lines.count - 1
+    let (lines, pad) = (Self.lineRanges(in: colored.string), Met.codePadding)
+    for (idx, rng) in lines.enumerated() {
+      let isLast = idx == lines.count - 1
+      let mark = MTMark(block: blk, role: .codeLine(isLast: isLast), indent: ctx.indent)
       emit(
-        Paragraph(
-          content: colored.attributedSubstring(from: range), lineHeight: ramp.codeLineHeight,
-          font: palette.codeFont, indent: context.indent + MessageTextMetrics.codePadding,
-          tailIndent: -MessageTextMetrics.codePadding,
-          before: index == 0 ? MessageTextMetrics.codePadding : 0,
-          after: isLast ? MessageTextMetrics.codePadding : 0,
-          mark: MessageBlockMark(
-            block: block, role: .codeLine(isLast: isLast), indent: context.indent),
-          keepsDefaultTabs: true), in: context)
+        colored.attributedSubstring(from: rng), lineH: ramp.codeLineHeight, font: palette.codeFont,
+        in: ctx, indent: ctx.indent + pad, tail: -pad, before: idx == 0 ? pad : 0,
+        after: isLast ? pad : 0, mark: mark, keepTabs: true)
     }
   }
   static func lineRanges(in text: String) -> [NSRange] {
-    var ranges: [NSRange] = []
-    var location = 0
-    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      let length = line.utf16.count
-      ranges.append(NSRange(location: location, length: length))
-      location += length + 1
+    var (ranges, loc) = ([] as [NSRange], 0)
+    for line in text.rawLines {
+      let len = line.utf16.count
+      ranges.append(nsRange(loc, len))
+      loc += len + 1
     }
     return ranges
   }
-  mutating func table(_ table: MarkdownTable, in context: Context) {
+  private mutating func table(_ table: MDTable, in ctx: Context) {
     lastBlock += 1
-    let block = lastBlock
-    (chrome[block], hasWideBlocks) = (.table(table), true)
-    let (padding, cellInset, bodyFont) = (
-      MessageTextMetrics.small, MessageTableColumns.cellInset, palette.font(size: ramp.body)
-    )
+    let (blk, pad, inset) = (lastBlock, Met.small, MTCols.cellInset)
+    (chrome[blk], hasWideBlocks) = (.table(table), true)
+    let bodyFont = palette.font(size: ramp.body)
+    let barRole = MTMark.Role.tableToolbar(
+      palette.style.tableColors, rightToLeft: palette.style.isRightToLeft)
     emit(
-      Paragraph(
-        content: space(bodyFont), lineHeight: MessageTextMetrics.tableControlsHeight + padding,
-        font: bodyFont, indent: context.indent, after: padding,
-        mark: MessageBlockMark(
-          block: block,
-          role: .tableToolbar(palette.style.tableColors, rightToLeft: palette.style.isRightToLeft),
-          indent: context.indent), spacesUnderGlyphs: false, isPlaceholder: true), in: context)
-    let header = table.header.map {
-      inline($0, size: ramp.body, weight: .semibold, color: context.color)
-    }
+      .styled(" ", font: bodyFont), lineH: Met.tableControlsHeight + pad, font: bodyFont, in: ctx,
+      after: pad, mark: .init(block: blk, role: barRole, indent: ctx.indent), glyphSpace: false,
+      placeholder: true)
     let all =
-      [header] + table.rows.map { $0.map { inline($0, size: ramp.body, color: context.color) } }
-    let columns = MessageTableColumns(
-      widths: MessageTableColumns.widths(of: all), alignments: table.alignments,
-      indent: context.indent + cellInset)
-    let tab = NSAttributedString(string: "\t", attributes: [.font: bodyFont])
-    for (index, cells) in all.enumerated() {
-      let (isHeader, isLast) = (index == 0, index == all.count - 1)
-      let content = NSMutableAttributedString()
-      for (column, cell) in cells.enumerated() {
-        if column > 0 || columns.leadsWithTab { content.append(tab) }
+      [table.header.map { inline($0, size: ramp.body, weight: .semibold, color: ctx.color) }]
+      + table.rows.map { $0.map { inline($0, size: ramp.body, color: ctx.color) } }
+    let cols = MTCols(
+      widths: MTCols.widths(of: all), alignments: table.alignments, indent: ctx.indent + inset)
+    let (tab, rowPad) = (AttrStr.styled("\t", font: bodyFont), Met.tableRowPadding)
+    for (idx, cells) in all.enumerated() {
+      let (isHeader, isLast, content) = (idx == 0, idx == all.count - 1, MutAttrStr())
+      for (col, cell) in cells.enumerated() {
+        if col > 0 || cols.leadsWithTab { content.append(tab) }
         content.append(cell)
       }
-      let role = MessageBlockMark.Role.tableRow(
-        isHeader: isHeader, isLast: isLast, width: columns.width + 2 * cellInset)
+      let role = MTMark.Role.tableRow(
+        isHeader: isHeader, isLast: isLast, width: cols.width + 2 * inset)
+      let font = palette.font(size: ramp.body, weight: isHeader ? .semibold : .regular)
       emit(
-        Paragraph(
-          content: content, lineHeight: ramp.bodyLineHeight,
-          font: palette.font(size: ramp.body, weight: isHeader ? .semibold : .regular),
-          indent: context.indent + cellInset, before: MessageTextMetrics.tableRowPadding,
-          after: MessageTextMetrics.tableRowPadding + (isLast ? padding : 1), tabs: columns.tabs,
-          mark: MessageBlockMark(
-            block: block, role: role, indent: context.indent, tableColumns: columns),
-          lineBreak: .byClipping), in: context)
+        content, lineH: ramp.bodyLineHeight, font: font, in: ctx, indent: ctx.indent + inset,
+        before: rowPad, after: rowPad + (isLast ? pad : 1), tabs: cols.tabs,
+        mark: .init(block: blk, role: role, indent: ctx.indent, tableColumns: cols),
+        breakMode: .byClipping)
     }
   }
-  mutating func document(_ blocks: [MarkdownBlock]) -> MessageTextDocument {
-    for (index, block) in blocks.enumerated() {
-      appendTopLevel(
-        block, after: index > 0 ? blocks[index - 1] : nil, isLast: index == blocks.count - 1)
+  mutating func document(_ blocks: [MDBlock]) -> MsgDoc {
+    for (idx, blk) in blocks.enumerated() {
+      appendTopLevel(blk, after: idx > 0 ? blocks[idx - 1] : nil, isLast: idx == blocks.count - 1)
     }
     return finish()
   }
-  fileprivate mutating func appendTopLevel(
-    _ block: MarkdownBlock, after previous: MarkdownBlock?, isLast: Bool
-  ) {
-    pendingGap += ramp.spacing(above: block, after: previous)
+  fileprivate mutating func appendTopLevel(_ block: MDBlock, after prev: MDBlock?, isLast: Bool) {
+    pendingGap += ramp.spacing(above: block, after: prev)
     if isLast { (tailStart, codeIsPlain) = (output.length, lastBlockIsOpen) }
-    append(block, in: Context(color: palette.text))
+    append(block, in: .init(color: palette.text))
   }
-  fileprivate func openDocument(
-    _ tail: MarkdownBlock?, after previous: MarkdownBlock?, origin: MessageTextClosedPrefix.Origin
-  ) -> MessageTextDocument {
-    var draft = self
-    (draft.output, draft.lastBlockIsOpen) = (
-      NSMutableAttributedString(attributedString: output), true
-    )
-    if let tail { draft.appendTopLevel(tail, after: previous, isLast: true) }
-    return draft.finish(origin: origin)
-  }
-  private func finish(origin: MessageTextClosedPrefix.Origin? = nil) -> MessageTextDocument {
+  fileprivate func finish(origin: MessageTextClosedPrefix.Origin? = nil) -> MsgDoc {
     var preserved = tailStart
     if output.string.hasSuffix("\n") {
-      let last = NSRange(location: output.length - 1, length: 1)
+      let last = nsRange(output.length - 1, 1)
       preserved = min(preserved, last.location)
-      if output.length == 1 || output.string.hasSuffix("\n\n") {
+      let keepSpace = output.length == 1 || output.string.hasSuffix("\n\n")
+      if keepSpace {
         output.replaceCharacters(in: last, with: " ")
       } else {
         output.deleteCharacters(in: last)
       }
     }
-    return MessageTextDocument(
-      text: NSAttributedString(attributedString: output), palette: palette, chrome: chrome,
+    return MsgDoc(
+      text: AttrStr(attributedString: output), palette: palette, chrome: chrome,
       hasWideBlocks: hasWideBlocks, topInset: topInset, tailStart: preserved,
       endsOpen: lastBlockIsOpen, prefixOrigin: origin)
   }
@@ -452,121 +343,113 @@ nonisolated struct MessageTextBuilder {
 nonisolated extension MessageTextPalette {
   var codeHeaderBaseline: CGFloat {
     let scale = max(style.scale, 1)
-    let top = (MessageTextMetrics.codeHeaderHeight - style.ramp.bodyLineHeight) / 2
-    return ((top + sectionFont.pointSize) * scale).rounded() / scale
+    let raw = (Met.codeHeaderHeight - style.ramp.bodyLineHeight) / 2 + sectionFont.pointSize
+    return (raw * scale).rounded() / scale
   }
-  func highlighted(_ code: String, language: String?, plain: Bool) -> NSMutableAttributedString {
-    let colored = NSMutableAttributedString(
-      string: code, attributes: [.font: codeFont, .foregroundColor: text])
+  func highlighted(_ code: String, language: String?, plain: Bool) -> MutAttrStr {
+    let colored = MutAttrStr(string: code, attributes: [.font: codeFont, .foregroundColor: text])
     guard !plain, CodeHighlighting.supports(language) else { return colored }
     for span in CodeSpanCache.shared.spans(code, language: language) {
-      let range = NSRange(location: span.range.lowerBound, length: span.range.count)
-      if range.location >= 0, NSMaxRange(range) <= colored.length {
-        colored.addAttribute(.foregroundColor, value: color(span.token), range: range)
+      let rng = nsRange(span.range.lowerBound, span.range.count)
+      if rng.location >= 0, NSMaxRange(rng) <= colored.length {
+        colored.addAttribute(.foregroundColor, value: color(span.token), range: rng)
       }
     }
     return colored
   }
 }
 nonisolated struct MessageTableColumns {
-  static let minimum: CGFloat = 40
-  static let maximum: CGFloat = 360
-  static let cellInset = MessageTextMetrics.small + MessageTextMetrics.large
-  static let spacing = 2 * MessageTextMetrics.large
-  static let widest: CGFloat = 600
+  static let (minimum, maximum, widest) = (CGFloat(40), CGFloat(360), CGFloat(600))
+  static let (cellInset, spacing) = (Met.small + Met.large, 2 * Met.large)
   let tabs: [NSTextTab]
   let leadsWithTab: Bool
   let width: CGFloat
   private let widths: [CGFloat]
-  private let alignments: [MarkdownAlignment]
+  private let alignments: [MDAlign]
   private let indent: CGFloat
-  init(widths: [CGFloat], alignments: [MarkdownAlignment], indent: CGFloat) {
+  init(widths: [CGFloat], alignments: [MDAlign], indent: CGFloat) {
     (self.widths, self.alignments, self.indent) = (widths, alignments, indent)
-    var tabs: [NSTextTab] = []
-    var start = indent
-    for (column, width) in widths.enumerated() {
-      switch column < alignments.count ? alignments[column] : .leading {
-      case .leading: tabs.append(NSTextTab(textAlignment: .left, location: start))
-      case .center: tabs.append(NSTextTab(textAlignment: .center, location: start + width / 2))
-      case .trailing: tabs.append(NSTextTab(textAlignment: .right, location: start + width))
-      }
-      start += width + Self.spacing
+    var (tabs, start) = ([] as [NSTextTab], indent)
+    for (col, wid) in widths.enumerated() {
+      let align = col < alignments.count ? alignments[col] : .leading
+      let tabAlign: NSTextAlignment =
+        align == .center ? .center : align == .trailing ? .right : .left
+      let loc = align == .center ? start + wid / 2 : align == .trailing ? start + wid : start
+      tabs.append(.init(textAlignment: tabAlign, location: loc))
+      start += wid + Self.spacing
     }
     leadsWithTab = alignments.first.map { $0 != .leading } ?? false
     if !leadsWithTab, !tabs.isEmpty { tabs.removeFirst() }
     (self.tabs, width) = (tabs, Self.totalWidth(for: widths))
   }
   func tabs(filling lineWidth: CGFloat) -> [NSTextTab] {
-    let available = lineWidth - indent - Self.cellInset
-    guard available > width else { return tabs }
+    let avail = lineWidth - indent - Self.cellInset
+    guard avail > width else { return tabs }
     return Self(
-      widths: Self.fittedWidths(widths, filling: available), alignments: alignments, indent: indent
-    ).tabs
+      widths: Self.fittedWidths(widths, filling: avail), alignments: alignments, indent: indent
+    )
+    .tabs
   }
   static func fittedWidths(_ widths: [CGFloat], filling available: CGFloat) -> [CGFloat] {
     guard !widths.isEmpty, available > totalWidth(for: widths) else { return widths }
-    var (remaining, count) = (available - CGFloat(widths.count - 1) * spacing, widths.count)
-    var share = remaining / CGFloat(count)
+    var (rem, cnt) = (available - CGFloat(widths.count - 1) * spacing, widths.count)
+    var share = rem / CGFloat(cnt)
     for minimum in widths.sorted(by: >) where minimum > share {
-      (remaining, count) = (remaining - minimum, count - 1)
-      share = remaining / CGFloat(count)
+      (rem, cnt) = (rem - minimum, cnt - 1)
+      share = rem / CGFloat(cnt)
     }
     return widths.map { max($0, share) }
   }
   static func totalWidth(for widths: [CGFloat]) -> CGFloat {
     widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * spacing
   }
-  static func widths(of rows: [[NSAttributedString]]) -> [CGFloat] {
+  static func widths(of rows: [[AttrStr]]) -> [CGFloat] {
     naturalWidths(of: rows).map { min($0, maximum) }
   }
-  private static func naturalWidths(of rows: [[NSAttributedString]]) -> [CGFloat] {
+  private static func naturalWidths(of rows: [[AttrStr]]) -> [CGFloat] {
     var widths: [CGFloat] = []
     for row in rows {
-      for (column, cell) in row.enumerated() {
-        let width = max(minimum, cell.size().width.rounded(.up))
-        if column < widths.count {
-          widths[column] = max(widths[column], width)
-        } else {
-          widths.append(width)
-        }
+      for (col, cell) in row.enumerated() {
+        let wid = max(minimum, cell.size().width.rounded(.up))
+        if col < widths.count { widths[col] = max(widths[col], wid) } else { widths.append(wid) }
       }
     }
     return widths
   }
-  static func fits(
-    _ table: MarkdownTable, ramp: TypeRamp, reportWidth: (CGFloat) -> Void = { _ in }
-  ) -> Bool {
-    let regular = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
+  static func fits(_ table: MDTable, ramp: TypeRamp, reportWidth: (CGFloat) -> Void = { _ in })
+    -> Bool
+  {
+    let reg = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.regular))
     let bold = PlatformFont.systemFont(ofSize: ramp.body, weight: ramp.weight(.semibold))
-    func plain(_ cell: AttributedString, _ font: PlatformFont) -> NSAttributedString {
-      NSAttributedString(string: String(cell.characters), attributes: [.font: font])
-    }
     let rows =
-      [table.header.map { plain($0, bold) }] + table.rows.map { $0.map { plain($0, regular) } }
+      [table.header.map { AttrStr.styled(String($0.characters), font: bold) }]
+      + table.rows.map { $0.map { AttrStr.styled(String($0.characters), font: reg) } }
     let widths = naturalWidths(of: rows)
-    let width = totalWidth(for: widths)
-    guard width <= widest, widths.allSatisfy({ $0 <= maximum }) else { return false }
-    reportWidth(width + 2 * cellInset)
+    let wid = totalWidth(for: widths)
+    guard wid <= widest, widths.allSatisfy({ $0 <= maximum }) else { return false }
+    reportWidth(wid + 2 * cellInset)
     return true
   }
 }
 nonisolated final class MessageTextStreamBuilder {
   private var prefix: MessageTextBuilder
-  private var closed: [MarkdownBlock] = []
+  private var closed: [MDBlock] = []
   private var origin = MessageTextClosedPrefix.Origin()
-  init(palette: MessageTextPalette) { prefix = MessageTextBuilder(palette: palette) }
-  func document(_ blocks: [MarkdownBlock]) -> MessageTextDocument {
+  init(palette: MTPalette) { prefix = .init(palette: palette) }
+  func document(_ blocks: [MDBlock]) -> MsgDoc {
     let completed = blocks.dropLast()
     if !completed.starts(with: closed) {
-      prefix = MessageTextBuilder(palette: prefix.palette)
+      (prefix, origin) = (.init(palette: prefix.palette), .init())
       closed.removeAll(keepingCapacity: true)
-      origin = MessageTextClosedPrefix.Origin()
     }
     for block in completed.dropFirst(closed.count) {
       prefix.appendTopLevel(block, after: closed.last, isLast: false)
       closed.append(block)
     }
-    return prefix.openDocument(blocks.last, after: closed.last, origin: origin)
+    var draft = prefix
+    (draft.output, draft.lastBlockIsOpen) = (MutAttrStr(attributedString: prefix.output), true)
+    if let tail = blocks.last { draft.appendTopLevel(tail, after: closed.last, isLast: true) }
+    return draft.finish(origin: origin)
   }
 }
 nonisolated struct MessageTextClosedPrefix {
@@ -574,22 +457,20 @@ nonisolated struct MessageTextClosedPrefix {
   let length: Int
   let origin: Origin?
   func unchangedLength(
-    from oldText: NSAttributedString, to nextText: NSAttributedString, with next: Self,
-    upTo storageLength: Int
+    from oldText: AttrStr, to nextText: AttrStr, with next: Self, upTo maxLen: Int
   ) -> Int {
-    let limit = max(0, min(length, next.length, oldText.length, nextText.length, storageLength))
+    let limit = max(0, min(length, next.length, oldText.length, nextText.length, maxLen))
     guard limit > 0 else { return 0 }
     if let origin, origin === next.origin { return limit }
     var start = 0
-    for (index, pair) in zip(oldText.string.utf16, nextText.string.utf16).prefix(limit).enumerated()
-    {
+    for (idx, pair) in zip(oldText.string.utf16, nextText.string.utf16).prefix(limit).enumerated() {
       guard pair.0 == pair.1 else { return start }
-      let end = index + 1
+      let end = idx + 1
       if pair.0 == 0x0A || end == limit {
-        let range = NSRange(location: start, length: end - start)
+        let rng = nsRange(start, end - start)
         guard
-          oldText.attributedSubstring(from: range).isEqual(
-            to: nextText.attributedSubstring(from: range))
+          oldText.attributedSubstring(from: rng).isEqual(
+            to: nextText.attributedSubstring(from: rng))
         else { return start }
         start = end
       }
@@ -598,9 +479,7 @@ nonisolated struct MessageTextClosedPrefix {
   }
 }
 nonisolated extension MessageTextDocument {
-  static func unchangedPrefix(
-    of old: MessageTextDocument, and next: MessageTextDocument, upTo length: Int
-  ) -> Int {
+  static func unchangedPrefix(of old: MsgDoc, and next: MsgDoc, upTo length: Int) -> Int {
     old.closedPrefix.unchangedLength(
       from: old.text, to: next.text, with: next.closedPrefix, upTo: length)
   }

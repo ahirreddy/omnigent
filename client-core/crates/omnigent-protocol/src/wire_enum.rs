@@ -79,13 +79,13 @@ macro_rules! wire_struct {
 
 macro_rules! wire_structs {
     ($( $(#[$m:meta])* pub struct $n:ident { $($body:tt)* } )+) => {
-        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct $n { $($body)* } })+
+        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)] pub struct $n { $($body)* } })+
     };
 }
 
 macro_rules! eq_structs {
     ($( $(#[$m:meta])* pub struct $n:ident { $($body:tt)* } )+) => {
-        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct $n { $($body)* } })+
+        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)] pub struct $n { $($body)* } })+
     };
 }
 
@@ -95,4 +95,35 @@ macro_rules! pub_structs {
     };
 }
 
-pub(crate) use {eq_structs, pub_structs, wire_enum, wire_struct, wire_structs};
+macro_rules! de_from_wire {
+    ($( $n:ident $(<$($g:ident $(: $b:path)?),+>)? ),+ $(,)?) => {
+        $(impl<'de, $($($g $(: $b)?),+)?> ::serde::Deserialize<'de> for $n $(<$($g),+>)? {
+            fn deserialize<D: ::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                Self::from_value(::serde_json::Value::deserialize(d)?).map_err(::serde::de::Error::custom)
+            }
+        })+
+    };
+}
+
+macro_rules! table { ($($item:expr),+ $(,)?) => { [$($item),+] }; }
+
+macro_rules! impl_fns {
+    (@m $(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr) => {
+        $(#[$m])* $v const fn $n($($a)*) -> $r { $b }
+    };
+    (@m $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) -> $r:ty => $b:expr) => {
+        $(#[$m])* $v fn $n($($a)*) -> $r { $b }
+    };
+    (@m $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) => $b:expr) => {
+        $(#[$m])* $v fn $n($($a)*) { $b }
+    };
+    ($( $ty:ident $(<$($g:ident),+>)? { $( $(#[$m:meta])* $v:vis $(const $(@$c:tt)?)? fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; )+ } )+) => {
+        $(impl $(<$($g),+>)? $ty $(<$($g),+>)? {
+            $( $crate::wire_enum::impl_fns!(@m $(#[$m])* $v $(const $($c)?)? fn $n($($a)*) $(-> $r)? => $b); )+
+        })+
+    };
+}
+
+pub(crate) use {
+    de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum, wire_struct, wire_structs,
+};

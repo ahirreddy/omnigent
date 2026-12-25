@@ -12,11 +12,11 @@ import OmnigentUIComponents
   import UIKit
 #endif
 struct PendingReviewMenu {
-  let panel: SessionPanelStore
+  let panel: PanelStore
   let canEdit: Bool
   private let discarding = NativeValue.local(false)
   var busy: Bool { panel.isPullRequestBusy }
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let title =
       discarding.value
       ? "Discarding review…"
@@ -35,8 +35,8 @@ struct PendingReviewMenu {
       if let review = panel.pendingReview.value?.review, canEdit, !busy {
         ReviewMenuCommand(
           owner: ObjectIdentifier(panel), reviewID: review.id, count: review.commentCount,
-          canFinish: panel.servesPullRequestMethod("SubmitPendingReview"),
-          canDiscard: panel.servesPullRequestMethod("DiscardPendingReview"),
+          canFinish: panel.serves("SubmitPendingReview"),
+          canDiscard: panel.serves("DiscardPendingReview"),
           show: { [weak button] in
             if !busy, panel.pendingReview.value?.review == review, button?.contentIsAttached == true
             {
@@ -51,7 +51,7 @@ struct PendingReviewMenu {
       } else { nil }
     return ReviewMenuAnchor(button, review: command, in: env)
   }
-  func discard(_ review: PendingReviewSummary, in context: NativeViewContext, close: Bool = false) {
+  func discard(_ review: PendingReviewSummary, in context: ViewContext, close: Bool = false) {
     context.confirm(
       "Discard your pending review?",
       message: "This will delete the pending review and its \(review.commentCount) draft comments.",
@@ -67,23 +67,20 @@ struct PendingReviewMenu {
 }
 private final class PendingReviewSheet: NativeSlot {
   private let menuModel: PendingReviewMenu
-  private var panel: SessionPanelStore { menuModel.panel }
-  private let context: NativeViewContext
-  private let observation = NativeObservation()
-  private let column = NativeStack(spacing: 12, insets: .init(horizontal: 16, vertical: 16))
-  private let summary = NativeValue.local("")
-  private let event = NativeValue.local(PendingReviewEvent.comment)
+  private var panel: PanelStore { menuModel.panel }
+  private let context: ViewContext
+  private let (observation, column, summary, event, drafts) = (
+    Watch(), NativeStack(spacing: 12, insets: .init(16)), NativeValue.local(""),
+    NativeValue.local(PendingReviewEvent.comment), NativeStack(spacing: 8)
+  )
   private let field: PullRequestMarkdownField
-  private let drafts = NativeStack(spacing: 8)
   private lazy var draftList = NativeScrollPane(content: drafts, maximumHeight: 230)
   private var currentDrafts: [PendingReviewDraft] = []
   private var rows: [String: PendingDraftRow] = [:]
-  private var seeded: String?
-  private var reviewedHead: String?
-  private var reviewedURL: String?
   private var choices: [PendingReviewEvent] = []
   private var decision: ContentSegments?
-  init(menu: PendingReviewMenu, context: NativeViewContext) {
+  private var seeded, reviewedHead, reviewedURL: String?
+  init(menu: PendingReviewMenu, context: ViewContext) {
     (menuModel, self.context) = (menu, context)
     field = PullRequestMarkdownField("Review summary", text: summary, lines: 2...6, in: context)
     super.init(frame: .zero)
@@ -111,10 +108,9 @@ private final class PendingReviewSheet: NativeSlot {
                 ? "\(review.commentCount) pending comments"
                 : "Showing \(review.readCount) of \(review.commentCount) pending comments"))
           if seeded != review.id {
-            (seeded, currentDrafts) = (review.id, [])
-            rows.removeAll()
+            (seeded, currentDrafts, rows) = (review.id, [], [:])
             drafts.reset()
-            if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+            if menuModel.canEdit, panel.serves("SubmitPendingReview") {
               summary.value = review.body
               field.update(text: summary, in: context)
             }
@@ -128,13 +124,11 @@ private final class PendingReviewSheet: NativeSlot {
             drafts.setViews(page.drafts.compactMap { rows[$0.id] })
           }
           if !page.drafts.isEmpty { children.append(draftList) }
-          if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+          if menuModel.canEdit, panel.serves("SubmitPendingReview") {
             children += [picker([.comment, .approve, .requestChanges]), field]
             if review.commitOid != page.headSha {
               children.append(
-                contentLabel(
-                  "The pull request changed since this review started.", font: context.font(.body),
-                  color: .secondaryText))
+                context.secondaryLabel("The pull request changed since this review started."))
             }
             children.append(
               submitButton(
@@ -144,14 +138,14 @@ private final class PendingReviewSheet: NativeSlot {
                 await panel.submitPendingReview(review, event: event.value, body: summary.value)
               })
           }
-          if menuModel.canEdit, panel.servesPullRequestMethod("DiscardPendingReview") {
+          if menuModel.canEdit, panel.serves("DiscardPendingReview") {
             children.append(
               ContentAction("Discard Review…", in: context.enabled(!menuModel.busy)) {
                 [menuModel, context] in menuModel.discard(review, in: context, close: true)
               })
           }
         } else {
-          if menuModel.canEdit && panel.servesPullRequestMethod("StartPendingReview") {
+          if menuModel.canEdit && panel.serves("StartPendingReview") {
             children.append(
               ContentAction(
                 "Start a review", in: context.enabled(!menuModel.busy),
@@ -178,14 +172,12 @@ private final class PendingReviewSheet: NativeSlot {
         ) { [panel, context] in if panel.restorePendingDraft() { context.dismiss() } },
       ]
     }
-    if let error = panel.editError {
-      children.append(contentLabel(error.message, font: context.font(.body), color: .secondaryText))
-    }
+    if let error = panel.editError { children.append(context.secondaryLabel(error.message)) }
     column.setViews(children)
   }
   private func immediateForm() -> [NativeView] {
-    guard menuModel.canEdit, !panel.immediateReviewEvents.isEmpty,
-      let request = panel.detail.value?.pullRequest, let head = request.headSha
+    guard menuModel.canEdit, !panel.immediateReviewEvents.isEmpty, let request = panel.openPR,
+      let head = request.headSha
     else { return [label("No pending review.")] }
     if reviewedHead == nil { (reviewedHead, reviewedURL) = (head, request.url) }
     let events = panel.immediateReviewEvents
@@ -238,17 +230,14 @@ private final class PendingDraftRow: NativeSlot {
   let draft: PendingReviewDraft
   private let menuModel: PendingReviewMenu
   private let review: String
-  private let context: NativeViewContext
-  private var panel: SessionPanelStore { menuModel.panel }
-  private let column = NativeStack(spacing: 4)
-  private let observation = NativeObservation()
-  private let replacement = NativeValue.local("")
-  private let editing = NativeValue.local(false)
+  private let context: ViewContext
+  private var panel: PanelStore { menuModel.panel }
+  private let (column, observation, replacement, editing) = (
+    NativeStack(spacing: 4), Watch(), NativeValue.local(""), NativeValue.local(false)
+  )
   private lazy var field = PullRequestMarkdownField("Draft comment", text: replacement, in: context)
-  init(
-    menu: PendingReviewMenu, draft: PendingReviewDraft, review: String,
-    in context: NativeViewContext
-  ) {
+  init(menu: PendingReviewMenu, draft: PendingReviewDraft, review: String, in context: ViewContext)
+  {
     (self.draft, self.review, menuModel, self.context) = (draft, review, menu, context)
     super.init(frame: .zero)
     content = column
@@ -258,9 +247,7 @@ private final class PendingDraftRow: NativeSlot {
     var children: [NativeView] = []
     if let path = draft.path {
       children.append(
-        contentLabel(
-          path + (draft.line.map { ":\($0)" } ?? ""), font: context.font(.caption1),
-          color: .secondaryText))
+        context.secondaryLabel(path + (draft.line.map { ":\($0)" } ?? ""), style: .caption1))
     }
     let env = context.enabled(!menuModel.busy)
     var barViews: [NativeView] = []
@@ -282,7 +269,7 @@ private final class PendingDraftRow: NativeSlot {
     } else {
       children.append(reviewText(draft.body, font: context.font(.body)))
       if menuModel.canEdit {
-        if draft.canUpdate, panel.servesPullRequestMethod("UpdatePendingReviewComment") {
+        if draft.canUpdate, panel.serves("UpdatePendingReviewComment") {
           barViews.append(
             ContentAction("Edit", in: env) { [weak self] in
               guard let self else { return }
@@ -291,7 +278,7 @@ private final class PendingDraftRow: NativeSlot {
               editing.value = true
             })
         }
-        if draft.canDelete, panel.servesPullRequestMethod("DeletePendingReviewComment") {
+        if draft.canDelete, panel.serves("DeletePendingReviewComment") {
           barViews.append(
             ContentAction("Delete…", in: env) { [context, panel, draft, review] in
               context.confirm(
@@ -307,13 +294,13 @@ private final class PendingDraftRow: NativeSlot {
   }
 }
 struct PublishedCommentControl {
-  let panel: SessionPanelStore
+  let panel: PanelStore
   let target: PublishedCommentTarget
   let id: String
   let canEdit: Bool
   static func view(
-    _ panel: SessionPanelStore, canEdit: Bool, thread: String?, id: String,
-    in context: NativeViewContext = .init()
+    _ panel: PanelStore, canEdit: Bool, thread: String?, id: String,
+    in context: ViewContext = .init()
   ) -> NativeView? {
     panel.publishedComment(thread: thread, id: id).map {
       Self(panel: panel, target: $0, id: id, canEdit: canEdit).makeView(in: context)
@@ -325,7 +312,7 @@ struct PublishedCommentControl {
     ("ROCKET", "🚀", "Rocket"), ("EYES", "👀", "Eyes"),
   ]
   private var busy: Bool { panel.isPullRequestBusy }
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: 6)
     let env = context.setting(\.presentationAnchor, line).enabled(!busy)
     for item in target.rights.reactions {
@@ -336,18 +323,13 @@ struct PublishedCommentControl {
       line.append(label)
     }
     guard canEdit else { return line }
-    if target.rights.canReact,
-      panel.servesPullRequestMethod("AddReaction")
-        || panel.servesPullRequestMethod("RemoveReaction")
-    {
+    if target.rights.canReact, panel.serves("AddReaction") || panel.serves("RemoveReaction") {
       line.append(
         contentMenu("React", symbol: "face.smiling", in: env) {
           Self.choices.compactMap { choice in
             let reacted =
               target.rights.reactions.first { $0.content == choice.0 }?.viewerReacted == true
-            guard panel.servesPullRequestMethod(reacted ? "RemoveReaction" : "AddReaction") else {
-              return nil
-            }
+            guard panel.serves(reacted ? "RemoveReaction" : "AddReaction") else { return nil }
             return .item(
               "\(reacted ? "Remove" : "Add") \(choice.1) \(choice.2)",
               asyncAction {
@@ -357,7 +339,7 @@ struct PublishedCommentControl {
           }
         })
     }
-    if target.rights.canEdit, panel.servesPullRequestMethod("EditComment") {
+    if target.rights.canEdit, panel.serves("EditComment") {
       line.append(
         ContentAction("Edit", in: env) {
           env.presentSheet("Edit comment", size: CGSize(width: 460, height: 340), showsDone: false)
@@ -370,8 +352,7 @@ struct PublishedCommentControl {
                 NativeStack(spacing: 12), reviewCommentProblem(body: draft.value)
               )
               if let issue = problem ?? panel.editError?.message {
-                column.append(
-                  contentLabel(issue, font: sheetEnv.font(.body), color: .secondaryText))
+                column.append(sheetEnv.secondaryLabel(issue))
               }
               let canSave = !busy && problem == nil && !draft.value.trimmedText.isEmpty
               column.append(
@@ -390,12 +371,11 @@ struct PublishedCommentControl {
               return column
             }
             return NativeScrollPane(
-              content: NativeStack(
-                spacing: 12, insets: .init(horizontal: 16, vertical: 16), views: [field, controls]))
+              content: NativeStack(spacing: 12, insets: .init(16), views: [field, controls]))
           }
         })
     }
-    if target.rights.canDelete, panel.servesPullRequestMethod("DeleteComment") {
+    if target.rights.canDelete, panel.serves("DeleteComment") {
       line.append(
         ContentAction("Delete", in: env) {
           env.confirm(
@@ -426,10 +406,8 @@ struct ReviewMenuCommand: Equatable, Sendable {
   let owner: ObjectIdentifier
   let reviewID: String
   let count: UInt32
-  let canFinish: Bool
-  let canDiscard: Bool
-  let show: @MainActor @Sendable () -> Void
-  let discard: @MainActor @Sendable () -> Void
+  let canFinish, canDiscard: Bool
+  let show, discard: @MainActor @Sendable () -> Void
   func perform(_ target: PaletteTarget) {
     if target == .finishReview, canFinish { show() }
     if target == .discardReview, canDiscard { discard() }
@@ -454,15 +432,17 @@ struct ReviewMenuCommand: Equatable, Sendable {
     stackRevisions[tab] = revision
     return true
   }
-  func review(_ tabID: String?) -> ReviewMenuCommand? {
-    guard let tabID else { return nil }
-    _ = reviews[tabID]
-    return sources.last { $0.tab == tabID && $0.owner?.review != nil }?.owner?.review
-  }
+  func review(_ tabID: String?) -> ReviewMenuCommand? { latest(tabID, cache: reviews, \.review) }
   func pullRequest(_ tabID: String?) -> PullRequestTabCommands? {
+    latest(tabID, cache: menus, \.commands)
+  }
+  private func latest<T>(
+    _ tabID: String?, cache: [String: T], _ read: KeyPath<ReviewMenuAnchor, T?>
+  ) -> T? {
     guard let tabID else { return nil }
-    _ = menus[tabID]
-    return sources.last { $0.tab == tabID && $0.owner?.commands != nil }?.owner?.commands
+    _ = cache[tabID]
+    return sources.last { $0.tab == tabID && $0.owner?[keyPath: read] != nil }?.owner?[
+      keyPath: read]
   }
   fileprivate func set(_ anchor: ReviewMenuAnchor, tab: String, attached: Bool) {
     sources.removeAll { $0.owner == nil || $0.owner === anchor }
@@ -487,12 +467,12 @@ struct ReviewMenuCommand: Equatable, Sendable {
   }
 }
 final class ReviewMenuAnchor: NativeSlot {
-  var onAttach: (@MainActor () -> Void)?
+  var onAttach: VoidAction?
   let review: ReviewMenuCommand?
   let commands: PullRequestTabCommands?
   init(
     _ view: NativeView, review: ReviewMenuCommand? = nil, menu: PullRequestTabCommands? = nil,
-    in context: NativeViewContext
+    in context: ViewContext
   ) {
     (self.review, commands) = (review, menu)
     super.init(frame: .zero)
@@ -506,8 +486,7 @@ final class ReviewMenuAnchor: NativeSlot {
   }
 }
 /// Servers whose desktop onboarding just connected this Mac as a host.
-@MainActor @Observable
-public final class ImportReviewRequests {
+@MainActor @Observable public final class ImportReviewRequests {
   /// The app's requests.
   public static let shared = ImportReviewRequests()
   private var servers: Set<String> = []
@@ -522,14 +501,13 @@ public final class ImportReviewRequests {
 }
 final class ImportReviewPresenter {
   let connection: ConnectionStore
-  private let requests = NativeObservation()
-  private let phase = NativeObservation()
-  private var sheet: NativeSheet?
-  private var load: Task<Void, Never>?
-  private var store: ImportReviewStore?
+  private let (requests, phase) = (Watch(), Watch())
+  private var (sheet, load, store): (NativeSheet?, Task<Void, Never>?, ImportReviewStore?) = (
+    nil, nil, nil
+  )
   init(connection: ConnectionStore) { self.connection = connection }
   isolated deinit { load?.cancel() }
-  func update(in context: NativeViewContext) {
+  func update(in context: ViewContext) {
     requests.bind(
       { [connection] () -> String? in
         guard let server = connection.connectedServer?.baseUrl,
@@ -559,7 +537,7 @@ final class ImportReviewPresenter {
             ImportReviewRequests.shared.done(server)
           },
           content: { [phase] values in
-            let slot = NativeSlot(content: nil)
+            let slot = Slot()
             phase.bind { () -> ImportReviewPhase in
               switch review.phase {
               case .connecting: .connecting

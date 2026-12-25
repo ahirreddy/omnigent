@@ -13,70 +13,67 @@
       var (phaseEnd, isUp): (CFTimeInterval, Bool)
     }
     private var (scroll, link): (Scroll?, CADisplayLink?) = (nil, nil)
-
     static func startIfRequested() {
       guard shared == nil, UserDefaults.standard.bool(forKey: launchArgument) else { return }
-      let driver = PerfDriver()
-      shared = driver
-      let actions: [(String, @MainActor () -> Void)] = [
-        ("scroll", { driver.startScroll(atX: 0.5) }),
-        ("scroll.leading", { driver.startScroll(atX: 1.0 / 6) }),
-        ("type", { driver.type(intoLowest: true) }),
-        ("type.top", { driver.type(intoLowest: false) }),
-        ("keyboard", { driver.toggleKeyboard() }), ("rotate", { driver.rotate() }),
-        ("sidebar", { driver.toggleSidebar() }),
+      let drv = PerfDriver()
+      shared = drv
+      let acts: [(String, @MainActor () -> Void)] = [
+        ("scroll", { drv.startScroll(atX: 0.5) }),
+        ("scroll.leading", { drv.startScroll(atX: 1.0 / 6) }),
+        ("type", { drv.type(intoLowest: true) }), ("type.top", { drv.type(intoLowest: false) }),
+        ("keyboard", { drv.toggleKeyboard() }), ("rotate", { drv.rotate() }),
+        ("sidebar", { drv.toggleSidebar() }),
       ]
-      for (name, action) in actions {
+      for (name, act) in acts {
         DarwinNotifications.observe("ai.omnigent.perf.\(name)") {
           logger.notice("action \(name, privacy: .public)")
-          action()
+          act()
         }
       }
     }
     private var keyWindow: UIWindow? {
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        .flatMap(\.windows).first(where: \.isKeyWindow)
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        .first(where: \.isKeyWindow)
     }
     private func startScroll(atX fraction: CGFloat) {
       guard let win = keyWindow else { return }
       let pos = CGPoint(x: win.bounds.width * fraction, y: win.bounds.midY)
-      var candidate = win.hitTest(pos, with: nil)
-      while let cur = candidate {
-        if let scr = cur as? UIScrollView, scr.contentSize.height > scr.bounds.height + 1 { break }
-        candidate = cur.superview
+      var cur = win.hitTest(pos, with: nil)
+      while let view = cur {
+        if let scr = view as? UIScrollView, scr.contentSize.height > scr.bounds.height + 1 { break }
+        cur = view.superview
       }
-      guard let scrollView = candidate as? UIScrollView else {
+      guard let scr = cur as? UIScrollView else {
         Self.logger.error("No scroll view at \(pos.debugDescription, privacy: .public)")
         return
       }
-      scroll = Scroll(view: scrollView, speed: 2400, phaseEnd: CACurrentMediaTime() + 3, isUp: true)
+      scroll = Scroll(view: scr, speed: 2400, phaseEnd: CACurrentMediaTime() + 3, isUp: true)
       guard link == nil else { return }
-      let displayLink = CADisplayLink(target: self, selector: #selector(step(_:)))
-      displayLink.preferredFrameRateRange = CAFrameRateRange(
-        minimum: 60, maximum: 120, preferred: 120)
-      displayLink.add(to: .main, forMode: .common)
-      link = displayLink
+      let dlnk = CADisplayLink(target: self, selector: #selector(step(_:)))
+      dlnk.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+      dlnk.add(to: .main, forMode: .common)
+      link = dlnk
     }
     @objc private func step(_ link: CADisplayLink) {
-      guard var scroll else {
+      guard var scr = scroll else {
         link.invalidate()
         self.link = nil
         return
       }
-      let view = scroll.view
+      let view = scr.view
       let top = -view.adjustedContentInset.top
-      let bottom = max(
+      let bot = max(
         top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
-      let delta = scroll.speed * (link.targetTimestamp - link.timestamp) * (scroll.isUp ? -1 : 1)
-      view.contentOffset.y = min(max(view.contentOffset.y + delta, top), bottom)
-      if CACurrentMediaTime() >= scroll.phaseEnd {
-        guard scroll.isUp else {
-          self.scroll = nil
+      let dlt = scr.speed * (link.targetTimestamp - link.timestamp) * (scr.isUp ? -1 : 1)
+      view.contentOffset.y = min(max(view.contentOffset.y + dlt, top), bot)
+      if CACurrentMediaTime() >= scr.phaseEnd {
+        guard scr.isUp else {
+          scroll = nil
           return
         }
-        (scroll.isUp, scroll.phaseEnd) = (false, CACurrentMediaTime() + 3)
+        (scr.isUp, scr.phaseEnd) = (false, CACurrentMediaTime() + 3)
       }
-      self.scroll = scroll
+      scroll = scr
     }
     private func textInputs() -> [UIView] {
       guard let win = keyWindow else { return [] }
@@ -100,10 +97,10 @@
         intoLowest
         ? inputs.last
         : inputs.first
-          ?? firstController(includePresented: true) { ctrl -> UIView? in
-            guard let search = ctrl.navigationItem.searchController else { return nil }
-            search.isActive = true
-            return search.searchBar.searchTextField
+          ?? firstController(includePresented: true) { ctl -> UIView? in
+            guard let srch = ctl.navigationItem.searchController else { return nil }
+            srch.isActive = true
+            return srch.searchBar.searchTextField
           }
       guard let input = found as? (any UIView & UIKeyInput) else {
         Self.logger.error("No text input to type into")
@@ -133,18 +130,16 @@
         let next = queue.removeFirst()
         if let hit = match(next) { return hit }
         queue.append(contentsOf: next.children)
-        if includePresented, let presented = next.presentedViewController {
-          queue.append(presented)
-        }
+        if includePresented, let pres = next.presentedViewController { queue.append(pres) }
       }
       return nil
     }
     private func toggleKeyboard() {
       let inputs = textInputs()
-      if let focused = inputs.first(where: \.isFirstResponder) {
-        focused.resignFirstResponder()
-      } else if let composer = inputs.last {
-        composer.becomeFirstResponder()
+      if let foc = inputs.first(where: \.isFirstResponder) {
+        foc.resignFirstResponder()
+      } else if let comp = inputs.last {
+        comp.becomeFirstResponder()
       } else {
         Self.logger.error("No text input to focus")
       }
@@ -152,19 +147,19 @@
     static func requestedSession() -> String? {
       let file = FileManager.default.temporaryDirectory.appending(path: "perf-link.txt")
       do {
-        return try String(contentsOf: file, encoding: .utf8)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
+        return try String(contentsOf: file, encoding: .utf8).trimmingCharacters(
+          in: .whitespacesAndNewlines)
       } catch {
         logger.error("No session to open: \(error.localizedDescription, privacy: .public)")
         return nil
       }
     }
     private func rotate() {
-      guard let scene = keyWindow?.windowScene else { return }
-      let target: UIInterfaceOrientationMask =
-        scene.effectiveGeometry.interfaceOrientation.isLandscape ? .portrait : .landscapeRight
-      scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { @Sendable error in
-        Self.logger.error("Rotation refused: \(error.localizedDescription, privacy: .public)")
+      guard let scn = keyWindow?.windowScene else { return }
+      let tgt: UIInterfaceOrientationMask =
+        scn.effectiveGeometry.interfaceOrientation.isLandscape ? .portrait : .landscapeRight
+      scn.requestGeometryUpdate(.iOS(interfaceOrientations: tgt)) { @Sendable err in
+        Self.logger.error("Rotation refused: \(err.localizedDescription, privacy: .public)")
       }
     }
     private func toggleSidebar() {

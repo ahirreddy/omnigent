@@ -1,67 +1,43 @@
-//! The header's Agent info: the session agent's MCP servers and the policies the session runs under (`GET /v1/agents/{id}` and `GET /v1/sessions/{id}/policies`).
+//! Header agent info: MCP servers and policies (`GET /v1/agents/{id}`, `GET /v1/sessions/{id}/policies`).
 
 use serde_json::Value;
 
+use super::SessionError;
 use super::requests::{malformed, validate_ids};
-use super::{ClientCore, SessionError};
-use crate::http::HttpTransport;
-use crate::macros::pub_structs;
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentInfo => "Agent info popover contents." {
-        pub name: String, pub tools: Vec<String>, pub policies: Vec<String>,
+client_records! {
+    [Clone, PartialEq, Eq, Hash, Default] uniffi pub struct AgentInfo {
+        name: String, tools: Vec<String>, policies: Vec<String>,
     }
 }
 
-fn names(value: Option<&Value>, what: &str, path: &str) -> Result<Vec<String>, SessionError> {
-    let bad = malformed(path);
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let entries = value
-        .as_array()
-        .ok_or_else(|| bad(format!("`{what}` is not an array")))?;
-    let mut result: Vec<String> = Vec::new();
-    for entry in entries {
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| bad(format!("a `{what}` entry has no name")))?;
-        if !result.iter().any(|seen| seen == name) {
-            result.push(name.to_owned());
+fns! {
+    fn names(value: Option<&Value>, what: &str, path: &str) -> Result<Vec<String>, SessionError> => {
+        let bad = malformed(path);
+        let Some(value) = value else { return Ok(Vec::new()); };
+        let entries = value.as_array().ok_or_else(|| bad(format!("`{what}` is not an array")))?;
+        let mut result: Vec<String> = Vec::new();
+        for entry in entries {
+            let name = entry.get("name").and_then(Value::as_str).ok_or_else(|| bad(format!("a `{what}` entry has no name")))?;
+            if !result.iter().any(|seen| seen == name) { result.push(name.to_owned()); }
         }
-    }
-    Ok(result)
+        Ok(result)
+    };
 }
 
-impl<T: HttpTransport> ClientCore<T> {
-    /// The Agent info of `session_id`, whose agent is `agent_id`.
-    pub async fn agent_info(
-        &self,
-        session_id: &str,
-        agent_id: &str,
-    ) -> Result<AgentInfo, SessionError> {
-        dispatched!(self, {
-            validate_ids(&[session_id, agent_id])?;
-            let agent_path = format!("/v1/agents/{agent_id}");
-            let agent = self.get_json(&agent_path, &[]).await?;
-            let name = agent
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| malformed(&agent_path)("`name` is missing".into()))?
-                .to_owned();
-            let tools = names(agent.get("mcp_servers"), "mcp_servers", &agent_path)?;
-            let policies_path = format!("/v1/sessions/{session_id}/policies");
-            let policies = match self.get_json(&policies_path, &[]).await {
-                Ok(list) => names(list.get("data"), "data", &policies_path)?,
-                Err(SessionError::HttpStatus { status: 404 }) => Vec::new(),
-                Err(error) => return Err(error),
-            };
-            Ok(AgentInfo {
-                name,
-                tools,
-                policies,
-            })
-        })
-    }
+client_methods! {
+    pub dispatched agent_info(&self, session_id: &str, agent_id: &str) -> AgentInfo => {
+        validate_ids(&[session_id, agent_id])?;
+        let agent_path = format!("/v1/agents/{agent_id}");
+        let agent = self.get_json(&agent_path, &[]).await?;
+        let name = agent.get("name").and_then(Value::as_str).ok_or_else(|| malformed(&agent_path)("`name` is missing".into()))?.to_owned();
+        let tools = names(agent.get("mcp_servers"), "mcp_servers", &agent_path)?;
+        let policies_path = format!("/v1/sessions/{session_id}/policies");
+        let policies = match self.get_json(&policies_path, &[]).await {
+            Ok(list) => names(list.get("data"), "data", &policies_path)?,
+            Err(SessionError::HttpStatus { status: 404 }) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        Ok(AgentInfo { name, tools, policies })
+    };
 }

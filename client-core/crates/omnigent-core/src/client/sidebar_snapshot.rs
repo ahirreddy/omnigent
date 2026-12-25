@@ -10,18 +10,15 @@ use super::project_settings::ProjectSortMode;
 use super::projects::{ProjectSummary, project_from};
 use super::requests::{malformed, page_query};
 use super::sessions::{ListedSessions, SessionPage};
-use super::{ClientCore, SessionError, lock};
+use super::{SessionError, lock};
 use crate::auth::endpoint::ServerIdentityScope;
-use crate::http::HttpTransport;
-use crate::macros::pub_structs;
 
-/// A single initial read may include this many open folders.
 pub const MAX_SIDEBAR_FOLDERS: usize = 16;
 
-pub_structs! {
-    #[derive(Debug)] pub struct SidebarSnapshot => "Initial sidebar pages, projects, and sort mode." {
-        pub sessions: SessionPage, pub pinned: SessionPage, pub projects: Vec<ProjectSummary>,
-        pub sort_mode: ProjectSortMode, pub folders: BTreeMap<String, SessionPage>,
+client_records! {
+    [] pub struct SidebarSnapshot {
+        sessions: SessionPage, pinned: SessionPage, projects: Vec<ProjectSummary>,
+        sort_mode: ProjectSortMode, folders: BTreeMap<String, SessionPage>,
     }
 }
 
@@ -34,53 +31,26 @@ struct WireSidebar {
     folders: BTreeMap<String, SessionList>,
 }
 
-impl<T: HttpTransport> ClientCore<T> {
-    /// Reads and projects the requested first pages for the account that scheduled the read.
-    pub async fn sidebar_snapshot(
-        &self,
-        scope: &ServerIdentityScope,
-        listed: ListedSessions,
-        limit: u32,
-        folders: &[String],
-    ) -> Result<SidebarSnapshot, SessionError> {
+client_methods! {
+    pub async fn sidebar_snapshot(&self, scope: &ServerIdentityScope, listed: ListedSessions, limit: u32, folders: &[String]) -> SidebarSnapshot => {
         let mut query = page_query(None, limit)?;
-        if listed == ListedSessions::WithArchived {
-            query.push(("include_archived", "true".to_owned()));
-        }
-        query.extend(
-            folders
-                .iter()
-                .take(MAX_SIDEBAR_FOLDERS)
-                .map(|id| ("folder", id.clone())),
-        );
+        if listed == ListedSessions::WithArchived { query.push(("include_archived", "true".into())); }
+        query.extend(folders.iter().take(MAX_SIDEBAR_FOLDERS).map(|id| ("folder", id.clone())));
         let prepared = self.prepare("GET", "/v1/sidebar", &query, None)?;
         let epoch = prepared.epoch;
         let epochs = {
             let state = lock(&self.state);
-            if state.epoch != epoch
-                || state
-                    .connected
-                    .as_ref()
-                    .is_none_or(|server| &server.scope != scope)
-            {
+            if state.epoch != epoch || state.connected.as_ref().is_none_or(|s| &s.scope != scope) {
                 return Err(SessionError::NotConnected);
             }
             state.metadata_epochs.clone()
         };
         let response = dispatch!(self, self.read(prepared).await)?;
         let bad = malformed("/v1/sidebar");
-        let wire: WireSidebar =
-            serde_json::from_slice(&response.body).map_err(|error| bad(error.to_string()))?;
-        let projects = wire
-            .projects
-            .iter()
-            .map(project_from)
-            .collect::<Result<_, _>>()
-            .map_err(bad)?;
+        let wire: WireSidebar = serde_json::from_slice(&response.body).map_err(|e| bad(e.to_string()))?;
+        let projects = wire.projects.iter().map(project_from).collect::<Result<_, _>>().map_err(bad)?;
         let mut state = lock(&self.state);
-        if state.epoch != epoch || !state.is_connected() {
-            return Err(SessionError::NotConnected);
-        }
+        if state.epoch != epoch || !state.is_connected() { return Err(SessionError::NotConnected); }
         let mut sessions = state.record_list_page(wire.sessions, None, &epochs)?;
         state.keep_unlisted_creations(&mut sessions.sessions);
         let pinned = state.record_list_page(wire.pinned, None, &epochs)?;
@@ -88,16 +58,10 @@ impl<T: HttpTransport> ClientCore<T> {
         for (id, page) in wire.folders {
             if folders.contains(&id) {
                 let mut page = state.record_list_page(page, None, &epochs)?;
-                page.sessions.retain(|session| !session.is_archived);
+                page.sessions.retain(|s| !s.is_archived);
                 pages.insert(id, page);
             }
         }
-        Ok(SidebarSnapshot {
-            sessions,
-            pinned,
-            projects,
-            sort_mode: wire.sort_mode,
-            folders: pages,
-        })
-    }
+        Ok(SidebarSnapshot { sessions, pinned, projects, sort_mode: wire.sort_mode, folders: pages })
+    };
 }

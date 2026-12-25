@@ -56,7 +56,7 @@ final class FilePreviewPane: WorkspaceSurface {
   private var child: NativeView?, kind: FilePreviewKind?, previous: Source?
   func show(_ preview: FilePreviewView) {
     if kind != preview.kind {
-      installChild(&child, nil)
+      installChild(\.child, nil)
       (kind, previous) = (preview.kind, nil)
     }
     switch preview.kind {
@@ -66,7 +66,7 @@ final class FilePreviewPane: WorkspaceSurface {
     case .html:
       let page = HTMLPreviewPane(html: preview.text, comments: preview.htmlReview)
       if let child { page.update(child, context: context) } else {
-        installChild(&child, page.makeView(in: context))
+        installChild(\.child, page.makeView(in: context))
         requestLayout()
       }
     case .markdown, .notebook:
@@ -78,7 +78,7 @@ final class FilePreviewPane: WorkspaceSurface {
     }
   }
   private func reuse<Child: NativeView>(_ make: () -> Child) -> Child {
-    let view = reuseChild(&child, make: make)
+    let view = reuseChild(\.child, make: make)
     requestLayout()
     return view
   }

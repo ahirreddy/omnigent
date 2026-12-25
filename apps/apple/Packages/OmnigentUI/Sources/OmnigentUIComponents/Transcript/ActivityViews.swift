@@ -7,141 +7,82 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 nonisolated extension ActivityKind {
-  var systemImage: String {
-    switch self {
-    case .toolCall, .toolResult: "wrench.and.screwdriver"
-    case .nativeTool: "sparkles"
-    case .reasoning: "brain"
-    case .compaction: "arrow.down.right.and.arrow.up.left"
-    case .command: "command"
-    case .terminal: "apple.terminal"
-    case .routing: "arrow.triangle.branch"
-    case .resource: "shippingbox"
-    case .error: "exclamationmark.octagon"
-    case .unknown: "questionmark.square.dashed"
-    case .retry: "arrow.clockwise"
-    case .file: "doc.badge.plus"
-    case .policy: "hand.raised"
-    case .clientTask: "laptopcomputer"
-    case .browser: "globe"
-    case .sidechat: "bubble.left.and.text.bubble.right"
-    case .systemNotice: "info.circle"
-    case .subagentMarker: "cpu"
-    case .taskMarker: "checklist"
-    case .answeredDecision: "checkmark.circle"
-    }
+  private static let table: [ActivityKind: (String, String)] = [
+    .toolCall: ("wrench.and.screwdriver", "Tool call"),
+    .toolResult: ("wrench.and.screwdriver", "Tool result"),
+    .nativeTool: ("sparkles", "Native tool"),
+    .reasoning: ("brain", "Reasoning"),
+    .compaction: ("arrow.down.right.and.arrow.up.left", "Compaction"),
+    .command: ("command", "Command"), .terminal: ("apple.terminal", "Terminal"),
+    .routing: ("arrow.triangle.branch", "Routing"), .resource: ("shippingbox", "Resource"),
+    .error: ("exclamationmark.octagon", "Error"), .retry: ("arrow.clockwise", "Retry"),
+    .file: ("doc.badge.plus", "File"), .policy: ("hand.raised", "Policy"),
+    .clientTask: ("laptopcomputer", "Client task"), .browser: ("globe", "Browser"),
+    .sidechat: ("bubble.left.and.text.bubble.right", "Side question"),
+    .systemNotice: ("info.circle", "System"), .subagentMarker: ("cpu", "Sub-agent"),
+    .taskMarker: ("checklist", "Task"), .answeredDecision: ("checkmark.circle", "Answered request"),
+  ]
+  private var meta: (String, String) {
+    Self.table[self] ?? ("questionmark.square.dashed", "Unsupported item")
   }
-  var displayName: String {
-    switch self {
-    case .toolCall: "Tool call"
-    case .toolResult: "Tool result"
-    case .nativeTool: "Native tool"
-    case .reasoning: "Reasoning"
-    case .compaction: "Compaction"
-    case .command: "Command"
-    case .terminal: "Terminal"
-    case .routing: "Routing"
-    case .resource: "Resource"
-    case .error: "Error"
-    case .unknown: "Unsupported item"
-    case .retry: "Retry"
-    case .file: "File"
-    case .policy: "Policy"
-    case .clientTask: "Client task"
-    case .browser: "Browser"
-    case .sidechat: "Side question"
-    case .systemNotice: "System"
-    case .subagentMarker: "Sub-agent"
-    case .taskMarker: "Task"
-    case .answeredDecision: "Answered request"
-    }
-  }
+  var systemImage: String { meta.0 }
+  var displayName: String { meta.1 }
 }
 struct ToolFileAction {
-  let verb: String
-  let path: String
+  let verb, path: String
   let open: () -> Void
 }
-struct ExpandableHeader {
-  let isExpanded: NativeValue<Bool>
-  let systemImage: String
-  var tint: ThemeColor = .secondary
-  let title: String
-  var titleLead: String?
-  var titleLineLimit = 2
-  var monospacedTitle = false
-  var subtitle: String?
-  var monospacedSubtitle = false
-  var isEnabled = true
-  var identifier: String?
-  var accessory: NativeView?
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
-      alignment: .center)
-    let trailing = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    if let accessory { trailing.append(accessory) }
-    if isEnabled {
-      trailing.append(contentIcon(isExpanded.value ? "chevron.down" : "chevron.right", size: 12))
-    }
-    let heading = [titleLead, title].compactMap { $0 }.joined(separator: " ")
-    let subtitleLabel = subtitle.flatMap { value -> NativeView? in
-      guard !value.isEmpty, isExpanded.value || !isEnabled else { return nil }
-      return contentLabel(
-        value, font: monospacedSubtitle ? Theme.codeFont : context.font(.caption1),
-        color: .secondaryText, lines: 1)
-    }
-    row.append(contentIcon(systemImage, size: Theme.Control.icon, color: tint.resolve(in: context)))
-    let titleLabel = contentLabel(
-      heading, font: monospacedTitle ? Theme.codeFont : context.font(.callout),
-      color: .secondaryText, lines: titleLineLimit)
-    row.append(
-      NativeStack(
-        .vertical, spacing: Theme.Spacing.tiny,
-        views: [titleLabel] + (subtitleLabel.map { [$0] } ?? [])), share: 1)
-    row.append(trailing)
-    guard isEnabled else { return row }
-    let control = PressableContent(row, label: heading, in: context) { isExpanded.value.toggle() }
-    control.button.explain("Shows details")
-    control.button.configureAccessibility(
-      id: identifier, value: isExpanded.value ? "Expanded" : "Collapsed")
-    return control
+private func expandableHeader(
+  expanded: NativeValue<Bool>, symbol: String, tint: ThemeColor = .secondary, title: String,
+  titleLines: Int = 2, monoTitle: Bool = false, subtitle: String? = nil, monoSub: Bool = false,
+  enabled: Bool = true, id: String, accessory: NativeView? = nil, in ctx: TabCtx
+) -> NativeView {
+  let sub = subtitle.flatMap { val -> NativeView? in
+    guard !val.isEmpty, expanded.value || !enabled else { return nil }
+    return contentLabel(
+      val, font: monoSub ? Theme.codeFont : ctx.font(.caption1), color: .secondaryText, lines: 1)
   }
+  let head = contentLabel(
+    title, font: monoTitle ? Theme.codeFont : ctx.font(.callout), color: .secondaryText,
+    lines: titleLines)
+  let chevron =
+    enabled ? contentIcon(expanded.value ? "chevron.down" : "chevron.right", size: 12) : nil
+  let row = NativeStack.iconRow(
+    contentIcon(symbol, size: Theme.Control.icon, color: ctx.tint(tint)),
+    vCol(Gap.tiny, [head, sub]), trailing: [hRow([accessory, chevron])],
+    spacing: Gap.small, insets: .small, alignment: .center)
+  guard enabled else { return row }
+  let ctl = ctx.pressable(row, label: title, id: id, help: "Shows details") {
+    expanded.value.toggle()
+  }
+  ctl.button.a11y(value: expanded.value ? "Expanded" : "Collapsed")
+  return ctl
 }
 struct ActivityStatusView {
-  let isRunning: Bool
-  let isFailure: Bool
+  let isRunning, isFailure: Bool
   var status: String?
   var state: State {
     if isRunning { return .running }
     if isFailure { return .failed }
-    if let status, ["cancelled", "canceled"].contains(status.lowercased()) { return .cancelled }
-    return .completed
+    return status.map { ["cancelled", "canceled"].contains($0.lowercased()) } == true
+      ? .cancelled : .completed
   }
   enum State {
     case running, failed, cancelled, completed
-    var symbol: String {
-      switch self {
-      case .running: "circle.dotted"
-      case .failed: "xmark.circle.fill"
-      case .cancelled: "minus.circle"
-      case .completed: "checkmark.circle"
-      }
+    private static let table: [Self: (String, LocalizedStringResource)] = [
+      .running: ("circle.dotted", "Running"), .failed: ("xmark.circle.fill", "Failed"),
+      .cancelled: ("minus.circle", "Cancelled"), .completed: ("checkmark.circle", "Completed"),
+    ]
+    private var meta: (String, LocalizedStringResource) {
+      Self.table[self] ?? ("checkmark.circle", "Completed")
     }
-    var label: LocalizedStringResource {
-      switch self {
-      case .running: "Running"
-      case .failed: "Failed"
-      case .cancelled: "Cancelled"
-      case .completed: "Completed"
-      }
-    }
+    var symbol: String { meta.0 }
+    var label: LocalizedStringResource { meta.1 }
   }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let color: NativeColor = state == .failed ? Theme.failure.resolve(in: context) : .secondaryText
-    let icon = contentIcon(state.symbol, color: color)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let icon = contentIcon(
+      state.symbol, color: state == .failed ? ctx.tint(Theme.failure) : .secondaryText)
     icon.describeContent(String(localized: state.label))
     if state == .completed { icon.fade(0.65) }
     return icon
@@ -152,207 +93,217 @@ struct DetailSectionsView {
   let rowID: String
   static let defaultLimit = 24
   var maxSections = Self.defaultLimit
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
-    for section in sections.prefix(max(0, maxSections)) {
-      let box = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
-      let header = NativeStack(.horizontal, alignment: .center)
-      header.append(
-        contentLabel(
-          section.title.uppercased(), font: context.font(.caption1, weight: .semibold),
-          color: .secondaryText), share: 1)
-      if !section.isCode {
-        header.append(
-          ContentAction("Copy \(section.title)", symbol: "doc.on.doc", iconOnly: true, in: context)
-          { context.copyWithConfirmation(section.text, confirmation: "Copied") })
-      }
-      box.append(header)
-      box.append(
-        section.isCode
-          ? (DiffSummary.parse(section.text).map { DiffView(diff: $0).makeView(in: context) }
-            ?? CodeBlockView(code: section.text, language: nil, maxLines: 30).makeView(in: context))
-          : contentLabel(section.text, font: context.font(.callout), selectable: true))
-      stack.append(box.named("activity-detail-\(rowID)-\(section.id)"))
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let stack = vCol(Gap.medium)
+    for sec in sections.prefix(max(0, maxSections)) {
+      let copy =
+        sec.isCode
+        ? nil
+        : ctx.button("Copy \(sec.title)", symbol: "doc.on.doc", iconOnly: true) {
+          ctx.copyWithConfirmation(sec.text, confirmation: "Copied")
+        }
+      let title = ctx.text(
+        sec.title.uppercased(), style: .caption1, weight: .semibold, color: .secondaryText)
+      let body: NativeView =
+        sec.isCode
+        ? (DiffSummary.parse(sec.text).map { DiffView(diff: $0).makeView(in: ctx) }
+          ?? CodeBlockView(code: sec.text, language: nil, maxLines: 30).makeView(in: ctx))
+        : contentLabel(sec.text, font: ctx.font(.callout), selectable: true)
+      let head = NativeStack.spread(title, [copy], spacing: 0)
+      stack.append(vCol(Gap.extraSmall, [head, body]).named("activity-detail-\(rowID)-\(sec.id)"))
     }
     if sections.count > maxSections {
-      stack.append(
-        contentLabel(
-          "\(sections.count - maxSections) more sections are available in the web app.",
-          font: context.font(.caption1), color: .secondaryText))
+      let msg = "\(sections.count - maxSections) more sections are available in the web app."
+      stack.append(ctx.muted(msg, style: .caption1))
     }
     return stack
   }
 }
 struct ActivityRowView: Equatable {
   let row: Row
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in ctx: TabCtx) -> NativeView {
     if row.activity != nil, let step = TranscriptWorkedContent.Step(.activity(row)) {
-      return TranscriptInlineStep(step, in: context)
+      return TranscriptInlineStep(step, in: ctx)
     }
-    let activity = row.activity ?? Activity(kind: .unknown, title: "Activity", summary: row.text)
-    switch activity.kind {
-    case .reasoning: return ReasoningRowView(row: row, activity: activity).makeView(in: context)
-    case .terminal: return terminal(activity, in: context)
-    case .error: return ErrorRowView(row: row, activity: activity).makeView(in: context)
-    case .retry: return retry(activity, in: context)
-    case .sidechat: return sideChat(activity, in: context)
-    case .answeredDecision:
-      return AnsweredDecisionRow(row: row, activity: activity).makeView(in: context)
-    case .systemNotice: return systemNotice(activity, in: context)
-    case .subagentMarker, .taskMarker: return activityMarker(activity, in: context)
+    let act = row.activity ?? Activity(kind: .unknown, title: "Activity", summary: row.text)
+    switch act.kind {
+    case .reasoning: return ReasoningRowView(row: row, activity: act).makeView(in: ctx)
+    case .terminal: return terminal(act, in: ctx)
+    case .error: return ErrorRowView(row: row, activity: act).makeView(in: ctx)
+    case .retry:
+      let sub = act.summary.isEmpty ? nil : ctx.muted(act.summary, style: .caption1)
+      let lbl = vCol(Gap.tiny, [ctx.text(act.title, style: .callout, weight: .medium), sub])
+      let icon =
+        row.isStreaming
+        ? LiveIndicator.makeView(in: ctx)
+        : contentIcon("arrow.clockwise", color: ctx.tint(Theme.warning))
+      return TurnStatusRow.make(glyph: icon, label: lbl).named("retry-\(row.id)")
+    case .sidechat: return sideChat(act, in: ctx)
+    case .answeredDecision: return AnsweredDecisionRow(row: row, activity: act).makeView(in: ctx)
+    case .systemNotice: return systemNotice(act, in: ctx)
+    case .subagentMarker, .taskMarker: return activityMarker(act, in: ctx)
     case .unknown, .compaction, .routing, .command, .resource, .file, .policy, .clientTask,
       .browser, .toolCall, .toolResult, .nativeTool:
-      return recorded(activity, in: context)
+      return recorded(act, in: ctx)
     }
   }
-  private func retry(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let label = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
-    label.append(contentLabel(activity.title, font: context.font(.callout, weight: .medium)))
-    if !activity.summary.isEmpty {
-      label.append(
-        contentLabel(activity.summary, font: context.font(.caption1), color: .secondaryText))
-    }
-    let icon =
-      row.isStreaming
-      ? LiveIndicator.makeView(in: context)
-      : contentIcon("arrow.clockwise", color: Theme.warning.resolve(in: context))
-    return TurnStatusRow.make(glyph: icon, label: label).named("retry-\(row.id)")
-  }
-  private func terminal(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let input = activity.detail("input")
-    let stdout = activity.detail("stdout")
-    let stderr = activity.detail("stderr")
-    let hasOutput = stdout?.isEmpty == false || stderr?.isEmpty == false
-    let expanded = RowDisclosure(context).binding("terminal-\(row.id)")
+  private func terminal(_ act: Activity, in ctx: TabCtx) -> NativeView {
+    let (input, stdout, stderr) = (act.detail("input"), act.detail("stdout"), act.detail("stderr"))
+    let hasOut = stdout?.isEmpty == false || stderr?.isEmpty == false
+    let expanded = ctx.disc("terminal-\(row.id)")
     let stack = ObservedContent {
-      let card = NativeStack(.vertical)
-      card.backdrop = ThemeBackdrop(
-        .card(tint: .codeSurface, stroke: .border), in: context, radius: Theme.Radius.medium)
+      let card = vCol(0).card(.card(tint: .codeSurface, stroke: .border), in: ctx)
       let title =
         input.flatMap { $0.isEmpty ? nil : "$ \($0)" }
-        ?? (hasOutput ? "Terminal output" : "Terminal (no output)")
-      let header = ExpandableHeader(
-        isExpanded: expanded, systemImage: "apple.terminal", tint: .success, title: title,
-        titleLineLimit: 1, monospacedTitle: true, isEnabled: hasOutput,
-        identifier: "terminal-toggle-\(row.id)",
-        accessory: row.isStreaming ? LiveIndicator.makeView(in: context) : nil)
-      card.append(header.makeView(in: context))
+        ?? (hasOut ? "Terminal output" : "Terminal (no output)")
+      card.append(
+        expandableHeader(
+          expanded: expanded, symbol: "apple.terminal", tint: .success, title: title, titleLines: 1,
+          monoTitle: true, enabled: hasOut, id: "terminal-toggle-\(row.id)",
+          accessory: row.isStreaming ? LiveIndicator.makeView(in: ctx) : nil, in: ctx))
       if expanded.value {
-        let output = NativeStack(
-          .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-        for (line, color) in [(stdout, NativeColor.primaryText), (stderr, NativeColor.systemRed)] {
-          guard let line, !line.isEmpty else { continue }
-          let label = contentLabel(line, font: Theme.codeFont, color: color, selectable: true)
-          output.append(NativeScrollPane(content: label, axis: .horizontal))
+        let out = vCol(Gap.small, insets: .medium)
+        for (line, color) in [(stdout, NativeColor.primaryText), (stderr, NativeColor.systemRed)]
+        where line?.isEmpty == false {
+          let lbl = contentLabel(line ?? "", font: Theme.codeFont, color: color, selectable: true)
+          out.append(NativeScrollPane(content: lbl, axis: .horizontal))
         }
-        output.append(
-          contentLabel(
-            "Recorded output. Nothing runs on this device.", font: context.font(.caption2),
-            color: .secondaryText))
-        card.append(output)
+        out.append(ctx.muted("Recorded output. Nothing runs on this device.", style: .caption2))
+        card.append(out)
       }
       return card
     }
     return ContentMenuHost(stack) { _ in
       [(input, "Copy Command"), (stdout, "Copy Output")].compactMap { text, title in
-        text.map { text in
-          .action(.init(title: title, symbol: "doc.on.doc") { Pasteboard.copy(text) })
-        }
+        text.map { txt in .item(title, symbol: "doc.on.doc") { Pasteboard.copy(txt) } }
       }
     }.named("terminal-\(row.id)")
   }
-  private func sideChat(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let box = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    line.append(contentIcon("bubble.left.and.text.bubble.right"))
-    line.append(
-      contentLabel(
-        "Side question", font: context.font(.caption1, weight: .semibold), color: .secondaryText),
-      share: 1)
-    if let open = context.conversationActions.openSideChat {
-      let button = ContentAction(
-        "Open in Tab", symbol: "rectangle.portrait.and.arrow.right", iconOnly: true, in: context
+  private func sideChat(_ act: Activity, in ctx: TabCtx) -> NativeView {
+    let openBtn = ctx.conversationActions.openSideChat.map { open in
+      ctx.button(
+        "Open in Tab", symbol: "rectangle.portrait.and.arrow.right", iconOnly: true,
+        help: "Open this side question in its own tab", id: "sidechat-open-tab-\(row.id)"
       ) { open(row) }
-      button.explain("Open this side question in its own tab")
-      line.append(button.named("sidechat-open-tab-\(row.id)"))
     }
-    box.append(line)
-    if let question = activity.detail("question") {
-      box.append(
-        contentLabel(question, font: context.font(.body, weight: .medium), selectable: true))
+    let header = NativeStack.iconRow(
+      contentIcon("bubble.left.and.text.bubble.right"),
+      ctx.text("Side question", style: .caption1, weight: .semibold, color: .secondaryText),
+      trailing: [openBtn], spacing: Gap.small, alignment: .center)
+    let question = act.detail("question").map {
+      contentLabel($0, font: ctx.font(.body, weight: .medium), selectable: true)
     }
-    if let answer = activity.detail("answer") {
-      box.append(MarkdownView(answer).makeView(in: context))
-    } else if !activity.summary.isEmpty {
-      box.append(
-        contentLabel(activity.summary, font: context.font(.callout), color: .secondaryText))
-    }
-    let group = NativeStack(.horizontal)
+    let answer: NativeView? =
+      act.detail("answer").map { MarkdownView($0).makeView(in: ctx) }
+      ?? (act.summary.isEmpty ? nil : ctx.muted(act.summary))
+    let group = hRow(0, alignment: .fill)
     group.append(contentDivider(vertical: true), fixed: 3)
-    group.append(box, share: 1)
+    group.append(vCol([header, question, answer], insets: .medium), share: 1)
     return group.named("sidechat-\(row.id)")
   }
-  private func recorded(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let unknown = activity.kind == .unknown
-    let compacted = activity.kind == .compaction
-    let prefix = unknown ? "unknown" : (compacted ? "compaction" : "activity")
-    let key = "\(prefix)-\(row.id)"
-    let disclosure = RowDisclosure(context).binding(key)
+  private func recorded(_ act: Activity, in ctx: TabCtx) -> NativeView {
+    let (unknown, compacted) = (act.kind == .unknown, act.kind == .compaction)
+    let pre = unknown ? "unknown" : (compacted ? "compaction" : "activity")
+    let (key, disc) = ("\(pre)-\(row.id)", ctx.disc("\(pre)-\(row.id)"))
     let color: ThemeColor =
-      if activity.isFailure { .failure } else if activity.kind == .policy {
-        .warning
-      } else if activity.kind == .routing { .system(.systemPurple) } else { .secondary }
+      act.isFailure
+      ? .failure
+      : act.kind == .policy ? .warning : act.kind == .routing ? .system(.systemPurple) : .secondary
     return ObservedContent {
-      let stack = NativeStack(.vertical)
-      let tail = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-      if unknown || compacted {
-        stack.backdrop = ThemeBackdrop(
-          .card(stroke: .border), in: context, radius: Theme.Radius.medium)
-      }
-      if unknown {
-        tail.append(
-          contentLabel("Unsupported", font: context.font(.caption1), color: .secondaryText))
-      } else if let status = activity.status, !status.isEmpty, !activity.isFailure {
-        tail.append(
-          contentLabel(
-            status.replacingOccurrences(of: "_", with: " ").capitalized,
-            font: context.font(.caption1), color: .secondaryText))
-      }
-      if activity.isFailure || row.isStreaming {
-        tail.append(
-          ActivityStatusView(isRunning: row.isStreaming, isFailure: activity.isFailure).makeView(
-            in: context))
-      }
+      let stack = unknown || compacted ? vCol(0).card(.card(stroke: .border), in: ctx) : vCol(0)
+      let status: String? =
+        unknown
+        ? "Unsupported"
+        : act.status.flatMap {
+          !$0.isEmpty && !act.isFailure
+            ? $0.replacingOccurrences(of: "_", with: " ").capitalized : nil
+        }
+      let badge =
+        (act.isFailure || row.isStreaming)
+        ? ActivityStatusView(isRunning: row.isStreaming, isFailure: act.isFailure).makeView(in: ctx)
+        : nil
+      let tail = hRow([status.map { ctx.muted($0, style: .caption1) }, badge])
+      let title = unknown && act.title.isEmpty ? "Unsupported item" : act.title
+      let sub =
+        unknown && act.summary.isEmpty
+        ? "This item type is not supported in the app yet." : act.summary
       stack.append(
-        ExpandableHeader(
-          isExpanded: disclosure, systemImage: activity.kind.systemImage, tint: color,
-          title: unknown && activity.title.isEmpty ? "Unsupported item" : activity.title,
-          subtitle: unknown && activity.summary.isEmpty
-            ? "This item type is not supported in the app yet." : activity.summary,
-          monospacedSubtitle: activity.kind == .command,
-          isEnabled: !activity.details.isEmpty || !row.attachments.isEmpty,
-          identifier: "\(prefix)-toggle-\(row.id)", accessory: tail
-        ).makeView(in: context))
-      if disclosure.value { stack.append(details(activity, in: context)) }
+        expandableHeader(
+          expanded: disc, symbol: act.kind.systemImage, tint: color, title: title, subtitle: sub,
+          monoSub: act.kind == .command, enabled: !act.details.isEmpty || !row.attachments.isEmpty,
+          id: "\(pre)-toggle-\(row.id)", accessory: tail, in: ctx))
+      if disc.value {
+        let note =
+          [.browser, .clientTask].contains(act.kind)
+          ? ctx.muted("Recorded activity only. Nothing runs on this device.", style: .caption1)
+          : nil
+        let files =
+          row.attachments.isEmpty
+          ? nil : AttachmentStrip(attachments: row.attachments).makeView(in: ctx)
+        let details = DetailSectionsView(sections: act.details, rowID: row.id).makeView(in: ctx)
+        stack.append(vCol([note, details, files], insets: .medium))
+      }
       return stack.named(key)
     }
   }
-  private func details(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let details = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    if [.browser, .clientTask].contains(activity.kind) {
-      details.append(
-        contentLabel(
-          "Recorded activity only. Nothing runs on this device.", font: context.font(.caption1),
-          color: .secondaryText))
+  private func systemNotice(_ act: Activity, in ctx: TabCtx) -> NativeView {
+    let body = TranscriptMarker.noticeBody(act)
+    let expanded = ctx.disc(TranscriptMarker.noticeKey(row.id))
+    return ObservedContent {
+      let head = expandableHeader(
+        expanded: expanded, symbol: TranscriptMarker.noticeSymbol(act.status),
+        title: "System: \(act.title)", enabled: body != nil, id: "system-notice-toggle-\(row.id)",
+        in: ctx)
+      let note =
+        expanded.value
+        ? body.map { txt -> NativeView in
+          let lbl = contentLabel(
+            txt, font: ctx.font(.callout), color: .secondaryText,
+            lines: TranscriptMarker.noticeLineLimit, selectable: true)
+          return vCol(0, insets: .toolbar, [lbl]).card(in: ctx)
+        } : nil
+      return vCol(Gap.extraSmall, [head, note]).named("system-notice-\(row.id)")
     }
-    details.append(
-      DetailSectionsView(sections: activity.details, rowID: row.id).makeView(in: context))
-    if !row.attachments.isEmpty {
-      details.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
+  }
+  private func activityMarker(_ act: Activity, in ctx: TabCtx) -> NativeView {
+    let (links, actions) = (ctx.taskMarkerLinks, ctx.conversationActions)
+    return ObservedContent {
+      let listed = links?.listed() ?? .hidden
+      let color = TranscriptMarker.waitsForReader(act) ? Theme.brandAccent : Theme.secondary
+      let line = hRow(Gap.small, insets: .edges(Gap.medium, Gap.extraSmall))
+      line.append(contentDivider(), share: 1)
+      line.append(contentIcon(act.kind.systemImage))
+      if TranscriptMarker.isPlanLine(act), listed.isShown {
+        line.append(
+          ctx.button(act.title, help: "Show the tasks", id: "task-marker-open-\(row.id)") {
+            links?.open(nil)
+          })
+      } else {
+        line.append(ctx.text(act.title, style: .callout, color: ctx.tint(color)))
+        let summaryView: NativeView? =
+          if let task = TranscriptMarker.task(act), listed.isShown {
+            listed.contains(task)
+              ? ctx.button(
+                act.summary, help: "Show \(act.summary) in Tasks", id: "task-marker-open-\(row.id)"
+              ) { links?.open(task) } as NativeView
+              : ctx.text(act.summary, style: .callout).tabWith {
+                $0.explain(TranscriptMarker.droppedNote(act))
+              }
+          } else if !act.summary.isEmpty {
+            TranscriptMarker.childSession(act).flatMap { session in
+              (actions.openChild ?? actions.openSession).map { open in
+                ctx.button(
+                  act.summary, help: "Open \(act.summary)", id: "subagent-marker-open-\(row.id)"
+                ) { open(session) } as NativeView
+              }
+            } ?? ctx.text(act.summary, style: .callout)
+          } else { nil }
+        if let summaryView { line.append(summaryView) }
+      }
+      line.append(contentDivider(), share: 1)
+      line.describeContent(row.text)
+      return line.named("\(act.kind == .subagentMarker ? "subagent" : "task")-marker-\(row.id)")
     }
-    return details
   }
 }
 nonisolated extension FailureRecovery {
@@ -364,120 +315,95 @@ nonisolated extension FailureRecovery {
 struct AnsweredDecisionRow {
   let row: Row
   let activity: Activity
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-    stack.append(makeHeader(in: context))
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let stack = vCol([makeHeader(in: ctx)], insets: .medium).card(in: ctx)
     for detail in activity.details {
       if detail.id == "plan" {
         stack.append(
-          contentDisclosure(
-            detail.title, expanded: RowDisclosure(context).binding("answer-plan-\(row.id)"),
-            in: context
-          ) { MarkdownView(detail.text).makeView(in: context) })
+          contentDisclosure(detail.title, expanded: ctx.disc("answer-plan-\(row.id)"), in: ctx) {
+            MarkdownView(detail.text).makeView(in: ctx)
+          })
       } else {
+        stack.append(ctx.muted(detail.title, style: .caption1))
         stack.append(
-          contentLabel(detail.title, font: context.font(.caption1), color: .secondaryText))
-        if detail.id.hasPrefix("question-") {
-          stack.append(SubmittedAnswerText(values: [detail.text]).makeView(in: context))
-        } else {
-          stack.append(contentLabel(detail.text, font: context.font(.callout), selectable: true))
-        }
+          detail.id.hasPrefix("question-")
+            ? SubmittedAnswerText(values: [detail.text]).makeView(in: ctx)
+            : contentLabel(detail.text, font: ctx.font(.callout), selectable: true))
       }
     }
     return stack.named("answered-decision-\(row.id)")
   }
-  func makeHeader(in context: NativeViewContext) -> NativeStack {
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    line.append(contentIcon(activity.status == "declined" ? "xmark.circle" : "checkmark.circle"))
-    line.append(
-      contentLabel(activity.title, font: context.font(.callout, weight: .semibold)), share: 1)
+  func makeHeader(in ctx: TabCtx) -> NativeStack {
     let harness = HarnessAppearance(harness: row.agent)
-    if harness.identifier != "fallback" {
-      line.append(contentLabel(harness.label, font: context.font(.caption1), color: .secondaryText))
-    }
-    return line
+    let badge = harness.identifier == "fallback" ? nil : ctx.muted(harness.label, style: .caption1)
+    return NativeStack.iconRow(
+      contentIcon(activity.status == "declined" ? "xmark.circle" : "checkmark.circle"),
+      ctx.text(activity.title, style: .callout, weight: .semibold), trailing: [badge],
+      spacing: Gap.small, alignment: .center)
   }
 }
 struct ErrorRowView {
   let row: Row
   let activity: Activity
   static func forkLabel(code: String?) -> String? {
-    switch code {
-    case "workspace_missing": "Continue in Another Directory\u{2026}"
-    case "session_agent_missing", "codex_compaction_model_failed": "Fork Session\u{2026}"
-    default: nil
-    }
+    code == "workspace_missing"
+      ? "Continue in Another Directory\u{2026}"
+      : code == "session_agent_missing" || code == "codex_compaction_model_failed"
+        ? "Fork Session\u{2026}" : nil
   }
-  static func isWorkspaceMissing(_ activity: Activity) -> Bool {
-    activity.detail("code") == "workspace_missing"
+  static func isWorkspaceMissing(_ act: Activity) -> Bool {
+    act.detail("code") == "workspace_missing"
   }
-  static func isNeutral(_ activity: Activity) -> Bool { activity.status == "info" }
+  static func isNeutral(_ act: Activity) -> Bool { act.status == "info" }
   private var isNeutral: Bool { Self.isNeutral(activity) }
   private var tint: ThemeColor { isNeutral ? Theme.secondary : Theme.failure }
-  static func message(for activity: Activity) -> String? {
-    activity.summary.isEmpty || activity.summary == activity.title ? nil : activity.summary
+  static func message(for act: Activity) -> String? {
+    act.summary.isEmpty || act.summary == act.title ? nil : act.summary
   }
-  private static let inlineDetails: Set<String> = ["message", "cause", "remediation"]
-  static func diagnostics(for activity: Activity) -> [DetailSection] {
-    activity.details.filter { !inlineDetails.contains($0.id) }
+  static func diagnostics(for act: Activity) -> [DetailSection] {
+    act.details.filter { !["message", "cause", "remediation"].contains($0.id) }
   }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let box = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    box.backdrop = ThemeBackdrop(
-      .card(tint: tint, stroke: tint.opacity(0.35)), in: context, radius: Theme.Radius.medium)
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
-    line.append(
-      contentIcon(
-        isNeutral ? "info.circle.fill" : "exclamationmark.octagon.fill",
-        color: tint.resolve(in: context)))
-    let body = NativeStack(
-      .vertical, spacing: Theme.Spacing.extraSmall,
-      views: [
-        contentLabel(activity.title, font: context.font(.callout, weight: .semibold)),
-        Self.message(for: activity).map {
-          contentLabel($0, font: context.font(.callout), selectable: true)
-        },
-        activity.detail("cause").map {
-          contentLabel($0, font: context.font(.callout), color: .secondaryText)
-        },
-        activity.detail("remediation").map {
-          contentLabel($0, font: Theme.codeFont, selectable: true)
-        },
-      ].compactMap { $0 })
-    line.append(body, share: 1)
-    line.append(
-      contentCopy(row.text.isEmpty ? activity.summary : row.text, label: "Copy error", in: context))
-    box.append(line)
-    let actions = FlowLayout(spacing: Theme.Spacing.small)
-    if let recovery = activity.recovery, let retry = context.conversationActions.retryFailedTurn {
-      let button = ContentAction(recovery.title, in: context) { retry(row) }
-      button.explain(recovery.help)
-      actions.addSubview(button.named("error-retry-\(row.id)"))
-    }
-    let links = ErrorRecoveryLinks(row: row, activity: activity).makeView(in: context)
-    if !links.subviews.isEmpty { actions.addSubview(links) }
-    if let remediation = activity.detail("remediation") {
-      actions.addSubview(
-        contentCopy(remediation, label: "Copy Recovery Command", showsLabel: true, in: context)
-          .named("error-copy-recovery-\(row.id)"))
-    }
-    if !actions.subviews.isEmpty { box.append(actions) }
-    let diagnostics = Self.diagnostics(for: activity)
-    if !diagnostics.isEmpty {
-      box.append(
-        contentDisclosure(
-          "View Diagnostics", expanded: RowDisclosure(context).binding("error-\(row.id)"),
-          in: context
-        ) { DetailSectionsView(sections: diagnostics, rowID: row.id).makeView(in: context) })
-    }
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let (font, recText) = (ctx.font(.callout), activity.detail("remediation"))
+    let msg = Self.message(for: activity).map { contentLabel($0, font: font, selectable: true) }
+    let rem = recText.map { contentLabel($0, font: Theme.codeFont, selectable: true) }
+    let body = vCol(
+      Gap.extraSmall,
+      [
+        ctx.text(activity.title, style: .callout, weight: .semibold), msg,
+        activity.detail("cause").map { ctx.muted($0) }, rem,
+      ])
+    let icon = contentIcon(
+      isNeutral ? "info.circle.fill" : "exclamationmark.octagon.fill", color: ctx.tint(tint))
+    let copy = contentCopy(
+      row.text.isEmpty ? activity.summary : row.text, label: "Copy error", in: ctx)
+    let line = NativeStack.iconRow(icon, body, trailing: [copy], spacing: Gap.small)
+    let links = errorRecoveryLinks(row, activity, in: ctx)
+    let actViews: [NativeView] = [
+      activity.recovery.flatMap { rec in
+        ctx.conversationActions.retryFailedTurn.map { retry in
+          ctx.button(rec.title, help: rec.help, id: "error-retry-\(row.id)") { retry(row) }
+        }
+      }, links.subviews.isEmpty ? nil : links,
+      recText.map {
+        contentCopy($0, label: "Copy Recovery Command", showsLabel: true, in: ctx)
+          .named("error-copy-recovery-\(row.id)")
+      },
+    ].compactMap(\.self)
+    let diags = Self.diagnostics(for: activity)
+    let diagView =
+      diags.isEmpty
+      ? nil
+      : contentDisclosure("View Diagnostics", expanded: ctx.disc("error-\(row.id)"), in: ctx) {
+        DetailSectionsView(sections: diags, rowID: row.id).makeView(in: ctx)
+      }
+    let actions = actViews.isEmpty ? nil : FlowLayout(spacing: Gap.small, views: actViews)
+    let box = vCol([line, actions, diagView], insets: .medium)
+      .card(.card(tint: tint, stroke: tint.opacity(0.35)), in: ctx)
     box.describeContent("\(isNeutral ? "Notice" : "Error"): \(activity.title)")
     return box.named("error-\(row.id)")
   }
 }
-
 /// Result of attempting to open a pending sign-in link on the host.
 nonisolated public enum SignInOutcome: Hashable, Sendable {
   case opened(code: String?)
@@ -488,209 +414,97 @@ struct ErrorSignInActions {
   let rowID: String
   let openSignIn: @MainActor () async -> SignInOutcome
   static let pendingCodes: Set<String> = ["databricks_sign_in_pending"]
-  func makeView(in context: NativeViewContext) -> NativeView {
-    SignInPanel(model: self, context: context)
-  }
+  func makeView(in ctx: TabCtx) -> NativeView { SignInPanel(model: self, context: ctx) }
   static func display(_ outcome: SignInOutcome, previousCode: String?) -> (String?, String?) {
     switch outcome {
     case .opened(let code): (code, nil)
     case .notPending:
       (nil, "No sign-in is pending in the terminal any more. Try sending your message again.")
-    case .failed(let message):
-      (previousCode, "Could not reach the host for a fresh link: \(message)")
+    case .failed(let msg): (previousCode, "Could not reach the host for a fresh link: \(msg)")
     }
   }
 }
 private final class SignInPanel: NativeSlot {
-  private let model: ErrorSignInActions
-  private let context: NativeViewContext
+  private let (model, ctx): (ErrorSignInActions, TabCtx)
   private var request: Task<Void, Never>?
-  private var code: String?
-  private var note: String?
-  init(model: ErrorSignInActions, context: NativeViewContext) {
-    (self.model, self.context) = (model, context)
+  private var (code, note): (String?, String?) = (nil, nil)
+  init(model: ErrorSignInActions, context: TabCtx) {
+    (self.model, self.ctx) = (model, context)
     super.init(frame: .zero)
     refresh()
   }
   required init?(coder: NSCoder) { nil }
   isolated deinit { request?.cancel() }
   private func refresh() {
-    let box = NativeStack(.vertical, spacing: Theme.Spacing.small)
-    let line = FlowLayout(spacing: Theme.Spacing.small)
-    let button = ContentAction(
+    let btn = ctx.button(
       request == nil ? "Open Sign-In Link" : "Fetching Link…", symbol: "arrow.up.forward.square",
-      in: context
-    ) { [weak self] in self?.fetch() }
-    button.isEnabled = request == nil && context.isEnabled
-    line.addSubview(button.named("error-sign-in-\(model.rowID)"))
+      id: "error-sign-in-\(model.rowID)", enabled: request == nil
+    ) { [weak self] in
+      guard let self, request == nil else { return }
+      note = nil
+      request = Task { [weak self, model] in
+        let outcome = await model.openSignIn()
+        guard let self, !Task.isCancelled else { return }
+        request = nil
+        (code, note) = ErrorSignInActions.display(outcome, previousCode: code)
+        refresh()
+      }
+      refresh()
+    }
+    let line = FlowLayout(spacing: Gap.small, views: [btn])
     if let code {
-      line.addSubview(
-        contentCopy(code, label: "Copy Code \(code)", showsLabel: true, in: context).named(
-          "error-sign-in-code-\(model.rowID)"))
+      let btn = contentCopy(code, label: "Copy Code \(code)", showsLabel: true, in: ctx)
+      line.addSubview(btn.named("error-sign-in-code-\(model.rowID)"))
     }
-    box.append(line)
-    if let note {
-      box.append(
-        contentLabel(note, font: context.font(.callout), color: .secondaryText).named(
-          "error-sign-in-note-\(model.rowID)"))
-    }
-    content = box
-  }
-  private func fetch() {
-    guard request == nil else { return }
-    note = nil
-    request = Task { [weak self, model] in
-      let outcome = await model.openSignIn()
-      guard let self, !Task.isCancelled else { return }
-      self.request = nil
-      (self.code, self.note) = ErrorSignInActions.display(outcome, previousCode: self.code)
-      self.refresh()
-    }
-    refresh()
+    content = vCol([line, note.map { ctx.muted($0).named("error-sign-in-note-\(model.rowID)") }])
   }
 }
-struct ErrorRecoveryLinks {
-  let row: Row
-  let activity: Activity
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let actions = context.conversationActions
-    let code = activity.detail("code")
-    let stack = FlowLayout(spacing: Theme.Spacing.small)
-    if let open = actions.openSignIn, ErrorSignInActions.pendingCodes.contains(code ?? "") {
-      stack.addSubview(ErrorSignInActions(rowID: row.id, openSignIn: open).makeView(in: context))
-    }
-    if let label = ErrorRowView.forkLabel(code: code), let fork = actions.forkToRecover {
-      let elsewhere = ErrorRowView.isWorkspaceMissing(activity)
-      stack.addSubview(
-        ContentAction(label, symbol: elsewhere ? "folder" : "arrow.triangle.branch", in: context) {
-          fork(elsewhere)
-        }.named("error-fork-\(row.id)"))
-    }
-    return stack
+func errorRecoveryLinks(_ row: Row, _ activity: Activity, in ctx: TabCtx) -> NativeView {
+  let (actions, code) = (ctx.conversationActions, activity.detail("code"))
+  let stack = FlowLayout(spacing: Gap.small)
+  if let open = actions.openSignIn, ErrorSignInActions.pendingCodes.contains(code ?? "") {
+    stack.addSubview(ErrorSignInActions(rowID: row.id, openSignIn: open).makeView(in: ctx))
   }
+  if let label = ErrorRowView.forkLabel(code: code), let fork = actions.forkToRecover {
+    let elsewhere = ErrorRowView.isWorkspaceMissing(activity)
+    let sym = elsewhere ? "folder" : "arrow.triangle.branch"
+    stack.addSubview(ctx.button(label, symbol: sym, id: "error-fork-\(row.id)") { fork(elsewhere) })
+  }
+  return stack
 }
 nonisolated enum TranscriptMarker {
-  static func noticeSymbol(_ kind: String?) -> String {
-    switch kind {
-    case "task_completed": "checkmark.circle"
-    case "task_failed": "exclamationmark.circle"
-    case "task_cancelled", "interrupted": "nosign"
-    case "timer_fired": "bell"
-    case "terminal_idle": "apple.terminal"
-    default: "info.circle"
-    }
-  }
+  private static let map: [String: String] = [
+    "task_completed": "checkmark.circle", "task_failed": "exclamationmark.circle",
+    "task_cancelled": "nosign", "interrupted": "nosign", "timer_fired": "bell",
+    "terminal_idle": "apple.terminal",
+  ]
+  static func noticeSymbol(_ key: String?) -> String { key.flatMap { map[$0] } ?? "info.circle" }
   static let noticeLineLimit = 24
   static func noticeKey(_ rowID: String) -> String { "notice-\(rowID)" }
-  static func noticeBody(_ activity: Activity) -> String? {
-    guard let body = activity.detail("body"),
-      !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else { return nil }
-    return body
+  static func noticeBody(_ act: Activity) -> String? {
+    act.detail("body").flatMap { $0.trimmed.isEmpty ? nil : $0 }
   }
-  static func childSession(_ activity: Activity) -> String? {
-    guard activity.kind == .subagentMarker else { return nil }
-    return activity.detail("session")
+  static func childSession(_ act: Activity) -> String? {
+    act.kind == .subagentMarker ? act.detail("session") : nil
   }
-  static func waitsForReader(_ activity: Activity) -> Bool {
-    activity.kind == .taskMarker && activity.status == "needs_input"
+  private static func isTask(_ act: Activity, _ val: String) -> Bool {
+    act.kind == .taskMarker && act.status == val
   }
-  static func isPlanLine(_ activity: Activity) -> Bool {
-    activity.kind == .taskMarker && activity.status == "plan"
+  static func waitsForReader(_ act: Activity) -> Bool { isTask(act, "needs_input") }
+  static func isPlanLine(_ act: Activity) -> Bool { isTask(act, "plan") }
+  static func task(_ act: Activity) -> String? {
+    act.kind == .taskMarker && !isPlanLine(act) ? act.detail("task") : nil
   }
-  static func task(_ activity: Activity) -> String? {
-    guard activity.kind == .taskMarker, !isPlanLine(activity) else { return nil }
-    return activity.detail("task")
-  }
-  @MainActor static func tasksAction(_ activity: Activity, rowID: String, links: TaskMarkerLinks?)
+  @MainActor static func tasksAction(_ act: Activity, rowID: String, links: TaskMarkerLinks?)
     -> CLIAction?
   {
     guard let links else { return nil }
-    let listed = links.listed()
-    guard listed.isShown else { return nil }
-    let task = Self.task(activity)
-    guard isPlanLine(activity) || task.map(listed.contains) == true else { return nil }
-    return CLIAction(
-      title: "Show in Tasks", systemImage: "checklist", identifier: "task-marker-open-\(rowID)",
-      perform: { links.open(task) })
+    let (listed, task) = (links.listed(), Self.task(act))
+    guard listed.isShown, isPlanLine(act) || task.map(listed.contains) == true else { return nil }
+    return CLIAction("Show in Tasks", "checklist", "task-marker-open-\(rowID)") { links.open(task) }
   }
-  static func droppedNote(_ activity: Activity) -> String {
-    let list = activity.detail("list") == "The agent's tasks" ? "task list" : "plan"
-    let note = activity.detail("text").map { "\($0) \u{00B7} " } ?? ""
-    return "\(note)No longer in the \(list)"
-  }
-}
-extension ActivityRowView {
-  fileprivate func systemNotice(_ activity: Activity, in context: NativeViewContext) -> NativeView {
-    let body = TranscriptMarker.noticeBody(activity)
-    let expanded = RowDisclosure(context).binding(TranscriptMarker.noticeKey(row.id))
-    return ObservedContent {
-      let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
-      stack.append(
-        ExpandableHeader(
-          isExpanded: expanded, systemImage: TranscriptMarker.noticeSymbol(activity.status),
-          title: activity.title, titleLead: "System:", isEnabled: body != nil,
-          identifier: "system-notice-toggle-\(row.id)"
-        ).makeView(in: context))
-      if let body, expanded.value {
-        let detail = NativeStack(
-          .vertical, insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
-        detail.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-        detail.append(
-          contentLabel(
-            body, font: context.font(.callout), color: .secondaryText,
-            lines: TranscriptMarker.noticeLineLimit, selectable: true))
-        stack.append(detail)
-      }
-      return stack.named("system-notice-\(row.id)")
-    }
-  }
-  fileprivate func activityMarker(_ activity: Activity, in context: NativeViewContext) -> NativeView
-  {
-    let (links, actions) = (context.taskMarkerLinks, context.conversationActions)
-    return ObservedContent {
-      let listed = links?.listed() ?? .hidden
-      let color = TranscriptMarker.waitsForReader(activity) ? Theme.brandAccent : Theme.secondary
-      let line = NativeStack(
-        .horizontal, spacing: Theme.Spacing.small,
-        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.extraSmall),
-        alignment: .center)
-      line.append(contentDivider(), share: 1)
-      line.append(contentIcon(activity.kind.systemImage))
-      if TranscriptMarker.isPlanLine(activity), listed.isShown {
-        let button = ContentAction(activity.title, in: context) { links?.open(nil) }
-        button.explain("Show the tasks")
-        line.append(button.named("task-marker-open-\(row.id)"))
-      } else {
-        line.append(
-          contentLabel(
-            activity.title, font: context.font(.callout), color: color.resolve(in: context)))
-        if let task = TranscriptMarker.task(activity), listed.isShown {
-          if listed.contains(task) {
-            let button = ContentAction(activity.summary, in: context) { links?.open(task) }
-            button.explain("Show \(activity.summary) in Tasks")
-            line.append(button.named("task-marker-open-\(row.id)"))
-          } else {
-            let text = contentLabel(activity.summary, font: context.font(.callout))
-            text.explain(TranscriptMarker.droppedNote(activity))
-            line.append(text)
-          }
-        } else if !activity.summary.isEmpty {
-          if let session = TranscriptMarker.childSession(activity),
-            let open = actions.openChild ?? actions.openSession
-          {
-            let button = ContentAction(activity.summary, in: context) { open(session) }
-            button.explain("Open \(activity.summary)")
-            line.append(button.named("subagent-marker-open-\(row.id)"))
-          } else {
-            line.append(contentLabel(activity.summary, font: context.font(.callout)))
-          }
-        }
-      }
-      line.append(contentDivider(), share: 1)
-      line.describeContent(row.text)
-      return line.named(
-        activity.kind == .subagentMarker ? "subagent-marker-\(row.id)" : "task-marker-\(row.id)")
-    }
+  static func droppedNote(_ act: Activity) -> String {
+    let list = act.detail("list") == "The agent's tasks" ? "task list" : "plan"
+    return "\(act.detail("text").map { "\($0) \u{00B7} " } ?? "")No longer in the \(list)"
   }
 }

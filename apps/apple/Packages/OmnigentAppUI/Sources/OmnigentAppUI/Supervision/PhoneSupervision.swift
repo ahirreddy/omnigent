@@ -219,9 +219,7 @@ public enum SupervisionNotificationCategories {
       await refreshAuthorization()
     }
     /// Whether notifications may be shown.
-    public var isAllowed: Bool {
-      [.authorized, .provisional, .ephemeral].contains(authorization)
-    }
+    public var isAllowed: Bool { [.authorized, .provisional, .ephemeral].contains(authorization) }
     /// Posts what the core decided to notify for `connection`.
     public func deliverPending(from connection: ConnectionStore) async {
       guard let notifications = connection.notifications, isAllowed,
@@ -270,14 +268,11 @@ public enum SupervisionNotificationCategories {
     }
     @discardableResult private func post(_ content: SupervisionContent) async -> Bool {
       let note = UNMutableNotificationContent()
-      (note.title, note.body) = (content.title, content.body)
-      (note.threadIdentifier, note.categoryIdentifier) = (
-        content.threadIdentifier, content.category.rawValue
-      )
-      (note.userInfo, note.targetContentIdentifier) = (
-        content.payload.userInfo, content.payload.openSessionID
-      )
-      (note.sound, note.interruptionLevel) = (.default, .active)
+      (note.title, note.body, note.sound) = (content.title, content.body, .default)
+      (note.interruptionLevel, note.threadIdentifier) = (.active, content.threadIdentifier)
+      note.categoryIdentifier = content.category.rawValue
+      note.userInfo = content.payload.userInfo
+      note.targetContentIdentifier = content.payload.openSessionID
       do {
         try await UNUserNotificationCenter.current().add(
           UNNotificationRequest(identifier: content.identifier, content: note, trigger: nil))
@@ -426,17 +421,14 @@ public enum SupervisionNotificationCategories {
   /// Owns notification delivery, pairing and Settings routing for one connected scene.
   @MainActor public final class PhoneSupervisionScene {
     private let supervision: PhoneSupervision
-    private let selection: NativeValue<SidebarDestination?>
+    private let selection: NativeValue<NavTarget?>
     private let onPair: @MainActor (PhoneRelayLink) -> Void
     private let settings: PhoneSettingsHost
-    private let changes = NativeObservation()
-    private let preferences = SettingsDefaultsMonitor()
-    private var context = NativeViewContext()
-    private var session: ServerSession?
-    private var last: Notifications?
-    private var pendingPairing: URL?
-    private var reconnect: NativeView?
+    private let (changes, preferences) = (Watch(), SettingsDefaultsMonitor())
     private let workspace = NativeValue.local(true)
+    private var context = ViewContext()
+    private var (session, last): (ServerSession?, Notifications?) = (nil, nil)
+    private var (pendingPairing, reconnect): (URL?, NativeView?) = (nil, nil)
     private static let workspaceKey = "omnigent.phone.prefersPairedWorkspace"
     /// Connects the scene’s sidebar selection and pairing handler to phone supervision.
     public init(
@@ -501,8 +493,6 @@ public enum SupervisionNotificationCategories {
         return nil
       }
       if reconnect == nil {
-        let column = NativeStack(spacing: 14, insets: .init(24), alignment: .center)
-        column.appendSpace()
         let scan = ContentAction("Scan Pairing Code", in: context) { [weak self] in
           self?.context.presentSheet("Scan Pairing Code", showsDone: false) { [weak self] sheet in
             PairingScannerSheet(validator: .app) { [weak self] server in
@@ -513,24 +503,23 @@ public enum SupervisionNotificationCategories {
         }
         scan.configuration = .filled()
         scan.configuration?.title = "Scan Pairing Code"
-        for view in [
-          contentIcon("laptopcomputer", size: 42), context.formHeading("Reconnect to your Mac"),
-          context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
-          scan.named("scan-pairing-code"),
-          ContentAction("Use another connection", in: context) { [weak self] in
-            self?.choosePairedWorkspace(false)
-          }.named("choose-connection"),
-        ] { column.append(view) }
-        column.appendSpace()
-        reconnect = column
+        reconnect = NativeStack.centered(
+          spacing: 14, insets: .init(24),
+          views: [
+            contentIcon("laptopcomputer", size: 42), context.formHeading("Reconnect to your Mac"),
+            context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
+            scan.named("scan-pairing-code"),
+            ContentAction("Use another connection", in: context) { [weak self] in
+              self?.choosePairedWorkspace(false)
+            }.named("choose-connection"),
+          ])
       }
       return reconnect
     }
     private struct Notifications: Equatable {
       let connection: ObjectIdentifier?
       let allowed: Bool
-      let badge: Int
-      let pending: Int
+      let badge, pending: Int
       let tapped: SupervisionPayload?
     }
     /// Schedules the scene's background check and gives active streams their grace period.
@@ -589,7 +578,7 @@ public enum SupervisionNotificationCategories {
   }
   struct PhoneNotificationSettingsView {
     let supervision: PhoneSupervision
-    func makeView(in context: NativeViewContext) -> NativeView {
+    func makeView(in context: ViewContext) -> NativeView {
       let form = NativeStack(spacing: 18, insets: .init(16))
       form.append(
         ObservedContent {

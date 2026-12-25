@@ -12,50 +12,12 @@ use crate::terminal::{
 };
 
 const CREDENTIAL_HEADERS: [&str; 3] = ["Authorization", DATABRICKS_ORG_HEADER, "Cookie"];
-
 pub(super) type Credentialed = (HttpRequest, u64, Option<super::routing::Addressing>);
 
 pub(super) const fn invalid_request(detail: String) -> TerminalError {
     TerminalError::InvalidRequest { detail }
 }
-
 impl<T: HttpTransport> ClientCore<T> {
-    pub(super) fn credentialed_request<E>(
-        &self,
-        build: impl FnOnce(Url) -> Result<HttpRequest, E>,
-        not_connected: E,
-        invalid: impl Fn(String) -> E,
-    ) -> Result<Credentialed, E> {
-        let state = lock(&self.state);
-        let Some(connection) = state
-            .connection
-            .as_ref()
-            .filter(|connection| connection.is_connected())
-        else {
-            return Err(not_connected);
-        };
-        let server = connection.endpoint();
-        let root = Url::parse(&format!("{}{}", server.origin(), server.mount()))
-            .map_err(|error| invalid(format!("the server URL cannot be parsed: {error}")))?;
-        let mut request = build(root)?;
-        let credentials = connection
-            .request("GET", "/v1/info", &[], "application/json")
-            .map_err(|error| invalid(error.to_string()))?;
-        request.headers.extend(
-            credentials
-                .headers
-                .into_iter()
-                .filter(|header| CREDENTIAL_HEADERS.contains(&header.name.as_str())),
-        );
-        let addressing = super::requests::address_built_request(&state, &mut request);
-        Ok((request, state.epoch, addressing))
-    }
-
-    pub(super) fn is_current_epoch(&self, epoch: u64) -> bool {
-        let state = lock(&self.state);
-        state.epoch == epoch && state.is_connected()
-    }
-
     pub(super) async fn send_credentialed<R, E>(
         &self,
         (request, epoch, addressing): Credentialed,
@@ -73,19 +35,6 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         decoded
     }
-
-    fn terminal_request(
-        &self,
-        session_id: &str,
-        build: impl FnOnce(&TerminalEndpoint) -> Result<HttpRequest, TerminalError>,
-    ) -> Result<Credentialed, TerminalError> {
-        self.credentialed_request(
-            |root| build(&TerminalEndpoint::new(root, session_id)?),
-            TerminalError::NotConnected,
-            invalid_request,
-        )
-    }
-
     async fn send_terminal<R>(
         &self,
         prepared: Credentialed,
@@ -99,81 +48,51 @@ impl<T: HttpTransport> ClientCore<T> {
         )
         .await
     }
-
-    /// Every terminal of `session_id`, oldest first (the agent's own terminal leads).
-    pub async fn list_terminals(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<TerminalResource>, TerminalError> {
-        let mut terminals = Vec::new();
-        let mut query = ListTerminals::default();
-        let mut cursors = BTreeSet::new();
+}
+client_methods! {
+    pub(super) fn credentialed_request [E] (&self, build: impl FnOnce(Url) -> Result<HttpRequest, E>, not_connected: E, invalid: impl Fn(String) -> E) -> Result<Credentialed, E> => {
+        let state = lock(&self.state);
+        let Some(connection) = state.connection.as_ref().filter(|c| c.is_connected()) else { return Err(not_connected); };
+        let server = connection.endpoint();
+        let root = Url::parse(&format!("{}{}", server.origin(), server.mount()))
+            .map_err(|e| invalid(format!("the server URL cannot be parsed: {e}")))?;
+        let mut request = build(root)?;
+        let credentials = connection.request("GET", "/v1/info", &[], "application/json").map_err(|e| invalid(e.to_string()))?;
+        request.headers.extend(credentials.headers.into_iter().filter(|h| CREDENTIAL_HEADERS.contains(&h.name.as_str())));
+        let addressing = super::requests::address_built_request(&state, &mut request);
+        Ok((request, state.epoch, addressing))
+    };
+    pub(super) fn is_current_epoch(&self, epoch: u64) -> bool => {
+        let state = lock(&self.state);
+        state.epoch == epoch && state.is_connected()
+    };
+    fn terminal_request(&self, session_id: &str, build: impl FnOnce(&TerminalEndpoint) -> Result<HttpRequest, TerminalError>) -> Result<Credentialed, TerminalError> =>
+        self.credentialed_request(|root| build(&TerminalEndpoint::new(root, session_id)?), TerminalError::NotConnected, invalid_request);
+    pub async fn list_terminals(&self, session_id: &str) -> raw Result<Vec<TerminalResource>, TerminalError> => {
+        let (mut terminals, mut query, mut cursors) = (Vec::new(), ListTerminals::default(), BTreeSet::new());
         loop {
-            let prepared =
-                self.terminal_request(session_id, |endpoint| endpoint.list_request(&query))?;
+            let prepared = self.terminal_request(session_id, |e| e.list_request(&query))?;
             let page = self.send_terminal(prepared, list_response).await?;
             terminals.extend(page.terminals);
             match page.last_id {
                 Some(last) if page.has_more => {
                     if !cursors.insert(last.clone()) {
-                        return Err(TerminalError::MalformedResponse {
-                            detail: format!("the terminal list cursor {last:?} repeated"),
-                        });
+                        return Err(TerminalError::MalformedResponse { detail: format!("the terminal list cursor {last:?} repeated") });
                     }
                     query.after = Some(last);
                 }
                 _ => return Ok(terminals),
             }
         }
-    }
-
-    /// Launches (or, for a known session key, returns) a terminal of `session_id`.
-    pub async fn create_terminal(
-        &self,
-        session_id: &str,
-        create: &CreateTerminal,
-    ) -> Result<TerminalResource, TerminalError> {
-        let prepared =
-            self.terminal_request(session_id, |endpoint| endpoint.create_request(create))?;
-        self.send_terminal(prepared, resource_response).await
-    }
-
-    /// Reads a terminal's jobs from its session runner.
-    pub async fn terminal_shell_activity(
-        &self,
-        session_id: &str,
-        terminal_id: &str,
-    ) -> Result<ShellActivity, TerminalError> {
-        let prepared = self.terminal_request(session_id, |endpoint| {
-            endpoint.shell_activity_request(terminal_id)
-        })?;
-        self.send_terminal(prepared, shell_activity_response).await
-    }
-
-    /// Closes a terminal of `session_id`.
-    pub async fn delete_terminal(
-        &self,
-        session_id: &str,
-        terminal_id: &str,
-    ) -> Result<DeleteOutcome, TerminalError> {
-        let prepared =
-            self.terminal_request(session_id, |endpoint| endpoint.delete_request(terminal_id))?;
-        self.send_terminal(prepared, |result| delete_response(terminal_id, result))
-            .await
-    }
-
-    /// The attach WebSocket upgrade for `terminal_id`, with the connection's current bearer and org header (a rotated bearer is used from the next attempt on).
-    pub fn terminal_attach_request(
-        &self,
-        session_id: &str,
-        terminal_id: &str,
-        options: &AttachOptions,
-    ) -> Result<HttpRequest, TerminalError> {
-        self.terminal_request(session_id, |endpoint| {
-            endpoint.attach_request(terminal_id, options)
-        })
-        .map(|(request, _, _)| request)
-    }
+    };
+    pub async fn create_terminal(&self, session_id: &str, create: &CreateTerminal) -> raw Result<TerminalResource, TerminalError> =>
+        self.send_terminal(self.terminal_request(session_id, |e| e.create_request(create))?, resource_response).await;
+    pub async fn terminal_shell_activity(&self, session_id: &str, terminal_id: &str) -> raw Result<ShellActivity, TerminalError> =>
+        self.send_terminal(self.terminal_request(session_id, |e| e.shell_activity_request(terminal_id))?, shell_activity_response).await;
+    pub async fn delete_terminal(&self, session_id: &str, terminal_id: &str) -> raw Result<DeleteOutcome, TerminalError> =>
+        self.send_terminal(self.terminal_request(session_id, |e| e.delete_request(terminal_id))?, |r| delete_response(terminal_id, r)).await;
+    pub fn terminal_attach_request(&self, session_id: &str, terminal_id: &str, options: &AttachOptions) -> Result<HttpRequest, TerminalError> =>
+        self.terminal_request(session_id, |e| e.attach_request(terminal_id, options)).map(|(r, _, _)| r);
 }
 
 #[cfg(test)]
@@ -182,7 +101,6 @@ mod tests {
     use crate::client::test_support::prelude::*;
     use crate::terminal::attach_options;
     const TERMINALS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/terminals";
-
     #[test]
     fn terminal_crud_and_pagination_cycle() {
         let t = RouteTransport::with_prefix(MOUNT, false);
@@ -231,7 +149,6 @@ mod tests {
             .queue_ok("GET", TERMINALS, [pg("a"), pg("b"), pg("a")]);
         chk! { run(core.list_terminals("conv_a")) => Err(TerminalError::MalformedResponse { detail }) if detail.contains("repeated"); }
     }
-
     #[test]
     fn terminal_attach_auth_and_disconnect() {
         let t = RouteTransport::with_prefix(MOUNT, false);
@@ -245,10 +162,8 @@ mod tests {
             )
             .unwrap();
         asserts! {
-            att.url.starts_with("wss://");
-            att.url.contains("read_only=true");
-            att.url.contains("omnigent_slice_key=host_1");
-            header(&att, "Authorization").is_some();
+            att.url.starts_with("wss://"); att.url.contains("read_only=true");
+            att.url.contains("omnigent_slice_key=host_1"); header(&att, "Authorization").is_some();
         }
         chk! { run(c1.list_terminals("conv_a")) => Err(TerminalError::Unauthorized { .. }); }
         let t2 = RouteTransport::with_prefix(MOUNT, false);

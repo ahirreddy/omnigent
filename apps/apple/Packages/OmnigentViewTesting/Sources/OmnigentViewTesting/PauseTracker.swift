@@ -1,54 +1,36 @@
 #if os(macOS)
   import Foundation
   import os
-
-  /// The test bundle's load calls this from C, before any view pauses.
-  @_cdecl("omnigent_view_testing_track_pauses")
-  func trackPauses() {
-    PauseTracker.install()
-  }
-
-  /// When the views' timed pauses end. Omnigent's views announce each pause as it begins (the
-  /// test bundle's load asks them to), since the Swift runtime shows a test no `Task.sleep`.
+  @_cdecl("omnigent_view_testing_track_pauses") func trackPauses() { PauseTracker.install() }
   enum PauseTracker {
-    /// The notification the views post, and the key of its length in seconds.
     static let pauseBegan = Notification.Name("OmnigentPauseBegan")
     static let secondsKey = "seconds"
     private static let ends = OSAllocatedUnfairLock(initialState: [CFAbsoluteTime]())
     private static let installation = OSAllocatedUnfairLock(initialState: false)
-    /// How long past its end a pause still counts: on a busy machine the paused work wakes late.
     static let wakeGrace: Double = 0.05
-
-    /// Starts listening, once.
     static func install() {
-      let isFirst = installation.withLock { installed in
-        defer { installed = true }
-        return !installed
+      guard
+        installation.withLock({ installed in
+          defer { installed = true }
+          return !installed
+        })
+      else { return }
+      NotificationCenter.default.addObserver(forName: pauseBegan, object: nil, queue: nil) { note in
+        if let seconds = note.userInfo?[secondsKey] as? Double, seconds > 0 {
+          noteEnd(CFAbsoluteTimeGetCurrent() + seconds + wakeGrace)
+        }
       }
-      guard isFirst else { return }
-      let center = NotificationCenter.default
-      center.addObserver(forName: pauseBegan, object: nil, queue: nil, using: notePause)
     }
-
-    /// Notes when an announced pause ends.
-    private static func notePause(_ note: Notification) {
-      guard let seconds = note.userInfo?[secondsKey] as? Double, seconds > 0 else { return }
-      noteEnd(CFAbsoluteTimeGetCurrent() + seconds + wakeGrace)
-    }
-
-    /// Keeps an end, dropping those already passed.
     static func noteEnd(_ end: CFAbsoluteTime) {
       let now = CFAbsoluteTimeGetCurrent()
-      ends.withLock { ends in
-        ends.removeAll { $0 <= now }
-        ends.append(end)
+      ends.withLock {
+        $0.removeAll { $0 <= now }
+        $0.append(end)
       }
     }
-
-    /// Whether a pause ends from now until `deadline`.
     static func hasPause(endingBefore deadline: CFAbsoluteTime) -> Bool {
       let now = CFAbsoluteTimeGetCurrent()
-      return ends.withLock { ends in ends.contains { $0 > now && $0 < deadline } }
+      return ends.withLock { $0.contains { $0 > now && $0 < deadline } }
     }
   }
 #endif

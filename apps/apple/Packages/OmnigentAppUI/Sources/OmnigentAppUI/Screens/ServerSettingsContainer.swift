@@ -52,13 +52,12 @@ public struct ServerSettingsContainer {
     view.show(source, in: context)
   }
   private final class Mounted: NativeSlot {
-    let fields = Fields()
-    private let changes = NativeObservation()
-    private var account: SettingsSearchAccount?
+    let (fields, changes) = (Fields(), Watch())
+    var account: SettingsSearchAccount?
     var source: ServerSettingsView?
-    weak var detail: NativeView?
     var pane: ServerSettingsPane?
-    func show(_ container: ServerSettingsContainer, in context: NativeViewContext) {
+    weak var detail: NativeView?
+    func show(_ container: ServerSettingsContainer, in context: ViewContext) {
       changes.observe { [weak self] in
         guard let self else { return }
         let servers = container.connections()
@@ -103,11 +102,9 @@ public struct ServerSettingsContainer {
         let config = ServerSettingsView(
           state: state, selectedServer: selected.selected, selectedPane: selected.pane,
           actions: store.map {
-            let open: (@MainActor (String) -> Void)? =
-              container.openSession.flatMap { open in
-                container.fields.selected.flatMap(URL.init(string:)).map { url in { open(url, $0) }
-                }
-              }
+            let open: IDAction? = container.openSession.flatMap { open in
+              container.fields.selected.flatMap(URL.init(string:)).map { url in { open(url, $0) } }
+            }
             return ServerSettingsWiring(
               store: $0, connection: connection, openSession: open,
               openWebSettings: container.openWebSettings, signOut: container.signOut
@@ -137,17 +134,16 @@ public struct ServerSettingsContainer {
         if let content, self.account == account {
           config.update(content, in: context)
         } else {
-          self.account = account
-          content = config.makeView(in: context)
+          (self.account, content) = (account, config.makeView(in: context))
         }
         source = config
         if let detail, let pane { config.updatePane(pane, view: detail, in: context) }
       }
     }
   }
-  static func pushed(
-    _ pane: ServerSettingsPane, from root: NativeView, in context: NativeViewContext
-  ) -> NativeView? {
+  static func pushed(_ pane: ServerSettingsPane, from root: NativeView, in context: ViewContext)
+    -> NativeView?
+  {
     guard let root = root as? Mounted, let source = root.source else { return nil }
     let detail = source.makePane(pane, in: context)
     (root.pane, root.detail) = (pane, detail)
@@ -195,9 +191,7 @@ public struct ServerSettingsContainer {
   public static func searchServerURL(
     navigator: SettingsNavigator,
     connections: [ConnectionStore] = SupervisionConnections.shared.connections
-  ) -> String? {
-    searchConnection(connections, navigator: navigator)?.connectedServer?.baseUrl
-  }
+  ) -> String? { searchConnection(connections, navigator: navigator)?.connectedServer?.baseUrl }
   /// The selected account's panes, with universally available panes while its read is pending.
   public static func searchablePanes(
     navigator: SettingsNavigator,
@@ -229,63 +223,55 @@ struct SettingsSearchAccount: Hashable {
   private let connectionID: ObjectIdentifier
   init?(_ connection: ConnectionStore?) {
     guard let connection, let server = connection.connectedServer else { return nil }
-    (serverURL, accountID, connectionID) = (
-      server.baseUrl, server.accountId, ObjectIdentifier(connection)
-    )
+    (serverURL, accountID) = (server.baseUrl, server.accountId)
+    connectionID = ObjectIdentifier(connection)
   }
 }
 struct ServerSettingsWiring {
   let store: ServerSettingsStore
   let connection: ConnectionStore?
-  let openSession: (@MainActor (String) -> Void)?
+  let openSession: IDAction?
   let openWebSettings: @MainActor (ServerSettingsPane) -> Void
   let signOut: @MainActor (ConnectionStore) -> Void
   func actions() -> ServerSettingsActions {
     let info = store.info.value
-    var actions = ServerSettingsActions()
-    (actions.load, actions.openInBrowser, actions.changePassword, actions.saveTitleInstructions) = (
-      asyncAction(load), openWebSettings, store.changePassword(current:new:),
-      store.saveTitleInstructions
-    )
-    actions.loadServer = asyncAction {
+    var act = ServerSettingsActions()
+    (act.load, act.openInBrowser) = (asyncAction(load), openWebSettings)
+    act.changePassword = store.changePassword(current:new:)
+    act.saveTitleInstructions = store.saveTitleInstructions
+    act.loadServer = asyncAction {
       if store.info.value == nil, !store.info.isLoading { await store.loadInfo() }
     }
-    actions.connectMCP = { await store.connectMCPService($0.id, token: $1) }
-    actions.disconnectMCP = asyncAction { await store.disconnectMCPService($0.id) }
-    actions.disconnectProvider = asyncAction { await store.disconnectProvider($0.id) }
-    actions.testMCP = { service in
+    act.connectMCP = { await store.connectMCPService($0.id, token: $1) }
+    act.disconnectMCP = asyncAction { await store.disconnectMCPService($0.id) }
+    act.disconnectProvider = asyncAction { await store.disconnectProvider($0.id) }
+    act.resetPassword = { await store.resetPassword($0.id) }
+    act.removeMember = asyncAction { await store.removeMember($0.id) }
+    act.testMCP = { service in
       do throws(CoreError) {
         let tools = try await store.testMCPService(service.id)
         return tools.isEmpty
           ? "Connected; no tools listed." : "Tools: \(tools.joined(separator: ", "))"
       } catch { return "Test failed: \(error.message)" }
     }
-    actions.importSessions = {
-      await store.importSessions(
-        hostID: $0, source: $1, limit: UInt32(clamping: $2), sessionID: $3
-      ).map(ServerSettingsAdapter.importSummary)
+    act.importSessions = {
+      await store.importSessions(hostID: $0, source: $1, limit: UInt32(clamping: $2), sessionID: $3)
+        .map(ServerSettingsAdapter.importSummary)
     }
-    actions.resetPassword = { await store.resetPassword($0.id) }
-    actions.removeMember = asyncAction { await store.removeMember($0.id) }
-    if info?.accountsEnabled == true { actions.invite = store.invite(isAdmin:) }
-    actions.addPolicy = { template, name, values in
+    if info?.accountsEnabled == true { act.invite = store.invite(isAdmin:) }
+    act.setPolicyEnabled = asyncAction { await store.setPolicyEnabled($0.id, $1) }
+    act.deletePolicy = asyncAction { await store.deletePolicy($0.id) }
+    act.changeSharing = asyncAction { await store.updateSharing(ServerSettingsAdapter.update($0)) }
+    act.addPolicy = { template, name, values in
       guard let entry = store.policyRegistry.value?.first(where: { $0.handler == template.id })
       else { return false }
       return await store.addPolicy(entry, name: name, values: values)
     }
-    actions.setPolicyEnabled = asyncAction { await store.setPolicyEnabled($0.id, $1) }
-    actions.deletePolicy = asyncAction { await store.deletePolicy($0.id) }
-    actions.changeSharing = asyncAction {
-      await store.updateSharing(ServerSettingsAdapter.update($0))
-    }
-    (
-      actions.unarchive, actions.delete, actions.discoverArchivedProjects, actions.loadMoreArchived,
-      actions.advisor, actions.openSession
-    ) = (
-      asyncAction(store.unarchive), asyncAction(store.delete), store.discoverArchivedProjects,
-      asyncAction(store.loadMoreArchived), AdvisorMapping.actions(advisor), openSession
-    )
-    actions.selectArchiveProject = asyncAction { choice in
+    (act.unarchive, act.delete) = (asyncAction(store.unarchive), asyncAction(store.delete))
+    act.discoverArchivedProjects = store.discoverArchivedProjects
+    act.loadMoreArchived = asyncAction(store.loadMoreArchived)
+    (act.advisor, act.openSession) = (AdvisorMapping.actions(advisor), openSession)
+    act.selectArchiveProject = asyncAction { choice in
       await store.selectArchiveProject(
         choice.map {
           OmnigentCoreFFI.ProjectSummary(
@@ -293,13 +279,13 @@ struct ServerSettingsWiring {
         })
     }
     if let connection, info?.adminView == true {
-      actions.setAdminView = asyncAction {
+      act.setAdminView = asyncAction {
         await connection.setAdminView($0)
         await store.loadInfo()
       }
     }
-    if let connection, info?.hasLoginSession ?? false { actions.signOut = { signOut(connection) } }
-    return actions
+    if let connection, info?.hasLoginSession ?? false { act.signOut = { signOut(connection) } }
+    return act
   }
   private var advisor: AdvisorStore? { connection?.pages?.feeds.advisor }
   func load(_ pane: ServerSettingsPane) async {
@@ -351,8 +337,7 @@ public struct ServerSettingsRequest: Hashable, Sendable {
   let id = UUID()
 }
 /// Which Settings tab shows, and the server pane to show next.
-@MainActor @Observable
-public final class SettingsNavigator {
+@MainActor @Observable public final class SettingsNavigator {
   /// General (the built-in tab's title).
   public static let generalTab = "General"
   /// Appearance.
@@ -443,10 +428,12 @@ enum PhoneSettingsPage: String, Hashable, CaseIterable, Identifiable {
     self = match
   }
   var systemImage: String {
-    [
-      "general": "gearshape", "appearance": "paintpalette", "notifications": "bell.badge",
-      "terminal": "apple.terminal",
-    ][rawValue] ?? "gearshape"
+    switch self {
+    case .general: "gearshape"
+    case .appearance: "paintpalette"
+    case .notifications: "bell.badge"
+    case .terminal: "apple.terminal"
+    }
   }
 }
 struct PhoneSettingsRoute: Equatable {
@@ -468,17 +455,15 @@ struct PhoneSettingsRoute: Equatable {
   init(_ destination: SettingsDestination, sceneServer: String?) {
     switch destination {
     case .tab(let id):
-      (serverURL, page) = (
-        sceneServer, PhoneSettingsPage(tab: id).flatMap { $0 == .general ? nil : .app($0) }
-      )
+      serverURL = sceneServer
+      page = PhoneSettingsPage(tab: id).flatMap { $0 == .general ? nil : .app($0) }
     case .server(let url, let pane): (serverURL, page) = (url ?? sceneServer, pane.map(Page.server))
     case .harness(let url, _): (serverURL, page) = (url ?? sceneServer, .server(.harnesses))
     case .search: (serverURL, page) = (sceneServer, nil)
     }
   }
 }
-@MainActor @Observable
-final class PhoneSettingsRouter {
+@MainActor @Observable final class PhoneSettingsRouter {
   var isPresented = false
   var path: [PhoneSettingsRoute.Page] = []
   var searchQuery = ""
@@ -511,10 +496,7 @@ final class PhoneSettingsRouter {
       (path, pendingPage, isPresented) = ([], page, true)
     }
   }
-  func screenAppeared() {
-    guard let page = pendingPage else { return }
-    (pendingPage, path) = (nil, [page])
-  }
+  func screenAppeared() { if let page = pendingPage { (pendingPage, path) = (nil, [page]) } }
 }
 #if os(macOS)
   private func disconnectPairedSession(_ connection: ConnectionStore) -> Bool { false }
@@ -536,16 +518,15 @@ final class PhoneSettingsRouter {
   /// Covers a workspace with its Settings page, retaining its tabs, scroll offsets and drafts.
   public final class SettingsPageHost: NativeLayoutView {
     private let navigator: SettingsNavigator
-    private let screen = SettingsScreenPresenter()
-    private let appearancePresenter = AppearanceSettingsPresenter()
-    private let takeover = SettingsWindowTakeover()
-    private let presentation = NativeObservation()
-    private let navigation = NativeObservation()
-    private var content: NSView?
-    private var displayedPage: NSView?
-    private var context = NativeViewContext()
-    private let makePage: @MainActor (NativeViewContext) -> NSView
-    private let updatePage: @MainActor (NSView, NativeViewContext) -> Void
+    private let (screen, appearancePresenter, takeover, presentation, navigation) = (
+      SettingsScreenPresenter(), AppearanceSettingsPresenter(), SettingsWindowTakeover(), Watch(),
+      Watch()
+    )
+    private var (content, displayedPage, context): (NSView?, NSView?, ViewContext) = (
+      nil, nil, .init()
+    )
+    private let makePage: @MainActor (ViewContext) -> NSView
+    private let updatePage: @MainActor (NSView, ViewContext) -> Void
     /// Builds the page only when Settings opens. The host keeps the workspace mounted underneath.
     public init(
       navigator: SettingsNavigator, page: @escaping @MainActor (NativeViewContext) -> NSView,
@@ -558,10 +539,9 @@ final class PhoneSettingsRouter {
     }
     /// Supplies the window's gear, Appearance command and direct Settings links.
     public func configure(_ context: inout NativeViewContext) {
-      (context.openSettingsAt, context.openSettingsPage, context.openAppearanceSettings) = (
-        .settingsPage(navigator), OpenSettingsScreenAction(presenter: screen),
-        OpenAppearanceSettingsAction(presenter: appearancePresenter)
-      )
+      context.openSettingsAt = .settingsPage(navigator)
+      context.openSettingsPage = OpenSettingsScreenAction(presenter: screen)
+      context.openAppearanceSettings = OpenAppearanceSettingsAction(presenter: appearancePresenter)
     }
     /// Mounts a workspace or refreshes its current Settings page after appearance changes.
     public func show(_ view: NSView, in context: NativeViewContext = .init()) {
@@ -609,10 +589,10 @@ final class PhoneSettingsRouter {
     static let title = "Settings"
     private weak var covered: NSWindow?
     private weak var previousResponder: NSResponder?
-    private var coveredTitle = ""
-    private var coveredSubtitle = ""
-    private var hiddenToolbars: [(toolbar: NSToolbar, autosaves: Bool)] = []
-    private var observations: [NSKeyValueObservation] = []
+    private var (coveredTitle, coveredSubtitle, hiddenToolbars, observations):
+      (String, String, [(toolbar: NSToolbar, autosaves: Bool)], [NSKeyValueObservation]) = (
+        "", "", [], []
+      )
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       if covered !== newWindow { handBack() }
       super.viewWillMove(toWindow: newWindow)
@@ -665,12 +645,11 @@ final class PhoneSettingsRouter {
   }
   final class PhoneSettingsHost {
     private let supervision: PhoneSupervision
-    private var connection: ConnectionStore?
-    @NativeValue private var selection: SidebarDestination?
-    private let router = PhoneSettingsRouter()
-    private let observation = NativeObservation()
-    private var sheet: NativeSheet?
-    private var context = NativeViewContext()
+    @NativeValue private var selection: NavTarget?
+    private let (router, observation) = (PhoneSettingsRouter(), Watch())
+    private var (connection, sheet, context): (ConnectionStore?, NativeSheet?, ViewContext) = (
+      nil, nil, .init()
+    )
     #if DEBUG
       private var lastServer: String?
       private lazy var hooks = PerformanceHooks(
@@ -683,20 +662,17 @@ final class PhoneSettingsRouter {
     #endif
     init(
       supervision: PhoneSupervision, connection: ConnectionStore?,
-      selection: NativeValue<SidebarDestination?>
+      selection: NativeValue<NavTarget?>
     ) {
       (self.supervision, self.connection, _selection) = (supervision, connection, selection)
       router.sceneServer = { [weak self] in self?.connection?.supervisedServerURL }
     }
-    func update(_ context: inout NativeViewContext, connection: ConnectionStore?) {
-      (
-        self.connection, context.openSettingsAt, context.openSettingsScreen,
-        context.openAppearanceSettings, context.openNotificationSettings
-      ) = (
-        connection, router.openAt, OpenSettingsScreenAction(presenter: router.screen),
-        OpenAppearanceSettingsAction(presenter: router.appearance),
-        OpenNotificationSettingsAction(presenter: router.notifications)
-      )
+    func update(_ context: inout ViewContext, connection: ConnectionStore?) {
+      (self.connection, context.openSettingsAt) = (connection, router.openAt)
+      context.openSettingsScreen = OpenSettingsScreenAction(presenter: router.screen)
+      context.openAppearanceSettings = OpenAppearanceSettingsAction(presenter: router.appearance)
+      context.openNotificationSettings = OpenNotificationSettingsAction(
+        presenter: router.notifications)
       self.context = context
       observation.bind(
         { [router] in router.isPresented },
@@ -711,17 +687,15 @@ final class PhoneSettingsRouter {
             "Settings", size: CGSize(width: 610, height: 760), showsDone: false,
             onDismiss: { [weak self] in
               guard let self else { return }
-              (sheet, router.isPresented, router.isSearching, router.searchQuery) = (
-                nil, false, false, ""
-              )
+              (sheet, router.isPresented, router.isSearching) = (nil, false, false)
+              router.searchQuery = ""
               router.path.removeAll()
             },
             content: {
               [
                 router, supervision, connection = self.connection,
                 theme = self.context.themePreferences
-              ]
-              local in
+              ] local in
               PhoneSettingsNavigation(
                 router: router, supervision: supervision, connection: connection, theme: theme,
                 openSession: { [weak self] in self?.openSession($0, $1) }, in: local)
@@ -769,39 +743,34 @@ final class PhoneSettingsRouter {
     private let supervision: PhoneSupervision
     private let connection: ConnectionStore?
     private let theme: ThemePreferences?
-    private let reveal = NativeValue<SettingsReveal?>.local(nil)
-    private let context: NativeViewContext
+    private let context: ViewContext
     private let list: UIView
-    private let search = UISearchBar()
+    private let (reveal, search) = (NativeValue<SettingsReveal?>.local(nil), UISearchBar())
     private let results = NativeListView<Int, SettingsSearchEntry>(
       style: .plain, rowHeight: .automatic(estimated: 56))
+    private let (selection, filter, focus) = (Watch(), Watch(), Watch())
     private var matches: [SettingsSearchEntry] = []
     private var loading: Task<Void, Never>?
-    private let selection = NativeObservation()
-    private let filter = NativeObservation()
-    private let focus = NativeObservation()
+    private var pushed: PhoneSettingsRoute.Page?
     private weak var navigation: UINavigationController?
     private weak var root: UIViewController?
-    private var pushed: PhoneSettingsRoute.Page?
     init(
       router: PhoneSettingsRouter, supervision: PhoneSupervision, connection: ConnectionStore?,
       theme: ThemePreferences?, openSession: @escaping @MainActor (URL, String) -> Void,
-      in context: NativeViewContext
+      in context: ViewContext
     ) {
-      (self.router, self.supervision, self.connection, self.theme) = (
-        router, supervision, connection, theme
-      )
+      (self.router, self.supervision, self.connection) = (router, supervision, connection)
+      self.theme = theme
       let values = context.setting(\.settingsRevealRequest, reveal)
       self.context = values
       let pages = PhoneSettingsPage.allCases.filter { $0 != .appearance || theme != nil }
       let rows = pages.map { page in
-        let row = NativeStack(.horizontal, spacing: 10, alignment: .center)
+        let row = NativeStack(.horizontal, spacing: 10)
         row.append(contentIcon(page.systemImage, color: .primaryText), fixed: 24)
         row.append(contentLabel(page.title, font: values.font(.body)), share: 1)
         row.append(contentIcon("chevron.forward", size: 13))
-        return PressableContent(row, label: page.title, in: values) {
-          router.path = [.app(page)]
-        }.named("settings-page-\(page.rawValue)")
+        return PressableContent(row, label: page.title, in: values) { router.path = [.app(page)] }
+          .named("settings-page-\(page.rawValue)")
       }
       var container = ServerSettingsContainer(
         connections: { SupervisionConnections.shared.connections(including: connection) },
@@ -917,8 +886,7 @@ final class PhoneSettingsRouter {
         configure(screen, title: page.title)
         let reveal = NativeSettingsReveal(request: self.reveal)
         reveal.update(&values)
-        screen.reveal = reveal
-        screen.body.content = content(page, in: values)
+        (screen.reveal, screen.body.content) = (reveal, content(page, in: values))
       case .server(let pane):
         configure(screen, title: pane.title)
         screen.body.content = ServerSettingsContainer.pushed(pane, from: list, in: values)
@@ -944,7 +912,7 @@ final class PhoneSettingsRouter {
       }
       reveal.value = entry.anchor.map { SettingsReveal(anchor: $0) }
     }
-    private func content(_ page: PhoneSettingsPage, in context: NativeViewContext) -> NativeView {
+    private func content(_ page: PhoneSettingsPage, in context: ViewContext) -> NativeView {
       switch page {
       case .general:
         let group = NativeStack(
@@ -995,14 +963,14 @@ final class PhoneSettingsRouter {
       router.searchQuery = ""
       searchBar.resignFirstResponder()
     }
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-      router.searchQuery = searchText
+    func searchBar(_ searchBar: UISearchBar, textDidChange text: String) {
+      router.searchQuery = text
     }
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
       if let match = matches.first { pick(match) }
     }
     private final class Detail: UIViewController {
-      let body = NativeSlot(content: nil)
+      let body = Slot()
       var reveal: NativeSettingsReveal?
       override func viewDidLoad() {
         super.viewDidLoad()

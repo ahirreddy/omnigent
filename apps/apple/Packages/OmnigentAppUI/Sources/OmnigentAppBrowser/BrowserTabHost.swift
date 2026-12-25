@@ -22,17 +22,15 @@ import OmnigentUIComponents
   private let keyboardShortcuts: Bool
   private(set) var models: [UUID: BrowserTabModel] = [:]
   private(set) var windows: [UUID: SessionTabGroups] = [:]
-  var designOutboxes: [UUID: DesignRequestOutbox] = [:]
+  var (designOutboxes, devToolsTargets): ([UUID: DesignRequestOutbox], [UUID: String]) = ([:], [:])
   var encodeState: (BrowserTabRestoreState) throws -> Data = { try JSONEncoder().encode($0) }
-  var devToolsTargets: [UUID: String] = [:]
   /// Creates the host.
   public init(
     environment: BrowserEnvironment, agent: AgentBrowserController?, logger: Logger,
     keyboardShortcuts: Bool = false
   ) {
-    (self.environment, self.agent, self.logger, self.keyboardShortcuts) = (
-      environment, agent, logger, keyboardShortcuts
-    )
+    (self.environment, self.agent) = (environment, agent)
+    (self.logger, self.keyboardShortcuts) = (logger, keyboardShortcuts)
     environment.onOpenTab = { [weak self] model, context in
       guard let self else { return }
       let opener = context.opener.flatMap(pageID(of:)).flatMap(location(of:))
@@ -407,11 +405,9 @@ private struct BrowserPageControl: NativeControlConfiguration {
 }
 private final class BrowserHostPage: NativeLayoutView {
   private let page: BoundControl<BrowserPageControl>
-  private let revision = NativeObservation()
-  private let title = NativeObservation()
+  private let (revision, title) = (NativeObservation(), NativeObservation())
   #if os(macOS)
-    private let focus = PageFocusView()
-    private let focusTarget = NativeObservation()
+    private let (focus, focusTarget) = (PageFocusView(), NativeObservation())
   #endif
   init(
     _ controller: BrowserTabController, in context: NativeViewContext,
@@ -507,12 +503,9 @@ extension AppTab {
 private final class AgentBrowserMirror: NativeLayoutView {
   private let tab: any BrowserTab
   private let refreshInterval: Duration
-  private let status = NativeObservation()
-  private let snapshot = NativeIcon()
-  private let body = NativeSlot(content: nil)
+  private let (status, snapshot, body) = (NativeObservation(), NativeIcon(), NativeSlot())
   private var context = NativeViewContext()
-  private var refresh: Task<Void, Never>?
-  private var attached = false
+  private var (refresh, attached): (Task<Void, Never>?, Bool) = (nil, false)
   init(
     tab: any BrowserTab, refreshInterval: Duration = .seconds(1),
     in context: NativeViewContext = .init()
@@ -578,8 +571,7 @@ private final class AgentBrowserMirror: NativeLayoutView {
     }
   }
   private func showFailure(_ message: String) {
-    (snapshot.image, body.content) = (
-      nil, browserErrorView("No Picture of the Page", message, in: context)
-    )
+    snapshot.image = nil
+    body.content = browserErrorView("No Picture of the Page", message, in: context)
   }
 }

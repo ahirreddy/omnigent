@@ -6,9 +6,8 @@ use crate::decisions::resolve::DecisionError;
 use crate::http::TransportError;
 use crate::ledger::{LedgerError, SubmissionOutcome};
 use crate::reconcile::SyncError;
-
 client_enums! {
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum SessionError => "Why a session operation failed." {
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum SessionError {
         #[error("Connect to the server before loading sessions.")] NotConnected,
         #[error("The session identifier is invalid. Refresh the session list.")] InvalidIdentifier { value: String },
         #[error("Request between 1 and 1,000 items per page.")] InvalidPageLimit { limit: u32 },
@@ -46,35 +45,20 @@ client_enums! {
         #[error("{0}")] Preview(crate::attachments::PreviewError),
     }
 }
-
-impl SessionError {
-    /// Maps failures to [`SubmissionOutcome`] for the submission ledger.
-    #[must_use]
-    pub const fn submission_outcome(&self) -> SubmissionOutcome {
-        match self {
-            Self::DeliveryUncertain { .. } | Self::Creation(CreationError::Uncertain) => {
-                SubmissionOutcome::Uncertain
-            }
+impl_fns! {
+    SessionError {
+        #[must_use] pub const fn submission_outcome(&self) -> SubmissionOutcome => match self {
+            Self::DeliveryUncertain { .. } | Self::Creation(CreationError::Uncertain) => SubmissionOutcome::Uncertain,
             Self::Upload(error) if error.is_uncertain() => SubmissionOutcome::Uncertain,
             _ => SubmissionOutcome::Rejected,
-        }
-    }
-
-    /// Whether the connection ended and sign-in is required.
-    #[must_use]
-    pub const fn requires_sign_in(&self) -> bool {
-        matches!(
+        };
+        #[must_use] pub const fn requires_sign_in(&self) -> bool => matches!(
             self,
-            Self::Unauthorized { .. }
-                | Self::NotConnected
-                | Self::Upload(UploadError::Unauthorized)
-                | Self::Auth(
-                    HostedAuthError::Unauthorized { .. } | HostedAuthError::IdentityMismatch
-                )
-        )
+            Self::Unauthorized { .. } | Self::NotConnected | Self::Upload(UploadError::Unauthorized)
+                | Self::Auth(HostedAuthError::Unauthorized { .. } | HostedAuthError::IdentityMismatch)
+        );
     }
 }
-
 impl From<HostedAuthError> for SessionError {
     fn from(error: HostedAuthError) -> Self {
         match error {
@@ -85,19 +69,11 @@ impl From<HostedAuthError> for SessionError {
         }
     }
 }
-
 macro_rules! impl_from_error {
     ($($ty:ty => $variant:ident),+ $(,)?) => {
-        $(
-            impl From<$ty> for SessionError {
-                fn from(error: $ty) -> Self {
-                    Self::$variant(error)
-                }
-            }
-        )+
+        $(impl From<$ty> for SessionError { fn from(error: $ty) -> Self { Self::$variant(error) } })+
     };
 }
-
 impl_from_error! {
     ConfigurationError => Configuration, CreationError => Creation, DecisionError => Decision,
     LedgerError => Ledger, DraftError => Draft, UploadError => Upload,

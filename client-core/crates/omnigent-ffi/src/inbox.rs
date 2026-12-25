@@ -22,7 +22,7 @@ pub use omnigent_core::proactive_agent::{
 };
 use omnigent_core::usage as usage_core;
 pub use omnigent_core::usage::{
-    CostShare, DailyCost, ModelCost, SessionUsage, UsageReport, UsageWindow, utc_day as usage_day,
+    CostShare, DailyCost, ModelCost, SessionUsage, UsageReport, UsageWindow,
 };
 
 use crate::client::{ClientCore, MessageSent};

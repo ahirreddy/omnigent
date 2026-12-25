@@ -12,112 +12,71 @@ public struct NewSessionPage {
   @NativeValue private var draft: String
   fileprivate let composer: ComposerViewState
   fileprivate let actions: ComposerActions
-  fileprivate let heading: String?
-  fileprivate let subtitle: String?
+  fileprivate let (heading, subtitle): (String?, String?)
   fileprivate let importSessions: (@MainActor () -> Void)?
-  fileprivate let showsContextDetails: Bool
+  fileprivate let (showsContextDetails, isFloating): (Bool, Bool)
   fileprivate let options: NewSessionOptions?
   fileprivate let optionActions: NewSessionOptionActions
-  fileprivate let isFloating: Bool
   fileprivate let workflow: NewSessionWorkflowControls?
   static let composerWidth = Theme.transcriptWidth + 2 * Theme.Spacing.extraLarge
   /// Default heading shown when server branding does not specify one.
   public static let defaultHeading = "What should we build?"
   /// Creates the new-session start page with composer, workspace options, and optional workflow controls.
-  public init(
-    draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions,
-    heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil,
-    showsContextDetails: Bool = false, options: NewSessionOptions? = nil,
-    optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false,
-    workflow: NewSessionWorkflowControls? = nil
-  ) {
-    (_draft, self.composer, self.actions, self.heading, self.subtitle) = (
-      draft, composer, actions, heading, subtitle
-    )
-    (self.importSessions, self.showsContextDetails, self.options, self.optionActions) = (
-      importSessions, showsContextDetails, options, optionActions
-    )
-    (self.isFloating, self.workflow) = (isFloating, workflow)
+  public init(draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions, heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false, options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false, workflow: NewSessionWorkflowControls? = nil) {
+    (_draft, self.composer, self.actions, self.heading, self.subtitle) = (draft, composer, actions, heading, subtitle)
+    (self.importSessions, self.showsContextDetails, self.options, self.optionActions, self.isFloating, self.workflow) = (
+      importSessions, showsContextDetails, options, optionActions, isFloating, workflow)
   }
-  static func greeting(hour: Int) -> String {
-    "Good \(hour < 12 ? "morning" : (hour < 17 ? "afternoon" : "evening")). \(defaultHeading)"
-  }
-  fileprivate func usesStartCard(in context: NativeViewContext) -> Bool {
-    !isFloating && context.composerLayoutStyle == .card && !context.composerFillsWindow
-  }
+  static func greeting(hour: Int) -> String { "Good \(hour < 12 ? "morning" : (hour < 17 ? "afternoon" : "evening")). \(defaultHeading)" }
+  fileprivate func usesStartCard(in context: NativeViewContext) -> Bool { !isFloating && context.composerLayoutStyle == .card && !context.composerFillsWindow }
   /// Creates the session setup controls and draft editor.
   public func makeView(in context: NativeViewContext) -> NativeView { StartPage(self, in: context) }
   /// Updates available options and layout while retaining the draft editor.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? StartPage)?.refresh(self, in: context)
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? StartPage)?.refresh(self, in: context) }
   fileprivate func editor(in context: NativeViewContext) -> ComposerView {
     var state = composer
     if context.composerFillsWindow { state.submitWithCommandReturn = true }
-    var editor = ComposerView(
-      draft: $draft, state: state, actions: actions, showsContextDetails: showsContextDetails)
+    var editor = ComposerView(draft: $draft, state: state, actions: actions, showsContextDetails: showsContextDetails)
     editor.isStartCard = usesStartCard(in: context)
     return editor
   }
   static func gaze(at location: CGPoint, in size: CGSize) -> CGSize {
-    CGSize(
-      width: (location.x / max(size.width, 1) - 0.5) * 2,
-      height: (location.y / max(size.height, 1) - 0.5) * 2)
+    CGSize(width: (location.x / max(size.width, 1) - 0.5) * 2, height: (location.y / max(size.height, 1) - 0.5) * 2)
   }
 }
 private final class StartPage: NativeSlot {
   private let composer: NativeView
   private let (options, hero) = (NativeSlot(), StarterHeading(frame: .zero))
-  private let column: ContentColumn
-  private let optionColumn: ContentColumn
+  private let (column, optionColumn): (ContentColumn, ContentColumn)
   private let editor = NativeStack(.vertical, spacing: Theme.Spacing.small)
   private var (layout, home): (Layout?, ContentColumn?) = (nil, nil)
   private struct Layout: Equatable {
-    let floating: Bool
-    let pinned: Bool
-    let startCard: Bool
-    let poweredBy: Bool
-    let imports: Bool
+    let (floating, pinned, startCard, poweredBy, imports): (Bool, Bool, Bool, Bool, Bool)
   }
   init(_ model: NewSessionPage, in context: NativeViewContext) {
     composer = model.editor(in: context).makeView(in: context)
-    (column, optionColumn) = (
-      ContentColumn(composer, maximum: NewSessionPage.composerWidth),
-      ContentColumn(options, maximum: Theme.transcriptWidth)
-    )
+    (column, optionColumn) = (ContentColumn(composer, maximum: NewSessionPage.composerWidth), ContentColumn(options, maximum: Theme.transcriptWidth))
     super.init(frame: .zero)
     refresh(model, in: context, initial: true)
   }
   private func refreshOptions(_ model: NewSessionPage, in context: NativeViewContext) {
     if let value = model.options {
-      let bar = NewSessionOptionsBar(
-        options: value, actions: model.optionActions, integrated: model.usesStartCard(in: context))
-      if let view = options.content {
-        bar.update(view, in: context)
-      } else {
-        options.content = bar.makeView(in: context)
-      }
+      let bar = NewSessionOptionsBar(options: value, actions: model.optionActions, integrated: model.usesStartCard(in: context))
+      if let view = options.content { bar.update(view, in: context) } else { options.content = bar.makeView(in: context) }
     } else {
       options.content = nil
     }
     optionColumn.isHidden = model.options == nil
   }
   func refresh(_ model: NewSessionPage, in context: NativeViewContext, initial: Bool = false) {
-    let pinned =
-      (context.layoutWidth == .compact || context.hasDeviceHinge)
-      && context.composerLayoutStyle == .touch
+    let pinned = (context.layoutWidth == .compact || context.hasDeviceHinge) && context.composerLayoutStyle == .touch
     let startCard = model.usesStartCard(in: context)
     let fullWidth = startCard || pinned || context.hasDeviceHinge
-    column.maximum = fullWidth ? .greatestFiniteMagnitude : NewSessionPage.composerWidth
-    optionColumn.maximum = fullWidth ? .greatestFiniteMagnitude : Theme.transcriptWidth
-    let gutter = context.hasDeviceHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge
-    optionColumn.insets = ContentInsets(
-      horizontal: startCard ? Theme.Spacing.medium : gutter, vertical: 0)
+    (column.maximum, optionColumn.maximum) = (fullWidth ? .greatestFiniteMagnitude : NewSessionPage.composerWidth, fullWidth ? .greatestFiniteMagnitude : Theme.transcriptWidth)
+    optionColumn.insets = ContentInsets(horizontal: startCard ? Theme.Spacing.medium : (context.hasDeviceHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge), vertical: 0)
     if !initial { model.editor(in: context).update(composer, in: context) }
     refreshOptions(model, in: context)
-    let next = Layout(
-      floating: model.isFloating, pinned: pinned, startCard: startCard,
-      poweredBy: context.appBranding?.poweredBy == true, imports: model.importSessions != nil)
+    let next = Layout(floating: model.isFloating, pinned: pinned, startCard: startCard, poweredBy: context.appBranding?.poweredBy == true, imports: model.importSessions != nil)
     if !model.isFloating { hero.show(model, in: context) }
     guard next != layout else { return }
     if layout?.startCard != startCard {
@@ -132,23 +91,13 @@ private final class StartPage: NativeSlot {
     }
     buildPage(model, layout: next, in: context)
   }
-  private func buildPage(
-    _ model: NewSessionPage, layout next: Layout, in context: NativeViewContext
-  ) {
+  private func buildPage(_ model: NewSessionPage, layout next: Layout, in context: NativeViewContext) {
     let (pinned, startCard, page) = (next.pinned, next.startCard, NativeStack(.vertical))
     page.backdrop = ThemeBackdrop(.canvas, in: context)
-    let center = NativeStack(
-      .vertical, spacing: startCard ? 32 : Theme.Spacing.extraLarge,
-      insets: startCard
-        ? .zero
-        : .init(horizontal: 0, vertical: pinned ? Theme.Spacing.large : Theme.Spacing.section),
-      alignment: .center, views: [hero])
+    let center = NativeStack(.vertical, spacing: startCard ? 32 : Theme.Spacing.extraLarge, insets: startCard ? .zero : .init(horizontal: 0, vertical: pinned ? Theme.Spacing.large : Theme.Spacing.section), alignment: .center, views: [hero])
     if !pinned { center.append(editor) }
     if let run = model.importSessions {
-      center.append(
-        ContentAction(
-          "Import your recent sessions", symbol: "square.and.arrow.down", in: context, action: run
-        ).named("new-session-import"))
+      center.append(ContentAction("Import your recent sessions", symbol: "square.and.arrow.down", in: context, action: run).named("new-session-import"))
     }
     if next.poweredBy && !pinned { center.append(PoweredByFooter().makeView(in: context)) }
     if startCard { home = ContentColumn(center, maximum: 768) }
@@ -164,52 +113,33 @@ private final class StartPage: NativeSlot {
     if let home {
       let narrow = rect.width < 680
       let margin: CGFloat = narrow ? 20 : 40
-      let top = narrow ? 40 : min(104, max(48, floor(rect.height * 0.1)))
-      home.insets = .init(top: top, leading: margin, bottom: 40, trailing: margin)
+      home.insets = .init(top: narrow ? 40 : min(104, max(48, floor(rect.height * 0.1))), leading: margin, bottom: 40, trailing: margin)
     }
     super.arrange(in: rect)
   }
 }
 private final class StarterHeading: NativeSlot {
-  private var mascot: NativeView?
-  private var context = NativeViewContext()
-  private var key: Header?
+  private var (mascot, context, key): (NativeView?, NativeViewContext, Header?) = (nil, .init(), nil)
   private struct Header: Equatable {
     let heading: String
-    let startCard: Bool
     let subtitle: String?
     let branding: AppBranding?
-    let compact: Bool
-    let active: Bool
+    let (startCard, compact, active, dark): (Bool, Bool, Bool, Bool)
     let pointSize: CGFloat
-    let dark: Bool
   }
   func show(_ model: NewSessionPage, in context: NativeViewContext) {
     self.context = context
     let startCard = model.usesStartCard(in: context)
-    let heading =
-      model.heading
-      ?? (startCard
-        ? NewSessionPage.greeting(hour: Calendar.current.component(.hour, from: Date()))
-        : NewSessionPage.defaultHeading)
-    let next = Header(
-      heading: heading, startCard: startCard, subtitle: model.subtitle,
-      branding: context.appBranding, compact: context.layoutWidth == .compact,
-      active: context.isActiveTabPane, pointSize: context.font(.body).pointSize,
-      dark: context.isDark)
+    let heading = model.heading ?? (startCard ? NewSessionPage.greeting(hour: Calendar.current.component(.hour, from: Date())) : NewSessionPage.defaultHeading)
+    let next = Header(heading: heading, subtitle: model.subtitle, branding: context.appBranding, startCard: startCard, compact: context.layoutWidth == .compact, active: context.isActiveTabPane, dark: context.isDark, pointSize: context.font(.body).pointSize)
     guard key != next || model.workflow != nil else { return }
     key = next
-    let view = NativeStack(
-      .vertical, spacing: startCard ? Theme.Spacing.extraLarge : Theme.Spacing.large,
-      insets: .init(horizontal: Theme.Spacing.extraLarge, vertical: 0), alignment: .center)
+    let view = NativeStack(.vertical, spacing: startCard ? Theme.Spacing.extraLarge : Theme.Spacing.large, insets: .init(horizontal: Theme.Spacing.extraLarge, vertical: 0), alignment: .center)
     let (mark, markSize) = (logo(next.branding), startCard ? 48 : Theme.Control.mascot)
     mark.fade(next.active ? 1 : 0)
     view.append(SizedContent(mark, width: markSize, height: markSize))
     if !next.heading.isEmpty {
-      let font =
-        startCard
-        ? NativeFont.systemFont(ofSize: next.pointSize * (next.compact ? 1.65 : 2))
-        : context.font(next.compact ? .title2 : .largeTitle, weight: .medium)
+      let font = startCard ? NativeFont.systemFont(ofSize: next.pointSize * (next.compact ? 1.65 : 2)) : context.font(next.compact ? .title2 : .largeTitle, weight: .medium)
       let label = contentLabel(next.heading, font: font)
       (label as? NativeLabel)?.align(.center)
       applyTitleKerning(label, font: font, startCard: startCard)
@@ -241,29 +171,21 @@ private final class StarterHeading: NativeSlot {
     private func applyTitleKerning(_ heading: ContentLabel, font: NativeFont, startCard: Bool) {
       guard startCard else { return }
       let text = NSMutableAttributedString(attributedString: heading.attributedStringValue)
-      text.addAttribute(
-        .kern, value: -0.03 * font.pointSize, range: NSRange(location: 0, length: text.length))
+      text.addAttribute(.kern, value: -0.03 * font.pointSize, range: NSRange(location: 0, length: text.length))
       heading.attributedStringValue = text
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       guard tracking == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero,
-        options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
-        owner: self)
+      let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
       addTrackingArea(area)
       tracking = area
     }
     override func mouseMoved(with event: NSEvent) {
       guard let mascot, !context.accessibilityReduceMotion, context.isActiveTabPane else { return }
-      OttoView(
-        gaze: NewSessionPage.gaze(at: convert(event.locationInWindow, from: nil), in: bounds.size)
-      ).update(mascot, in: context)
+      OttoView(gaze: NewSessionPage.gaze(at: convert(event.locationInWindow, from: nil), in: bounds.size)).update(mascot, in: context)
     }
-    override func mouseExited(with event: NSEvent) {
-      if let mascot { OttoView().update(mascot, in: context) }
-    }
+    override func mouseExited(with event: NSEvent) { if let mascot { OttoView().update(mascot, in: context) } }
   #else
     private func applyTitleKerning(_ heading: ContentLabel, font: NativeFont, startCard: Bool) {}
   #endif
@@ -293,30 +215,17 @@ public struct NewSessionOptionActions {
   /// MCP launch services toggle and reload callbacks.
   public var mcpServices: McpLaunchActions?
   /// Creates the start-option callbacks; omit any callback to hide its control.
-  public init(
-    selectFolder: (@MainActor (String) -> Void)? = nil,
-    browse: (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)? = nil,
-    selectWorktree: (@MainActor (NewSessionWorktreeChoice) -> Void)? = nil,
-    isValidBranch: (@MainActor (String) -> Bool)? = nil,
-    repositories: SandboxRepositoriesActions? = nil, profiles: SandboxProfilesActions? = nil,
-    setUpHarness: (@MainActor () -> Void)? = nil
-  ) {
-    (self.selectFolder, self.browse, self.selectWorktree, self.isValidBranch) = (
-      selectFolder, browse, selectWorktree, isValidBranch
-    )
-    (self.repositories, self.profiles, self.setUpHarness) = (repositories, profiles, setUpHarness)
+  public init(selectFolder: (@MainActor (String) -> Void)? = nil, browse: (@MainActor (String?) async -> Result<FolderListing, FolderBrowseError>)? = nil, selectWorktree: (@MainActor (NewSessionWorktreeChoice) -> Void)? = nil, isValidBranch: (@MainActor (String) -> Bool)? = nil, repositories: SandboxRepositoriesActions? = nil, profiles: SandboxProfilesActions? = nil, setUpHarness: (@MainActor () -> Void)? = nil) {
+    (self.selectFolder, self.browse, self.selectWorktree, self.isValidBranch, self.repositories, self.profiles, self.setUpHarness) = (
+      selectFolder, browse, selectWorktree, isValidBranch, repositories, profiles, setUpHarness)
   }
 }
 struct NewSessionView {
   let state: NewSessionViewState
   let actions: NewSessionActions
   var initialSelection = CreationSelection()
-  func makeView(in context: NativeViewContext) -> NativeView {
-    ContentFormHost(self) { SessionCreationDraft(input: $0).page(in: context) }
-  }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ContentFormHost<Self>)?.input.value = self
-  }
+  func makeView(in context: NativeViewContext) -> NativeView { ContentFormHost(self) { SessionCreationDraft(input: $0).page(in: context) } }
+  func update(_ view: NativeView, in context: NativeViewContext) { (view as? ContentFormHost<Self>)?.input.value = self }
 }
 private final class SessionCreationDraft {
   let input: NativeValue<NewSessionView>
@@ -325,19 +234,13 @@ private final class SessionCreationDraft {
   @NativeValue var title: String
   @NativeValue var firstMessage: String
   init(input: NativeValue<NewSessionView>) {
-    (self.input, _selection, _harness, _title, _firstMessage) = (
-      input, .local(input.value.initialSelection), .local(""), .local(""), .local("")
-    )
+    (self.input, _selection, _harness, _title, _firstMessage) = (input, .local(input.value.initialSelection), .local(""), .local(""), .local(""))
   }
   private var state: NewSessionViewState { input.value.state }
   private var actions: NewSessionActions { input.value.actions }
   private var catalog: CreationCatalog? { state.catalog.value }
-  private var harnesses: [String] {
-    Array(Set((catalog?.agents ?? []).compactMap(\.harness).filter { !$0.isEmpty })).sorted()
-  }
-  private var agents: [CreationAgent] {
-    (catalog?.agents ?? []).filter { harness.isEmpty || $0.harness == harness }
-  }
+  private var harnesses: [String] { Array(Set((catalog?.agents ?? []).compactMap(\.harness).filter { !$0.isEmpty })).sorted() }
+  private var agents: [CreationAgent] { (catalog?.agents ?? []).filter { harness.isEmpty || $0.harness == harness } }
   private var isBusy: Bool { if case .creating = state.phase { true } else { false } }
   private var isUncertain: Bool { if case .uncertain = state.phase { true } else { false } }
   private var blockedReason: String? {
@@ -347,43 +250,25 @@ private final class SessionCreationDraft {
     return actions.unavailableReason(selection)
   }
   func page(in ctx: NativeViewContext) -> NativeView {
-    let page = PageSheet(
-      "New Session", action: "Create", identifier: "create-session", in: ctx,
-      cancel: { [self] in if !isBusy { actions.cancel() } },
-      submit: { [self] in
-        guard !isBusy, blockedReason == nil else { return }
-        actions.create(selection, title, firstMessage)
-      })
-    page.validate { [self] in
-      .init(enabled: blockedReason == nil, busy: isBusy, reason: blockedReason)
-    }
+    let page = PageSheet("New Session", action: "Create", identifier: "create-session", in: ctx, cancel: { [self] in if !isBusy { actions.cancel() } }, submit: { [self] in
+      guard !isBusy, blockedReason == nil else { return }
+      actions.create(selection, title, firstMessage)
+    })
+    page.validate { [self] in .init(enabled: blockedReason == nil, busy: isBusy, reason: blockedReason) }
     page.fields.setViews([
-      ObservedContent(
-        { [self] in isBusy },
-        { [self] busy in
-          let values = ctx.setting(\.isEnabled, ctx.isEnabled && !busy)
-          return vCol(
-            Theme.Spacing.medium,
-            [
-              values.formSection(
-                "Where",
-                views: [
-                  ObservedContent({ [self] in state.catalog }, { self.destination($0, in: values) })
-                ]), workspace(in: values),
-              values.formSection(
-                "Conversation",
-                views: [
-                  ContentField("Title (optional)", text: $title, in: values).named(
-                    "creation-title"),
-                  ContentField(
-                    "What should the agent work on?", text: $firstMessage, lines: 3...8, in: values
-                  ).named("creation-first-message"),
-                  values.formDetail(
-                    "The first message is kept as a draft in the new session, so you can review it before sending."
-                  ),
-                ]),
-            ])
-        }), ObservedContent { [self] in status(in: ctx) },
+      ObservedContent({ [self] in isBusy }, { [self] busy in
+        let values = ctx.setting(\.isEnabled, ctx.isEnabled && !busy)
+        return vCol(Theme.Spacing.medium, [
+          values.formSection("Where", views: [ObservedContent({ [self] in state.catalog }, { self.destination($0, in: values) })]),
+          workspace(in: values),
+          values.formSection("Conversation", views: [
+            ContentField("Title (optional)", text: $title, in: values).named("creation-title"),
+            ContentField("What should the agent work on?", text: $firstMessage, lines: 3...8, in: values).named("creation-first-message"),
+            values.formDetail("The first message is kept as a draft in the new session, so you can review it before sending."),
+          ]),
+        ])
+      }),
+      ObservedContent { [self] in status(in: ctx) },
     ])
     return page
   }
@@ -397,124 +282,66 @@ private final class SessionCreationDraft {
     actions.selectionChanged?(value)
   }
   private var harnessBinding: NativeValue<String> {
-    NativeValue(
-      { self.harness },
-      { [self] value in
-        harness = value
-        guard !agents.contains(where: { $0.id == selection.agentId }) else { return }
-        var next = selection
-        next.agentId =
-          agents.first { agent in
-            var candidate = selection
-            candidate.agentId = agent.id
-            return actions.unavailableReason(candidate) == nil
-          }?.id ?? agents.first?.id ?? ""
-        setSelection(next)
-      })
+    NativeValue({ self.harness }, { [self] value in
+      harness = value
+      guard !agents.contains(where: { $0.id == selection.agentId }) else { return }
+      var next = selection
+      next.agentId = agents.first { agent in
+        var candidate = selection
+        candidate.agentId = agent.id
+        return actions.unavailableReason(candidate) == nil
+      }?.id ?? agents.first?.id ?? ""
+      setSelection(next)
+    })
   }
-  private func destination(_ phase: LoadPhase<CreationCatalog>, in ctx: NativeViewContext)
-    -> NativeView
-  {
+  private func destination(_ phase: LoadPhase<CreationCatalog>, in ctx: NativeViewContext) -> NativeView {
     switch phase {
     case .idle, .loading: return LoadingCaptionView(title: "Loading hosts and agents")
     case .failed(let message):
-      let line = vCol(
-        Theme.Spacing.small,
-        [
-          contentCaption(
-            message, symbol: "exclamationmark.triangle.fill", in: ctx,
-            color: Theme.failure.resolve(in: ctx), selectable: true)
-        ])
-      if actions.reload != nil {
-        line.append(
-          ContentAction("Try Again", in: ctx) { self.actions.reload?() }.named(
-            "creation-catalog-retry"))
-      }
+      let line = vCol(Theme.Spacing.small, [contentCaption(message, symbol: "exclamationmark.triangle.fill", in: ctx, color: Theme.failure.resolve(in: ctx), selectable: true)])
+      if actions.reload != nil { line.append(ContentAction("Try Again", in: ctx) { self.actions.reload?() }.named("creation-catalog-retry")) }
       return line.named("creation-catalog-error")
     case .loaded(let catalog):
       let destination = NativeValue({ self.selection }, setSelection)
-      let hosts = catalog.hosts.map { host in
-        (
-          host.hostId,
-          host.name
-            + (host.isAvailable ? "" : (host.sandboxProvider == nil ? " (Offline)" : " (Managed)"))
-        )
-      }
-      let choices = harnesses.map { ($0, HarnessAppearance(harness: $0).label) }
-      return vCol(
-        Theme.Spacing.medium,
-        [
-          ctx.formChoice(
-            "Host", selection: destination.hostId, options: [("", "Choose a host")] + hosts,
-            identifier: "creation-host"),
-          ctx.formChoice(
-            "Harness", selection: harnessBinding, options: [("", "Any harness")] + choices,
-            identifier: "creation-harness"),
-          ObservedContent(
-            { self.harness },
-            { [self] _ in
-              ctx.formChoice(
-                "Agent", selection: destination.agentId,
-                options: [("", "Choose an agent")]
-                  + agents.map { ($0.id, $0.name.isEmpty ? $0.id : $0.name) },
-                identifier: "creation-agent")
-            }),
-          ObservedContent(
-            { self.selection.agentId },
-            { agentID in
-              guard
-                let description = catalog.agents.first(where: { $0.id == agentID })?.description,
-                !description.isEmpty
-              else { return nil }
-              return ctx.formDetail(description)
-            }),
-        ])
+      let hosts = catalog.hosts.map { ($0.hostId, $0.name + ($0.isAvailable ? "" : ($0.sandboxProvider == nil ? " (Offline)" : " (Managed)"))) }
+      return vCol(Theme.Spacing.medium, [
+        ctx.formChoice("Host", selection: destination.hostId, options: [("", "Choose a host")] + hosts, identifier: "creation-host"),
+        ctx.formChoice("Harness", selection: harnessBinding, options: [("", "Any harness")] + harnesses.map { ($0, HarnessAppearance(harness: $0).label) }, identifier: "creation-harness"),
+        ObservedContent({ self.harness }, { [self] _ in
+          ctx.formChoice("Agent", selection: destination.agentId, options: [("", "Choose an agent")] + agents.map { ($0.id, $0.name.isEmpty ? $0.id : $0.name) }, identifier: "creation-agent")
+        }),
+        ObservedContent({ self.selection.agentId }, { agentID in
+          guard let description = catalog.agents.first(where: { $0.id == agentID })?.description, !description.isEmpty else { return nil }
+          return ctx.formDetail(description)
+        }),
+      ])
     }
   }
   private func workspace(in ctx: NativeViewContext) -> NativeView {
     let field = ContentField("/absolute/path/on/host", text: $selection.workspace, in: ctx)
     field.setFont(Theme.codeFont)
     field.setVerbatim()
-    let pickerMenu = ObservedContent(
-      { self.state.workspaces },
-      { phase in
-        if phase.isLoading { return inspectorSpinner() }
-        guard let folders = phase.value, !folders.isEmpty else { return nil }
-        let menu = contentMenu("Choose a Folder", symbol: "folder", iconOnly: true, in: ctx) {
-          folders.map { folder in
-            .action(.init(title: folder.path) { self.selection.workspace = folder.path })
-          }
-        }.named("creation-workspace-choices")
-        menu.explain("Choose a folder the host knows")
-        return menu
-      })
-    let row = NativeStack.spread(field.named("creation-workspace"), [pickerMenu], alignment: .fill)
-    return ctx.formSection(
-      "Workspace and Model",
-      views: [
-        row,
-        ObservedContent { [self] in
-          state.workspaces.errorMessage.map {
-            ctx.formDetail("Folders could not be loaded: \($0) Enter an absolute path.")
-          }
-        },
-        ObservedContent(
-          { self.state.models },
-          { [self] phase in
-            let options = (phase.value?.filter { !$0.hidden } ?? []).map {
-              (Optional($0.model ?? $0.id), $0.label)
-            }
-            let picker = ctx.setting(\.isEnabled, ctx.isEnabled && !options.isEmpty).formChoice(
-              "Model", selection: $selection.model, options: [(nil, "Harness default")] + options,
-              identifier: "creation-model")
-            let group = vCol(Theme.Spacing.small, [picker])
-            if phase.isLoading { group.append(LoadingCaptionView(title: "Loading models")) }
-            if let error = phase.errorMessage {
-              group.append(ctx.formDetail("Models could not be loaded: \(error)"))
-            }
-            return group
-          }),
-      ])
+    let pickerMenu = ObservedContent({ self.state.workspaces }, { phase in
+      if phase.isLoading { return inspectorSpinner() }
+      guard let folders = phase.value, !folders.isEmpty else { return nil }
+      let menu = contentMenu("Choose a Folder", symbol: "folder", iconOnly: true, in: ctx) {
+        folders.map { folder in .item(folder.path) { self.selection.workspace = folder.path } }
+      }.named("creation-workspace-choices")
+      menu.explain("Choose a folder the host knows")
+      return menu
+    })
+    return ctx.formSection("Workspace and Model", views: [
+      NativeStack.spread(field.named("creation-workspace"), [pickerMenu], alignment: .fill),
+      ObservedContent { [self] in state.workspaces.errorMessage.map { ctx.formDetail("Folders could not be loaded: \($0) Enter an absolute path.") } },
+      ObservedContent({ self.state.models }, { [self] phase in
+        let options = (phase.value?.filter { !$0.hidden } ?? []).map { (Optional($0.model ?? $0.id), $0.label) }
+        let picker = ctx.setting(\.isEnabled, ctx.isEnabled && !options.isEmpty).formChoice("Model", selection: $selection.model, options: [(nil, "Harness default")] + options, identifier: "creation-model")
+        let group = vCol(Theme.Spacing.small, [picker])
+        if phase.isLoading { group.append(LoadingCaptionView(title: "Loading models")) }
+        if let error = phase.errorMessage { group.append(ctx.formDetail("Models could not be loaded: \(error)")) }
+        return group
+      }),
+    ])
   }
   private func status(in ctx: NativeViewContext) -> NativeView? {
     switch state.phase {
@@ -523,21 +350,11 @@ private final class SessionCreationDraft {
       return contentCaption(reason, symbol: "info.circle", in: ctx).named("creation-blocked-reason")
     case .creating: return LoadingCaptionView(title: "Creating the session")
     case .failed(let message):
-      return contentCaption(
-        message, symbol: "exclamationmark.triangle.fill", in: ctx,
-        color: Theme.failure.resolve(in: ctx), selectable: true
-      ).named("creation-error")
+      return contentCaption(message, symbol: "exclamationmark.triangle.fill", in: ctx, color: Theme.failure.resolve(in: ctx), selectable: true).named("creation-error")
     case .uncertain(let message):
-      let group = ctx.formSection(views: [
-        contentCaption(
-          message, symbol: "questionmark.circle.fill", in: ctx,
-          color: Theme.warning.resolve(in: ctx)
-        ).named("creation-uncertain")
-      ])
+      let group = ctx.formSection(views: [contentCaption(message, symbol: "questionmark.circle.fill", in: ctx, color: Theme.warning.resolve(in: ctx)).named("creation-uncertain")])
       if let action = actions.acknowledgeUncertain {
-        group.append(
-          ContentAction("I Checked Sessions, Allow Another", in: ctx, action: action).named(
-            "creation-acknowledge-uncertain"))
+        group.append(ContentAction("I Checked Sessions, Allow Another", in: ctx, action: action).named("creation-acknowledge-uncertain"))
       }
       return group
     }
@@ -545,21 +362,15 @@ private final class SessionCreationDraft {
 }
 /// Centered placeholder notice shown before the new-session composer is ready.
 public struct NewSessionNotice {
-  private let title: String
-  private let message: String
-  private let isWaiting: Bool
+  private let (title, message, isWaiting): (String, String, Bool)
   private let action: (title: String, run: @MainActor () -> Void)?
   /// Creates a centered notice with optional loading indicator and action button.
-  public init(
-    title: String, message: String, isWaiting: Bool = false,
-    action: (title: String, run: @MainActor () -> Void)? = nil
-  ) {
+  public init(title: String, message: String, isWaiting: Bool = false, action: (title: String, run: @MainActor () -> Void)? = nil) {
     (self.title, self.message, self.isWaiting, self.action) = (title, message, isWaiting, action)
   }
   /// Builds the centered notice view.
   public func makeView(in ctx: NativeViewContext) -> NativeView {
-    let stack = vCol(
-      Theme.Spacing.large, insets: .init(Theme.Spacing.extraLarge), alignment: .center, [])
+    let stack = vCol(Theme.Spacing.large, insets: .init(Theme.Spacing.extraLarge), alignment: .center, [])
     stack.backdrop = ThemeBackdrop(.canvas, in: ctx)
     stack.appendSpace()
     stack.append(ctx.formHeading(title))
@@ -570,10 +381,7 @@ public struct NewSessionNotice {
       (label as? NativeLabel)?.align(.center)
       stack.append(label.named("new-session-notice"))
     }
-    if let action {
-      stack.append(
-        ContentAction(action.title, in: ctx, action: action.run).named("new-session-notice-action"))
-    }
+    if let action { stack.append(ContentAction(action.title, in: ctx, action: action.run).named("new-session-notice-action")) }
     stack.appendSpace()
     return stack
   }
@@ -583,39 +391,25 @@ public struct NewSessionWorkflowControls {
   private let reviewPlanFirst: NativeValue<Bool>?
   private let cancel: @MainActor () -> Void
   /// Creates the workflow plan-review toggle and cancel controls.
-  public init(reviewPlanFirst: NativeValue<Bool>?, cancel: @escaping @MainActor () -> Void) {
-    (self.reviewPlanFirst, self.cancel) = (reviewPlanFirst, cancel)
-  }
+  public init(reviewPlanFirst: NativeValue<Bool>?, cancel: @escaping @MainActor () -> Void) { (self.reviewPlanFirst, self.cancel) = (reviewPlanFirst, cancel) }
   /// Builds the workflow controls stack.
   public func makeView(in ctx: NativeViewContext) -> NativeView {
     var rows: [NativeView] = []
     if let reviewPlanFirst {
       rows += [
-        ContentToggle(
-          "Review the plan before work starts", isOn: reviewPlanFirst,
-          identifier: "new-session-workflow-review", in: ctx),
+        ContentToggle("Review the plan before work starts", isOn: reviewPlanFirst, identifier: "new-session-workflow-review", in: ctx),
         ctx.formDetail("The agent shows you its plan and waits for your approval."),
       ]
     }
-    rows.append(
-      ContentAction("Cancel", in: ctx, action: cancel).named("new-session-workflow-cancel"))
+    rows.append(ContentAction("Cancel", in: ctx, action: cancel).named("new-session-workflow-cancel"))
     return vCol(Theme.Spacing.small, rows).named("new-session-workflow")
   }
 }
-func newSessionProjectMenu(
-  project: String?, projects: [String], select: @escaping @MainActor (String?) -> Void,
-  in context: NativeViewContext
-) -> NativeView {
-  let menu = contentMenu(
-    project ?? "No project", symbol: "rectangle.stack", iconOnly: false, sectionTitle: "Projects",
-    in: context
-  ) {
-    var items: [TabMenuEntry] = [.action(.init(title: "No Project") { select(nil) })]
+func newSessionProjectMenu(project: String?, projects: [String], select: @escaping @MainActor (String?) -> Void, in context: NativeViewContext) -> NativeView {
+  let menu = contentMenu(project ?? "No project", symbol: "rectangle.stack", iconOnly: false, sectionTitle: "Projects", in: context) {
+    var items: [TabMenuEntry] = [.item("No Project") { select(nil) }]
     if !projects.isEmpty { items.append(.divider) }
-    return items
-      + projects.map { name in
-        .action(.init(title: name, symbol: project == name ? "checkmark" : nil) { select(name) })
-      }
+    return items + projects.map { name in .item(name, symbol: project == name ? "checkmark" : nil) { select(name) } }
   }
   menu.explain("Work in a project: the session is filed there from the start")
   menu.describeContent("Project, \(project ?? "none")")
@@ -627,9 +421,8 @@ func newSessionProjectMenu(
     private let part: Part
     private var contrast: ThemeContrast.Key?
     private var (focused, fill, stroke) = (false, NSColor.clear, NSColor.clear)
-    private var lineWidth: CGFloat = 1
+    private var (lineWidth, pixel): (CGFloat, CGFloat) = (1, 1)
     private var edge: NSGradient?
-    private var pixel: CGFloat = 1
     init(_ part: Part, in context: NativeViewContext, focused: Bool = false) {
       self.part = part
       super.init(frame: .zero)
@@ -650,14 +443,10 @@ func newSessionProjectMenu(
       let foreground = NSColor.primaryText.resolved(in: context)
       let tint = part == .workspace ? (dark ? 0.03 : 0.04) : (dark ? 0.05 : 0)
       let opacity: CGFloat = increased ? 0.5 : (dark ? 0.08 : 0.12) + (focused ? 0.04 : 0)
-      (fill, stroke, lineWidth) = (
-        SRGB(canvas).mixed(with: SRGB(foreground), by: tint).color,
-        foreground.withAlphaComponent(opacity), increased ? 1.5 : 1
-      )
+      (fill, stroke, lineWidth) = (SRGB(canvas).mixed(with: SRGB(foreground), by: tint).color, foreground.withAlphaComponent(opacity), increased ? 1.5 : 1)
       if part == .prompt {
         let accent = ThemeContrast.roles(next).primaryFill.color
-        let fade = accent.withAlphaComponent(0)
-        let color = accent.withAlphaComponent(focused ? (dark ? 0.65 : 0.72) : (dark ? 0.25 : 0.6))
+        let (fade, color) = (accent.withAlphaComponent(0), accent.withAlphaComponent(focused ? (dark ? 0.65 : 0.72) : (dark ? 0.25 : 0.6)))
         edge = NSGradient(colors: [fade, color, color, color, color, color, fade])
       }
       needsDisplay = true
@@ -677,10 +466,7 @@ func newSessionProjectMenu(
       shape.lineWidth = lineWidth
       shape.stroke()
       if let edge, bounds.width > 2 * radius {
-        edge.draw(
-          in: NSRect(
-            x: radius, y: bounds.maxY - pixel, width: bounds.width - 2 * radius, height: pixel),
-          angle: 0)
+        edge.draw(in: NSRect(x: radius, y: bounds.maxY - pixel, width: bounds.width - 2 * radius, height: pixel), angle: 0)
       }
     }
   }

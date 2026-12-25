@@ -1,13 +1,11 @@
 //! The 24-byte little-endian `RB` media header starting every binary frame.
-
+use crate::wire_enum::{impl_fns, pub_structs};
 pub const MAGIC: u16 = 0x4252;
 pub const HEADER_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 24;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-
 const FLAG_KEYFRAME: u16 = 1;
 const FLAG_NEW_STREAM: u16 = 1 << 1;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaKind {
     H264,
@@ -15,39 +13,10 @@ pub enum MediaKind {
     JpegThumbnail,
     Unknown(u8),
 }
-
-impl MediaKind {
-    #[must_use]
-    pub const fn to_wire(self) -> u8 {
-        match self {
-            Self::H264 => 1,
-            Self::JpegStill => 2,
-            Self::JpegThumbnail => 3,
-            Self::Unknown(v) => v,
-        }
-    }
-
-    #[must_use]
-    pub const fn from_wire(value: u8) -> Self {
-        match value {
-            1 => Self::H264,
-            2 => Self::JpegStill,
-            3 => Self::JpegThumbnail,
-            other => Self::Unknown(other),
-        }
-    }
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct MediaHeader { kind: MediaKind, keyframe: bool, new_stream: bool, seq: u32, stream_id: u32, pts_us: u64 }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MediaHeader {
-    pub kind: MediaKind,
-    pub keyframe: bool,
-    pub new_stream: bool,
-    pub seq: u32,
-    pub stream_id: u32,
-    pub pts_us: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HeaderError {
     #[error("binary frame of {len} bytes is shorter than the 24-byte media header")]
@@ -65,60 +34,43 @@ pub enum HeaderError {
     #[error("binary frame of {len} bytes exceeds the 16 MiB limit")]
     TooLarge { len: usize },
 }
-
-impl HeaderError {
-    #[must_use]
-    pub const fn seq(&self) -> Option<u32> {
-        match self {
-            Self::UnsupportedVersion { seq, .. } | Self::BadHeaderLen { seq, .. } => Some(*seq),
-            Self::Truncated { .. } | Self::BadMagic { .. } | Self::TooLarge { .. } => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaFrame<'a> {
     pub header: MediaHeader,
     pub payload: &'a [u8],
 }
-
 fn chunk_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
     bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
 }
-
-impl MediaHeader {
-    #[must_use]
-    pub fn encode(&self) -> [u8; HEADER_LEN] {
-        let flags = (u16::from(self.keyframe) * FLAG_KEYFRAME)
-            | (u16::from(self.new_stream) * FLAG_NEW_STREAM);
-        let mut out = [0_u8; HEADER_LEN];
-        let fields: [(usize, &[u8]); 8] = [
-            (0, &MAGIC.to_le_bytes()),
-            (2, &[HEADER_VERSION]),
-            (3, &[self.kind.to_wire()]),
-            (4, &flags.to_le_bytes()),
-            (6, &24_u16.to_le_bytes()),
-            (8, &self.seq.to_le_bytes()),
-            (12, &self.stream_id.to_le_bytes()),
-            (16, &self.pts_us.to_le_bytes()),
-        ];
-        for (offset, bytes) in fields {
-            if let Some(slot) = out.get_mut(offset..offset + bytes.len()) {
-                slot.copy_from_slice(bytes);
-            }
-        }
-        out
+impl_fns! {
+    MediaKind {
+        #[must_use] pub const fn to_wire(self) -> u8 => match self { Self::H264 => 1, Self::JpegStill => 2, Self::JpegThumbnail => 3, Self::Unknown(v) => v };
+        #[must_use] pub const fn from_wire(value: u8) -> Self => match value { 1 => Self::H264, 2 => Self::JpegStill, 3 => Self::JpegThumbnail, other => Self::Unknown(other) };
     }
-
-    #[must_use]
-    pub fn encode_frame(&self, payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-        out.extend_from_slice(&self.encode());
-        out.extend_from_slice(payload);
-        out
+    HeaderError {
+        #[must_use] pub const fn seq(&self) -> Option<u32> => match self { Self::UnsupportedVersion { seq, .. } | Self::BadHeaderLen { seq, .. } => Some(*seq), _ => None };
+    }
+    MediaHeader {
+        #[must_use] pub fn encode(&self) -> [u8; HEADER_LEN] => {
+            let flags = (u16::from(self.keyframe) * FLAG_KEYFRAME) | (u16::from(self.new_stream) * FLAG_NEW_STREAM);
+            let mut out = [0_u8; HEADER_LEN];
+            for (offset, bytes) in [
+                (0, &MAGIC.to_le_bytes()[..]), (2, &[HEADER_VERSION]), (3, &[self.kind.to_wire()]),
+                (4, &flags.to_le_bytes()), (6, &24_u16.to_le_bytes()), (8, &self.seq.to_le_bytes()),
+                (12, &self.stream_id.to_le_bytes()), (16, &self.pts_us.to_le_bytes()),
+            ] {
+                if let Some(slot) = out.get_mut(offset..offset + bytes.len()) { slot.copy_from_slice(bytes); }
+            }
+            out
+        };
+        #[must_use] pub fn encode_frame(&self, payload: &[u8]) -> Vec<u8> => {
+            let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+            out.extend_from_slice(&self.encode());
+            out.extend_from_slice(payload);
+            out
+        };
     }
 }
-
 pub fn decode_frame(bytes: &[u8]) -> Result<MediaFrame<'_>, HeaderError> {
     let len = bytes.len();
     if len > MAX_FRAME_BYTES {
@@ -162,12 +114,11 @@ pub fn decode_frame(bytes: &[u8]) -> Result<MediaFrame<'_>, HeaderError> {
         payload,
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{chk, eqs};
     use proptest::prelude::*;
-
     #[test]
     fn layout_rejections_and_extensions() {
         let h = MediaHeader {
@@ -179,40 +130,17 @@ mod tests {
             pts_us: 1_000_000,
         };
         let b = h.encode();
-        assert_eq!(
-            &b[..16],
-            [0x52, 0x42, 1, 1, 3, 0, 24, 0, 1, 0, 0, 0, 7, 0, 0, 0]
-        );
-        assert_eq!(&b[16..24], &1_000_000_u64.to_le_bytes());
-        assert_eq!(
-            decode_frame(&[0x52, 0x42]),
-            Err(HeaderError::Truncated { len: 2 })
-        );
-        let mut swapped = b;
-        (swapped[0], swapped[1]) = (0x42, 0x52);
-        assert_eq!(
-            decode_frame(&swapped),
-            Err(HeaderError::BadMagic { found: 0x5242 })
-        );
-        let mut short = b;
-        short[6] = 16;
-        assert_eq!(decode_frame(&short).unwrap_err().seq(), Some(1));
-        let mut long = b;
-        long[6] = 40;
-        assert!(matches!(
-            decode_frame(&long),
-            Err(HeaderError::BadHeaderLen { header_len: 40, .. })
-        ));
-        let big = vec![0_u8; MAX_FRAME_BYTES + 1];
-        assert!(matches!(
-            decode_frame(&big),
-            Err(HeaderError::TooLarge { .. })
-        ));
-        let mut ext = b.to_vec();
-        (ext[4], ext[6]) = (0xFF, 28);
+        let (mut swapped, mut short, mut long, mut ext) = (b, b, b, b.to_vec());
+        (swapped[0], swapped[1], short[6], long[6], ext[4], ext[6]) =
+            (0x42, 0x52, 16, 40, 0xFF, 28);
         ext.extend_from_slice(&[9, 9, 9, 9, 0xAA]);
         let frame = decode_frame(&ext).unwrap();
         assert!(frame.payload == [0xAA] && frame.header.keyframe && frame.header.new_stream);
+        eqs! {
+            (&b[..16], &b[16..24]) => (&[0x52, 0x42, 1, 1, 3, 0, 24, 0, 1, 0, 0, 0, 7, 0, 0, 0][..], &1_000_000_u64.to_le_bytes()[..]);
+            (decode_frame(&[0x52, 0x42]), decode_frame(&swapped), decode_frame(&short).unwrap_err().seq()) => (Err(HeaderError::Truncated { len: 2 }), Err(HeaderError::BadMagic { found: 0x5242 }), Some(1));
+        }
+        chk! { decode_frame(&long) => Err(HeaderError::BadHeaderLen { header_len: 40, .. }); decode_frame(&vec![0_u8; MAX_FRAME_BYTES + 1]) => Err(HeaderError::TooLarge { .. }); }
     }
     proptest! {
         #[test]
@@ -222,17 +150,13 @@ mod tests {
             payload in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
             let h = MediaHeader { kind: MediaKind::from_wire(kind), keyframe, new_stream, seq, stream_id, pts_us };
-            let encoded = h.encode_frame(&payload);
-            let f = decode_frame(&encoded).unwrap();
-            prop_assert_eq!((f.header, f.payload), (h, payload.as_slice()));
-            prop_assert_eq!(MediaKind::from_wire(kind).to_wire(), kind);
+            let enc = h.encode_frame(&payload);
+            let f = decode_frame(&enc).unwrap();
+            prop_assert_eq!((f.header, f.payload, MediaKind::from_wire(kind).to_wire()), (h, payload.as_slice(), kind));
         }
-
         #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
-            if let Ok(f) = decode_frame(&bytes) {
-                prop_assert!(f.payload.len() + HEADER_LEN <= bytes.len());
-            }
+            if let Ok(f) = decode_frame(&bytes) { prop_assert!(f.payload.len() + HEADER_LEN <= bytes.len()); }
         }
     }
 }

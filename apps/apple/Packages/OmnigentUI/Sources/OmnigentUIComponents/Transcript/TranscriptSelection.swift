@@ -2,30 +2,28 @@
   import AppKit
   import OmnigentPlatform
 
+  private typealias Watcher = SelectionWatcher.WatcherView
+  private typealias KitView = MessageTextKitView
+  private typealias QuoteHist = TranscriptQuoteHistory
   @MainActor final class TranscriptDragSelection {
-    private weak var origin: MessageTextKitView?
+    private weak var origin: KitView?
     private weak var document: NSView?
     private(set) weak var watcher: SelectionWatcher.WatcherView?
-    private let anchor: Int
-    private var selected: [ObjectIdentifier: EditorSelection] = [:]
-    private var highlights: [NSView] = []
-    private(set) var text = ""
-    private(set) var rect = CGRect.null
-    private var lastPoint: CGPoint?
-    private var isSelecting = false
-    private var history: TranscriptQuoteHistory?
     private weak var table: TranscriptTableNSView?
-    private let session: String?
+    private let (anchor, session): (Int, String?)
+    private var (selected, marks) = ([:] as [ObjectIdentifier: EditorSelection], [] as [NSView])
+    private(set) var (text, rect) = ("", CGRect.null)
+    private var (lastPoint, isSelecting, history) = (nil as CGPoint?, false, nil as QuoteHist?)
     init?(origin: MessageTextKitView, event: NSEvent) {
-      guard event.clickCount == 1,
-        event.modifierFlags.isDisjoint(with: [.shift, .option, .command, .control]),
-        let document = origin.enclosingScrollView?.documentView,
-        let watcher = SelectionWatcher.WatcherView.containing(origin, at: event.locationInWindow)
+      let mods: NSEvent.ModifierFlags = [.shift, .option, .command, .control]
+      guard event.clickCount == 1, event.modifierFlags.isDisjoint(with: mods),
+        let doc = origin.enclosingScrollView?.documentView,
+        let watch = Watcher.containing(origin, at: event.locationInWindow)
       else { return nil }
-      (self.watcher, self.origin, self.document) = (watcher, origin, document)
-      table = document as? TranscriptTableNSView
-      session = table?.owner?.sessionID
+      let tbl = doc as? TranscriptTableNSView
+      (watcher, self.origin, document, table) = (watch, origin, doc, tbl)
       anchor = Self.insertion(in: origin, at: event.locationInWindow)
+      session = tbl?.owner?.sessionID
     }
     func extend(with event: NSEvent) {
       guard !isSelecting else { return }
@@ -35,88 +33,88 @@
         clear()
         return
       }
-      if let history, let origin, let window = unsafe table?.window, event.window === window,
-        event.type == .leftMouseDragged, isInOwnPane(event.locationInWindow, window: window),
-        let end = history.visibleEnd(at: event.locationInWindow)
+      let pos = event.locationInWindow
+      if let history, let origin, let win = unsafe table?.window, event.window === win,
+        event.type == .leftMouseDragged, inPane(pos, window: win),
+        let end = history.visibleEnd(at: pos)
       {
         highlight(end, event: event, origin: origin)
         return
       }
-      guard let origin, let document, let window = unsafe origin.window, event.window === window,
-        event.type == .leftMouseUp || event.locationInWindow != lastPoint,
+      guard let origin, let document, let win = unsafe origin.window, event.window === win,
+        event.type == .leftMouseUp || pos != lastPoint,
         [.leftMouseDragged, .leftMouseUp].contains(event.type)
       else { return }
-      let point = event.locationInWindow
-      lastPoint = point
-      guard !origin.bounds.contains(origin.convert(point, from: nil)) else {
+      lastPoint = pos
+      guard !origin.bounds.contains(origin.convert(pos, from: nil)) else {
         if !text.isEmpty { clear() }
         return
       }
-      guard let watcher, watcher.bounds.contains(watcher.convert(point, from: nil)),
-        let content = window.contentView,
-        let hit = content.hitTest(unsafe content.superview?.convert(point, from: nil) ?? point),
-        hit.isDescendant(of: document), let viewport = origin.enclosingScrollView?.contentView,
-        viewport.bounds.intersects(origin.convert(origin.bounds, to: viewport))
-      else {
-        clear()
-        return
+      if let watcher, watcher.bounds.contains(watcher.convert(pos, from: nil)),
+        let content = win.contentView,
+        let hit = content.hitTest(unsafe content.superview?.convert(pos, from: nil) ?? pos),
+        hit.isDescendant(of: document), let clip = origin.enclosingScrollView?.contentView,
+        clip.bounds.intersects(origin.convert(origin.bounds, to: clip))
+      {
+        let pieces = Self.pieces(in: document)
+        if let first = pieces.firstIndex(where: { $0.contains(origin) }),
+          let last = pieces.firstIndex(where: { $0.contains(hit) }), first != last
+        {
+          select(pieces, from: first, to: last, event: event, origin: origin)
+          return
+        }
       }
-      let pieces = Self.pieces(in: document)
-      guard let first = pieces.firstIndex(where: { $0.contains(origin) }),
-        let last = pieces.firstIndex(where: { $0.contains(hit) }), first != last
-      else {
-        clear()
-        return
-      }
-      select(pieces, from: first, to: last, event: event, origin: origin)
+      clear()
     }
     static func pieces(in document: NSView) -> [Piece] {
-      var pieces: [Piece] = []
-      collect(in: document, into: &pieces)
-      pieces.sort {
-        let lhs = $0.frame
-        let rhs = $1.frame
-        return lhs.maxY == rhs.maxY ? lhs.minX < rhs.minX : lhs.maxY > rhs.maxY
+      var list: [Piece] = []
+      collect(in: document, into: &list)
+      return list.sorted {
+        $0.frame.maxY == $1.frame.maxY
+          ? $0.frame.minX < $1.frame.minX : $0.frame.maxY > $1.frame.maxY
       }
-      return pieces
     }
     private func select(
-      _ pieces: [Piece], from first: Int, to last: Int, event: NSEvent, origin: MessageTextKitView,
+      _ pieces: [Piece], from first: Int, to last: Int, event: NSEvent, origin: KitView,
       endpoint: CGPoint? = nil
     ) {
-      let point = endpoint ?? event.locationInWindow
-      var removed = selected
-      var priorHighlights = highlights
-      (highlights, rect) = ([], .null)
-      var fragments: [String] = []
-      for index in max(0, min(first, last))...min(pieces.count - 1, max(first, last)) {
-        let piece = pieces[index]
-        let id = ObjectIdentifier(piece.view)
-        let previous = removed.removeValue(forKey: id)
-        if let entry = previous.flatMap({ $0.isCurrent ? $0 : nil }) ?? piece.activeEditor() {
-          let editor = entry.content.textView
-          let range = selectedRange(in: editor, at: index, from: first, to: last, point: point)
-          if editor !== origin || event.type == .leftMouseUp, editor.selectedRange() != range {
-            editor.setSelectedRange(range)
+      let pos = endpoint ?? event.locationInWindow
+      var (removed, prior, parts) = (selected, marks, [] as [String])
+      (marks, rect) = ([], .null)
+      for idx in max(0, min(first, last))...min(pieces.count - 1, max(first, last)) {
+        let (piece, id) = (pieces[idx], ObjectIdentifier(pieces[idx].view))
+        let prev = removed.removeValue(forKey: id)
+        if let entry = prev.flatMap({ $0.isCurrent ? $0 : nil }) ?? piece.activeEditor() {
+          let (editor, len) = (entry.content.textView, entry.content.textView.string.utf16.count)
+          let cut =
+            idx == first || idx == last
+            ? min(len, idx == first ? anchor : Self.insertion(in: editor, at: pos)) : 0
+          let rng =
+            idx == first || idx == last
+            ? (idx == max(first, last) ? nsRange(0, cut) : nsRange(cut, len - cut))
+            : nsRange(0, len)
+          if editor !== origin || event.type == .leftMouseUp, editor.selectedRange() != rng {
+            editor.setSelectedRange(rng)
           }
           if editor !== origin { selected[id] = entry }
-          guard range.length > 0 else { continue }
-          fragments.append(editor.copiedText(in: range))
-          if let bounds = SelectionWatcher.WatcherView.containerBounds(of: range, in: editor) {
-            let inset = editor.textContainerOrigin
-            rect = rect.union(editor.convert(bounds.offsetBy(dx: inset.x, dy: inset.y), to: nil))
+          guard rng.length > 0 else { continue }
+          parts.append(editor.copiedText(in: rng))
+          if let box = Watcher.containerBounds(of: rng, in: editor) {
+            let off = editor.textContainerOrigin
+            rect = rect.union(editor.convert(box.offsetBy(dx: off.x, dy: off.y), to: nil))
           }
-        } else if let text = piece.displayedText {
-          fragments.append(text)
-          let tint: NSView
-          if let old = priorHighlights.firstIndex(where: { unsafe $0.superview === piece.view }) {
-            tint = priorHighlights.remove(at: old)
-          } else {
-            tint = SelectionTint(frame: piece.view.bounds)
-            tint.autoresizingMask = [.width, .height]
-            piece.view.addSubview(tint)
-          }
-          highlights.append(tint)
+        } else if let shown = piece.displayedText {
+          parts.append(shown)
+          let tint: NSView =
+            if let old = prior.firstIndex(where: { unsafe $0.superview === piece.view }) {
+              prior.remove(at: old)
+            } else {
+              SelectionTint(frame: piece.view.bounds).tabWith {
+                $0.autoresizingMask = [.width, .height]
+                piece.view.addSubview($0)
+              }
+            }
+          marks.append(tint)
           rect = rect.union(piece.frame)
         }
       }
@@ -124,127 +122,39 @@
         entry.clear()
         selected.removeValue(forKey: id)
       }
-      for highlight in priorHighlights { highlight.removeFromSuperview() }
-      text = fragments.filter { !$0.isEmpty }.joined(separator: "\n")
-    }
-    private func selectedRange(
-      in editor: MessageTextKitView, at index: Int, from first: Int, to last: Int, point: CGPoint
-    ) -> NSRange {
-      let length = editor.string.utf16.count
-      guard index == first || index == last else { return NSRange(location: 0, length: length) }
-      let position = min(length, index == first ? anchor : Self.insertion(in: editor, at: point))
-      if index == max(first, last) { return NSRange(location: 0, length: position) }
-      return NSRange(location: position, length: length - position)
+      for item in prior { item.removeFromSuperview() }
+      text = parts.filter { !$0.isEmpty }.nlJoined
     }
     func clear() {
       for entry in selected.values { entry.clear() }
-      selected.removeAll()
-      for highlight in highlights { highlight.removeFromSuperview() }
-      highlights.removeAll()
-      (rect, text) = (.null, "")
+      for item in marks { item.removeFromSuperview() }
+      (selected, marks, rect, text) = ([:], [], .null, "")
     }
-    struct EditorSelection {
-      let content: MessageTextContentView
-      let serial: UInt64
-      let activated: MessageTextRasterView?
-      var isCurrent: Bool { content.document.serial == serial }
-      func clear() {
-        guard isCurrent else { return }
-        content.textView.setSelectedRange(NSRange(location: 0, length: 0))
-        if activated?.live === content { activated?.deactivate() }
-      }
-    }
-    private static func insertion(in editor: MessageTextKitView, at point: CGPoint) -> Int {
-      min(
-        editor.characterIndexForInsertion(at: editor.convert(point, from: nil)),
-        editor.string.utf16.count)
-    }
-    struct Piece {
-      let view: NSView
-      var frame: CGRect { view.convert(view.bounds, to: nil) }
-      func contains(_ target: NSView) -> Bool { target === view || target.isDescendant(of: view) }
-      func activeEditor() -> EditorSelection? {
-        if let raster = view as? MessageTextRasterView {
-          let needsActivation = raster.live == nil
-          let content = raster.activate()
-          return EditorSelection(
-            content: content, serial: content.document.serial,
-            activated: needsActivation ? raster : nil)
-        }
-        guard let content = view as? MessageTextContentView else { return nil }
-        return EditorSelection(content: content, serial: content.document.serial, activated: nil)
-      }
-      var document: NSAttributedString? {
-        if let raster = view as? MessageTextRasterView { return raster.document.text }
-        return (view as? MessageTextContentView)?.document.text
-      }
-      var plainText: String? {
-        if let document {
-          return document.messageCopyText(in: NSRange(location: 0, length: document.length))
-        }
-        return displayedText
-      }
-      var displayedText: String? {
-        if let accessory = view as? any TranscriptTableAccessorySurface,
-          case .collapsedOrigin(_, let preview) = accessory.accessory
-        {
-          return preview
-        }
-        if let table = (view as? any TranscriptTableBlockSurface)?.markdownTable {
-          return String(MarkdownTableText.tsv(table).dropLast())
-        }
-        return nil
-      }
-    }
-    private static func collect(in view: NSView, into result: inout [Piece]) {
-      guard !view.isHidden else { return }
-      let piece = Piece(view: view)
-      if view is MessageTextRasterView || view is MessageTextContentView
-        || view is any TranscriptTableAccessorySurface || view is any TranscriptTableBlockSurface
-      {
-        result.append(piece)
-      } else {
-        for child in view.subviews { collect(in: child, into: &result) }
-      }
-    }
-    private final class SelectionTint: NSView {
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-      override func draw(_ dirtyRect: NSRect) {
-        NSColor.selectedTextBackgroundColor.withAlphaComponent(0.3).setFill()
-        dirtyRect.fill()
-      }
-    }
-  }
-  extension TranscriptDragSelection {
     func autoscroll(with event: NSEvent, otherwise native: () -> Bool) -> Bool {
-      guard let origin, let table, let controller = table.owner, let window = unsafe table.window,
-        event.window === window, let watcher, unsafe watcher.window === window
+      guard let origin, let table, let ctl = table.owner, let win = unsafe table.window,
+        event.window === win, let watcher, unsafe watcher.window === win
       else { return native() }
-      guard controller.sessionID == session else { return false }
-      let viewport = controller.clipView.convert(controller.clipView.bounds, to: nil)
-      let point = event.locationInWindow
-      guard point.x >= viewport.minX, point.x < viewport.maxX, isInOwnPane(point, window: window)
-      else { return false }
-      guard point.y <= viewport.minY || point.y >= viewport.maxY else { return native() }
-      if history == nil {
-        history = TranscriptQuoteHistory(controller: controller, origin: origin, anchor: anchor)
-      }
+      guard ctl.sessionID == session else { return false }
+      let (view, pos) = (ctl.clipView.convert(ctl.clipView.bounds, to: nil), event.locationInWindow)
+      guard pos.x >= view.minX, pos.x < view.maxX, inPane(pos, window: win) else { return false }
+      guard pos.y <= view.minY || pos.y >= view.maxY else { return native() }
+      if history == nil { history = QuoteHist(controller: ctl, origin: origin, anchor: anchor) }
       guard let history else { return native() }
       history.rememberViewport()
-      let delta = point.y < viewport.minY ? viewport.minY - point.y : viewport.maxY - point.y
-      let limit = max(1, viewport.height / 3)
+      let delta = pos.y < view.minY ? view.minY - pos.y : view.maxY - pos.y
+      let limit = max(1, view.height / 3)
       let moved: Bool
       if abs(delta) > limit {
-        let before = controller.clipView.bounds.minY
-        controller.move(to: before + (delta > 0 ? limit : -limit))
-        moved = controller.clipView.bounds.minY != before
+        let before = ctl.clipView.bounds.minY
+        ctl.move(to: before + (delta > 0 ? limit : -limit))
+        moved = ctl.clipView.bounds.minY != before
       } else {
         moved = table.autoscroll(with: event)
       }
       if moved {
         table.layoutSubtreeIfNeeded()
         history.rememberViewport()
-        if let end = history.visibleEnd(at: point) { highlight(end, event: event, origin: origin) }
+        if let end = history.visibleEnd(at: pos) { highlight(end, event: event, origin: origin) }
       }
       return moved
     }
@@ -255,24 +165,24 @@
         return
       }
       clear()
-      guard let table, let window = unsafe table.window, event.window === window, let watcher,
-        unsafe watcher.window === window, isInOwnPane(event.locationInWindow, window: window),
-        let end = history.visibleEnd(at: event.locationInWindow)
+      let pos = event.locationInWindow
+      guard let table, let win = unsafe table.window, event.window === win, let watcher,
+        unsafe watcher.window === win, inPane(pos, window: win),
+        let end = history.visibleEnd(at: pos)
       else { return }
       history.rememberViewport()
-      let visible = end.pieces
-      let index = end.index
+      let (vis, idx) = (end.pieces, end.index)
       let owner =
-        end.piece.document == nil
-        ? (end.down
-          ? visible[...index].last { $0.document != nil }
-          : visible[index...].first { $0.document != nil }) : end.piece
+        end.piece.document != nil
+        ? end.piece
+        : (end.down
+          ? vis[...idx].last { $0.document != nil } : vis[idx...].first { $0.document != nil })
       guard let owner, let entry = owner.activeEditor() else { return }
       let editor = entry.content.textView
       guard
         let quote = history.text(
           through: end, editor: owner.view === end.piece.view ? editor : nil),
-        window.makeFirstResponder(editor)
+        win.makeFirstResponder(editor)
       else {
         if entry.activated != nil { entry.clear() }
         return
@@ -282,18 +192,78 @@
       text = quote
       if entry.activated != nil { selected[ObjectIdentifier(owner.view)] = entry }
     }
-    private func isInOwnPane(_ point: CGPoint, window: NSWindow) -> Bool {
-      guard let pane = SelectionWatcher.WatcherView.containing(point, in: window) else {
-        return true
-      }
-      return pane === watcher
+    private func inPane(_ pos: CGPoint, window: NSWindow) -> Bool {
+      Watcher.containing(pos, in: window).map { $0 === watcher } ?? true
     }
-    private func highlight(
-      _ end: TranscriptQuoteHistory.End, event: NSEvent, origin: MessageTextKitView
-    ) {
+    private func highlight(_ end: QuoteHist.End, event: NSEvent, origin: KitView) {
       select(
         end.pieces, from: end.down ? -1 : end.pieces.count, to: end.index, event: event,
         origin: origin, endpoint: end.point)
+    }
+    struct EditorSelection {
+      let content: MessageTextContentView
+      let serial: UInt64
+      let activated: MessageTextRasterView?
+      var isCurrent: Bool { content.document.serial == serial }
+      func clear() {
+        guard isCurrent else { return }
+        content.textView.setSelectedRange(nsRange(0, 0))
+        if activated?.live === content { activated?.deactivate() }
+      }
+    }
+    private static func insertion(in editor: KitView, at pos: CGPoint) -> Int {
+      let idx = editor.characterIndexForInsertion(at: editor.convert(pos, from: nil))
+      return min(idx, editor.string.utf16.count)
+    }
+    struct Piece {
+      let view: NSView
+      var frame: CGRect { view.convert(view.bounds, to: nil) }
+      func contains(_ target: NSView) -> Bool { target === view || target.isDescendant(of: view) }
+      func activeEditor() -> EditorSelection? {
+        if let raster = view as? MessageTextRasterView {
+          let needsAct = raster.live == nil
+          let body = raster.activate()
+          return EditorSelection(
+            content: body, serial: body.document.serial, activated: needsAct ? raster : nil)
+        }
+        return (view as? MessageTextContentView).map {
+          EditorSelection(content: $0, serial: $0.document.serial, activated: nil)
+        }
+      }
+      var document: AttrStr? {
+        (view as? MessageTextRasterView)?.document.text
+          ?? (view as? MessageTextContentView)?.document.text
+      }
+      var plainText: String? {
+        document.map { $0.messageCopyText(in: nsRange(0, $0.length)) } ?? displayedText
+      }
+      var displayedText: String? {
+        if let acc = view as? any TranscriptTableAccessorySurface,
+          case .collapsedOrigin(_, let preview) = acc.accessory
+        {
+          return preview
+        }
+        return (view as? any TranscriptTableBlockSurface)?.markdownTable.map {
+          String(MarkdownTableText.tsv($0).dropLast())
+        }
+      }
+    }
+    private static func collect(in view: NSView, into out: inout [Piece]) {
+      guard !view.isHidden else { return }
+      if view is MessageTextRasterView || view is MessageTextContentView
+        || view is any TranscriptTableAccessorySurface || view is any TranscriptTableBlockSurface
+      {
+        out.append(Piece(view: view))
+      } else {
+        for child in view.subviews { collect(in: child, into: &out) }
+      }
+    }
+    private final class SelectionTint: NSView {
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+      override func draw(_ dirtyRect: NSRect) {
+        NSColor.selectedTextBackgroundColor.withAlphaComponent(0.3).setFill()
+        dirtyRect.fill()
+      }
     }
   }
   struct TranscriptSelection: Equatable {
@@ -301,17 +271,16 @@
     var rect: CGRect
   }
   final class TranscriptSelectionPopup: NativeLayoutView {
-    private let watcher = SelectionWatcher.WatcherView()
+    private let watcher = Watcher()
     private var selection: TranscriptSelection?
-    private var popup: NativeStack?
-    private var context = NativeViewContext()
+    private var (popup, ctx) = (nil as NativeStack?, TabCtx())
     override init(frame: CGRect) {
       super.init(frame: frame)
       addSubview(watcher)
       watcher.changed = { [weak self] in self?.setSelection($0) }
     }
-    func apply(_ context: NativeViewContext, feed: TranscriptScrollFeed) {
-      self.context = context
+    func apply(_ ctx: TabCtx, feed: TranscriptScrollFeed) {
+      self.ctx = ctx
       feed.selectionMoved = { [weak self] in self?.setSelection(nil) }
       if selection != nil { updateButtons() }
     }
@@ -321,30 +290,25 @@
       updateButtons()
     }
     private func updateButtons() {
-      popup?.removeFromSuperview()
+      let old = popup
       popup = nil
-      guard let selection, let reply = context.conversationActions.replyWithSelection else {
-        return
-      }
-      let row = NativeStack(
-        .horizontal, spacing: Theme.Spacing.extraSmall, insets: ContentInsets(Theme.Spacing.small))
-      row.backdrop = ThemeBackdrop(.glass(interactive: true), in: context, radius: 18)
-      func button(
-        _ title: String, symbol: String, id: String, action: @escaping @MainActor (String) -> Void
+      old?.removeFromSuperview()
+      guard let selection, let reply = ctx.conversationActions.replyWithSelection else { return }
+      let row = hRow(Gap.extraSmall, insets: .small).card(
+        .glass(interactive: true), radius: 18, in: ctx)
+      func add(
+        _ title: String, _ sym: String, _ id: String, _ act: @escaping @MainActor (String) -> Void
       ) {
-        let control = ContentAction(title, symbol: symbol, in: context) { [weak self] in
-          action(selection.text)
-          self?.watcher.clearSelection()
-          self?.setSelection(nil)
-        }
-        control.identify(id)
-        row.append(control)
+        row.append(
+          ctx.button(title, symbol: sym, id: id) { [weak self] in
+            act(selection.text)
+            self?.watcher.clearSelection()
+            self?.setSelection(nil)
+          })
       }
-      button("Reply", symbol: "arrowshape.turn.up.left", id: "selection-reply", action: reply)
-      if let ask = context.conversationActions.askInSideChat {
-        button(
-          "Ask in side chat", symbol: "bubble.left.and.bubble.right", id: "selection-side-chat",
-          action: ask)
+      add("Reply", "arrowshape.turn.up.left", "selection-reply", reply)
+      if let ask = ctx.conversationActions.askInSideChat {
+        add("Ask in side chat", "bubble.left.and.bubble.right", "selection-side-chat", ask)
       }
       popup = row
       addSubview(row)
@@ -352,25 +316,17 @@
     }
     override func arrange(in rect: CGRect) {
       watcher.place(in: rect)
-      guard let popup, let selection else { return }
-      let placement = SelectionPopupPlacement(selection: selection.rect, gap: Theme.Spacing.small)
-      popup.place(in: placement.frame(size: popup.contentSizeThatFits(), in: rect))
+      guard let popup, let sel = selection?.rect else { return }
+      let (size, gap) = (popup.contentSizeThatFits(), Gap.small)
+      let above = sel.minY - gap - size.height
+      let top = min(
+        max(gap, above >= 0 ? above : sel.maxY + gap), max(gap, rect.height - size.height - gap))
+      let lead = min(max(sel.midX - size.width / 2, gap), max(gap, rect.width - gap - size.width))
+      popup.place(x: rect.minX + lead, y: rect.minY + top, width: size.width, height: size.height)
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
       let hit = super.hitTest(point)
       return hit === self ? nil : hit
-    }
-  }
-  struct SelectionPopupPlacement {
-    let selection: CGRect
-    let gap: CGFloat
-    func frame(size: CGSize, in bounds: CGRect) -> CGRect {
-      let above = selection.minY - gap - size.height
-      let preferred = above >= 0 ? above : selection.maxY + gap
-      let top = min(max(gap, preferred), max(gap, bounds.height - size.height - gap))
-      let widest = max(gap, bounds.width - gap - size.width)
-      let leading = min(max(selection.midX - size.width / 2, gap), widest)
-      return CGRect(origin: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), size: size)
     }
   }
   enum SelectionWatcher {
@@ -378,17 +334,14 @@
       var changed: (@MainActor (TranscriptSelection?) -> Void)?
       private static let mounted = NSHashTable<WatcherView>.weakObjects()
       static func containing(_ text: NSTextView, at windowPoint: CGPoint) -> WatcherView? {
-        guard let window = unsafe text.window else { return nil }
-        return containing(windowPoint, in: window)
+        (unsafe text.window).flatMap { containing(windowPoint, in: $0) }
       }
       static func containing(_ point: CGPoint, in window: NSWindow) -> WatcherView? {
-        mounted.allObjects.first { watcher in
-          unsafe watcher.window === window
-            && watcher.bounds.contains(watcher.convert(point, from: nil))
+        mounted.allObjects.first {
+          unsafe $0.window === window && $0.bounds.contains($0.convert(point, from: nil))
         }
       }
-      private var monitor: Any?
-      private var selectionObserver: (any NSObjectProtocol)?
+      private var (monitor, observer) = (nil as Any?, nil as (any NSObjectProtocol)?)
       override var isFlipped: Bool { true }
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
       override func viewDidMoveToWindow() {
@@ -396,22 +349,22 @@
         stop()
         guard unsafe window != nil else { return }
         Self.mounted.add(self)
-        let events: NSEvent.EventTypeMask = [.leftMouseDown, .keyUp]
-        monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyUp]) {
+          [weak self] event in
           if let self, unsafe event.window === self.window {
             Task { @MainActor [weak self] in self?.refresh() }
           }
           return event
         }
-        selectionObserver = NotificationCenter.default.addObserver(
+        observer = NotificationCenter.default.addObserver(
           forName: NSTextView.didChangeSelectionNotification, object: nil, queue: .main
         ) { [weak self] note in
           let sender = note.object.map { ObjectIdentifier($0 as AnyObject) }
           MainActor.assumeIsolated {
-            guard let self, let window = unsafe self.window, let responder = window.firstResponder,
-              ObjectIdentifier(responder) == sender
+            guard let self, let win = unsafe self.window, let resp = win.firstResponder,
+              ObjectIdentifier(resp) == sender
             else { return }
-            if let text = responder as? MessageTextKitView, let event = NSApp.currentEvent,
+            if let text = resp as? KitView, let event = NSApp.currentEvent,
               event.type == .leftMouseDragged
             {
               text.dragSelection?.extend(with: event)
@@ -423,81 +376,68 @@
       func stop() {
         Self.mounted.remove(self)
         if let monitor { NSEvent.removeMonitor(monitor) }
-        if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
-        (monitor, selectionObserver) = (nil, nil)
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        (monitor, observer) = (nil, nil)
       }
       func clearSelection() {
-        if let window = unsafe window, selectionEditor(in: window) != nil {
-          window.makeFirstResponder(nil)
-        }
+        if let win = unsafe window, selectionEditor(in: win) != nil { win.makeFirstResponder(nil) }
         changed?(nil)
       }
-      private func selectionEditor(in window: NSWindow) -> NSTextView? {
-        guard let editor = window.firstResponder as? NSTextView, !editor.isEditable else {
-          return nil
-        }
-        if editor is MessageTextKitView { return editor }
-        guard editor.isFieldEditor, let field = editor.delegate as? NSTextField, !field.isEditable
-        else { return nil }
-        return editor
+      private func selectionEditor(in win: NSWindow) -> NSTextView? {
+        guard let txt = win.firstResponder as? NSTextView, !txt.isEditable else { return nil }
+        if txt is KitView { return txt }
+        return txt.isFieldEditor && (txt.delegate as? NSTextField)?.isEditable == false ? txt : nil
       }
       private func refresh() {
-        guard let window = unsafe window, let editor = selectionEditor(in: window) else {
+        guard let win = unsafe window, let txt = selectionEditor(in: win) else {
           changed?(nil)
           return
         }
-        if let crossRun = (editor as? MessageTextKitView)?.dragSelection, !crossRun.text.isEmpty,
-          !crossRun.rect.isNull
-        {
-          guard crossRun.watcher === self else {
-            changed?(nil)
-            return
-          }
-          let rect = convert(crossRun.rect, from: nil).intersection(bounds)
-          let quote = crossRun.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cross = (txt as? KitView)?.dragSelection, !cross.text.isEmpty, !cross.rect.isNull {
+          let box = convert(cross.rect, from: nil).intersection(bounds)
+          let quote = cross.text.trimmed
           changed?(
-            rect.isEmpty || quote.isEmpty ? nil : TranscriptSelection(text: quote, rect: rect))
+            cross.watcher === self && !box.isEmpty && !quote.isEmpty
+              ? TranscriptSelection(text: quote, rect: box) : nil)
           return
         }
-        let range = editor.selectedRange()
-        let selected =
-          (editor as? MessageTextKitView)?.copiedText(in: range)
-          ?? Range(range, in: editor.string).map { String(editor.string[$0]) }
-        let text = selected?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let text, !text.isEmpty, let rect = bounds(of: range, in: editor) else {
+        let rng = txt.selectedRange()
+        let picked =
+          (txt as? KitView)?.copiedText(in: rng)
+          ?? Range(rng, in: txt.string).map { String(txt.string[$0]) }
+        if let text = picked?.trimmed, !text.isEmpty, let box = bounds(of: rng, in: txt),
+          bounds.intersects(box)
+        {
+          changed?(TranscriptSelection(text: text, rect: box))
+        } else {
           changed?(nil)
-          return
         }
-        changed?(bounds.intersects(rect) ? TranscriptSelection(text: text, rect: rect) : nil)
       }
       func bounds(of range: NSRange, in editor: NSTextView) -> CGRect? {
-        guard let rect = Self.containerBounds(of: range, in: editor) else { return nil }
-        let origin = editor.textContainerOrigin
-        return convert(
-          editor.convert(rect.offsetBy(dx: origin.x, dy: origin.y), to: nil), from: nil)
+        guard let box = Self.containerBounds(of: range, in: editor) else { return nil }
+        let org = editor.textContainerOrigin
+        return convert(editor.convert(box.offsetBy(dx: org.x, dy: org.y), to: nil), from: nil)
       }
       static func containerBounds(of range: NSRange, in editor: NSTextView) -> CGRect? {
-        if let layout = editor.textLayoutManager { return containerBounds(of: range, in: layout) }
-        guard let layout = unsafe editor.layoutManager, let container = unsafe editor.textContainer
-        else { return nil }
-        let glyphs = unsafe layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        return layout.boundingRect(forGlyphRange: glyphs, in: container)
-      }
-      private static func containerBounds(of range: NSRange, in layout: NSTextLayoutManager)
-        -> CGRect?
-      {
-        guard let content = layout.textContentManager,
-          let start = content.location(content.documentRange.location, offsetBy: range.location),
-          let end = content.location(start, offsetBy: range.length),
-          let textRange = NSTextRange(location: start, end: end)
-        else { return nil }
-        layout.ensureLayout(for: textRange)
-        var union: CGRect?
-        layout.enumerateTextSegments(in: textRange, type: .selection) { _, frame, _, _ in
-          union = union?.union(frame) ?? frame
-          return true
+        if let layout = editor.textLayoutManager {
+          guard let content = layout.textContentManager,
+            let start = content.location(content.documentRange.location, offsetBy: range.location),
+            let end = content.location(start, offsetBy: range.length),
+            let textRange = NSTextRange(location: start, end: end)
+          else { return nil }
+          layout.ensureLayout(for: textRange)
+          var union: CGRect?
+          layout.enumerateTextSegments(in: textRange, type: .selection) { _, frame, _, _ in
+            union = union?.union(frame) ?? frame
+            return true
+          }
+          return union
         }
-        return union
+        guard let layout = unsafe editor.layoutManager, let box = unsafe editor.textContainer else {
+          return nil
+        }
+        let glyphs = unsafe layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        return layout.boundingRect(forGlyphRange: glyphs, in: box)
       }
     }
   }

@@ -11,88 +11,101 @@ import QuartzCore
   import UIKit
 #endif
 
+
 @MainActor protocol TranscriptTablePieceContent {
   var width: CGFloat { get }
   func makeView(reusing previous: NativeView?) -> NativeView
 }
 protocol TranscriptFigureContent: TranscriptTablePieceContent {
   var isFigure: Bool { get }
-  var figureContext: NativeViewContext? { get }
-  func makeView(in context: NativeViewContext, reusing previous: NativeView?) -> NativeView
+  var figureContext: TabCtx? { get }
+  func makeView(in context: TabCtx, reusing previous: NativeView?) -> NativeView
 }
 extension TranscriptFigureContent {
   func makeView(reusing previous: NativeView?) -> NativeView {
-    makeView(in: figureContext ?? NativeViewContext(), reusing: previous)
+    makeView(in: figureContext ?? TabCtx(), reusing: previous)
   }
 }
+struct TranscriptClosureContent: TranscriptFigureContent {
+  let width: CGFloat
+  let isFigure: Bool
+  let context: @MainActor () -> TabCtx?
+  let build: @MainActor (TabCtx, NativeView?) -> NativeView
+  var figureContext: TabCtx? { context() }
+  init(width: CGFloat, env: TranscriptTableEnvironment, build: @escaping @MainActor (TabCtx, NativeView?) -> NativeView) {
+    (self.width, isFigure, context, self.build) = (width, false, { env.values }, build)
+  }
+  init(
+    width: CGFloat, figure: Bool = false, rowEnv: TranscriptCollectionRowEnvironment,
+    build: @escaping @MainActor (TabCtx, NativeView?) -> NativeView
+  ) { (self.width, isFigure, context, self.build) = (width, figure, { rowEnv.values }, build) }
+  func makeView(in ctx: TabCtx, reusing prev: NativeView?) -> NativeView { build(ctx, prev) }
+}
 extension MarkdownView {
-  func reusing(_ previous: NativeView?, in context: NativeViewContext) -> NativeView {
-    guard let view = previous as? NativeMarkdownContent else { return makeView(in: context) }
-    update(view, in: context)
+  func reusing(_ prev: NativeView?, in ctx: TabCtx) -> NativeView {
+    guard let view = prev as? NativeMarkdownContent else { return makeView(in: ctx) }
+    update(view, in: ctx)
     return view
   }
 }
 private struct RequestPresentation: Equatable {
-  let values: NativeViewContext
+  let values: TabCtx
   let code = MessageCodeFont()
   static func == (lhs: Self, rhs: Self) -> Bool {
-    let (left, right) = (lhs.values, rhs.values)
-    return lhs.code == rhs.code && left.omnigentTheme == right.omnigentTheme
-      && left.transcriptAppearance == right.transcriptAppearance && left.typeRamp == right.typeRamp
-      && left.dynamicTypeSize == right.dynamicTypeSize && left.isDark == right.isDark
-      && left.isRightToLeft == right.isRightToLeft && left.locale == right.locale
-      && left.colorSchemeContrast == right.colorSchemeContrast
-      && left.layoutWidth == right.layoutWidth && left.hasDeviceHinge == right.hasDeviceHinge
-      && left.isEnabled == right.isEnabled && left.decisionIDPrefix == right.decisionIDPrefix
-      && left.decisionDrafts === right.decisionDrafts
-      && left.decisionSurfaces === right.decisionSurfaces
-      && left.transcriptTableViewport === right.transcriptTableViewport
-      && left.decisionShortcutCardID == right.decisionShortcutCardID
-      && left.decisionShortcutIsLive == right.decisionShortcutIsLive
-      && left.decisionCodeLayout == right.decisionCodeLayout
-      && (left.answerSessionDirectory != nil) == (right.answerSessionDirectory != nil)
-      && (left.openDecisionBrowser != nil) == (right.openDecisionBrowser != nil)
-      && left.conversationActions.menuSignature == right.conversationActions.menuSignature
+    let (aVal, bVal) = (lhs.values, rhs.values)
+    return lhs.code == rhs.code && aVal.omnigentTheme == bVal.omnigentTheme
+      && aVal.transcriptAppearance == bVal.transcriptAppearance && aVal.typeRamp == bVal.typeRamp
+      && aVal.dynamicTypeSize == bVal.dynamicTypeSize && aVal.isDark == bVal.isDark
+      && aVal.isRightToLeft == bVal.isRightToLeft && aVal.locale == bVal.locale
+      && aVal.colorSchemeContrast == bVal.colorSchemeContrast
+      && aVal.layoutWidth == bVal.layoutWidth
+      && aVal.hasDeviceHinge == bVal.hasDeviceHinge && aVal.isEnabled == bVal.isEnabled
+      && aVal.decisionIDPrefix == bVal.decisionIDPrefix
+      && aVal.decisionDrafts === bVal.decisionDrafts
+      && aVal.decisionSurfaces === bVal.decisionSurfaces
+      && aVal.transcriptTableViewport === bVal.transcriptTableViewport
+      && aVal.decisionShortcutCardID == bVal.decisionShortcutCardID
+      && aVal.decisionShortcutIsLive == bVal.decisionShortcutIsLive
+      && aVal.decisionCodeLayout == bVal.decisionCodeLayout
+      && (aVal.answerSessionDirectory != nil) == (bVal.answerSessionDirectory != nil)
+      && (aVal.openDecisionBrowser != nil) == (bVal.openDecisionBrowser != nil)
+      && aVal.conversationActions.menuSignature == bVal.conversationActions.menuSignature
   }
 }
 private struct AnswerPresentation: Equatable {
   let actions: TranscriptActionSource
-  let values: NativeViewContext
+  let values: TabCtx
   let code = MessageCodeFont()
-  init?(_ context: NativeViewContext?) {
-    guard let context, let source = context[TranscriptActionSource.self],
-      context.pullRequestImageReader == nil
+  init?(_ ctx: TabCtx?) {
+    guard let ctx, let src = ctx[TranscriptActionSource.self], ctx.pullRequestImageReader == nil
     else { return nil }
-    (actions, values) = (source, context)
+    (actions, values) = (src, ctx)
   }
   static func == (lhs: Self, rhs: Self) -> Bool {
-    let (left, right) = (lhs.values, rhs.values)
+    let (aVal, bVal) = (lhs.values, rhs.values)
     #if os(iOS)
-      guard left.selectAcrossMessages == right.selectAcrossMessages else { return false }
+      guard aVal.selectAcrossMessages == bVal.selectAcrossMessages else { return false }
     #endif
     return lhs.actions == rhs.actions && lhs.code == rhs.code
-      && TranscriptTableMetrics(left) == TranscriptTableMetrics(right)
-      && left.omnigentTheme == right.omnigentTheme && left.typeRamp == right.typeRamp
-      && left.displayScale == right.displayScale && left.isDark == right.isDark
-      && left.isRightToLeft == right.isRightToLeft && left.locale == right.locale
-      && left.colorSchemeContrast == right.colorSchemeContrast && left.isEnabled == right.isEnabled
-      && left.accessibilityVoiceOverEnabled == right.accessibilityVoiceOverEnabled
-      && left.markdownBlockIsOpen == right.markdownBlockIsOpen
-      && left.accessibilityReduceMotion == right.accessibilityReduceMotion
-      && left.accessibilityReduceTransparency == right.accessibilityReduceTransparency
-      && left.settingsDefaults === right.settingsDefaults
-      && left.transcriptFocus === right.transcriptFocus
-      && left.workspaceFileLinks === right.workspaceFileLinks
-      && left.copyWithConfirmation == right.copyWithConfirmation
-      && left.chatPullRequestScope == right.chatPullRequestScope
+      && TranscriptTableMetrics(aVal) == TranscriptTableMetrics(bVal)
+      && aVal.omnigentTheme == bVal.omnigentTheme && aVal.typeRamp == bVal.typeRamp
+      && aVal.displayScale == bVal.displayScale && aVal.isDark == bVal.isDark
+      && aVal.isRightToLeft == bVal.isRightToLeft && aVal.locale == bVal.locale
+      && aVal.colorSchemeContrast == bVal.colorSchemeContrast && aVal.isEnabled == bVal.isEnabled
+      && aVal.accessibilityVoiceOverEnabled == bVal.accessibilityVoiceOverEnabled
+      && aVal.markdownBlockIsOpen == bVal.markdownBlockIsOpen
+      && aVal.accessibilityReduceMotion == bVal.accessibilityReduceMotion
+      && aVal.accessibilityReduceTransparency == bVal.accessibilityReduceTransparency
+      && aVal.settingsDefaults === bVal.settingsDefaults
+      && aVal.transcriptFocus === bVal.transcriptFocus
+      && aVal.workspaceFileLinks === bVal.workspaceFileLinks
+      && aVal.copyWithConfirmation == bVal.copyWithConfirmation
+      && aVal.chatPullRequestScope == bVal.chatPullRequestScope
   }
 }
 final class TranscriptPieceSlot: NativeSlot {
   private let observation = NativeObservation()
-  private var measured: CGSize?
-  private var offeredWidth: CGFloat = 0
-  private var revision = 0
-  private var pending = false
+  private var (measured, offeredWidth, revision, pending) = (nil as CGSize?, CGFloat(0), 0, false)
   var sizeChanged: (() -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -105,112 +118,104 @@ final class TranscriptPieceSlot: NativeSlot {
   }
   func show(
     _ row: TranscriptTableRow, width: CGFloat, reuse: Bool,
-    environment: @escaping @MainActor () -> NativeViewContext?
+    environment: @escaping @MainActor () -> TabCtx?
   ) {
     prepare(width: width, reuse: reuse)
-    let render: @MainActor (NativeViewContext?) -> Void = { [weak self] values in
+    let render: @MainActor (TabCtx?) -> Void = { [weak self] values in
       guard let self else { return }
-      let context = values ?? NativeViewContext()
-      let column = content as? TranscriptRowColumn ?? TranscriptRowColumn(frame: .zero)
-      column.context = context
-      switch row.content {
-      case .segment(let entry):
-        #if os(macOS)
-          if case .item(.message(let message)) = entry.segment, !message.isStreaming,
-            message.awaitingAgentSince == nil, message.originSessionId == nil,
-            entry.decorations[message.id]?.workedFor == nil
-          {
-            column.content = MessageRowView(
-              row: message, decoration: entry.decorations[message.id] ?? MessageDecoration(),
-              rowSpacing: Theme.Spacing.row
-            ).makeView(in: context)
-            column.bottom = 0
-            break
-          }
-        #endif
-        column.content =
-          switch entry.segment {
-          case .item(let item):
-            TranscriptItemView(item: item, decorations: entry.decorations).makeView(in: context)
-          case .worked(_, _, let items, let isLive):
-            WorkedFold(
-              items: items, isLive: isLive, duration: entry.duration, decorations: entry.decorations
-            ).makeView(in: context)
-          }
-        column.bottom = Theme.Spacing.row
-      case .block(let entry):
-        column.content = CLIBlockView(block: entry.block, decorations: entry.decorations).makeView(
-          in: context)
-        column.bottom = CLIMetrics.blockGap
-      case .header(let header):
-        (column.content, column.bottom) = (
-          TranscriptTableHeaderView(header: header).makeView(in: context), 0
-        )
-      case .footer(let footer):
-        (column.content, column.bottom) = (
-          TranscriptTableFooterView(footer: footer).makeView(in: context), 0
-        )
-      }
-      column.setFlash(context.transcriptFocus?.flashedRowID == row.id)
-      content = column
+      let ctx = values ?? TabCtx()
+      let col = content as? TranscriptRowColumn ?? TranscriptRowColumn(frame: .zero)
+      (col.context, (col.content, col.bottom)) = (ctx, Self.rowContent(row, in: ctx))
+      col.setFlash(ctx.transcriptFocus?.flashedRowID == row.id)
+      content = col
     }
     if row.showsPendingRequest {
-      observation.bind {
-        environment().map { RequestPresentation(values: $0) }
-      } update: {
-        render($0?.values)
-      }
-    } else if case .segment(let entry) = row.content,
-      case .item(.message(let message)) = entry.segment, message.role == .assistant,
-      message.attachments.isEmpty, message.activity == nil
+      observation.bind(
+        { environment().map(RequestPresentation.init) }, update: { render($0?.values) })
+    } else if case .segment(let entry) = row.content, case .item(.message(let msg)) = entry.segment,
+      msg.role == .assistant, msg.attachments.isEmpty, msg.activity == nil
     {
       observeAnswer(environment, render: render)
     } else {
       observation.observe { render(environment()) }
     }
   }
-  private func observeAnswer(
-    _ environment: @escaping @MainActor () -> NativeViewContext?,
-    render: @escaping @MainActor (NativeViewContext?) -> Void
-  ) {
-    let contentWatch = NativeObservation()
-    var previous: AnswerPresentation?
-    observation.start {
-      let context = environment()
-      return (context, AnswerPresentation(context))
-    } deliver: { context, presentation in
-      if let presentation, presentation == previous { return }
-      previous = presentation
-      contentWatch.observe { render(context) }
+  private static func rowContent(_ row: TranscriptTableRow, in ctx: TabCtx) -> (NativeView, CGFloat)
+  {
+    switch row.content {
+    case .segment(let entry):
+      #if os(macOS)
+        if case .item(.message(let msg)) = entry.segment, !msg.isStreaming,
+          msg.awaitingAgentSince == nil, msg.originSessionId == nil,
+          entry.decorations[msg.id]?.workedFor == nil
+        {
+          let dec = entry.decorations[msg.id] ?? MessageDecoration()
+          return (
+            MessageRowView(row: msg, decoration: dec, rowSpacing: Gap.row).makeView(in: ctx), 0
+          )
+        }
+      #endif
+      let view: NativeView =
+        switch entry.segment {
+        case .item(let item):
+          TranscriptItemView(item: item, decorations: entry.decorations).makeView(in: ctx)
+        case .worked(_, _, let items, let live):
+          WorkedFold(
+            items: items, isLive: live, duration: entry.duration, decorations: entry.decorations
+          ).makeView(in: ctx)
+        }
+      return (view, Gap.row)
+    case .block(let entry):
+      return (
+        CLIBlockView(block: entry.block, decorations: entry.decorations).makeView(in: ctx),
+        CLIMetrics.blockGap
+      )
+    case .header(let hdr): return (TranscriptTableHeaderView(header: hdr).makeView(in: ctx), 0)
+    case .footer(let ftr): return (TranscriptTableFooterView(footer: ftr).makeView(in: ctx), 0)
     }
+  }
+  private func observeAnswer(
+    _ env: @escaping @MainActor () -> TabCtx?, render: @escaping @MainActor (TabCtx?) -> Void
+  ) {
+    let watch = NativeObservation()
+    var prev: AnswerPresentation?
+    observation.start(
+      {
+        let ctx = env()
+        return (ctx, AnswerPresentation(ctx))
+      },
+      deliver: { ctx, pres in
+        if let pres, pres == prev { return }
+        prev = pres
+        watch.observe { render(ctx) }
+      })
   }
   func show(_ root: some TranscriptTablePieceContent, reuse: Bool = true) {
     prepare(width: root.width, reuse: reuse)
-    if let figure = root as? any TranscriptFigureContent, figure.isFigure {
-      observeAnswer {
-        figure.figureContext
-      } render: { [weak self] context in
-        guard let self else { return }
-        content = figure.makeView(in: context ?? NativeViewContext(), reusing: content)
-      }
+    if let fig = root as? any TranscriptFigureContent, fig.isFigure {
+      observeAnswer(
+        { fig.figureContext },
+        render: { [weak self] ctx in
+          if let self { content = fig.makeView(in: ctx ?? TabCtx(), reusing: content) }
+        })
       return
     }
     observation.observe { [weak self] in if let self { content = root.makeView(reusing: content) } }
   }
   func size(at width: CGFloat? = nil) -> CGSize {
     if let width { offeredWidth = max(0, width) }
-    let result = contentSizeThatFits(width: offeredWidth)
-    measured = result
-    return result
+    let res = contentSizeThatFits(width: offeredWidth)
+    measured = res
+    return res
   }
   private func scheduleMeasurement() {
     guard measured != nil, !pending else { return }
     pending = true
-    let revision = revision
+    let rev = revision
     Task { @MainActor [weak self] in
-      guard let self, revision == self.revision else { return }
+      guard let self, rev == self.revision else { return }
       pending = false
-      if let previous = measured, size() != previous { sizeChanged?() }
+      if let prev = measured, size() != prev { sizeChanged?() }
     }
   }
 }
@@ -221,11 +226,7 @@ final class TranscriptPieceSlot: NativeSlot {
     _ content: some TranscriptTablePieceContent, in parent: NativeView,
     resized: @escaping () -> Void
   ) {
-    let slot = view ?? TranscriptPieceSlot(frame: .zero)
-    if view == nil {
-      view = slot
-      parent.addSubview(slot)
-    }
+    let slot = parent.mount(&view) { TranscriptPieceSlot(frame: .zero) }
     slot.show(content)
     height = slot.size().height
     slot.sizeChanged = { [weak self, weak slot] in
@@ -237,7 +238,7 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
   func place(at origin: CGPoint, width: CGFloat) {
-    view?.place(in: CGRect(origin: origin, size: CGSize(width: width, height: height)))
+    view?.place(in: CGRect(origin: origin, size: cgSize(width, height)))
   }
   func close() {
     view?.sizeChanged = nil
@@ -251,34 +252,27 @@ final class TranscriptPieceSlot: NativeSlot {
     var width: CGFloat
     let environment: TranscriptTableEnvironment
     var gridMeasurement: MacMarkdownTable.Measurement?
-    var imageFailure: String?
     var mermaid: MermaidBlockView?
     var isFigure: Bool {
       switch block {
       case .math: true
-      case .code(let language, _): CodeHighlighting.fenceName(language) == "mermaid"
+      case .code(let lang, _): CodeHighlighting.fenceName(lang) == "mermaid"
       default: false
       }
     }
-    var figureContext: NativeViewContext? { environment.values }
-    func makeView(in values: NativeViewContext, reusing previous: NativeView?) -> NativeView {
-      var context = values
-      if let links = context.workspaceFileLinks {
-        context.openURL = links.openURLAction(fallback: context.openURL)
+    var figureContext: TabCtx? { environment.values }
+    func makeView(in values: TabCtx, reusing prev: NativeView?) -> NativeView {
+      var ctx = values
+      if let links = ctx.workspaceFileLinks {
+        ctx.openURL = links.openURLAction(fallback: ctx.openURL)
       }
-      if let imageFailure, case .image(let source, let alt) = block {
-        return MarkdownImageView(source: source, alt: alt, failure: imageFailure).makeView(
-          in: context)
+      if let mermaid { return mermaid.makeView(in: ctx) }
+      if case .table(let tbl) = block {
+        return MarkdownTableBlock(table: tbl, measurement: gridMeasurement).makeView(
+          in: ctx, reusing: prev)
       }
-      if let mermaid { return mermaid.makeView(in: context) }
-      if case .table(let table) = block {
-        return MarkdownTableBlock(table: table, measurement: gridMeasurement).makeView(
-          in: context, reusing: previous)
-      }
-      if let block {
-        return MarkdownBlockView(block: block).makeView(in: context, reusing: previous)
-      }
-      return NativeSlot(frame: .zero)
+      return block.map { MarkdownBlockView(block: $0).makeView(in: ctx, reusing: prev) }
+        ?? NativeSlot(frame: .zero)
     }
   }
   class TranscriptTablePieceView<Root: TranscriptTablePieceContent>: NativeLayoutView {
@@ -297,7 +291,7 @@ final class TranscriptPieceSlot: NativeSlot {
       contents.show(root)
     }
     override var intrinsicContentSize: CGSize {
-      CGSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+      cgSize(NSView.noIntrinsicMetric, NSView.noIntrinsicMetric)
     }
     var idealSize: CGSize { contents.size() }
     var idealHeight: CGFloat { idealSize.height }
@@ -313,85 +307,44 @@ final class TranscriptPieceSlot: NativeSlot {
   {
     private(set) var piece = -1
     var markdownTable: MarkdownTable? {
-      if case .table(let table) = rootView.block { table } else { nil }
+      if case .table(let tbl) = rootView.block { tbl } else { nil }
     }
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableBlockView {
-      TranscriptTableBlockView(
-        rootView: TranscriptTableBlockRoot(block: nil, width: 0, environment: environment))
+      .init(rootView: .init(block: nil, width: 0, environment: environment))
     }
     func show(
-      _ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil,
-      imageFailure: String? = nil
+      _ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil
     ) {
+      let cur = rootView
       guard
-        imageFailure != rootView.imageFailure || block != rootView.block || width != rootView.width
-          || piece != self.piece
-          || mermaid?.presentation?.key != rootView.mermaid?.presentation?.key
-          || mermaid?.presentation?.showsCode != rootView.mermaid?.presentation?.showsCode
+        block != cur.block || width != cur.width || piece != self.piece
+          || mermaid?.presentation?.key != cur.mermaid?.presentation?.key
+          || mermaid?.presentation?.showsCode != cur.mermaid?.presentation?.showsCode
       else { return }
       self.piece = piece
       var root = TranscriptTableBlockRoot(
-        block: block, width: width, environment: rootView.environment, imageFailure: imageFailure,
-        mermaid: mermaid)
-      if case .table = block {
-        root.gridMeasurement = rootView.gridMeasurement ?? MacMarkdownTable.Measurement()
-      }
+        block: block, width: width, environment: cur.environment, mermaid: mermaid)
+      if case .table = block { root.gridMeasurement = cur.gridMeasurement ?? .init() }
       present(root)
     }
   }
-  class TranscriptTablePanel: NSView {
-    enum Surface {
-      case card
-      case grid
-    }
-    private let surface: Surface
-    private var colors: MessageTableColors?
-    init(_ surface: Surface) {
-      self.surface = surface
-      super.init(frame: .zero)
-      wantsLayer = true
-    }
-    required init?(coder: NSCoder) { nil }
-    func apply(_ colors: MessageTableColors) {
-      guard self.colors != colors else { return }
-      self.colors = colors
-      style(layer)
-    }
-    override func makeBackingLayer() -> CALayer {
-      let backing = super.makeBackingLayer()
-      style(backing)
-      return backing
-    }
-    private func style(_ layer: CALayer?) {
-      guard let colors, let layer else { return }
-      (layer.cornerRadius, layer.masksToBounds, layer.borderWidth) = (
-        surface == .card ? MessageTextMetrics.tableCardRadius : MessageTextMetrics.tableGridRadius,
-        true, 1
-      )
-      (layer.backgroundColor, layer.borderColor) = (
-        (surface == .card ? colors.card : colors.grid).cgColor, colors.border.cgColor
-      )
-    }
-  }
-  final class TranscriptTableGridView: TranscriptTablePanel, TranscriptTableBlockSurface {
+  final class TranscriptTableGridView: TranscriptFlippedView, TranscriptTableBlockSurface {
     private weak var style: TranscriptTableTextStyle?
-    let gridContainer = TranscriptTablePanel(.grid)
+    let gridContainer = NativeView(frame: .zero)
     let grid = MacMarkdownTable.Scroll(measurement: nil)
     private let controls: MessageTableControlsView
-    private var rowID: String?
-    private var width: CGFloat = 0
+    private var (colors, rowID, width) = (nil as MessageTableColors?, nil as String?, CGFloat(0))
     private(set) var piece = -1
     var markdownTable: MarkdownTable? { controls.table }
     var sizeChanged: (() -> Void)?
-    override var isFlipped: Bool { true }
     init(style: TranscriptTableTextStyle) {
       self.style = style
-      controls = MessageTableControlsView(
-        environment: style.environment, stamp: style.rasterStyle?.tableChrome)
-      super.init(.card)
+      controls = .init(environment: style.environment, stamp: style.rasterStyle?.tableChrome)
+      super.init(frame: .zero)
+      (clipsToBounds, gridContainer.clipsToBounds) = (true, true)
       addSubviews([gridContainer, controls])
       gridContainer.addSubview(grid)
-      grid.cells.openURL = { [weak environment = style.environment] in environment?.openLink($0) }
+      grid.cells.openURL = { [weak env = style.environment] in env?.openLink($0) }
       grid.scrollerStyleChanged = { [weak self] in self?.sizeChanged?() }
     }
     required init?(coder: NSCoder) { nil }
@@ -401,16 +354,16 @@ final class TranscriptPieceSlot: NativeSlot {
       return grid
     }
     static func prepare(
-      _ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat
+      _ msg: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat
     ) -> Bool {
-      guard let (piece, table) = message.tableForLookahead, MacMarkdownTable.supports(table) else {
+      guard let (piece, tbl) = msg.tableForLookahead, MacMarkdownTable.supports(tbl) else {
         return false
       }
       let grid = take(style: style)
-      let textWidth = message.textWidth(style.metrics(width: width), layoutWidth: style.layoutWidth)
-      grid.show(
-        .table(table), rowID: message.row.id, piece: piece, width: textWidth, deferFields: true)
-      (_, style.spareGrid) = (grid.idealHeight, grid)
+      let textW = msg.textWidth(style.metrics(width: width), layoutWidth: style.layoutWidth)
+      grid.show(.table(tbl), rowID: msg.row.id, piece: piece, width: textW, deferFields: true)
+      _ = grid.idealHeight
+      style.spareGrid = grid
       return true
     }
     func recycle() {
@@ -419,7 +372,7 @@ final class TranscriptPieceSlot: NativeSlot {
     func show(
       _ block: MarkdownBlock, rowID: String?, piece: Int, width: CGFloat, deferFields: Bool = false
     ) {
-      guard case .table(let table) = block, let textStyle = style?.style else { return }
+      guard case .table(let tbl) = block, let textStyle = style?.style else { return }
       if self.rowID != rowID || self.piece != piece {
         self.rowID = rowID
         if grid.contentView.bounds.minX != 0 {
@@ -428,10 +381,18 @@ final class TranscriptPieceSlot: NativeSlot {
         }
       }
       (self.piece, self.width) = (piece, width)
-      apply(textStyle.tableColors)
-      gridContainer.apply(textStyle.tableColors)
-      grid.cells.show(table, style: textStyle, deferFields: deferFields)
-      controls.table = table
+      if colors != textStyle.tableColors {
+        let pal = textStyle.tableColors
+        colors = pal
+        setSurface(
+          background: pal.card, border: pal.border, borderWidth: 1,
+          cornerRadius: MessageTextMetrics.tableCardRadius, continuous: false)
+        gridContainer.setSurface(
+          background: pal.grid, border: pal.border, borderWidth: 1,
+          cornerRadius: MessageTextMetrics.tableGridRadius, continuous: false)
+      }
+      grid.cells.show(tbl, style: textStyle, deferFields: deferFields)
+      controls.table = tbl
       controls.updateStamp(deferFields ? style?.rasterStyle?.tableChrome : nil)
     }
     func settle() {
@@ -439,26 +400,20 @@ final class TranscriptPieceSlot: NativeSlot {
       controls.mountButtons()
     }
     var idealHeight: CGFloat {
-      let inset = MessageTextMetrics.small
-      let innerWidth = max(0, width - 2 * inset)
-      let gridSize = grid.size(fitting: innerWidth)
-      let controlsWidth = min(
-        innerWidth, MarkdownTableControl.expand.frame(in: .zero, rightToLeft: false).maxX)
-      let rtl = style?.environment.values?.layoutDirection == .rightToLeft
-      let controlsFrame = NSRect(
-        x: rtl ? inset : width - inset - controlsWidth, y: inset, width: controlsWidth,
-        height: Theme.Control.target)
-      let gridFrame = NSRect(
-        origin: NSPoint(x: inset, y: controlsFrame.maxY + inset), size: gridSize)
-      if gridContainer.frame != gridFrame { gridContainer.frame = gridFrame }
-      if grid.frame != gridContainer.bounds { grid.frame = gridContainer.bounds }
-      if controls.frame != controlsFrame { controls.frame = controlsFrame }
-      return gridFrame.maxY + inset
+      let (pad, rtl) = (MessageTextMetrics.small, style?.environment.values?.isRightToLeft ?? false)
+      let inner = max(0, width - 2 * pad)
+      let ctlW = min(inner, MarkdownTableControl.expand.frame(in: .zero, rightToLeft: false).maxX)
+      let ctlRect = cgRect(rtl ? pad : width - pad - ctlW, pad, ctlW, Theme.Control.target)
+      let gridRect = CGRect(
+        origin: cgPoint(pad, ctlRect.maxY + pad), size: grid.size(fitting: inner))
+      gridContainer.place(in: gridRect)
+      grid.place(in: gridContainer.bounds)
+      controls.place(in: ctlRect)
+      return gridRect.maxY + pad
     }
   }
   final class TranscriptTableFittedCell: NativeLayoutView, TranscriptTableCell {
-    private(set) var shown: TranscriptTableShown?
-    private(set) var kind: TranscriptTableCellKind?
+    private(set) var (shown, kind) = (nil as TranscriptTableShown?, nil as TranscriptTableCellKind?)
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     private let contents = TranscriptPieceSlot(frame: .zero)
     private let environment: TranscriptCollectionRowEnvironment
@@ -466,13 +421,13 @@ final class TranscriptPieceSlot: NativeSlot {
     init(environment: TranscriptTableEnvironment) {
       self.environment = TranscriptCollectionRowEnvironment(environment)
       super.init(frame: .zero)
-      attachmentDidChange = { [environment = self.environment] in environment.setMounted($0) }
+      attachmentDidChange = { [env = self.environment] in env.setMounted($0) }
       addSubview(contents)
       contents.sizeChanged = { [weak self] in
-        guard let self, let previous = measured else { return }
-        let height = contents.size().height
-        guard previous != height else { return }
-        measured = height
+        guard let self, let prev = measured else { return }
+        let next = contents.size().height
+        guard prev != next else { return }
+        measured = next
         idealSizeChanged?(self)
       }
     }
@@ -486,9 +441,9 @@ final class TranscriptPieceSlot: NativeSlot {
     }
     var idealHeight: CGFloat {
       if let measured { return measured }
-      let height = contents.size().height
-      measured = height
-      return height
+      let next = contents.size().height
+      measured = next
+      return next
     }
     func settle() {}
   }
@@ -504,8 +459,7 @@ final class TranscriptPieceSlot: NativeSlot {
   extension TranscriptCollectionRowView { var shownID: String? { shown?.id } }
   @MainActor final class TranscriptCollectionRowHost: TranscriptCollectionRowView {
     let view = TranscriptPieceSlot(frame: .zero)
-    private(set) var shown: TranscriptTableShown?
-    private(set) var kind: TranscriptTableCellKind?
+    private(set) var (shown, kind) = (nil as TranscriptTableShown?, nil as TranscriptTableCellKind?)
     var heightChanged: ((TranscriptCollectionRowHost, CGFloat) -> Void)?
     var remeasures = 0
     fileprivate let environment: TranscriptCollectionRowEnvironment
@@ -555,62 +509,53 @@ final class TranscriptPieceSlot: NativeSlot {
       self.host = nil
       return host
     }
-    override func preferredLayoutAttributesFitting(
-      _ layoutAttributes: UICollectionViewLayoutAttributes
-    ) -> UICollectionViewLayoutAttributes { layoutAttributes }
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes { attrs }
   }
   final class TranscriptCollectionLayout: UICollectionViewLayout {
     weak var owner: TranscriptCollectionController?
     override var collectionViewContentSize: CGSize {
-      guard let owner, let collectionView else { return .zero }
-      return CGSize(width: collectionView.bounds.width, height: owner.offsets.contentHeight)
+      guard let owner, let view = collectionView else { return .zero }
+      return cgSize(view.bounds.width, owner.offsets.contentHeight)
     }
     private var currentItems: Range<Int> {
-      guard let collectionView, collectionView.numberOfSections > 0 else { return 0..<0 }
-      return 0..<collectionView.numberOfItems(inSection: 0)
+      collectionView.flatMap { $0.numberOfSections > 0 ? 0..<$0.numberOfItems(inSection: 0) : nil }
+        ?? 0..<0
     }
-    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]
-    {
-      owner.map { owner in
-        owner.offsets.rows(from: rect.minY, to: rect.maxY).clamped(to: currentItems).map {
-          attributes(at: $0, owner)
-        }
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes] {
+      owner.map { own in
+        own.offsets.rows(from: rect.minY, to: rect.maxY).clamped(to: currentItems)
+          .map { attributes(at: $0, own) }
       } ?? []
     }
-    override func layoutAttributesForItem(at indexPath: IndexPath)
-      -> UICollectionViewLayoutAttributes?
-    {
-      guard let owner, indexPath.section == 0, indexPath.item < owner.offsets.count,
-        currentItems.contains(indexPath.item)
+    override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
+      guard let owner, path.section == 0, path.item < owner.offsets.count,
+        currentItems.contains(path.item)
       else { return nil }
-      return attributes(at: indexPath.item, owner)
+      return attributes(at: path.item, owner)
     }
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
       newBounds.size != collectionView?.bounds.size
     }
-    override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint)
-      -> CGPoint
-    { collectionView?.contentOffset ?? proposedContentOffset }
-    private func attributes(at index: Int, _ owner: TranscriptCollectionController)
-      -> UICollectionViewLayoutAttributes
-    {
-      let attributes = UICollectionViewLayoutAttributes(
-        forCellWith: IndexPath(item: index, section: 0))
-      attributes.frame = owner.frame(ofRow: index)
-      return attributes
+    override func targetContentOffset(forProposedContentOffset proposed: CGPoint) -> CGPoint {
+      collectionView?.contentOffset ?? proposed
+    }
+    private func attributes(at idx: Int, _ owner: TranscriptCollectionController) -> UICollectionViewLayoutAttributes {
+      let attrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: idx, section: 0))
+      attrs.frame = owner.frame(ofRow: idx)
+      return attrs
     }
   }
   final class TranscriptCollectionView: UICollectionView {
     weak var owner: TranscriptCollectionController?
     override func layoutSubviews() {
-      let (previous, offset, deadline) = (
+      let (prev, offset, deadline) = (
         owner?.laidOutOffset ?? bounds.minY, bounds.minY, CACurrentMediaTime() + 0.001
       )
       let resized = owner?.willLayout() ?? false
       super.layoutSubviews()
       if resized, let owner, !owner.isJumpingToEnd { owner.landAtEnd() }
-      if !resized, previous != offset, owner?.follow.isUserScrolling == true {
-        owner?.prepareNextTable(above: offset < previous, until: deadline)
+      if !resized, prev != offset, owner?.follow.isUserScrolling == true {
+        owner?.prepareNextTable(above: offset < prev, until: deadline)
       }
     }
   }
@@ -636,8 +581,8 @@ final class TranscriptPieceSlot: NativeSlot {
     }
     required init?(coder: NSCoder) { nil }
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let width = limit.width ?? bounds.width
-      return CGSize(width: width, height: measure(width: width, placing: false))
+      let wid = limit.width ?? bounds.width
+      return cgSize(wid, measure(width: wid, placing: false))
     }
     override func arrange(in rect: CGRect) { _ = measure(width: rect.width, placing: true) }
     private func measure(width: CGFloat, placing: Bool) -> CGFloat {
@@ -647,14 +592,15 @@ final class TranscriptPieceSlot: NativeSlot {
         width, UIFontMetrics(forTextStyle: .body).scaledValue(for: base, compatibleWith: traits))
       let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
       if label.font != font { label.font = font }
-      let size = label.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+      let size = label.sizeThatFits(cgSize(width, .greatestFiniteMagnitude))
       let top = side + font.capHeight / 2
       if placing {
-        (indicator.bounds, indicator.center, indicator.transform) = (
-          CGRect(x: 0, y: 0, width: base, height: base), CGPoint(x: width / 2, y: side / 2),
-          CGAffineTransform(scaleX: side / base, y: side / base)
+        indicator.bounds = cgRect(0, 0, base, base)
+        let ratio = side / base
+        (indicator.center, indicator.transform) = (
+          cgPoint(width / 2, side / 2), CGAffineTransform(scaleX: ratio, y: ratio)
         )
-        label.frame = CGRect(x: 0, y: top, width: width, height: size.height)
+        label.frame = cgRect(0, top, width, size.height)
       }
       return ceil(top + size.height)
     }
@@ -670,7 +616,7 @@ final class TranscriptPieceSlot: NativeSlot {
   @ObservationIgnored private var observingVersion: UInt64?
   @ObservationIgnored private var version: UInt64?
   init(_ source: TranscriptTableEnvironment) { self.source = source }
-  var values: NativeViewContext? {
+  var values: TabCtx? {
     access(keyPath: \.values)
     version = source.version
     return isMounted ? source.values : source.unobservedValues
@@ -685,13 +631,13 @@ final class TranscriptPieceSlot: NativeSlot {
     }
     guard observingVersion != version else { return }
     observingVersion = version
-    withObservationTracking {
-      _ = source.values
-    } onChange: { [weak self] in
-      MainActor.assumeIsolated {
-        if let self, self.isMounted { self.withMutation(keyPath: \.values) {} }
-      }
-    }
+    withObservationTracking(
+      { _ = source.values },
+      onChange: { [weak self] in
+        MainActor.assumeIsolated {
+          if let self, self.isMounted { self.withMutation(keyPath: \.values) {} }
+        }
+      })
   }
   func prepare() {
     guard !isMounted, version != source.version else { return }

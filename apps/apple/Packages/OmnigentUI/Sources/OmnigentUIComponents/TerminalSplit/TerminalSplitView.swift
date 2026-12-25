@@ -10,9 +10,7 @@ import os
   public import UIKit
 #endif
 /// A recursive workspace layout keyed by the content of each pane.
-nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>: Hashable, Codable,
-  Sendable
-{
+nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>: Hashable, Codable, Sendable {
   /// One pane.
   case pane(Key)
   /// Two subtrees split by `ratio`.
@@ -38,15 +36,12 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     return Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($0.element, $0.offset + 1) })
   }
   /// Splits `target` in two with `newKey` along `axis`.
-  public func splitting(
-    _ target: Key, with newKey: Key, axis: TerminalSplitAxis, before: Bool = false
-  ) -> Self {
+  public func splitting(_ target: Key, with newKey: Key, axis: TerminalSplitAxis, before: Bool = false) -> Self {
     switch self {
     case .pane(let key):
       guard key == target else { return self }
       let added = Self.pane(newKey)
-      return .split(
-        axis: axis, ratio: 0.5, first: before ? added : self, second: before ? self : added)
+      return .split(axis: axis, ratio: 0.5, first: before ? added : self, second: before ? self : added)
     case .split(let splitAxis, let ratio, let first, let second):
       return .split(
         axis: splitAxis, ratio: ratio,
@@ -59,9 +54,7 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     switch self {
     case .pane(let key): .pane(key == old ? new : key)
     case .split(let axis, let ratio, let first, let second):
-      .split(
-        axis: axis, ratio: ratio, first: first.replacing(old, with: new),
-        second: second.replacing(old, with: new))
+      .split(axis: axis, ratio: ratio, first: first.replacing(old, with: new), second: second.replacing(old, with: new))
     }
   }
   /// Swaps two panes without moving dividers.
@@ -69,9 +62,7 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     switch self {
     case .pane(let key): .pane(key == leading ? trailing : (key == trailing ? leading : key))
     case .split(let axis, let ratio, let first, let second):
-      .split(
-        axis: axis, ratio: ratio, first: first.swapping(leading, trailing),
-        second: second.swapping(leading, trailing))
+      .split(axis: axis, ratio: ratio, first: first.swapping(leading, trailing), second: second.swapping(leading, trailing))
     }
   }
   /// Drops `key`'s pane so its sibling takes the freed space.
@@ -105,8 +96,7 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     switch self {
     case .pane: true
     case .split(_, let ratio, let first, let second):
-      ratio >= Self.minimumRatio && ratio <= Self.maximumRatio && first.ratiosInRange
-        && second.ratiosInRange
+      ratio >= Self.minimumRatio && ratio <= Self.maximumRatio && first.ratiosInRange && second.ratiosInRange
     }
   }
   func pane(at point: CGPoint, in area: CGRect) -> PaneGeometry<Key>.Pane? {
@@ -115,16 +105,11 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     case .pane(let key): return .init(key: key, frame: area)
     case .split(let axis, let ratio, let first, let second):
       let (firstArea, secondArea) = Self.childAreas(in: area, axis: axis, ratio: ratio)
-      return firstArea.contains(point)
-        ? first.pane(at: point, in: firstArea) : second.pane(at: point, in: secondArea)
+      return firstArea.contains(point) ? first.pane(at: point, in: firstArea) : second.pane(at: point, in: secondArea)
     }
   }
-  private static func childAreas(in area: CGRect, axis: TerminalSplitAxis, ratio: Double) -> (
-    CGRect, CGRect
-  ) {
-    axis == .columns
-      ? area.divided(atDistance: area.width * ratio, from: .minXEdge)
-      : area.divided(atDistance: area.height * ratio, from: .minYEdge)
+  private static func childAreas(in area: CGRect, axis: TerminalSplitAxis, ratio: Double) -> (CGRect, CGRect) {
+    axis == .columns ? area.divided(atDistance: area.width * ratio, from: .minXEdge) : area.divided(atDistance: area.height * ratio, from: .minYEdge)
   }
   /// Computes pane and divider rectangles within `area`.
   public func geometry(in area: CGRect) -> PaneGeometry<Key> {
@@ -168,15 +153,12 @@ nonisolated public struct PaneDivider: Hashable, Sendable {
   /// Divided container rectangle.
   public var area: CGRect
   /// Coordinate of the divider line along its axis.
-  public var offset: CGFloat {
-    axis == .columns ? area.minX + area.width * ratio : area.minY + area.height * ratio
-  }
+  public var offset: CGFloat { axis == .columns ? area.minX + area.width * ratio : area.minY + area.height * ratio }
   /// Computes the clamped ratio requested by `location`.
   public func ratio(at location: CGPoint) -> Double {
     let span = axis == .columns ? area.width : area.height
     guard span > 0 else { return ratio }
-    return TerminalSplitLayout.clamped(
-      (axis == .columns ? location.x - area.minX : location.y - area.minY) / span)
+    return TerminalSplitLayout.clamped((axis == .columns ? location.x - area.minX : location.y - area.minY) / span)
   }
 }
 /// Orientation of a split container.
@@ -209,13 +191,10 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
     (self.layout, self.focused) = (layout, focused)
   }
   /// Splits the focused pane with `shellID` along `axis` and focuses the new shell.
-  public static func splitting(_ state: Self?, with shellID: String, axis: TerminalSplitAxis)
-    -> Self?
-  {
+  public static func splitting(_ state: Self?, with shellID: String, axis: TerminalSplitAxis) -> Self? {
     let (layout, newKey) = (state?.layout ?? .pane(.agent), TerminalPaneKey.shell(shellID))
     guard !layout.keys.contains(newKey) else { return state }
-    return Self(
-      layout: layout.splitting(state?.focused ?? .agent, with: newKey, axis: axis), focused: newKey)
+    return Self(layout: layout.splitting(state?.focused ?? .agent, with: newKey, axis: axis), focused: newKey)
   }
   /// Removes `key`'s pane, returning `nil` when only one pane remains.
   public func removing(_ key: TerminalPaneKey) -> Self? {
@@ -274,8 +253,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
       let saved = try JSONDecoder().decode(TerminalSplitState.self, from: data)
       return TerminalSplitState(layout: saved.layout, focused: saved.focused)
     } catch {
-      logger.error(
-        "A saved terminal split did not decode: \(String(describing: error), privacy: .public)")
+      logger.error("A saved terminal split did not decode: \(String(describing: error), privacy: .public)")
       return nil
     }
   }
@@ -286,9 +264,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
   /// Removes `key`'s pane.
   public func remove(_ key: TerminalPaneKey) { update(state?.removing(key)) }
   /// Resizes the split at `path`.
-  public func resize(at path: [Int], to ratio: Double) {
-    update(state?.resizing(at: path, to: ratio))
-  }
+  public func resize(at path: [Int], to ratio: Double) { update(state?.resizing(at: path, to: ratio)) }
   /// Focuses `key`'s pane.
   public func focus(_ key: TerminalPaneKey) { update(state?.focusing(key)) }
   /// Cycles focus by `step` panes in reading order.
@@ -317,8 +293,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
       return
     }
     do { defaults.set(try JSONEncoder().encode(next), forKey: key) } catch {
-      Self.logger.error(
-        "Could not save a terminal split: \(String(describing: error), privacy: .public)")
+      Self.logger.error("Could not save a terminal split: \(String(describing: error), privacy: .public)")
     }
   }
 }
@@ -356,22 +331,17 @@ public struct TerminalSplitControls {
     panes: TerminalSplitPanes, shells: [String], isBusy: Bool,
     split: @escaping @MainActor (TerminalSplitAxis, String) -> Void,
     close: @escaping @MainActor (TerminalPaneKey) -> Void
-  ) {
-    (self.panes, self.shells, self.isBusy) = (panes, shells, isBusy)
-    (self.split, self.close) = (split, close)
-  }
+  ) { (self.panes, self.shells, self.isBusy, self.split, self.close) = (panes, shells, isBusy, split, close) }
   /// Registers split terminal items on `actions` while the terminal is shown.
   public func addCommands(to actions: inout SessionCommandActions, isShown: Bool) {
     actions.offersTerminalSplit = true
     guard isShown else { return }
     if !isBusy, let shell = shells.first {
-      actions.splitTerminalRight = { split(.columns, shell) }
-      actions.splitTerminalDown = { split(.rows, shell) }
+      (actions.splitTerminalRight, actions.splitTerminalDown) = ({ split(.columns, shell) }, { split(.rows, shell) })
     }
     guard let state = panes.state else { return }
     let panes = panes
-    actions.nextTerminalPane = { panes.cycle(by: 1) }
-    actions.previousTerminalPane = { panes.cycle(by: -1) }
+    (actions.nextTerminalPane, actions.previousTerminalPane) = ({ panes.cycle(by: 1) }, { panes.cycle(by: -1) })
     if state.focused != .agent { actions.closeTerminalPane = { close(state.focused) } }
   }
 }
@@ -383,23 +353,17 @@ struct TerminalSplitToolbarItems {
     stack.append(menu("Split Right", symbol: "rectangle.split.2x1", axis: .columns, in: context))
     stack.append(menu("Split Down", symbol: "rectangle.split.1x2", axis: .rows, in: context))
     if let focused = controls.panes.state?.focused, focused != .agent {
-      let close = ContentAction(
-        "Close Pane", symbol: "xmark.rectangle", iconOnly: true, in: context
-      ) { controls.close(focused) }
+      let close = ContentAction("Close Pane", symbol: "xmark.rectangle", iconOnly: true, in: context) { controls.close(focused) }
       close.explain("Close the focused shell pane")
       stack.append(close.named("terminal-close-pane"))
     }
     return stack
   }
-  private func menu(
-    _ title: String, symbol: String, axis: TerminalSplitAxis, in context: NativeViewContext
-  ) -> NativeView {
-    let shortcut =
-      axis == .columns ? AppShortcuts.splitTerminalRight : AppShortcuts.splitTerminalDown
+  private func menu(_ title: String, symbol: String, axis: TerminalSplitAxis, in context: NativeViewContext) -> NativeView {
+    let shortcut = axis == .columns ? AppShortcuts.splitTerminalRight : AppShortcuts.splitTerminalDown
     let button = contentMenu(title, symbol: symbol, in: context) {
       controls.shells.enumerated().map { index, shell in
-        .action(
-          .init(title: index == 0 ? "\(shell) (default)" : shell) { controls.split(axis, shell) })
+        .action(.init(title: index == 0 ? "\(shell) (default)" : shell) { controls.split(axis, shell) })
       }
     }
     button.isEnabled = context.isEnabled && !controls.isBusy && !controls.shells.isEmpty
@@ -442,12 +406,9 @@ public struct TerminalSplitView {
   }
 }
 private final class TerminalSplitSurface: NativeLayoutView {
-  private let dividers = WorkspaceDividerLayer(frame: .zero)
-  private let content = TerminalPaneContainer(frame: .zero)
-  private var model: TerminalSplitView?
-  private var context = NativeViewContext()
-  private var panes: [TerminalPaneKey: TerminalPaneSlot] = [:]
-  private var preview: TerminalSplitLayout?
+  private let (dividers, content) = (WorkspaceDividerLayer(frame: .zero), TerminalPaneContainer(frame: .zero))
+  private var (model, context): (TerminalSplitView?, NativeViewContext) = (nil, .init())
+  private var (panes, preview): ([TerminalPaneKey: TerminalPaneSlot], TerminalSplitLayout?) = ([:], nil)
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([content, dividers])
@@ -455,8 +416,7 @@ private final class TerminalSplitSurface: NativeLayoutView {
   func show(_ next: TerminalSplitView, in context: NativeViewContext) {
     if model?.state != next.state { preview = nil }
     (model, self.context) = (next, context)
-    let layout = next.state?.layout ?? .pane(.agent)
-    let keys = layout.keys
+    let keys = (next.state?.layout ?? .pane(.agent)).keys
     for (key, slot) in panes where !keys.contains(key) {
       slot.removeFromSuperview()
       panes.removeValue(forKey: key)
@@ -482,9 +442,7 @@ private final class TerminalSplitSurface: NativeLayoutView {
     let controls = model?.state.map { state in
       WorkspacePaneDividers(
         layout: .terminal(preview ?? state.layout), source: .terminal(state.layout),
-        drag: { [weak self] path, ratio in
-          self?.setPreview(state.layout.resizing(at: path, to: ratio))
-        },
+        drag: { [weak self] path, ratio in self?.setPreview(state.layout.resizing(at: path, to: ratio)) },
         commit: { [weak self] path, ratio in
           self?.setPreview(nil)
           self?.model?.resize(path, ratio)
@@ -505,9 +463,7 @@ private final class TerminalSplitSurface: NativeLayoutView {
     for pane in layout.geometry(in: content.bounds).panes { panes[pane.key]?.place(in: pane.frame) }
   }
 }
-private final class TerminalPaneContainer: NativeLayoutView {
-  override func arrange(in rect: CGRect) {}
-}
+private final class TerminalPaneContainer: NativeLayoutView { override func arrange(in rect: CGRect) {} }
 private final class TerminalPaneSlot: NativeLayoutView {
   private(set) var terminal: NativeView?
   private let dimmer = NativeLayoutView(frame: .zero)

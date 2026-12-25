@@ -19,12 +19,11 @@ struct ExtensionBundleSource {
   var refresh: @MainActor () async -> [Extension]
 }
 struct ExtensionNavigationRoutes {
-  var show: @MainActor (SidebarDestination) -> Void
+  var show: @MainActor (NavTarget) -> Void
   var newSession: @MainActor (ProjectSummary?) -> Void
   var openExternal: @MainActor (URL) -> Void
 }
-@MainActor @Observable
-final class ExtensionPageController {
+@MainActor @Observable final class ExtensionPageController {
   private(set) var state: ExtensionPageState
   let channel: ExtensionFrameChannel
   @ObservationIgnored private let port: any ExtensionFramePort
@@ -50,12 +49,10 @@ final class ExtensionPageController {
     port: (any ExtensionFramePort)? = nil
   ) {
     let channel = ExtensionFrameChannel()
-    (self.channel, self.port, self.extensionItem, self.page) = (
-      channel, port ?? channel, extensionItem, page
-    )
-    (self.bundle, self.services, self.timeout, self.makeNonce) = (
-      bundle, services, timeout, makeNonce
-    )
+    (self.channel, self.port) = (channel, port ?? channel)
+    (self.extensionItem, self.page) = (extensionItem, page)
+    (self.bundle, self.services) = (bundle, services)
+    (self.timeout, self.makeNonce) = (timeout, makeNonce)
     state = ExtensionPageState(title: page.title, phase: .loading)
     channel.loaded = { [weak self] in
       guard let self, let identity, state.phase == .activating else { return }
@@ -121,9 +118,8 @@ final class ExtensionPageController {
     let identity = ExtensionIdentity(
       extensionId: extensionItem.id, pageId: page.id, view: page.view, nonce: makeNonce(),
       apiVersion: 1)
-    (self.identity, granted) = (
-      identity, Set(extensionGrantedMethods(permissions: extensionItem.permissions))
-    )
+    self.identity = identity
+    granted = Set(extensionGrantedMethods(permissions: extensionItem.permissions))
     let document = extensionDocument(
       script: source.script, styles: source.styles, identity: identity)
     state = ExtensionPageState(
@@ -276,9 +272,8 @@ final class ExtensionPageController {
 }
 struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
-  let extensionID: String
-  let route: String
-  let show: @MainActor (SidebarDestination) -> Void
+  let extensionID, route: String
+  let show: @MainActor (NavTarget) -> Void
   let newSession: @MainActor (ProjectSummary?) -> Void
   var local = NativeValue<ExtensionPageController?>.local(nil)
   var identity: AnyHashable { ObjectIdentifier(connection) }
@@ -377,18 +372,18 @@ struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
   private let routes: ExtensionNavigationRoutes
   private let storage: ExtensionUserStorage?
-  var isDark: @MainActor () -> Bool = { false }
-  var externalURLs: Set<String> = []
-  let sessionReads = ExtensionCallSpacing(interval: .milliseconds(100))
-  let pullRequestReads = ExtensionCallSpacing(interval: .milliseconds(100))
+  var (isDark, externalURLs): (@MainActor () -> Bool, Set<String>) = ({ false }, [])
+  let (sessionReads, pullRequestReads) = (
+    ExtensionCallSpacing(interval: .milliseconds(100)),
+    ExtensionCallSpacing(interval: .milliseconds(100))
+  )
   private let storageWrites = ExtensionCallSpacing(interval: .milliseconds(25))
   init(
     extensionItem: Extension, connection: ConnectionStore, routes: ExtensionNavigationRoutes,
     storage: ExtensionUserStorage?
   ) {
-    (self.extensionItem, self.connection, self.routes, self.storage) = (
-      extensionItem, connection, routes, storage
-    )
+    (self.extensionItem, self.connection) = (extensionItem, connection)
+    (self.routes, self.storage) = (routes, storage)
   }
   func perform(_ method: String, params: String?) async throws -> String {
     switch method {
@@ -521,7 +516,7 @@ struct ExtensionPageAdapter: PageAdapter {
     status == .merged
       ? "MERGED" : status == .closed ? "CLOSED" : status == .unknown ? "UNKNOWN" : "OPEN"
   }
-  static func row(_ session: OmnigentCoreFFI.SessionSummary, unread: Bool) -> ExtensionSessionRow {
+  static func row(_ session: CoreSession, unread: Bool) -> ExtensionSessionRow {
     let status =
       session.status == .needsResponse
       ? "waiting"
@@ -535,8 +530,7 @@ struct ExtensionPageAdapter: PageAdapter {
 }
 @MainActor final class ExtensionCallSpacing {
   private let interval: Duration
-  private var tail: Task<Void, Never>?
-  private var lastEnded: ContinuousClock.Instant?
+  private var (tail, lastEnded): (Task<Void, Never>?, ContinuousClock.Instant?) = (nil, nil)
   init(interval: Duration) { self.interval = interval }
   func run<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
     let previous = tail

@@ -7,138 +7,150 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-struct PullRequestActivity: Equatable {
-  enum Mark: Equatable {
-    case avatar(String, Double?)
-    case symbol(String)
-  }
-  enum Font: Equatable { case author, text, code }
-  struct Part: Equatable {
-    let text: String
-    var font: Font = .text
-  }
-  let mark: Mark
-  let parts: [Part]
-  let date: Date?
-  let message: String?
-  let link: String?
-  let url: URL?
-  let fullSHA: String?
-  let previousSHA: String?
-  init(comment: PullRequestCommentRow, hue: Double?) {
-    let author = comment.displayAuthor
-    mark = .avatar(author.first.map { String($0).uppercased() } ?? "?", hue)
-    parts = [Part(text: author, font: .author)]
-    (date, message, url, link, fullSHA, previousSHA) = (
-      comment.date, nil, comment.pageURL, nil, nil, nil
-    )
-  }
-  init(event: PullRequestTimelineRow) {
-    (fullSHA, date, message, url) = (event.sha, event.date, event.message, event.pageURL)
-    let current = event.sha.map { String($0.prefix(7)) }
-    link = event.pageURL == nil ? nil : current ?? "View event"
-    var parts = [Part(text: event.displayAuthor, font: .author)]
-    switch event.kind {
-    case .commit:
-      (mark, previousSHA) = (.symbol("smallcircle.filled.circle"), nil)
-      parts.append(Part(text: "committed"))
-    case .forcePush(let previous):
-      (mark, previousSHA) = (.symbol("arrow.triangle.branch"), previous)
-      parts.append(Part(text: "force-pushed"))
-      if let previous {
-        parts += [Part(text: "from"), Part(text: String(previous.prefix(7)), font: .code)]
-      }
-      parts.append(Part(text: current == nil ? "the branch" : "to"))
-    }
-    if event.pageURL == nil, let current { parts.append(Part(text: current, font: .code)) }
-    self.parts = parts
-  }
-  var isComment: Bool { if case .avatar = mark { true } else { false } }
-}
 final class PullRequestActivityFace: NativeLayoutView {
+  enum Entry: Equatable {
+    case comment(PullRequestCommentRow, Double?)
+    case event(PullRequestTimelineRow)
+  }
   let linkButton = ContentButton(frame: .zero)
   private let (avatar, symbol) = (NativeLabel(lines: 1), NativeIcon())
-  private let avatarBox: NativeView
-  private let symbolBox: NativeView
-  private let (heading, age) = (NativeLabel(lines: 0), NativeLabel(lines: 1))
-  private let (message, outer) = (NativeLabel(lines: 1), prRow(alignment: .start))
-  private var (activity, style): (PullRequestActivity?, PullRequestActivityStyle?) = (nil, nil)
-  private var (dateText, provider) = ("", "")
-  private var open: (@MainActor (URL) -> Void)?
+  private let (avatarBox, symbolBox): (NativeView, NativeView)
+  private let heading = NativeLabel(lines: 0)
+  private let (age, message) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
+  private let outer = hRow(alignment: .start)
+  private var (entry, style): (Entry?, PullRequestActivityStyle?) = (nil, nil)
+  private var (dateText, provider, drawn) = ("", "", "")
+  private var (linkURL, open): (URL?, (@MainActor (URL) -> Void)?) = (nil, nil)
   override init(frame: CGRect) {
     avatarBox = SizedContent(avatar, width: 18, height: 18)
     symbolBox = SizedContent(symbol, width: 16, height: 16)
     super.init(frame: frame)
     avatar.align(.center)
     linkButton.configurePlainPress(target: self, action: #selector(openLink))
-    let header = NativeStack.spread(heading, [linkButton, age], spacing: Theme.Spacing.extraSmall)
+    let header = NativeStack.spread(heading, [linkButton, age], spacing: Space.extraSmall)
     outer.append(avatarBox)
     outer.append(symbolBox)
-    outer.append(prCol(spacing: Theme.Spacing.tiny, [header, message]), share: 1)
+    outer.append(vCol(Space.tiny, [header, message]), share: 1)
     addSubview(outer)
   }
-  @objc var drawnText: String {
-    guard let activity else { return "" }
-    let tail = [activity.link, dateText, activity.message].compactMap(\.self)
-    return (activity.parts.map(\.text) + tail).filter { !$0.isEmpty }.joined(separator: "\n")
-  }
+  @objc var drawnText: String { drawn }
   func show(
-    _ activity: PullRequestActivity, provider: String, style: PullRequestActivityStyle,
+    _ entry: Entry, provider: String, style: PullRequestActivityStyle,
     open: (@MainActor (URL) -> Void)?
   ) {
     self.open = open
-    let nextDate = activity.date.map { Theme.relativeDate($0, now: .now) } ?? ""
+    let (date, url, msg, isComment): (Date?, URL?, String?, Bool)
+    let (linkLabel, tips): (String?, [String?])
+    var parts: [(String, PullRequestActivityStyle.Kind)]
+    switch entry {
+    case .comment(let item, _):
+      (date, url, msg, isComment, linkLabel) = (item.date, item.pageURL, nil, true, nil)
+      parts = [(item.displayAuthor, .author)]
+      tips = [item.date?.formatted(date: .abbreviated, time: .shortened)]
+    case .event(let item):
+      (date, url, msg, isComment) = (item.date, item.pageURL, item.message, false)
+      let current = item.sha.map { String($0.prefix(7)) }
+      linkLabel = item.pageURL == nil ? nil : current ?? "View event"
+      parts = [(item.displayAuthor, .author)]
+      let prev: String?
+      switch item.kind {
+      case .commit:
+        prev = nil
+        parts.append(("committed", .text))
+      case .forcePush(let before):
+        prev = before
+        parts.append(("force-pushed", .text))
+        if let before { parts += [("from", .text), (String(before.prefix(7)), .code)] }
+        parts.append((current == nil ? "the branch" : "to", .text))
+      }
+      if item.pageURL == nil, let current { parts.append((current, .code)) }
+      let dateTip = item.date?.formatted(date: .abbreviated, time: .shortened)
+      tips = [prev, item.sha, dateTip, item.message]
+    }
+    let nextDate = date.map { Theme.relativeDate($0, now: .now) } ?? ""
     guard
-      self.activity != activity || self.style != style || dateText != nextDate
+      self.entry != entry || self.style != style || dateText != nextDate
         || self.provider != provider
     else { return }
-    (self.activity, self.style, dateText, self.provider) = (activity, style, nextDate, provider)
-    switch activity.mark {
-    case .symbol(let name):
-      (avatarBox.isHidden, symbolBox.isHidden) = (true, false)
-      symbol.show(symbol: name, pointSize: style.caption.pointSize, tintColor: style.secondary)
-    case .avatar(let initial, let hue):
+    (self.entry, self.style, dateText) = (entry, style, nextDate)
+    (self.provider, linkURL) = (provider, url)
+    let items = parts.map(\.0) + [linkLabel, nextDate, msg].compactMap(\.self)
+    drawn = items.filter { !$0.isEmpty }.joined(separator: "\n")
+    switch entry {
+    case .comment(let item, let hue):
       (avatarBox.isHidden, symbolBox.isHidden) = (false, true)
+      let initial = item.displayAuthor.first.map { String($0).uppercased() } ?? "?"
       let tint =
         hue.map { NativeColor(hue: $0 / 360, saturation: 0.55, brightness: 0.62, alpha: 1) }
         ?? style.secondary.withAlphaComponent(0.2)
+      let ink: PlatformColor = hue == nil ? style.secondary : .white
       avatar.attributedText = style.text(
-        initial, font: .systemFont(ofSize: 10, weight: .semibold),
-        color: hue == nil ? style.secondary : .white)
+        initial, font: .systemFont(ofSize: 10, weight: .semibold), color: ink)
       avatar.setSurface(background: tint, cornerRadius: 9)
+    case .event(let item):
+      (avatarBox.isHidden, symbolBox.isHidden) = (true, false)
+      let sym =
+        if case .commit = item.kind { "smallcircle.filled.circle" } else { "arrow.triangle.branch" }
+      symbol.show(symbol: sym, pointSize: style.caption.pointSize, tintColor: style.secondary)
     }
-    heading.maximumNumberOfLines = activity.isComment ? 1 : 0
-    heading.attributedText = style.text(for: activity)
+    heading.maximumNumberOfLines = isComment ? 1 : 0
+    heading.attributedText = style.line(parts, isComment: isComment)
     age.attributedText = style.text(nextDate, font: style.caption, color: style.secondary)
     age.isHidden = nextDate.isEmpty
-    let note = activity.message ?? ""
-    message.attributedText = style.text(note, font: style.caption, color: style.secondary)
-    message.isHidden = note.isEmpty
+    message.attributedText = style.text(msg ?? "", font: style.caption, color: style.secondary)
+    message.isHidden = msg?.isEmpty != false
     let external =
-      activity.isComment && activity.url != nil
-      ? style.symbol("arrow.up.right.square", color: style.link) : nil
-    linkButton.isHidden = activity.url == nil
-    linkButton.setAttributedLabel(
-      style.text(activity.link ?? "", font: style.code, color: style.link))
+      isComment && url != nil
+      ? NativeImage.symbol(
+        "arrow.up.right.square", pointSize: style.caption.pointSize, tint: style.link) : nil
+    linkButton.isHidden = url == nil
+    linkButton.setAttributedLabel(style.text(linkLabel ?? "", font: style.code, color: style.link))
     linkButton.setButtonImage(external)
     linkButton.setImageOnly(external != nil)
     let actionName = "Open on \(provider)"
     linkButton.setToolTip(actionName)
     linkButton.configureAccessibility(
-      label: [activity.link, actionName].compactMap(\.self).joined(separator: ", "))
-    setToolTip(
-      [
-        activity.previousSHA, activity.fullSHA,
-        activity.date?.formatted(date: .abbreviated, time: .shortened), activity.message,
-      ].compactMap(\.self).joined(separator: "\n"))
+      label: [linkLabel, actionName].compactMap(\.self).joined(separator: ", "))
+    setToolTip(tips.compactMap(\.self).joined(separator: "\n"))
     invalidateMeasurement()
   }
-  @objc private func openLink() { if let url = activity?.url { open?(url) } }
+  @objc private func openLink() { if let linkURL { open?(linkURL) } }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     outer.preferredSize(in: limit)
   }
 }
-struct PullRequestActivityFeed {
+struct PullRequestActivityStyle: Equatable {
+  enum Kind { case author, text, code }
+  let (caption, author, commentAuthor, code):
+    (PlatformFont, PlatformFont, PlatformFont, PlatformFont)
+  let (primary, secondary, link): (PlatformColor, PlatformColor, PlatformColor)
+  let rtl: Bool
+  init(_ env: NativeViewContext) {
+    caption = env.font(.caption1)
+    author = .systemFont(ofSize: caption.pointSize, weight: .medium)
+    commentAuthor = .systemFont(ofSize: env.font(.callout).pointSize, weight: .semibold)
+    code = .monospaced(size: caption.pointSize)
+    (primary, secondary) = (env.tint(.primary), env.tint(.secondary))
+    (link, rtl) = (env.tint(.link), env.isRightToLeft)
+  }
+  func text(_ string: String, font: PlatformFont, color: PlatformColor, wrap: Bool = false)
+    -> NSAttributedString
+  {
+    prText(string, font: font, color: color, paragraph: prParagraph(rtl: rtl, wrap: wrap))
+  }
+  func line(_ parts: [(String, Kind)], isComment: Bool) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    for (word, kind) in parts {
+      let font =
+        kind == .author ? (isComment ? commentAuthor : author) : (kind == .code ? code : caption)
+      if out.length > 0 { out.append(text(" ", font: caption, color: secondary)) }
+      out.append(
+        text(word, font: font, color: kind == .author ? primary : secondary, wrap: !isComment))
+    }
+    return out
+  }
+}
+private final class PullRequestActivityListView: NativeLayoutView {
   enum Row: Identifiable {
     case notes
     case entry(PullRequestFeedEntry)
@@ -147,119 +159,59 @@ struct PullRequestActivityFeed {
       if case .entry(.event(let event)) = self { event } else { nil }
     }
   }
-  let pullRequestURL: String
-  let rows: [Row]
-  let provider: String
-  let open: (@MainActor (URL) -> Void)?
-  private let hues: [String: Double]
-  let notes: NativeView
-  private let tools: (@MainActor (String) -> NativeView?)?
-  init(view: PullRequestCommentsView, in ctx: NativeViewContext = .init()) {
-    pullRequestURL = view.state.url
-    let entries = view.state.feed
-    let hasNotes = entries.isEmpty || view.state.timelinePartial || view.state.commentsPartial
-    rows = (hasNotes ? [.notes] : []) + entries.map(Row.entry)
-    hues = PullRequestAuthorAvatar.hues(view.state.comments.map(\.displayAuthor))
-    notes = view.notes(in: ctx)
-    (provider, open, tools) = (view.state.providerName, view.open, view.extras.commentTools)
-  }
-  func commentCard(for row: Row) -> PullRequestCommentCard? {
-    guard case .entry(.comment(let comment)) = row else { return nil }
-    return PullRequestCommentCard(
-      comment: comment, providerName: provider, hue: hues[comment.displayAuthor.lowercased()],
-      open: open, tools: tools?(comment.id))
-  }
-}
-struct PullRequestActivityStyle: Equatable {
-  let caption: PlatformFont
-  let author: PlatformFont
-  let commentAuthor: PlatformFont
-  let code: PlatformFont
-  let primary: PlatformColor
-  let secondary: PlatformColor
-  let link: PlatformColor
-  let rtl: Bool
-  init(_ env: NativeViewContext) {
-    caption = env.font(.caption1)
-    author = .systemFont(ofSize: caption.pointSize, weight: .medium)
-    commentAuthor = .systemFont(ofSize: env.font(.callout).pointSize, weight: .semibold)
-    code = .monospaced(size: caption.pointSize)
-    primary = ThemeColor.primary.resolve(in: env)
-    secondary = ThemeColor.secondary.resolve(in: env)
-    link = ThemeColor.link.resolve(in: env)
-    rtl = env.isRightToLeft
-  }
-  func text(_ string: String, font: PlatformFont, color: PlatformColor, wrap: Bool = false)
-    -> NSAttributedString
-  { prText(string, font: font, color: color, paragraph: prParagraph(rtl: rtl, wrap: wrap)) }
-  func text(for activity: PullRequestActivity) -> NSAttributedString {
-    let line = NSMutableAttributedString(string: "")
-    for part in activity.parts {
-      let font: PlatformFont =
-        switch part.font {
-        case .text: caption
-        case .author: activity.isComment ? commentAuthor : author
-        case .code: code
-        }
-      if line.length > 0 { line.append(text(" ", font: caption, color: secondary)) }
-      line.append(
-        text(
-          part.text, font: font, color: part.font == .author ? primary : secondary,
-          wrap: !activity.isComment))
-    }
-    return line
-  }
-  func symbol(_ name: String, color: PlatformColor) -> NativeImage? {
-    NativeImage.symbol(name, pointSize: caption.pointSize, tint: color)
-  }
-}
-final class PullRequestActivityListView: NativeLayoutView {
   let list = NativeListView<Int, String>(style: .plain, rowHeight: .automatic(estimated: 54))
-  private var feed: PullRequestActivityFeed?
-  private var (rowsByID, ids): ([String: PullRequestActivityFeed.Row], [String]) = ([:], [])
-  private var env = NativeViewContext()
-  private var style: PullRequestActivityStyle?
-  private var (revision, insetsPending) = (0, false)
-  private var lastViewportSize: CGSize = .zero
+  private var (pullRequestURL, provider, hues): (String?, String, [String: Double]) = (nil, "", [:])
+  private var (rowsByID, ids): ([String: Row], [String]) = ([:], [])
+  private var (env, style): (NativeViewContext, PullRequestActivityStyle?) = (.init(), nil)
+  private var notesView: NativeView?
+  private var open: (@MainActor (URL) -> Void)?
+  private var tools: (@MainActor (String) -> NativeView?)?
+  private var (revision, insetsPending, lastViewportSize) = (0, false, CGSize.zero)
   override init(frame: CGRect) {
     super.init(frame: frame)
     list.configureNonSelectable(separators: false)
     (list.preserveScrollAnchor, list.allowsInnerControlFocus) = (true, true)
-    list.intercellSpacing = CGSize(width: 0, height: Theme.Spacing.small)
+    list.intercellSpacing = CGSize(width: 0, height: Space.small)
     list.tableView.configureAccessibility(label: "Pull request activity")
     list.reuseID = { [weak self] id in self?.rowsByID[id]?.event == nil ? "comment" : "event" }
     list.makeRow = { [weak self] key in
       if key == "event" { return PullRequestEventRowView() }
       let row = PullRequestCommentRowView()
-      row.comment.heightChanged = { [weak self, weak row] in
-        if let self, let row, row.isDescendant(of: self.list.tableView) { self.scheduleInsets() }
+      row.heightChanged = { [weak self, weak row] in
+        if let self, let row, row.isDescendant(of: list.tableView) { scheduleInsets() }
       }
       return row
     }
     list.configureRow = { [weak self] view, id, state in
       self?.configure(view, id: id, width: state.width)
     }
-    list.onWidthChanged = { view, width in
-      (view as? PullRequestEventRowView)?.measure(width: width)
-      (view as? PullRequestCommentRowView)?.comment.measure(width)
-    }
+    list.onWidthChanged = { ($0 as? InspectorAutoRow)?.measure(width: $1) }
     addSubview(list)
   }
-  func update(_ next: PullRequestActivityFeed, environment env: NativeViewContext) {
-    let (previous, switched) = (ids, feed?.pullRequestURL != next.pullRequestURL)
+  func update(_ view: PullRequestCommentsView, environment env: NativeViewContext) {
+    let entries = view.state.feed
+    let hasNotes = entries.isEmpty || view.state.timelinePartial || view.state.commentsPartial
+    let rows = (hasNotes ? [Row.notes] : []) + entries.map(Row.entry)
+    let (previous, switched) = (ids, pullRequestURL != view.state.url)
     let atBottom = switched || isScrolledToBottom
     revision &+= 1
-    (self.env, style, feed, ids) = (env, PullRequestActivityStyle(env), next, next.rows.map(\.id))
-    rowsByID = Dictionary(next.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    (pullRequestURL, provider) = (view.state.url, view.state.providerName)
+    (open, tools) = (view.open, view.extras.commentTools)
+    (self.env, style, notesView, ids) = (env, .init(env), view.notes(in: env), rows.map(\.id))
+    let authors = Set(view.state.comments.lazy.map { $0.displayAuthor.lowercased() })
+      .map { ($0, String($0.reversed())) }.sorted { $0.1 < $1.1 }
+    let step = 360 / Double(max(authors.count, 1))
+    hues = Dictionary(uniqueKeysWithValues: authors.enumerated().map { ($1.0, Double($0) * step) })
+    rowsByID = rows.keyed(by: \.id)
     list.apply(rows: ids, forceReload: switched || previous.isEmpty)
     scheduleInsets()
     if atBottom, switched || previous != ids, let last = ids.last {
       let origin = currentScrollOffsetY
       DispatchQueue.main.async { [weak self] in
-        guard let self, self.feed?.pullRequestURL == next.pullRequestURL, !self.ids.isEmpty,
-          switched || abs(self.currentScrollOffsetY - origin) < 2 || self.isScrolledToBottom
+        guard let self, pullRequestURL == view.state.url, !ids.isEmpty,
+          switched || abs(currentScrollOffsetY - origin) < 2 || isScrolledToBottom
         else { return }
-        self.list.reveal(last, position: .bottom)
+        list.reveal(last, position: .bottom)
       }
     }
   }
@@ -275,32 +227,24 @@ final class PullRequestActivityListView: NativeLayoutView {
     insetsPending = true
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      self.insetsPending = false
-      if !self.ids.isEmpty { self.updateTopInset() }
+      insetsPending = false
+      if !ids.isEmpty { updateTopInset() }
     }
   }
   private func configure(_ cell: NativeView, id: String, width: CGFloat) {
-    guard let feed, let style, let row = rowsByID[id] else { return }
+    guard let style, let row = rowsByID[id] else { return }
     if let cell = cell as? PullRequestEventRowView, let event = row.event {
-      cell.face.show(.init(event: event), provider: feed.provider, style: style, open: feed.open)
+      cell.face.show(.event(event), provider: provider, style: style, open: open)
       cell.measure(width: width)
     } else if let cell = cell as? PullRequestCommentRowView {
       guard cell.revision != revision || cell.rowID != row.id else { return }
       (cell.revision, cell.rowID) = (revision, row.id)
-      let (card, expectedRevision) = (feed.commentCard(for: row), revision)
-      let render: @MainActor () -> Void = { [weak self, weak cell] in
-        guard let self, let cell, self.revision == expectedRevision, cell.rowID == row.id else {
-          return
-        }
-        cell.comment.display(
-          (row.id, card), feed: feed, style: style, values: self.env,
-          cellWidth: self.currentRowWidth)
-      }
-      if cell.comment.readsBlockEnvironment {
-        DispatchQueue.main.async { render() }
-      } else {
-        render()
-      }
+      let comment: PullRequestCommentRow? =
+        if case .entry(.comment(let item)) = row { item } else { nil }
+      let hue = comment.flatMap { hues[$0.displayAuthor.lowercased()] }
+      cell.display(
+        id: row.id, comment: comment, hue: hue, tools: comment.flatMap { tools?($0.id) },
+        notes: notesView, provider: provider, open: open, style: style, values: env, width: width)
     }
   }
   #if os(macOS)
@@ -308,72 +252,99 @@ final class PullRequestActivityListView: NativeLayoutView {
       list.tableView.visibleRect.maxY >= list.tableView.bounds.maxY - 2
     }
     private var currentScrollOffsetY: CGFloat { list.tableView.visibleRect.minY }
-    private var currentRowWidth: CGFloat {
-      list.tableView.tableColumns.first?.width ?? list.bounds.width
-    }
     private func updateTopInset() {
       guard let scroll = list.scrollView, scroll.bounds.height > 0, list.tableView.numberOfRows > 0
       else { return }
-      let pad = Theme.Spacing.medium
-      let top = max(
-        pad,
-        scroll.bounds.height - list.tableView.rect(ofRow: list.tableView.numberOfRows - 1).maxY
-          - pad)
-      if abs(list.contentInsets.top - top) >= 0.5 || list.contentInsets.bottom != pad {
-        list.contentInsets = ContentInsets(top: top, bottom: pad)
+      let lastMaxY = list.tableView.rect(ofRow: list.tableView.numberOfRows - 1).maxY
+      let top = max(Space.medium, scroll.bounds.height - lastMaxY - Space.medium)
+      if abs(list.contentInsets.top - top) >= 0.5 || list.contentInsets.bottom != Space.medium {
+        list.contentInsets = ContentInsets(top: top, bottom: Space.medium)
       }
     }
   #else
     private var isScrolledToBottom: Bool {
-      list.tableView.contentOffset.y + list.tableView.bounds.height >= list.tableView.contentSize
-        .height - 2
+      let table = list.tableView
+      return table.contentOffset.y + table.bounds.height >= table.contentSize.height - 2
     }
     private var currentScrollOffsetY: CGFloat { list.tableView.contentOffset.y }
-    private var currentRowWidth: CGFloat { list.tableView.bounds.width }
     private func updateTopInset() {
       let table = list.tableView
       guard table.bounds.height > 0 else { return }
-      let top = max(
-        0,
-        table.bounds.height - table.safeAreaInsets.top - table.safeAreaInsets.bottom
-          - table.contentSize.height)
+      let inset = table.safeAreaInsets.top + table.safeAreaInsets.bottom
+      let top = max(0, table.bounds.height - inset - table.contentSize.height)
       if abs(table.contentInset.top - top) >= 0.5 { table.contentInset.top = top }
     }
   #endif
 }
-private final class PullRequestEventRowView: InspectorMeasuredRow {
-  private static let horizontalInset = Theme.Spacing.medium + Theme.Spacing.small
-  private static let verticalInset = platformValue(
-    mac: Theme.Spacing.extraSmall, ios: Theme.Spacing.small)
-  let face = PullRequestActivityFace()
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubview(face)
-    enableMeasuredHeight(20, minimum: true)
+private final class PullRequestEventRowView: InspectorStackRow {
+  private static let insetH = Space.medium + Space.small
+  private static let insetV = platformValue(mac: Space.extraSmall, ios: Space.small)
+  let face: PullRequestActivityFace
+  override var defaultRowHeight: CGFloat { 20 }
+  override var usesMinimumHeight: Bool { true }
+  init() {
+    let face = PullRequestActivityFace()
+    self.face = face
+    super.init(
+      NativeStack(insets: .init(horizontal: Self.insetH, vertical: Self.insetV), views: [face]))
   }
-  private func rowHeight(for width: CGFloat) -> CGFloat {
-    let measured = face.preferredSize(in: .init(width: max(1, width - 2 * Self.horizontalInset)))
-      .height
-    return max(18, ceil(measured)) + 2 * Self.verticalInset
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
-    return CGSize(width: width, height: ceil(rowHeight(for: width)))
-  }
-  override func arrange(in rect: CGRect) {
-    measure(width: rect.width)
-    face.place(in: rect.insetBy(dx: Self.horizontalInset, dy: Self.verticalInset))
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    max(18 + 2 * Self.insetV, super.rowHeight(for: width))
   }
 }
-private final class PullRequestCommentRowView: NativeLayoutView {
+private final class PullRequestCommentRowView: InspectorStackRow {
+  private static let padV: CGFloat = platformValue(mac: 0, ios: Space.extraSmall)
   var (rowID, revision): (String?, Int?) = (nil, nil)
-  lazy var comment = PullRequestCommentView(in: self)
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
-    if width > 0 { comment.measure(width) }
-    return CGSize(width: width, height: max(1, comment.totalHeight))
+  var heightChanged: (() -> Void)?
+  private let (card, face) = (vCol(Space.extraSmall, insets: .small), PullRequestActivityFace())
+  private let (bodySlot, toolsSlot, notesSlot) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private var commentID: String?
+  override var defaultRowHeight: CGFloat { 1 }
+  init() {
+    card.configureSemanticGroup()
+    card.setViews([face, bodySlot, toolsSlot])
+    let insets = ContentInsets(horizontal: Space.medium, vertical: Self.padV)
+    super.init(NativeStack(insets: insets, views: [card, notesSlot]))
+    stack.sizeDidChange = { [weak self] in
+      guard let self else { return }
+      invalidateMeasurement()
+      heightChanged?()
+    }
   }
-  override func arrange(in rect: CGRect) { if rect.width > 0 { comment.measure(rect.width) } }
+  func display(
+    id: String, comment: PullRequestCommentRow?, hue: Double?, tools: NativeView?,
+    notes: NativeView?, provider: String, open: (@MainActor (URL) -> Void)?,
+    style: PullRequestActivityStyle, values: NativeViewContext, width: CGFloat
+  ) {
+    let same = commentID == id
+    commentID = comment == nil ? nil : id
+    (card.isHidden, notesSlot.isHidden) = (comment == nil, comment != nil)
+    if let comment {
+      notesSlot.content = nil
+      face.show(.comment(comment, hue), provider: provider, style: style, open: open)
+      var reading = values
+      if values.markdownOutputRendering == .rich {
+        var size = CGFloat(values.transcriptAppearance.chatFontSize)
+        #if os(iOS)
+          let traits = UITraitCollection(
+            preferredContentSizeCategory: values.dynamicTypeSize.category)
+          size =
+            size * UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
+            / 100
+        #endif
+        reading.typeRamp = TypeRamp(body: size, usesCompactLeading: values.hasDeviceHinge)
+      }
+      let markdown = MarkdownView(comment.body)
+      bodySlot.mountOrUpdate(
+        keeping: same, make: { markdown.makeView(in: reading) },
+        update: { markdown.update($0, in: reading) })
+      toolsSlot.display(tools)
+      values.prCard(card)
+    } else {
+      (bodySlot.content, toolsSlot.content, notesSlot.content) = (nil, nil, notes)
+    }
+    refreshRow(width: width)
+  }
 }
 struct PullRequestCommentsView: PRMountable {
   let state: PullRequestDetailViewState
@@ -382,22 +353,24 @@ struct PullRequestCommentsView: PRMountable {
   var keptDraft: NativeValue<String>?
   func makeHost(in ctx: NativeViewContext) -> RequestCommentsContent { RequestCommentsContent() }
   func notes(in ctx: NativeViewContext) -> NativeView {
-    let notes = prCol(spacing: Theme.Spacing.extraSmall)
-    if state.commentsPartial { notes.append(ctx.prLabel("Some comments are unavailable.")) }
-    if state.timelinePartial {
-      let row = prRow(spacing: Theme.Spacing.extraSmall)
-      row.append(ctx.prLabel("Some commit and push history is unavailable."), share: 1)
-      if let url = URL(string: state.url) {
-        row.append(ContentAction("View on \(state.providerName)", in: ctx) { open?(url) })
-      }
-      notes.append(row)
-    }
-    if state.comments.isEmpty && state.timeline.isEmpty && !state.commentsPartial
+    let timelineRow: NativeView? =
+      state.timelinePartial
+      ? NativeStack.spread(
+        ctx.prLabel("Some commit and push history is unavailable."),
+        [
+          URL(string: state.url).map { url in
+            ContentAction("View on \(state.providerName)", in: ctx) { open?(url) }
+          }
+        ], spacing: Space.extraSmall) : nil
+    let empty =
+      state.comments.isEmpty && state.timeline.isEmpty && !state.commentsPartial
       && !state.timelinePartial
-    {
-      notes.append(ctx.prLabel("No comments yet."))
-    }
-    return notes
+    return vCol(
+      Space.extraSmall,
+      [
+        state.commentsPartial ? ctx.prLabel("Some comments are unavailable.") : nil, timelineRow,
+        empty ? ctx.prLabel("No comments yet.") : nil,
+      ])
   }
 }
 final class RequestCommentsContent: NativeLayoutView, PRViewHost {
@@ -405,15 +378,10 @@ final class RequestCommentsContent: NativeLayoutView, PRViewHost {
   private let (draft, observation) = (NativeValue<String>.local(""), NativeObservation())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let column = NativeStack()
-    column.append(feed, share: 1)
-    column.append(divider)
-    column.append(field)
-    addSubview(column)
+    addSubview(NativeStack.columnFilling([], fill: feed, trailing: [divider, field]))
   }
   func show(_ source: PullRequestCommentsView, in ctx: NativeViewContext) {
-    feed.reuse { PullRequestActivityListView() }.update(
-      PullRequestActivityFeed(view: source, in: ctx), environment: ctx)
+    feed.reuse(PullRequestActivityListView.init).update(source, environment: ctx)
     guard source.state.canComment, let post = source.extras.actions.comment else {
       observation.cancel()
       (field.content, divider.isHidden) = (nil, true)
@@ -421,216 +389,24 @@ final class RequestCommentsContent: NativeLayoutView, PRViewHost {
     }
     divider.isHidden = false
     let text = source.keptDraft ?? draft
-    observation.bind {
-      text.value
-    } update: { [weak self] value in
-      guard let self else { return }
-      PullRequestCommentField(
-        prompt: "Leave a comment…", text: value, isBusy: source.extras.isBusy,
-        problem: source.extras.actions.commentProblem?(value),
-        destination: .provider(
-          account: source.state.account, providerName: source.state.providerName),
-        setText: { text.value = $0 },
-        post: {
-          let body = text.value
-          guard source.extras.actions.commentProblem?(body) == nil else { return }
-          post(body) { if $0, text.value == body { text.value = "" } }
-        }, postTitle: "Comment", lineLimit: 1...6, identifier: "pr-comment",
-        postsOnCommandReturn: true
-      ).mount(in: self.field, context: ctx)
-    }
-  }
-}
-struct PullRequestCommentCard {
-  let comment: PullRequestCommentRow
-  let providerName: String
-  let hue: Double?
-  let open: (@MainActor (URL) -> Void)?
-  var tools: NativeView?
-  func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
-    let header = PullRequestActivityFace()
-    header.show(
-      .init(comment: comment, hue: hue), provider: providerName, style: .init(ctx), open: open)
-    let row = prCol(
-      spacing: Theme.Spacing.extraSmall, insets: .init(Theme.Spacing.small),
-      [header, MarkdownView(comment.body).makeView(in: ctx)])
-    ctx.prCard(row)
-    if let tools { row.append(tools) }
-    return row
-  }
-}
-enum PullRequestAuthorAvatar {
-  static func hues(_ authors: [String]) -> [String: Double] {
-    let sorted = Set(authors.lazy.map { $0.lowercased() }).map {
-      (author: $0, reversed: String($0.reversed()))
-    }.sorted { $0.reversed < $1.reversed }
-    return Dictionary(
-      uniqueKeysWithValues: sorted.enumerated().map {
-        ($1.author, Double($0) * 360 / Double(sorted.count))
-      })
-  }
-}
-final class PullRequestCommentView: NativeView {
-  private static let verticalPadding: CGFloat = platformValue(mac: 0, ios: Theme.Spacing.extraSmall)
-  private let env = TranscriptTableEnvironment()
-  private var palette: MessageTextPalette?
-  private let face = PullRequestActivityFace()
-  private lazy var prose = TranscriptSecondaryProse(environment: env, usesSecondaryColor: false) {
-    [weak self] in self?.palette
-  }
-  private var (id, body, measuredWidth): (String?, String?, CGFloat?) = (nil, nil, nil)
-  private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
-  private let supplementary = NativeSlot()
-  var heightChanged: (() -> Void)?
-  var totalHeight: CGFloat { measuredHeight.constant + 2 * Self.verticalPadding }
-  #if os(macOS)
-    private var (blockStyle, blocks): (TranscriptTableTextStyle?, MacSentMessageBody?) = (nil, nil)
-    var readsBlockEnvironment: Bool { blockStyle != nil }
-    override var isFlipped: Bool { true }
-    private func placeBlocks(_ source: String, at origin: CGPoint, width: CGFloat) -> CGFloat? {
-      let style = blockStyle ?? TranscriptTableTextStyle(environment: env)
-      blockStyle = style
-      style.refresh()
-      guard let split = MacSentMessageBody.split(for: source, style: style), !split.pieces.isEmpty
-      else { return nil }
-      let view = blocks ?? MacSentMessageBody(frame: .zero)
-      if blocks == nil {
-        blocks = view
-        view.sizeChanged = { [weak self] in self?.resizeBlocks() }
-        addSubview(view)
-      }
-      view.show(source, pieces: split.pieces, style: style, width: width)
-      view.place(
-        in: CGRect(origin: origin, size: CGSize(width: width, height: view.fit(width: width))))
-      return view.frame.maxY
-    }
-    private func resizeBlocks() {
-      guard let blocks else { return }
-      let height = blocks.fit(width: blocks.frame.width)
-      guard height != blocks.frame.height else { return }
-      blocks.frame.size.height = height
-      updateHeight(blocks.frame.maxY, inset: Theme.Spacing.small)
-      heightChanged?()
-    }
-    private func closeBlocks(resetStyle: Bool = false) {
-      blocks?.close()
-      blocks?.removeFromSuperview()
-      blocks = nil
-      if resetStyle { blockStyle = nil }
-    }
-    private func scaleBodySize(_ size: CGFloat, for values: NativeViewContext) -> CGFloat { size }
-  #else
-    var readsBlockEnvironment: Bool { false }
-    private func placeBlocks(_ source: String, at origin: CGPoint, width: CGFloat) -> CGFloat? {
-      nil
-    }
-    private func closeBlocks(resetStyle: Bool = false) {}
-    private func scaleBodySize(_ size: CGFloat, for values: NativeViewContext) -> CGFloat {
-      let traits = UITraitCollection(preferredContentSizeCategory: values.dynamicTypeSize.category)
-      return size * UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
-        / 100
-    }
-  #endif
-  init(in parent: NativeView) {
-    super.init(frame: .zero)
-    configureSemanticGroup()
-    translatesAutoresizingMaskIntoConstraints = false
-    parent.addSubview(self)
-    NSLayoutConstraint.activate([
-      leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: Theme.Spacing.medium),
-      trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -Theme.Spacing.medium),
-      topAnchor.constraint(equalTo: parent.topAnchor, constant: Self.verticalPadding),
-      bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -Self.verticalPadding),
-    ])
-  }
-  @available(*, unavailable) required init?(coder: NSCoder) {
-    fatalError("init(coder:) is unavailable")
-  }
-  func display(
-    _ content: (id: String, card: PullRequestCommentCard?), feed: PullRequestActivityFeed,
-    style: PullRequestActivityStyle, values: NativeViewContext, cellWidth: CGFloat
-  ) {
-    let (id, card) = content
-    if self.id != id {
-      prose.close()
-      closeBlocks()
-    }
-    (self.id, measuredWidth, env.values) = (id, cellWidth, values)
-    if let card, values.markdownOutputRendering == .rich {
-      var reading = values
-      let bodySize = scaleBodySize(CGFloat(values.transcriptAppearance.chatFontSize), for: values)
-      reading.typeRamp = TypeRamp(body: bodySize, usesCompactLeading: values.hasDeviceHinge)
-      let textStyle = MessageTextStyle(environment: reading, code: MessageCodeFont())
-      if palette?.style != textStyle { palette = MessageTextPalette(textStyle) }
-      body = card.comment.body
-      face.show(
-        .init(comment: card.comment, hue: card.hue), provider: feed.provider, style: style,
-        open: feed.open)
-      display(face, when: true)
-      if let bottom = place(cellWidth: cellWidth) {
-        setSurface(
-          background: ThemeColor.surface.resolve(in: values),
-          border: ThemeColor.border.resolve(in: values),
-          borderWidth: values.colorSchemeContrast == .increased ? 1.5 : 0.5,
-          cornerRadius: Theme.Radius.small)
-        setSupplementary(card.tools, top: bottom, inset: Theme.Spacing.small)
-        return
-      }
-    }
-    body = nil
-    prose.close()
-    closeBlocks()
-    face.removeFromSuperview()
-    setSurface(background: nil, border: nil, borderWidth: 0, cornerRadius: Theme.Radius.small)
-    setSupplementary(card?.makeView(in: values) ?? feed.notes, top: 0, inset: 0)
-  }
-  func measure(_ cellWidth: CGFloat) {
-    guard measuredWidth != cellWidth else { return }
-    if body == nil {
-      measuredWidth = cellWidth
-      updateHeight(0, inset: 0)
-    } else if let bottom = place(cellWidth: cellWidth) {
-      updateHeight(bottom, inset: Theme.Spacing.small)
-    }
-  }
-  private func place(cellWidth: CGFloat) -> CGFloat? {
-    guard let body else { return nil }
-    let inset = Theme.Spacing.small
-    let width = max(1, cellWidth - 2 * (Theme.Spacing.medium + inset))
-    let headerHeight = ceil(face.preferredSize(in: .init(width: width)).height)
-    face.place(in: CGRect(x: inset, y: inset, width: width, height: headerHeight))
-    let origin = CGPoint(x: inset, y: face.frame.maxY + Theme.Spacing.extraSmall)
-    measuredWidth = cellWidth
-    if let height = prose.show(body, streaming: false, in: self, at: origin, width: width) {
-      closeBlocks(resetStyle: true)
-      return origin.y + height
-    }
-    return placeBlocks(body, at: origin, width: width)
-  }
-  private func setSupplementary(_ content: NativeView?, top: CGFloat, inset: CGFloat) {
-    (supplementary.sizeDidChange, supplementary.content) = (nil, content)
-    display(supplementary, when: content != nil)
-    updateHeight(top, inset: inset)
-  }
-  private func updateHeight(_ bottom: CGFloat, inset: CGFloat) {
-    var height = bottom + inset
-    if supplementary.content != nil, let measuredWidth {
-      let width = max(1, measuredWidth - 2 * (Theme.Spacing.medium + inset))
-      let top = bottom + (inset == 0 ? 0 : Theme.Spacing.extraSmall)
-      let rows = ceil(supplementary.preferredSize(in: .init(width: width)).height)
-      supplementary.place(in: CGRect(x: inset, y: top, width: width, height: rows))
-      height = top + rows + inset
-      supplementary.sizeDidChange = { [weak self] in
+    let dest = PullRequestCommentDestination.provider(
+      account: source.state.account, providerName: source.state.providerName)
+    observation.bind(
+      { text.value },
+      update: { [weak self] value in
         guard let self else { return }
-        let previous = self.measuredHeight.constant
-        self.updateHeight(bottom, inset: inset)
-        guard previous != self.measuredHeight.constant else { return }
-        self.heightChanged?()
-        self.invalidateIntrinsicContentSize()
-      }
-    }
-    if measuredHeight.constant != height { measuredHeight.constant = height }
-    if !measuredHeight.isActive { measuredHeight.isActive = true }
+        let view = PullRequestCommentField(
+          prompt: "Leave a comment…", text: value, isBusy: source.extras.isBusy,
+          problem: source.extras.actions.commentProblem?(value), destination: dest,
+          setText: { text.value = $0 },
+          post: {
+            let body = text.value
+            guard source.extras.actions.commentProblem?(body) == nil else { return }
+            post(body) { if $0, text.value == body { text.value = "" } }
+          }, postTitle: "Comment", lineLimit: 1...6, identifier: "pr-comment",
+          postsOnCommandReturn: true)
+        view.mount(in: field, context: ctx)
+      })
   }
 }
 nonisolated enum PullRequestCommentDestination: Hashable, Sendable {
@@ -647,14 +423,11 @@ nonisolated enum PullRequestCommentDestination: Hashable, Sendable {
   }
 }
 struct PullRequestCommentField: PRMountable {
-  let prompt: String
-  let text: String
-  let isBusy: Bool
-  let problem: String?
-  let destination: PullRequestCommentDestination
-  let setText: @MainActor (String) -> Void
-  let post: (@MainActor () -> Void)?
-  let postTitle: String
+  let (prompt, text, isBusy, problem): (String, String, Bool, String?)
+  let (destination, setText, post, postTitle):
+    (
+      PullRequestCommentDestination, @MainActor (String) -> Void, (@MainActor () -> Void)?, String
+    )
   var cancel: (@MainActor () -> Void)?
   var stageTitle = "Add to review"
   var stage: (@MainActor () -> Void)?
@@ -665,8 +438,7 @@ struct PullRequestCommentField: PRMountable {
 }
 final class RequestCommentEditor: NativeSlot, PRViewHost {
   private var (text, preview) = ("", 0)
-  private var model: PullRequestCommentField?
-  private var ctx = NativeViewContext()
+  private var (model, ctx) = (nil as PullRequestCommentField?, NativeViewContext())
   private let (input, warning, controls) = (NativeSlot(), NativeSlot(), NativeSlot())
   private var editor: PullRequestMarkdownField?
   func show(_ next: PullRequestCommentField, in ctx: NativeViewContext) {
@@ -678,11 +450,11 @@ final class RequestCommentEditor: NativeSlot, PRViewHost {
           self?.preview = $0
           self?.showInput()
         })
-      let line = prRow([
+      let line = hRow([
         ContentSegments("Comment view", labels: ["Write", "Preview"], selection: choice, in: ctx)
       ])
       line.appendSpace()
-      content = prCol(insets: .init(Theme.Spacing.small), [line, input, warning, controls])
+      content = vCol([line, input, warning, controls], insets: .small)
     }
     showInput()
     updateControls()
@@ -697,9 +469,9 @@ final class RequestCommentEditor: NativeSlot, PRViewHost {
       { [weak self] in self?.text ?? "" },
       { [weak self] value in
         guard let self else { return }
-        self.text = value
+        text = value
         self.model?.setText(value)
-        self.updateControls()
+        updateControls()
       })
     if let editor {
       editor.update(text: binding, in: ctx)
@@ -718,11 +490,8 @@ final class RequestCommentEditor: NativeSlot, PRViewHost {
   private func updateControls() {
     guard let model else { return }
     warning.display(
-      model.problem.map {
-        ctx.prLabel($0, style: .caption1, color: Theme.failure.resolve(in: ctx)).named(
-          "pr-comment-problem")
-      })
-    let row = prRow()
+      model.problem.map { ctx.prErr($0, style: .caption1).named("pr-comment-problem") })
+    let row = hRow()
     if let destination = model.destination.line {
       let label = ctx.prLabel(destination, style: .caption1, lines: 1)
       label.lineBreakMode = .byTruncatingMiddle
@@ -737,23 +506,22 @@ final class RequestCommentEditor: NativeSlot, PRViewHost {
     ] {
       guard let action else { continue }
       let button = ctx.prAction(title, enabled: enabled, action: action)
-      if primary { stylePostButton(button, model: model) }
+      if primary {
+        #if os(macOS)
+          (button.isBordered, button.bezelStyle) = (true, .push)
+          if model.postsOnCommandReturn {
+            (button.keyEquivalent, button.keyEquivalentModifierMask) = ("\r", [.command])
+          }
+        #else
+          button.configuration = .filled()
+          button.configuration?.title = model.postTitle
+        #endif
+      }
       row.append(button)
     }
     controls.content = row
   }
-  #if os(macOS)
-    private func stylePostButton(_ button: ContentAction, model: PullRequestCommentField) {
-      (button.isBordered, button.bezelStyle) = (true, .push)
-      if model.postsOnCommandReturn {
-        (button.keyEquivalent, button.keyEquivalentModifierMask) = ("\r", [.command])
-      }
-    }
-  #else
-    private func stylePostButton(_ button: ContentAction, model: PullRequestCommentField) {
-      button.configuration = .filled()
-      button.configuration?.title = model.postTitle
-    }
+  #if os(iOS)
     override var keyCommands: [UIKeyCommand] {
       guard let model, model.postsOnCommandReturn, model.post != nil, canPost else { return [] }
       return [
@@ -767,14 +535,9 @@ final class RequestCommentEditor: NativeSlot, PRViewHost {
 nonisolated enum PullRequestReviewBodyPart: Hashable, Sendable {
   case markdown(String)
   case suggestion(String)
-  private struct Fence {
-    let fence: Character
-    let length: Int
-    let suggestion: Bool
-  }
   static func split(_ body: String) -> [Self] {
     var (parts, markdown, replacement): ([Self], [Substring], [Substring]) = ([], [], [])
-    var open: Fence?
+    var open: (fence: Character, length: Int, suggestion: Bool)?
     func flushMarkdown() {
       let text = markdown.joined(separator: "\n")
       if !text.trimmed.isEmpty { parts.append(.markdown(text)) }
@@ -783,7 +546,12 @@ nonisolated enum PullRequestReviewBodyPart: Hashable, Sendable {
     for raw in body.split(separator: "\n", omittingEmptySubsequences: false) {
       let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
       if let fence = open {
-        if closes(line, fence: fence.fence, length: fence.length) {
+        let indent = line.prefix { $0 == " " }.count
+        let rest = line.dropFirst(indent)
+        let run = rest.prefix { $0 == fence.fence }.count
+        if indent <= 3, run >= fence.length,
+          rest.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" })
+        {
           open = nil
           if fence.suggestion {
             parts.append(.suggestion(replacement.joined(separator: "\n")))
@@ -807,24 +575,15 @@ nonisolated enum PullRequestReviewBodyPart: Hashable, Sendable {
     flushMarkdown()
     return parts
   }
-  private static func opens(_ line: Substring) -> Fence? {
+  private static func opens(_ line: Substring) -> (fence: Character, length: Int, suggestion: Bool)?
+  {
     let indent = line.prefix { $0 == " " }.count
-    guard indent <= 3 else { return nil }
     let rest = line.dropFirst(indent)
-    guard let fence = rest.first, fence == "`" || fence == "~" else { return nil }
+    guard indent <= 3, let fence = rest.first, fence == "`" || fence == "~" else { return nil }
     let length = rest.prefix { $0 == fence }.count
-    guard length >= 3 else { return nil }
     let info = rest.dropFirst(length).trimmedSpaces
-    if fence == "`", info.contains("`") { return nil }
-    let language = info.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-    return Fence(fence: fence, length: length, suggestion: language == "suggestion")
-  }
-  private static func closes(_ line: Substring, fence: Character, length: Int) -> Bool {
-    let indent = line.prefix { $0 == " " }.count
-    guard indent <= 3 else { return false }
-    let rest = line.dropFirst(indent)
-    let run = rest.prefix { $0 == fence }.count
-    return run >= length && rest.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
+    guard length >= 3, fence != "`" || !info.contains("`") else { return nil }
+    return (fence, length, info.split(separator: " ", maxSplits: 1).first == "suggestion")
   }
 }
 /// The lines a suggestion replaces from the diff or comment snippet.
@@ -843,38 +602,37 @@ nonisolated public struct PullRequestSuggestionSource: Hashable, Sendable {
 func prSuggestionView(
   source: PullRequestSuggestionSource?, replacement: String, in ctx: NativeViewContext
 ) -> NativeView {
-  let title = prRow(
-    insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall),
-    [ctx.prLabel("Suggested change", style: .caption1)])
-  if source?.original == true { title.append(ctx.prLabel("Original context", style: .caption2)) }
+  let title = hRow(
+    [
+      ctx.prCap("Suggested change"),
+      source?.original == true ? ctx.prLabel("Original context", style: .caption2) : nil,
+    ], insets: .compactBar)
   let font = NativeFont.monospaced(size: ctx.font(.caption1).pointSize)
   let body: NativeView
   if let source {
-    let lines = NativeStack(insets: .init(horizontal: 0, vertical: Theme.Spacing.tiny))
+    let lines = NativeStack(insets: .init(horizontal: 0, vertical: Space.tiny))
     let added = replacement.isEmpty ? [] : replacement.components(separatedBy: "\n")
     for (rows, sign, color) in [
       (source.lines, "-", ThemeColor.prRed), (added, "+", ThemeColor.prGreen),
     ] {
       for (index, line) in rows.enumerated() {
-        let row = prRow(
-          insets: .init(horizontal: Theme.Spacing.small, vertical: 0), alignment: .start)
+        let row = hRow(insets: .init(horizontal: Space.small, vertical: 0), alignment: .start)
         ctx.prCard(row, tint: color.opacity(0.1), radius: 0)
         let number = NativeLabel(String(source.line + UInt64(index)), font: font, secondary: true)
         number.align(.right)
         row.append(number, fixed: max(28, number.contentSizeThatFits().width))
-        row.append(contentLabel(sign, font: font, color: color.resolve(in: ctx)))
+        row.append(contentLabel(sign, font: font, color: ctx.tint(color)))
         row.append(reviewText(line.isEmpty ? " " : line, font: font), share: 1)
         lines.append(row)
       }
     }
     body = lines
   } else {
-    body = prCol(
-      insets: .init(Theme.Spacing.small),
+    body = vCol(
       [
-        ctx.prLabel("Original lines are unavailable for comparison.", style: .caption1),
+        ctx.prCap("Original lines are unavailable for comparison."),
         reviewText(replacement.isEmpty ? "(Empty replacement)" : replacement, font: font),
-      ])
+      ], insets: .small)
   }
   let card = NativeStack(views: [title, contentDivider(), body])
   ctx.prCard(card)

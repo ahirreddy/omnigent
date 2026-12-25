@@ -7,73 +7,61 @@ import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
 enum ConversationAdapter {
-  static let offlineStatus = "Offline \u{2014} showing saved messages"
-  static let offlineEmptyStatus = "Offline \u{2014} no messages saved for this session"
-  static func state(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> ConversationViewState
-  {
+  static let (offlineStatus, offlineEmptyStatus) = (
+    "Offline \u{2014} showing saved messages", "Offline \u{2014} no messages saved for this session"
+  )
+  static func state(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
     let paging = history(store)
-    var state = liveState(store, summary: summary)
-    state.revision = store.displayRevision
-    state.rows =
+    var out = liveState(store, summary: summary)
+    (out.revision, out.hasMoreHistory) = (store.displayRevision, paging.hasMore)
+    (out.isLoadingHistory, out.historyReads) = (paging.isLoading, paging.completedReads)
+    out.rows =
       store.rows.map(OmnigentUIComponents.Row.init)
       + ConversationRowsProjection.pendingRows(
         store.pendingMessages, nativeQueue: store.composer.nativeQueue)
-    (state.hasMoreHistory, state.isLoadingHistory, state.historyReads) = (
-      paging.hasMore, paging.isLoading, paging.completedReads
-    )
-    return state
+    return out
   }
   static func viewer(_ server: OmnigentCoreFFI.ConnectedServer?) -> String? {
-    guard let user = server?.userId, !user.isEmpty, user != "local" else { return nil }
-    return user
+    guard let id = server?.userId, !id.isEmpty, id != "local" else { return nil }
+    return id
   }
   static func isShared(owner: String?, viewer: String?, grants: [OmnigentCoreFFI.SessionGrant])
     -> Bool
   {
-    guard let viewer else { return false }
-    return (owner != nil && owner != viewer) || grants.contains { $0.userId != viewer }
+    viewer.map { user in (owner != nil && owner != user) || grants.contains { $0.userId != user } }
+      ?? false
   }
-  static func ownedByViewer(
-    _ summary: OmnigentCoreFFI.SessionSummary?, server: OmnigentCoreFFI.ConnectedServer?
-  ) -> Bool {
-    guard let viewer = viewer(server) else { return false }
-    return summary?.owner.map { $0 == viewer } ?? true
-  }
-  static func screenState(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> ConversationViewState
-  {
+  static func ownedByViewer(_ summary: CoreSession?, server: OmnigentCoreFFI.ConnectedServer?)
+    -> Bool
+  { viewer(server).map { user in summary?.owner.map { $0 == user } ?? true } ?? false }
+  static func screenState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
     var state = liveState(store, summary: summary)
     state.transcriptStatus = transcriptStatus(store)
     return state
   }
-  static func chromeState(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> ConversationViewState
-  {
-    var state = baseState(store, summary: summary)
-    (state.errorMessage, state.summary, state.approvalModeTitle, state.effortTitle) = (
-      errorMessage(store), summary.map(OmnigentUIComponents.SessionSummary.init),
-      store.composer.approvalModeMenu.flatMap { ComposerAdapter.approvalModes($0).selected?.label },
+  static func chromeState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
+    var out = baseState(store, summary: summary)
+    (out.errorMessage, out.summary) = (errorMessage(store), summary.map(UISession.init))
+    out.approvalModeTitle = store.composer.approvalModeMenu.flatMap {
+      ComposerAdapter.approvalModes($0).selected?.label
+    }
+    out.effortTitle =
       ComposerAdapter.configuration(store.composer, settings: store.header?.settings)?.effortTitle
-    )
-    return state
+    return out
   }
-  static func statusLine(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> SessionStatusLine
-  {
+  static func statusLine(_ store: ChatStore, summary: CoreSession?) -> SessionStatusLine {
     var state = baseState(store, summary: summary)
     state.transcriptStatus = transcriptStatus(store)
     return SessionStatusLine(state)
   }
-  private static func transcriptStatus(_ store: ConversationStore) -> TranscriptStatus {
+  private static func transcriptStatus(_ store: ChatStore) -> TranscriptStatus {
     let digest = store.transcriptDigest
     return TranscriptStatus(
       isEmpty: digest.isEmpty, lastInterrupted: digest.lastInterrupted,
       activityTitle: digest.activityTitle)
   }
-  private static func baseState(
-    _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
-  ) -> ConversationViewState {
+  private static func baseState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState
+  {
     let header: SessionHeader = {
       guard var header = store.header else {
         return SessionHeader(id: store.sessionID, title: summary?.title ?? "Loading\u{2026}")
@@ -84,39 +72,32 @@ enum ConversationAdapter {
       return header
     }()
     return ConversationViewState(
-      header: header, decisions: store.decisions.cards.map(OmnigentUIComponents.DecisionCard.init),
+      header: header, decisions: store.decisions.cards.map(UIDecision.init),
       decisionPhases: decisionPhases(store.decisions), sections: store.sections)
   }
-  private static func liveState(
-    _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?
-  ) -> ConversationViewState {
-    var state = chromeState(store, summary: summary)
-    (
-      state.connectionStatus, state.turnDurations, state.turnStartedAt, state.isHydrating,
-      state.sendCount
-    ) = (
-      connectionStatus(store), store.turnTimer.durations, store.turnTimer.startedAt,
-      isHydrating(store), store.sendCount
-    )
-    return state
+  private static func liveState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState
+  {
+    var out = chromeState(store, summary: summary)
+    (out.connectionStatus, out.isHydrating) = (connectionStatus(store), isHydrating(store))
+    out.sendCount = store.sendCount
+    (out.turnDurations, out.turnStartedAt) = (store.turnTimer.durations, store.turnTimer.startedAt)
+    return out
   }
-  private static func history(_ store: ConversationStore) -> LiveTranscriptRows.History {
+  private static func history(_ store: ChatStore) -> LiveTranscriptRows.History {
     LiveTranscriptRows.History(
       hasMore: store.hasOlderHistory && !store.isOffline, isLoading: store.isLoadingOlderHistory,
       completedReads: store.olderHistoryReads)
   }
-  static func isHydrating(_ store: ConversationStore) -> Bool {
+  static func isHydrating(_ store: ChatStore) -> Bool {
     !store.isHydrated && !store.isClosed && !store.isOffline && store.transcriptDigest.isEmpty
   }
-  static func liveRows(_ store: ConversationStore, projection: ConversationRowsProjection = .init())
+  static func liveRows(_ store: ChatStore, projection: ConversationRowsProjection = .init())
     -> LiveTranscriptRows
-  {
-    LiveTranscriptRows(history: { history(store) }, read: { projection.read(store) })
-  }
-  static func errorMessage(_ store: ConversationStore) -> String? {
-    let current = store.errors.last { error in
-      guard !error.isConnectivityProblem else { return false }
-      return switch error {
+  { LiveTranscriptRows(history: { history(store) }, read: { projection.read(store) }) }
+  static func errorMessage(_ store: ChatStore) -> String? {
+    let current = store.errors.last {
+      guard !$0.isConnectivityProblem else { return false }
+      return switch $0 {
       case .Link, .Transport: false
       default: true
       }
@@ -129,7 +110,7 @@ enum ConversationAdapter {
     for (id, answer) in decisions.answers { phases[id] = answer.answeredPhase }
     return phases
   }
-  static func connectionStatus(_ store: ConversationStore) -> String? {
+  static func connectionStatus(_ store: ChatStore) -> String? {
     if store.isClosed { return "This session is no longer available." }
     if let target = store.supersededBy { return "This conversation continues in \(target)." }
     if store.isOffline {
@@ -151,27 +132,21 @@ enum ConversationAdapter {
 final class ConversationRowsProjection {
   typealias ViewRow = OmnigentUIComponents.Row
   private let project: (OmnigentCoreFFI.Row) -> ViewRow
-  private weak var store: ConversationStore?
-  private var changes: ConversationRowChanges?
-  private var rowGeneration: UInt64?
-  private var pendingGeneration: UInt64?
-  private var lastNativeQueue: HarnessQueue?
-  private var pendingCount = 0
-  private var rows: [ViewRow] = []
-  private var revision: UInt64 = 0
+  private weak var store: ChatStore?
+  private var (changes, lastNativeQueue): (ConversationRowChanges?, HarnessQueue?) = (nil, nil)
+  private var (rowGeneration, pendingGeneration): (UInt64?, UInt64?) = (nil, nil)
+  private var (pendingCount, revision, rows): (Int, UInt64, [ViewRow]) = (0, 0, [])
   init(project: @escaping (OmnigentCoreFFI.Row) -> ViewRow = ViewRow.init) {
     self.project = project
   }
-  func read(_ source: ConversationStore) -> (rows: [ViewRow], revision: UInt64) {
+  func read(_ source: ChatStore) -> (rows: [ViewRow], revision: UInt64) {
     let switched = source !== store
     if switched { (store, changes) = (source, source.observeRowChanges()) }
     guard let changes else { return (rows, revision) }
     let (generation, pending) = (changes.generation, source.pendingMessages.generation)
     let queue = source.pendingMessages.rows.isEmpty ? nil : source.composer.nativeQueue
     let pendingChanged = pending != pendingGeneration || queue != lastNativeQueue
-    guard switched || generation != rowGeneration || pendingChanged else {
-      return (rows, revision)
-    }
+    guard switched || generation != rowGeneration || pendingChanged else { return (rows, revision) }
     switch changes.takeChanges() {
     case .patch(let operations):
       do {
@@ -188,11 +163,11 @@ final class ConversationRowsProjection {
     (rowGeneration, pendingGeneration, lastNativeQueue) = (generation, pending, queue)
     return (rows, revision)
   }
-  private func rebuild(_ source: ConversationStore) {
+  private func rebuild(_ source: ChatStore) {
     rows = source.rows.map(project)
     appendPending(source)
   }
-  private func appendPending(_ source: ConversationStore) {
+  private func appendPending(_ source: ChatStore) {
     let pending = Self.pendingRows(
       source.pendingMessages, nativeQueue: source.composer.nativeQueue, project: project)
     pendingCount = pending.count
@@ -204,14 +179,13 @@ final class ConversationRowsProjection {
   ) -> [ViewRow] {
     let queued = pending.queuedRowIDs
     return pending.mapRows { row, sentAt in
-      var result = project(row)
-      result.awaitingAgentSince = sentAt
-      result.isQueuedPending =
+      var out = project(row)
+      out.awaitingAgentSince = sentAt
+      out.isQueuedPending =
         queued.contains(row.id)
-        || (nativeQueue.map {
-          $0.scope != "pending" && pending.input(for: row.id, in: $0) != nil
-        } == true)
-      return result
+        || (nativeQueue.map { $0.scope != "pending" && pending.input(for: row.id, in: $0) != nil }
+          == true)
+      return out
     }
   }
 }
@@ -225,18 +199,15 @@ nonisolated extension FormProblem {
 }
 final class MessageMediaEnvironment {
   private var sources: [ObjectIdentifier?] = []
-  private var fileLinks: WorkspaceFileLinks?
-  private var imageLinks: WorkspaceFileLinks?
+  private var (fileLinks, imageLinks): (WorkspaceFileLinks?, WorkspaceFileLinks?) = (nil, nil)
   private var previews: (owner: ObjectIdentifier, reader: AttachmentPreviews)?
   func update(
-    _ context: inout NativeViewContext, workspace: WorkspaceBrowserModel?,
-    viewer: WorkspaceBrowserModel?, conversation: ConversationStore,
-    report: @escaping @MainActor (String) -> Void
+    _ context: inout ViewContext, workspace: WorkspaceBrowserModel?, viewer: WorkspaceBrowserModel?,
+    conversation: ChatStore, report: @escaping IDAction
   ) {
     let identity = [workspace, viewer].map { $0.map(ObjectIdentifier.init) }
     if identity != sources {
-      sources = identity
-      imageLinks = workspace.map { Self.links($0, report: report) }
+      (sources, imageLinks) = (identity, workspace.map { Self.links($0, report: report) })
       fileLinks =
         viewer.flatMap { $0 === workspace ? nil : Self.links($0, report: report) } ?? imageLinks
     }
@@ -249,19 +220,17 @@ final class MessageMediaEnvironment {
         }
       )
     }
-    (context.attachmentPreviews, context.workspaceFileLinks, context.workspaceImageLinks) = (
-      previews?.reader, fileLinks, imageLinks
-    )
+    (context.attachmentPreviews, context.workspaceFileLinks) = (previews?.reader, fileLinks)
+    context.workspaceImageLinks = imageLinks
   }
   func stop() {
     previews?.reader.invalidate()
     previews = nil
   }
-  private static func links(
-    _ workspace: WorkspaceBrowserModel, report: @escaping @MainActor (String) -> Void
-  ) -> WorkspaceFileLinks {
-    let source = workspace.source
-    let store = source as? WorkspaceStore
+  private static func links(_ workspace: WorkspaceBrowserModel, report: @escaping IDAction)
+    -> WorkspaceFileLinks
+  {
+    let (source, store) = (workspace.source, workspace.source as? WorkspaceStore)
     let readFamilyImage: (@MainActor (String) async throws -> Data)? =
       if let store { { try await store.readChatImage($0) } } else { nil }
     return WorkspaceFileLinks(
@@ -323,14 +292,12 @@ enum AdvisorMapping {
     )
   }
   static func actions(_ store: AdvisorStore?) -> AdvisorActions {
-    var actions = AdvisorActions()
-    guard let store else { return actions }
-    (actions.setEnabled, actions.retry, actions.retryPrompt, actions.run) = (
-      asyncAction(store.setEnabled), asyncAction(store.loadSettings), asyncAction(store.loadPrompt),
-      asyncAction(store.run)
-    )
-    actions.savePrompt = { await store.savePrompt($0)?.prompt }
-    return actions
+    var acts = AdvisorActions()
+    guard let store else { return acts }
+    (acts.setEnabled, acts.retry) = (asyncAction(store.setEnabled), asyncAction(store.loadSettings))
+    acts.retryPrompt = asyncAction(store.loadPrompt)
+    (acts.run, acts.savePrompt) = (asyncAction(store.run), { await store.savePrompt($0)?.prompt })
+    return acts
   }
   static func load(_ store: AdvisorStore?, info: ServerSettingsInfo?, admin: Bool) async {
     guard let store, let info, info.advisor else { return }
@@ -339,7 +306,7 @@ enum AdvisorMapping {
   }
 }
 enum LivenessAdapter {
-  static func notice(_ store: ConversationStore, serverURL: String?) -> SessionLivenessNotice? {
+  static func notice(_ store: ChatStore, serverURL: String?) -> SessionLivenessNotice? {
     guard let header = store.header, !header.readOnly, !header.archived, !store.isClosed else {
       return nil
     }
@@ -353,16 +320,14 @@ enum LivenessAdapter {
     notice.failedLaunch = failedLaunch
     return notice
   }
-  static func resumesOnMachine(_ header: OmnigentCoreFFI.SessionHeader) -> Bool {
+  static func resumesOnMachine(_ header: CoreHeader) -> Bool {
     guard let settings = header.settings, !header.readOnly, !header.archived else { return false }
     return (header.permissionLevel.map { $0 >= 4 } ?? true) && isUnbound(settings)
   }
   static func isUnbound(_ settings: OmnigentCoreFFI.SessionSettings) -> Bool {
     (settings.hostId ?? "").isEmpty && settings.runnerBound == false
   }
-  static func liveness(_ header: OmnigentCoreFFI.SessionHeader, runnerUnavailable: Bool)
-    -> SessionLiveness
-  {
+  static func liveness(_ header: CoreHeader, runnerUnavailable: Bool) -> SessionLiveness {
     let settings = header.settings
     let unboundNative =
       settings.map { isUnbound($0) && isNativeTerminalHarness($0.harness) } ?? false
@@ -403,17 +368,14 @@ enum NestedAgentGate {
 }
 enum SessionToolsAdapter {
   struct Routes {
-    var openSession: @MainActor (String) -> Void
+    var openSession: IDAction
     var openNewSideChat: (@MainActor (String, Bool) -> Void)?
     var awaitForkedSideChat: (@MainActor () -> ForkedSideChats.Withdraw?)?
-    var showPullRequests: @MainActor () -> Void
-    var showGoal: @MainActor () -> Void
-    var report: @MainActor (String) -> Void
-    var showPullRequest: (@MainActor (String) -> Void)?
+    var showPullRequests, showGoal: VoidAction
+    var report: IDAction
+    var showPullRequest: IDAction?
   }
-  static func goalControl(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> GoalControl?
-  {
+  static func goalControl(_ store: ChatStore, summary: CoreSession?) -> GoalControl? {
     let settings = store.header?.settings
     if let settings, !store.composer.acceptsTerminalSettings(settings),
       let current = store.composer.configuration
@@ -427,8 +389,7 @@ enum SessionToolsAdapter {
       parentId: settings?.parentId)
   }
   static func add(
-    to extras: inout ComposerExtraActions, store: ConversationStore,
-    summary: OmnigentCoreFFI.SessionSummary?, routes: Routes
+    to extras: inout ComposerExtraActions, store: ChatStore, summary: CoreSession?, routes: Routes
   ) {
     let (tools, readOnly) = (store.tools, ComposerAdapter.isReadOnly(store))
     extras.newSideChat = sideChat(store, routes: routes)
@@ -456,11 +417,10 @@ enum SessionToolsAdapter {
       openPullRequests: routes.showPullRequests, openPullRequest: routes.showPullRequest,
       openSubagent: routes.openSession, openGoal: extras.setGoal)
   }
-  static func sideChat(_ store: ConversationStore, routes: Routes) -> (@MainActor () -> Void)? {
-    guard offersSideChat(store) else { return nil }
-    return { _ = startSideChat(store, routes: routes) }
+  static func sideChat(_ store: ChatStore, routes: Routes) -> VoidAction? {
+    offersSideChat(store) ? { @MainActor in _ = startSideChat(store, routes: routes) } : nil
   }
-  static func offersSideChat(_ store: ConversationStore) -> Bool {
+  static func offersSideChat(_ store: ChatStore) -> Bool {
     let settings = store.header?.settings
     return !ComposerAdapter.isReadOnly(store) && settings?.isSideChat != true
       && settings?.sideChatSourceId == nil
@@ -468,9 +428,7 @@ enum SessionToolsAdapter {
         harness: settings?.harness, sideChatAllowed: settings?.sideChatAllowed,
         permissionLevel: store.header?.permissionLevel)
   }
-  static func send(_ store: ConversationStore, newSession: (@MainActor () -> Void)?, routes: Routes)
-    async
-  {
+  static func send(_ store: ChatStore, newSession: VoidAction?, routes: Routes) async {
     store.composer.awaitSideChatFork = routes.awaitForkedSideChat
     switch await store.composer.send() {
     case .handled, .rewind: break
@@ -481,11 +439,11 @@ enum SessionToolsAdapter {
     case .openSession(let sessionID): routes.openSession(sessionID)
     }
   }
-  static func watchForks(_ store: ConversationStore, routes: Routes) {
+  static func watchForks(_ store: ChatStore, routes: Routes) {
     store.composer.awaitSideChatFork = routes.awaitForkedSideChat
   }
   @discardableResult static func startSideChat(
-    _ store: ConversationStore, routes: Routes, quote: String? = nil, question: String = ""
+    _ store: ChatStore, routes: Routes, quote: String? = nil, question: String = ""
   ) -> Bool {
     guard let open = routes.openNewSideChat else {
       routes.report("Side chats open in tabs, which this window doesn't have.")
@@ -496,7 +454,7 @@ enum SessionToolsAdapter {
     return true
   }
   static func addSelectionActions(
-    to actions: inout ConversationActions, store: ConversationStore, routes: Routes
+    to actions: inout ConversationActions, store: ChatStore, routes: Routes
   ) {
     guard !ComposerAdapter.isReadOnly(store) else { return }
     let composer = store.composer
@@ -509,7 +467,7 @@ enum SessionToolsAdapter {
       actions.askInSideChat = { composer.text = replyQuote(draft: composer.text, selection: $0) }
     }
   }
-  static func indicators(_ store: ConversationStore, screen: ConversationViewState)
+  static func indicators(_ store: ChatStore, screen: ConversationViewState)
     -> ComposerTaskIndicators
   {
     let background = store.sections.first { $0.id == "status" }?.details.first {
@@ -525,20 +483,17 @@ enum SessionToolsAdapter {
     indicators.agentWorking = screen.header.status == .running
     return indicators
   }
-  static func setPullRequests(
-    _ panel: SessionPanelStore?, label: String?, on tray: inout ComposerTray
-  ) {
+  static func setPullRequests(_ panel: PanelStore?, label: String?, on tray: inout ComposerTray) {
     let preview: [PullRequestSummary] =
       if let panel, case .loaded(let rows, _) = PullRequestAdapter.state(panel) {
         rows.enumerated().sorted {
           ($0.element.status.priority, $0.offset) < ($1.element.status.priority, $1.offset)
         }.map(\.element)
       } else { [] }
-    (tray.pullRequest, tray.pullRequestPreview, tray.pullRequestStatus) = (
-      label, preview, preview.first?.status
-    )
+    (tray.pullRequest, tray.pullRequestPreview) = (label, preview)
+    tray.pullRequestStatus = preview.first?.status
   }
-  static func pullRequestLabel(_ panel: SessionPanelStore?) -> String? {
+  static func pullRequestLabel(_ panel: PanelStore?) -> String? {
     guard case .loaded(let list) = panel?.pullRequests, !list.pullRequests.isEmpty else {
       return nil
     }
@@ -553,9 +508,7 @@ enum SessionToolsAdapter {
         tokensUsed: goal.tokensUsed, tokenBudget: goal.tokenBudget, seconds: goal.timeUsedSeconds),
       tokenBudget: goal.tokenBudget, canPause: goal.canPause, canResume: goal.canResume)
   }
-  static func goalSheet(_ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?)
-    -> GoalSheetState?
-  {
+  static func goalSheet(_ store: ChatStore, summary: CoreSession?) -> GoalSheetState? {
     let tools = store.tools
     guard let control = goalControl(store, summary: summary) else { return nil }
     let shown = tools.goal.map(goal)
@@ -568,12 +521,12 @@ enum SessionToolsAdapter {
       isReadOnly: ComposerAdapter.isReadOnly(store))
   }
   static func goalActions(
-    _ store: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?,
-    dismiss: @escaping @MainActor () -> Void, report: @escaping @MainActor (String) -> Void
+    _ store: ChatStore, summary: CoreSession?, dismiss: @escaping VoidAction,
+    report: @escaping IDAction
   ) -> GoalSheetActions {
     let tools = store.tools
     if case .command = goalControl(store, summary: summary) {
-      let send: @MainActor (String) -> Void = { condition in
+      let send: IDAction = { condition in
         guard !ComposerAdapter.isReadOnly(store), let command = goalCommand(condition: condition)
         else { return }
         let composer = store.composer
@@ -614,24 +567,23 @@ enum SessionToolsAdapter {
   }
 }
 struct SessionGoalPresenter {
-  let conversation: ConversationStore
-  let summary: OmnigentCoreFFI.SessionSummary?
+  let conversation: ChatStore
+  let summary: CoreSession?
   @NativeValue var isPresented: Bool
   var health: ConnectionHealth?
-  let report: @MainActor (String) -> Void
+  let report: IDAction
   fileprivate struct FallbackRead: Equatable {
     var owner: ObjectIdentifier
-    var active: Bool
+    var active, running: Bool
     var reconnections: Int
-    var running: Bool
   }
-  fileprivate var currentSummary: OmnigentCoreFFI.SessionSummary? {
+  fileprivate var currentSummary: CoreSession? {
     summary?.id == conversation.sessionID ? summary : nil
   }
   fileprivate var control: GoalControl? {
     SessionToolsAdapter.goalControl(conversation, summary: currentSummary)
   }
-  fileprivate func fallback(in context: NativeViewContext) -> FallbackRead? {
+  fileprivate func fallback(in context: ViewContext) -> FallbackRead? {
     guard control == .managed,
       !conversation.tools.acceptsGoal(currentSummary?.currentGoalObservation),
       !conversation.tools.acceptsGoal(conversation.header?.goalObservation),
@@ -639,33 +591,31 @@ struct SessionGoalPresenter {
     else { return nil }
     return FallbackRead(
       owner: ObjectIdentifier(conversation), active: context.appearsActive,
-      reconnections: health?.reconnections ?? 0, running: conversation.isRunning)
+      running: conversation.isRunning, reconnections: health?.reconnections ?? 0)
   }
 }
 final class SessionGoalObservation {
-  private let changes = NativeObservation()
-  private let form = NativeObservation()
-  private let activity = VisibleActivity()
-  private let presentation = PageAdapterSheet()
+  private let (changes, form, activity, presentation) = (
+    Watch(), Watch(), VisibleActivity(), PageAdapterSheet()
+  )
   private var read: SessionGoalPresenter.FallbackRead?
-  private var control: GoalControl?
-  private weak var owner: ConversationStore?
-  private var loading: Task<Void, Never>?
+  private var (control, loading): (GoalControl?, Task<Void, Never>?) = (nil, nil)
+  private weak var owner: ChatStore?
   deinit { loading?.cancel() }
-  func update(_ input: SessionGoalPresenter, in context: NativeViewContext) {
-    let conversation = input.conversation
-    if let owner, owner !== conversation {
+  func update(_ input: SessionGoalPresenter, in context: ViewContext) {
+    let chat = input.conversation
+    if let owner, owner !== chat {
       stop()
       input.isPresented = false
     }
-    owner = conversation
+    owner = chat
     changes.start {
       (input.currentSummary?.currentGoalObservation, input.control, input.fallback(in: context))
     } deliver: { [weak self] snapshot in
       guard let self else { return }
-      conversation.tools.observeGoal(snapshot.0)
+      chat.tools.observeGoal(snapshot.0)
       let offers = snapshot.1 != nil
-      if conversation.composer.offersGoal != offers { conversation.composer.offersGoal = offers }
+      if chat.composer.offersGoal != offers { chat.composer.offersGoal = offers }
       if control != nil, control != snapshot.1 { input.isPresented = false }
       control = snapshot.1
       guard read != snapshot.2 else { return }
@@ -676,9 +626,9 @@ final class SessionGoalObservation {
         { _ in
           var seconds = 5
           while !Task.isCancelled {
-            let available = await conversation.tools.refreshGoal(quietly: true)
+            let available = await chat.tools.refreshGoal(quietly: true)
             seconds = available ? 5 : min(seconds * 2, 60)
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard (try? await Task.sleep(for: .seconds(seconds))) != nil else { return }
           }
         }, attached: true, in: context)
     }
@@ -692,7 +642,7 @@ final class SessionGoalObservation {
         presentation.dismiss()
         return
       }
-      let dismiss = { @MainActor in input.isPresented = false }
+      let dismiss: VoidAction = { input.isPresented = false }
       presentation.show(
         GoalSheet(
           state: state,
@@ -706,8 +656,7 @@ final class SessionGoalObservation {
     }
   }
   func stop() {
-    changes.cancel()
-    form.cancel()
+    cancelAll(changes, form)
     presentation.dismiss()
     activity.update(nil, attached: false, in: .init())
     loading?.cancel()
@@ -715,14 +664,13 @@ final class SessionGoalObservation {
   }
 }
 final class SessionRewindPresenter {
-  private let changes = NativeObservation()
-  private let presentation = PageAdapterSheet()
+  private let (changes, presentation) = (Watch(), PageAdapterSheet())
   private weak var current: RewindPicker?
   private var loading: Task<Void, Never>?
   deinit { loading?.cancel() }
   func update(
-    composer: ComposerStore, open: @escaping @MainActor (String) -> Void,
-    report: @escaping @MainActor (String) -> Void, in context: NativeViewContext
+    composer: ComposerStore, open: @escaping IDAction, report: @escaping IDAction,
+    in context: ViewContext
   ) {
     changes.observe { [weak self] in
       guard let self else { return }

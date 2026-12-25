@@ -24,13 +24,9 @@ struct InboxFeed: NativeControlConfiguration {
   typealias Control = InboxFeedList
   typealias Coordinator = Void
   func makeControl(context: Context) -> InboxFeedList { InboxFeedList(frame: .zero) }
-  func refresh(_ view: InboxFeedList, context: Context) {
-    view.show(self, environment: context.environment)
-  }
+  func refresh(_ view: InboxFeedList, context: Context) { view.show(self, environment: context.environment) }
   static func releaseControl(_ view: InboxFeedList, coordinator: ()) { view.stopClock() }
-  func measure(_ proposal: ControlSizeLimit, control view: InboxFeedList, context: Context)
-    -> CGSize?
-  {
+  func measure(_ proposal: ControlSizeLimit, control view: InboxFeedList, context: Context) -> CGSize? {
     #if os(macOS)
       let size = CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
       return size.width.isFinite && size.height.isFinite ? size : nil
@@ -64,25 +60,16 @@ enum InboxItemAction {
   }
   var symbol: String { spec.symbol }
   var swipeTitle: String { spec.swipe }
-  func isAvailable(for item: InboxItem, enabled: Bool) -> Bool {
-    enabled && (self != .open || item.reply != .sending)
-  }
-  static func menuItems(
-    for item: InboxItem, actions: InboxActions, enabled: Bool,
-    perform: @escaping @MainActor (Self) -> Void
-  ) -> [NativeMenuItem] {
+  func isAvailable(for item: InboxItem, enabled: Bool) -> Bool { enabled && (self != .open || item.reply != .sending) }
+  static func menuItems(for item: InboxItem, actions: InboxActions, enabled: Bool, perform: @escaping @MainActor (Self) -> Void) -> [NativeMenuItem] {
     options(for: item, actions: actions).filter { $0 != .approve }.map { option in
-      NativeMenuItem(
-        title: option.title(for: item), symbol: option.symbol,
-        isEnabled: option.isAvailable(for: item, enabled: enabled)
-      ) { perform(option) }
+      NativeMenuItem(title: option.title(for: item), symbol: option.symbol, isEnabled: option.isAvailable(for: item, enabled: enabled)) { perform(option) }
     }
   }
   func title(for item: InboxItem) -> String {
     switch self {
     case .approve: swipeTitle
-    case .open:
-      item.comment == nil ? String(localized: "Open session") : String(localized: "Open file")
+    case .open: item.comment == nil ? String(localized: "Open session") : String(localized: "Open file")
     case .markRead: String(localized: "Mark as read")
     }
   }
@@ -92,48 +79,34 @@ nonisolated enum InboxTriage {
     let title: String
     var items: [InboxItem]
   }
-  static func items(
-    _ items: [InboxItem], filter: InboxFilter, search: String, now: Date = .now,
-    calendar: Calendar = .current
-  ) -> [InboxItem] {
-    filteredGroups(items, filter: filter, search: search, now: now, calendar: calendar).flatMap(
-      \.items)
+  static func items(_ items: [InboxItem], filter: InboxFilter, search: String, now: Date = .now, calendar: Calendar = .current) -> [InboxItem] {
+    filteredGroups(items, filter: filter, search: search, now: now, calendar: calendar).flatMap(\.items)
   }
-  static func filteredGroups(
-    _ items: [InboxItem], filter: InboxFilter, search: String, now: Date,
-    calendar: Calendar = .current
-  ) -> [Group] {
+  static func filteredGroups(_ items: [InboxItem], filter: InboxFilter, search: String, now: Date, calendar: Calendar = .current) -> [Group] {
     let query = search.trimmed
     if query.isEmpty && filter == .all { return groups(items, now: now, calendar: calendar) }
     let visible = items.filter { item in
-      let matchesFilter =
-        switch filter {
-        case .all: true
-        case .unread: item.isUnread && !item.isUnresolved
-        case .awaiting: item.isUnresolved
-        case .advisor: item.suggestion?.isAdvisor == true
-        }
+      let matchesFilter = switch filter {
+      case .all: true
+      case .unread: item.isUnread && !item.isUnresolved
+      case .awaiting: item.isUnresolved
+      case .advisor: item.suggestion?.isAdvisor == true
+      }
       guard matchesFilter else { return false }
       guard !query.isEmpty else { return true }
       return [
         item.preview, item.sessionTitle, item.agentName, item.executionContext,
-        item.decision?.title ?? "", item.comment?.author ?? "", item.comment?.path ?? "",
-        item.comment?.body ?? "", item.suggestion?.title ?? "", item.suggestion?.body ?? "",
-        item.automationFailure?.name ?? "", item.automationFailure?.reason ?? "",
+        item.decision?.title ?? "", item.comment?.author ?? "", item.comment?.path ?? "", item.comment?.body ?? "",
+        item.suggestion?.title ?? "", item.suggestion?.body ?? "", item.automationFailure?.name ?? "", item.automationFailure?.reason ?? "",
       ].joined(separator: " ").localizedStandardContains(query)
     }
     return groups(visible, now: now, calendar: calendar)
   }
-  static func summary(
-    _ items: [InboxItem], unreadSuggestions: Int = 0, unreadSuggestionsCapped: Bool = false
-  ) -> String {
-    let requests = items.count { $0.kind == .approval || $0.kind == .question }
-    let comments = items.count { $0.kind == .comment }
-    let unread = items.count { $0.kind == .unread }
-    let failures = items.count { $0.kind == .automationFailure }
-    let suggestions = items.count { $0.kind == .suggestion }
-    var suggestionText =
-      suggestions > 0 ? (suggestions == 1 ? "1 suggestion" : "\(suggestions) suggestions") : nil
+  static func summary(_ items: [InboxItem], unreadSuggestions: Int = 0, unreadSuggestionsCapped: Bool = false) -> String {
+    let (requests, comments, unread, failures, suggestions) = (
+      items.count { $0.kind == .approval || $0.kind == .question }, items.count { $0.kind == .comment },
+      items.count { $0.kind == .unread }, items.count { $0.kind == .automationFailure }, items.count { $0.kind == .suggestion })
+    var suggestionText = suggestions > 0 ? (suggestions == 1 ? "1 suggestion" : "\(suggestions) suggestions") : nil
     if suggestions > 0, unreadSuggestionsCapped || unreadSuggestions > 0 {
       suggestionText? += " (\(unreadSuggestions)\(unreadSuggestionsCapped ? "+" : "") unread)"
     }
@@ -141,14 +114,11 @@ nonisolated enum InboxTriage {
       requests > 0 ? (requests == 1 ? "1 approval" : "\(requests) approvals") : nil,
       comments > 0 ? (comments == 1 ? "1 comment" : "\(comments) comments") : nil,
       unread > 0 ? "\(unread) unread" : nil,
-      failures > 0
-        ? (failures == 1 ? "1 failed automation" : "\(failures) failed automations") : nil,
+      failures > 0 ? (failures == 1 ? "1 failed automation" : "\(failures) failed automations") : nil,
       suggestionText,
     ].compactMap(\.self).joined(separator: " \u{00B7} ")
   }
-  static func groups(_ items: [InboxItem], now: Date = .now, calendar: Calendar = .current)
-    -> [Group]
-  {
+  static func groups(_ items: [InboxItem], now: Date = .now, calendar: Calendar = .current) -> [Group] {
     let today = calendar.startOfDay(for: now)
     let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
     let week = calendar.date(byAdding: .day, value: -6, to: today) ?? today
@@ -159,36 +129,24 @@ nonisolated enum InboxTriage {
       return date >= week ? "This week" : "Older"
     }
     var groups: [Group] = []
-    let order = items.indices.sorted {
-      items[$0].date == items[$1].date ? $0 < $1 : items[$0].date > items[$1].date
-    }
-    for index in order {
+    for index in items.indices.sorted(by: { items[$0].date == items[$1].date ? $0 < $1 : items[$0].date > items[$1].date }) {
       let (item, label) = (items[index], title(items[index].date))
-      if groups.last?.title == label {
-        groups[groups.count - 1].items.append(item)
-      } else {
-        groups.append(Group(title: label, items: [item]))
-      }
+      if groups.last?.title == label { groups[groups.count - 1].items.append(item) } else { groups.append(Group(title: label, items: [item])) }
     }
     return groups
   }
-  static func selection(_ selected: String?, previous: [InboxItem], current: [InboxItem]) -> String?
-  {
+  static func selection(_ selected: String?, previous: [InboxItem], current: [InboxItem]) -> String? {
     if let retained = current.first(where: { $0.id == selected }) {
       let prior = previous.first { $0.id == selected }
       if prior?.isUnresolved != true || retained.isUnresolved { return retained.id }
     }
     let actionable = current.filter { $0.isUnresolved && !$0.isReadOnly }
-    if let prior = previous.first(where: { $0.id == selected }), prior.decision == nil,
-      let hydrated = actionable.first(where: { $0.sessionId == prior.sessionId })
-    {
+    if let prior = previous.first(where: { $0.id == selected }), prior.decision == nil, let hydrated = actionable.first(where: { $0.sessionId == prior.sessionId }) {
       return hydrated.id
     }
     if let selected, let index = previous.firstIndex(where: { $0.id == selected }) {
       let following = previous.dropFirst(index + 1).map(\.id)
-      if let next = following.first(where: { id in actionable.contains { $0.id == id } }) {
-        return next
-      }
+      if let next = following.first(where: { id in actionable.contains { $0.id == id } }) { return next }
     }
     return actionable.first?.id ?? current.first?.id
   }
@@ -200,22 +158,15 @@ nonisolated enum InboxTriage {
 }
 private final class InboxPane: NativeLayoutView {
   private let controller: InboxController
-  private let (observation, background) = (NativeObservation(), ThemeBackdrop(.canvas, in: .init()))
-  private let column = NativeStack()
-  private let heading = NativeStack(
-    spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+  private let (observation, background, column) = (NativeObservation(), ThemeBackdrop(.canvas, in: .init()), NativeStack())
+  private let heading = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
   private let title = contentLabel("Inbox", font: NativeViewContext().font(.title2))
-  private let count = contentLabel(
-    "", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 1)
+  private let count = contentLabel("", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 1)
   private let total = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 2))
   private let mark = ContentAction("Mark All as Read", in: .init()) {}
-  private let filter = NativeSlot()
   private let needs = contentLabel("", font: NativeViewContext().font(.caption1), lines: 1)
-  private let (search, banners, list, placeholder) = (
-    NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot()
-  )
-  private var choices: [InboxFilter] = []
-  private var ctx = NativeViewContext()
+  private let (filter, search, banners, list, placeholder) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot())
+  private var (choices, ctx): ([InboxFilter], NativeViewContext) = ([], .init())
   init(_ source: InboxView, in env: NativeViewContext) {
     controller = InboxController(source)
     super.init(frame: .zero)
@@ -231,10 +182,7 @@ private final class InboxPane: NativeLayoutView {
     column.append(list, share: 1)
     #if os(macOS)
       second.setViews([filter, needs])
-      let hints = env.muted(
-        "J / K  Move    Return  Open    E or ⌘Return  Approve    E  Mark read    /  Search",
-        style: .caption1
-      ).named("inbox-keyboard-hints")
+      let hints = env.muted("J / K  Move    Return  Open    E or ⌘Return  Approve    E  Mark read    /  Search", style: .caption1).named("inbox-keyboard-hints")
       column.append(vCol(0, insets: .init(Theme.Spacing.small), alignment: .center, [hints]))
     #else
       second.append(filter, share: 1)
@@ -252,70 +200,45 @@ private final class InboxPane: NativeLayoutView {
     styleHeader()
     ctx.pagePaletteActions(on: self) { [weak controller] in
       guard let controller else { return [] }
-      return controller.paletteActions(
-        for: controller.filtered, markAll: controller.markAll(in: controller.filtered))
+      return controller.paletteActions(for: controller.filtered, markAll: controller.markAll(in: controller.filtered))
     }
-    observation.bind(
-      { [controller] in Inputs(controller) }, update: { [weak self] _ in self?.render() })
+    observation.bind({ [controller] in Inputs(controller) }, update: { [weak self] _ in self?.render() })
   }
   private struct Inputs: Equatable {
     let filter: InboxFilter
     let search: String
-    let selection: String?
+    let (selection, requestedReply): (String?, String?)
     let expanded: Set<String>
-    let requestedReply: String?
-    let markingAll: Bool
-    let commandReturn: Bool
-    let searchFocused: Bool
+    let (markingAll, commandReturn, searchFocused): (Bool, Bool, Bool)
     let focus: Int
-    init(_ c: InboxController) {
-      (filter, search, selection, expanded, requestedReply) = (
-        c.filter, c.search, c.selection, c.expanded, c.requestedReply
-      )
-      (markingAll, commandReturn, searchFocused, focus) = (
-        c.markingAll, c.commandReturn.value, c.searchFocused, c.listFocusRequest
-      )
+    init(_ controller: InboxController) {
+      (filter, search, selection, expanded, requestedReply) = (controller.filter, controller.search, controller.selection, controller.expanded, controller.requestedReply)
+      (markingAll, commandReturn, searchFocused, focus) = (controller.markingAll, controller.commandReturn.value, controller.searchFocused, controller.listFocusRequest)
     }
   }
   private func styleHeader() {
     let state = controller.state
-    (title.font, total.isHidden, count.font) = (
-      ctx.font(.title2), state.items.isEmpty, ctx.font(.callout, weight: .medium)
-    )
+    (title.font, total.isHidden, count.font) = (ctx.font(.title2), state.items.isEmpty, ctx.font(.callout, weight: .medium))
     count.setContent(String(state.items.count))
-    let summary = InboxTriage.summary(
-      state.items, unreadSuggestions: state.unreadSuggestionCount,
-      unreadSuggestionsCapped: state.unreadSuggestionsCapped)
+    let summary = InboxTriage.summary(state.items, unreadSuggestions: state.unreadSuggestionCount, unreadSuggestionsCapped: state.unreadSuggestionsCapped)
     count.explain(summary)
     count.configureAccessibility(label: summary)
     total.setSurface(background: .quaternaryFill, cornerRadius: 9)
-    (needs.isHidden, needs.font, needs.textColor) = (
-      state.needsYouCount == nil, ctx.font(.caption1), Theme.brandAccent.resolve(in: ctx)
-    )
-    if let value = state.needsYouCount {
-      needs.setContent("\(value) \(value == 1 ? "needs" : "need") you")
-    }
+    (needs.isHidden, needs.font, needs.textColor) = (state.needsYouCount == nil, ctx.font(.caption1), Theme.brandAccent.resolve(in: ctx))
+    if let value = state.needsYouCount { needs.setContent("\(value) \(value == 1 ? "needs" : "need") you") }
   }
   private func render() {
     #if DEBUG
       RenderTally.count("inbox")
     #endif
     let feed = controller.feed()
-    search.mount(
-      SearchField(
-        "Search Inbox", text: controller.value(\.search), identifier: "inbox-search",
-        isFocused: controller.value(\.searchFocused), submit: controller.focusList), in: ctx)
+    search.mount(SearchField("Search Inbox", text: controller.value(\.search), identifier: "inbox-search", isFocused: controller.value(\.searchFocused), submit: controller.focusList), in: ctx)
     showFilters()
     let markAll = controller.markAll(in: controller.filtered)
-    (mark.invoke, mark.isHidden, mark.isEnabled) = (
-      markAll ?? {}, markAll == nil, ctx.isEnabled && !controller.markingAll
-    )
+    (mark.invoke, mark.isHidden, mark.isEnabled) = (markAll ?? {}, markAll == nil, ctx.isEnabled && !controller.markingAll)
     mark.setPresentation(title: controller.markAllTitle)
     mark.configureAccessibility(label: controller.markAllTitle)
-    banners.display(
-      inboxFeedBanners(
-        state: controller.state, actions: controller.actions, filter: controller.shownFilter,
-        in: ctx))
+    banners.display(inboxFeedBanners(state: controller.state, actions: controller.actions, filter: controller.shownFilter, in: ctx))
     list.mount(feed, in: ctx)
     placeholder.display(controller.filtered.isEmpty ? emptyState() : nil)
     column.invalidateMeasurement()
@@ -324,41 +247,31 @@ private final class InboxPane: NativeLayoutView {
     let options = controller.offered
     guard choices != options else { return }
     choices = options
-    let index = NativeValue(
-      { [controller] in options.firstIndex(of: controller.shownFilter) ?? 0 },
-      { [controller] in if options.indices.contains($0) { controller.filter = options[$0] } })
+    let index = NativeValue({ [controller] in options.firstIndex(of: controller.shownFilter) ?? 0 }, { [controller] in if options.indices.contains($0) { controller.filter = options[$0] } })
     let control = ContentSegments("Filter", labels: options.map(\.title), selection: index, in: ctx)
     control.content?.identify("inbox-filter")
     filter.content = control
   }
   private func emptyState() -> NativeView? {
     let (state, searching) = (controller.state, !controller.search.isEmpty)
-    if state.isAssembling || (controller.shownFilter == .advisor && state.advisorTab == .loading),
-      !searching
-    {
+    if state.isAssembling || (controller.shownFilter == .advisor && state.advisorTab == .loading), !searching {
       return LoadingCaptionView(title: "Loading inbox…").named("inbox-loading")
     }
     guard state.failedSessionCount == 0 || searching else { return nil }
-    return vCol(
-      Theme.Spacing.small, insets: .init(Theme.Spacing.large), alignment: .center,
-      [
-        contentIcon("tray", size: 28),
-        contentLabel(
-          searching ? "No matching items" : controller.emptyTitle, font: ctx.font(.headline)),
-        ctx.muted(controller.emptyDescription, style: .body),
-      ])
+    return vCol(Theme.Spacing.small, insets: .init(Theme.Spacing.large), alignment: .center, [
+      contentIcon("tray", size: 28),
+      contentLabel(searching ? "No matching items" : controller.emptyTitle, font: ctx.font(.headline)),
+      ctx.muted(controller.emptyDescription, style: .body),
+    ])
   }
   override func arrange(in rect: CGRect) {
     background.place(in: rect)
     let width = min(rect.width, Theme.inboxWidth)
     column.place(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
     if !placeholder.isHidden {
-      let height = heading.contentSizeThatFits(width: width).height
-      let body = rect.divided(atDistance: height, from: .minYEdge).remainder
-      let labelHeight = min(
-        body.height, max(60, placeholder.contentSizeThatFits(width: width).height))
-      placeholder.place(
-        x: rect.midX - width / 2, y: body.midY - labelHeight / 2, width: width, height: labelHeight)
+      let body = rect.divided(atDistance: heading.contentSizeThatFits(width: width).height, from: .minYEdge).remainder
+      let labelHeight = min(body.height, max(60, placeholder.contentSizeThatFits(width: width).height))
+      placeholder.place(x: rect.midX - width / 2, y: body.midY - labelHeight / 2, width: width, height: labelHeight)
     }
   }
 }
@@ -369,17 +282,11 @@ public struct InboxView {
   let store: UserDefaults
   static let filterKey = "omnigent.inbox.filter"
   /// Creates the Inbox from adapter state and supported actions.
-  public init(state: InboxViewState, actions: InboxActions, store: UserDefaults = .standard) {
-    (self.state, self.actions, self.store) = (state, actions, store)
-  }
+  public init(state: InboxViewState, actions: InboxActions, store: UserDefaults = .standard) { (self.state, self.actions, self.store) = (state, actions, store) }
   /// Creates the list, search, and filter controls.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    InboxPane(self, in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { InboxPane(self, in: context) }
   /// Applies new items while preserving filters, selection, and reply drafts.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? InboxPane)?.show(self, in: context)
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? InboxPane)?.show(self, in: context) }
 }
 @Observable private final class InboxController {
   @ObservationIgnored private(set) var model: InboxView
@@ -400,27 +307,23 @@ public struct InboxView {
   init(_ model: InboxView) {
     self.model = model
     choice = StoredPreference(InboxView.filterKey, default: InboxFilter.all, store: model.store)
-    commandReturn = StoredPreference(
-      ComposerPreferences.submitWithCommandReturnKey, default: false, store: model.store)
+    commandReturn = StoredPreference(ComposerPreferences.submitWithCommandReturnKey, default: false, store: model.store)
   }
   var state: InboxViewState { model.state }
   var actions: InboxActions { model.actions }
-  var filter: InboxFilter {
-    get { choice.value }
-    set { choice.value = newValue }
-  }
+  var filter: InboxFilter { get { choice.value } set { choice.value = newValue } }
   var shownFilter: InboxFilter { InboxFilter.effective(filter, advisorTab: state.advisorTab) }
   var offered: [InboxFilter] { InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter) }
-  func value<Value>(_ path: ReferenceWritableKeyPath<InboxController, Value>) -> NativeValue<Value>
-  { NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 }) }
+  func value<Value>(_ path: ReferenceWritableKeyPath<InboxController, Value>) -> NativeValue<Value> {
+    NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 })
+  }
   func apply(_ next: InboxView) {
     model = next
     filterGroups()
   }
   private func filterGroups() {
     (lastSearch, lastFilter) = (search, shownFilter)
-    groups = InboxTriage.filteredGroups(
-      state.items, filter: shownFilter, search: search, now: state.now ?? .now)
+    groups = InboxTriage.filteredGroups(state.items, filter: shownFilter, search: search, now: state.now ?? .now)
     let previous = filtered
     filtered = groups.flatMap(\.items)
     guard filtered != previous else { return }
@@ -435,9 +338,8 @@ public struct InboxView {
     if lastSearch != search || lastFilter != shownFilter { filterGroups() }
     return InboxFeed(
       groups: groups, selection: selection, expanded: expanded, now: state.now, actions: actions,
-      paging: InboxFeedPaging(
-        state: state, actions: actions, filter: shownFilter, hasItems: !groups.isEmpty), row: row,
-      focusRequest: listFocusRequest, commandReturnSends: commandReturn.value, navigate: navigate)
+      paging: InboxFeedPaging(state: state, actions: actions, filter: shownFilter, hasItems: !groups.isEmpty),
+      row: row, focusRequest: listFocusRequest, commandReturnSends: commandReturn.value, navigate: navigate)
   }
   func navigate(_ key: InboxNavigationKey) {
     let selected = filtered.first { $0.id == selection }
@@ -447,19 +349,13 @@ public struct InboxView {
     case .search: searchFocused = true
     case .primary:
       guard let item = selected else { return }
-      if item.approvesDirectly, let card = item.decision {
-        actions.respond?(card, .approve)
-      } else if !item.isUnresolved, item.isUnread {
-        actions.markRead?(item)
-      }
+      if item.approvesDirectly, let card = item.decision { actions.respond?(card, .approve) } else if !item.isUnresolved, item.isUnread { actions.markRead?(item) }
     case .open: if let selected { actions.open?(selected) }
     }
   }
   var emptyTitle: String {
     if state.hasMoreSessions { return "Nothing waiting in these sessions" }
-    if state.hasMoreSuggestions || state.hasMoreAutomations {
-      return "Nothing waiting in the loaded items"
-    }
+    if state.hasMoreSuggestions || state.hasMoreAutomations { return "Nothing waiting in the loaded items" }
     return switch shownFilter {
     case .all: "Nothing waiting on you"
     case .unread: "You’re all caught up"
@@ -469,12 +365,10 @@ public struct InboxView {
   }
   var emptyDescription: String {
     switch shownFilter {
-    case .all:
-      "When an agent replies or needs your input, or someone comments on a file, it will show up here."
+    case .all: "When an agent replies or needs your input, or someone comments on a file, it will show up here."
     case .unread: "New agent replies and unseen file comments will show up here."
     case .awaiting: "When an agent needs your input, it will show up here."
-    case .advisor:
-      "Follow-ups, related information, and reminders about your recent work will show up here."
+    case .advisor: "Follow-ups, related information, and reminders about your recent work will show up here."
     }
   }
   private func move(_ offset: Int, in filtered: [InboxItem]) {
@@ -488,25 +382,17 @@ public struct InboxView {
         selection = item.id
         focusList()
       },
-      isExpanded: NativeValue(
-        { [self] in expanded.contains(item.id) },
-        { [self] in expanded.setMember(item.id, present: $0) }),
-      reply: NativeValue(
-        { [self] in replies[item.id, default: ""] }, { [self] in replies[item.id] = $0 }),
+      isExpanded: NativeValue({ [self] in expanded.contains(item.id) }, { [self] in expanded.setMember(item.id, present: $0) }),
+      reply: NativeValue({ [self] in replies[item.id, default: ""] }, { [self] in replies[item.id] = $0 }),
       requestedReply: value(\.requestedReply))
   }
   var markAllTitle: String { search.isEmpty ? "Mark All as Read" : "Mark Matches as Read" }
   func markAll(in filtered: [InboxItem]) -> (@MainActor () -> Void)? {
     guard let mark = actions.markAllRead, shownFilter != .awaiting else { return nil }
     let (targets, wholeFilter) = (filtered.filter(\.canMarkInBulk), search.isEmpty)
-    let unreadBeyondPage =
-      wholeFilter && state.hasMoreSuggestions && shownFilter != .advisor
-      && state.unreadSuggestionCount > 0
-    let canResume =
-      shownFilter == .advisor ? state.advisorReadPending : state.allSuggestionsReadPending
-    guard !targets.isEmpty || unreadBeyondPage || (wholeFilter && canResume) || markingAll else {
-      return nil
-    }
+    let unreadBeyondPage = wholeFilter && state.hasMoreSuggestions && shownFilter != .advisor && state.unreadSuggestionCount > 0
+    let canResume = shownFilter == .advisor ? state.advisorReadPending : state.allSuggestionsReadPending
+    guard !targets.isEmpty || unreadBeyondPage || (wholeFilter && canResume) || markingAll else { return nil }
     let filter = shownFilter
     return { [self] in
       for item in targets where item.kind == .unread {
@@ -520,63 +406,36 @@ public struct InboxView {
       }
     }
   }
-  func paletteActions(for filtered: [InboxItem], markAll: (@MainActor () -> Void)?)
-    -> [PagePaletteAction]
-  {
+  func paletteActions(for filtered: [InboxItem], markAll: (@MainActor () -> Void)?) -> [PagePaletteAction] {
     var commands = InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter).map { choice in
-      PagePaletteAction(
-        "filter-\(choice.id)", "Inbox filter: \(choice.title)",
-        symbol: "line.3.horizontal.decrease",
-        detail: choice == shownFilter ? "Current filter" : "Inbox"
-      ) { [self] in filter = choice }
+      PagePaletteAction("filter-\(choice.id)", "Inbox filter: \(choice.title)", symbol: "line.3.horizontal.decrease", detail: choice == shownFilter ? "Current filter" : "Inbox") { [self] in filter = choice }
     }
-    if let markAll {
-      commands.append(
-        PagePaletteAction(
-          "mark-all", markAllTitle, symbol: "envelope.open", detail: "Inbox", enabled: !markingAll,
-          run: markAll))
-    }
-    return commands
-      + filtered.flatMap { item -> [PagePaletteAction] in
-        guard item.kind != .suggestion else { return [] }
-        let name = item.automationFailure?.name ?? item.sessionTitle
-        let key = "\(item.id)/\(item.sessionId)/\(item.date.timeIntervalSinceReferenceDate)"
-        let sending = item.reply == .sending
-        var result: [PagePaletteAction] = []
-        if let open = item.automationFailure == nil ? actions.open : actions.openAutomation {
-          let title =
-            switch item.kind {
-            case .automationFailure: "Open automation “\(name)”"
-            case .approval, .question: "Open “\(name)” to respond"
-            case .comment: "Open file in “\(name)”"
-            case .suggestion, .unread: "Open “\(name)”"
-            }
-          result.append(
-            PagePaletteAction(
-              "open-\(key)", title, symbol: "arrow.up.forward.app", detail: "Inbox",
-              enabled: !sending
-            ) { open(item) })
+    if let markAll { commands.append(PagePaletteAction("mark-all", markAllTitle, symbol: "envelope.open", detail: "Inbox", enabled: !markingAll, run: markAll)) }
+    return commands + filtered.flatMap { item -> [PagePaletteAction] in
+      guard item.kind != .suggestion else { return [] }
+      let (name, key, sending) = (item.automationFailure?.name ?? item.sessionTitle, "\(item.id)/\(item.sessionId)/\(item.date.timeIntervalSinceReferenceDate)", item.reply == .sending)
+      var result: [PagePaletteAction] = []
+      if let open = item.automationFailure == nil ? actions.open : actions.openAutomation {
+        let title = switch item.kind {
+        case .automationFailure: "Open automation “\(name)”"
+        case .approval, .question: "Open “\(name)” to respond"
+        case .comment: "Open file in “\(name)”"
+        case .suggestion, .unread: "Open “\(name)”"
         }
-        if item.isUnread, let read = actions.markRead {
-          result.append(
-            PagePaletteAction(
-              "read-\(key)", "Mark “\(name)” as read", symbol: "envelope.open", detail: "Inbox",
-              enabled: !sending
-            ) { read(item) })
-        }
-        if item.kind == .unread, item.canReply, item.reply != .sent, actions.reply != nil {
-          result.append(
-            PagePaletteAction(
-              "reply-\(key)", "Reply to “\(name)”…", symbol: "arrowshape.turn.up.left",
-              detail: "Inbox", enabled: !sending
-            ) { [self] in
-              selection = item.id
-              expanded.insert(item.id)
-              requestedReply = item.id
-            })
-        }
-        return result
+        result.append(PagePaletteAction("open-\(key)", title, symbol: "arrow.up.forward.app", detail: "Inbox", enabled: !sending) { open(item) })
       }
+      if item.isUnread, let read = actions.markRead {
+        result.append(PagePaletteAction("read-\(key)", "Mark “\(name)” as read", symbol: "envelope.open", detail: "Inbox", enabled: !sending) { read(item) })
+      }
+      if item.kind == .unread, item.canReply, item.reply != .sent, actions.reply != nil {
+        result.append(PagePaletteAction("reply-\(key)", "Reply to “\(name)”…", symbol: "arrowshape.turn.up.left", detail: "Inbox", enabled: !sending) { [self] in
+          selection = item.id
+          expanded.insert(item.id)
+          requestedReply = item.id
+        })
+      }
+      return result
+    }
   }
 }
 private nonisolated enum InboxFeedSection: Hashable, Sendable {
@@ -607,44 +466,29 @@ private nonisolated enum InboxFeedRow: Hashable, Sendable {
 }
 final class InboxFeedList: NativeLayoutView {
   private let list: NativeListView<InboxFeedSection, InboxFeedRow>
-  private var feed: InboxFeed?
-  private var environment = NativeViewContext()
-  private var (items, approvals): ([String: InboxItem], [String: DecisionSummary]) = ([:], [:])
-  private var (reviewed, style): ([String: String], InboxSummaryStyle?) = ([:], nil)
-  private var (colors, clock): ([NativeColor], Timer?) = ([], nil)
-  private var pendingFocus = false
+  private var (feed, environment): (InboxFeed?, NativeViewContext) = (nil, .init())
+  private var (items, approvals, reviewed, style): ([String: InboxItem], [String: DecisionSummary], [String: String], InboxSummaryStyle?) = ([:], [:], [:], nil)
+  private var (colors, clock, pendingFocus): ([NativeColor], Timer?, Bool) = ([], nil, false)
   #if os(iOS)
-    private var pendingUpdate: (InboxFeed, NativeViewContext)?
-    private var resizingRow = false
+    private var (pendingUpdate, resizingRow): ((InboxFeed, NativeViewContext)?, Bool) = (nil, false)
   #endif
   override init(frame: CGRect) {
     list = NativeListView(style: .plain, scrolls: true, rowHeight: .automatic(estimated: 78))
     super.init(frame: frame)
-    (list.floatsGroupRows, list.preserveScrollAnchor, list.selectionMode, list.highlightStyle) = (
-      true, true, .none, .none
-    )
-    list.allowsInnerControlFocus = true
+    (list.floatsGroupRows, list.preserveScrollAnchor, list.selectionMode, list.highlightStyle, list.allowsInnerControlFocus) = (true, true, .none, .none, true)
     list.isAnchorCandidate = { if case .paging = $0 { false } else { true } }
     configurePlatformTable()
     list.reuseID = \.reuseID
     list.makeRow = { [weak self] in self?.makeRowView(for: $0) ?? NativeView(frame: .zero) }
-    list.configureRow = { [weak self] view, row, state in
-      self?.configure(view, for: row, width: state.width)
-    }
+    list.configureRow = { [weak self] view, row, state in self?.configure(view, for: row, width: state.width) }
     list.onWidthChanged = { view, width in
       (view as? InboxSummaryButton)?.measure(width)
       (view as? InboxAutoSizedRow)?.updateWidth(width)
     }
     list.onKeyDown = { [weak self] in self?.handleKey($0) == true }
-    list.contextMenu = { [weak self] in
-      self?.listActions(for: $0, swipe: false) { $0 != .approve } ?? []
-    }
-    list.leadingSwipeActions = { [weak self] in
-      self?.listActions(for: $0, swipe: true) { $0 != .markRead } ?? []
-    }
-    list.trailingSwipeActions = { [weak self] in
-      self?.listActions(for: $0, swipe: true) { $0 == .markRead } ?? []
-    }
+    list.contextMenu = { [weak self] in self?.listActions(for: $0, swipe: false) { $0 != .approve } ?? [] }
+    list.leadingSwipeActions = { [weak self] in self?.listActions(for: $0, swipe: true) { $0 != .markRead } ?? [] }
+    list.trailingSwipeActions = { [weak self] in self?.listActions(for: $0, swipe: true) { $0 == .markRead } ?? [] }
     list.attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if attached, self.pendingFocus { self.requestListFocus() }
@@ -660,9 +504,7 @@ final class InboxFeedList: NativeLayoutView {
     let (prior, priorItems) = (feed, items)
     (feed, self.environment) = (next, environment)
     let nextStyle = InboxSummaryStyle(environment)
-    let nextColors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map {
-      $0.resolve(in: environment)
-    }
+    let nextColors = [Theme.selection, Theme.warning, Theme.failure, Theme.secondary].map { $0.resolve(in: environment) }
     let redraw = nextStyle != style || nextColors != colors || prior?.now != next.now
     (style, colors) = (nextStyle, nextColors)
     let selectionChanged = next.selection != prior?.selection
@@ -676,69 +518,49 @@ final class InboxFeedList: NativeLayoutView {
         sectionRows.append(.summary(item.id))
         if next.expanded.contains(item.id) { sectionRows.append(detailRow(for: item)) }
       }
-      nextSections.append(
-        NativeListSection(
-          id: .date(group.title), header: group.title.isEmpty ? nil : .title(group.title),
-          rows: sectionRows))
+      nextSections.append(NativeListSection(id: .date(group.title), header: group.title.isEmpty ? nil : .title(group.title), rows: sectionRows))
     }
     items = nextItems
-    reviewed = reviewed.filter {
-      next.expanded.contains($0.key) && items[$0.key]?.decision?.id == $0.value
-    }
+    reviewed = reviewed.filter { next.expanded.contains($0.key) && items[$0.key]?.decision?.id == $0.value }
     if !next.paging.isEmpty { nextSections.append(NativeListSection(id: .paging, rows: [.paging])) }
     let savedFocus = selectionChanged ? nil : captureEditingReply()
     list.preserveScrollAnchor = !selectionChanged
     let structureChanged = list.sections != nextSections
-    if structureChanged {
-      list.apply(sections: nextSections)
-    } else {
-      refreshVisible(next, prior: prior, priorItems: priorItems, redraw: redraw)
-    }
-    if structureChanged, let savedFocus {
-      restoreEditingReply(savedFocus, expectedSelection: next.selection)
-    }
+    if structureChanged { list.apply(sections: nextSections) } else { refreshVisible(next, prior: prior, priorItems: priorItems, redraw: redraw) }
+    if structureChanged, let savedFocus { restoreEditingReply(savedFocus, expectedSelection: next.selection) }
     if selectionChanged, let id = next.selection { list.reveal(.summary(id), position: .nearest) }
     if prior?.focusRequest != next.focusRequest, next.focusRequest > 0 { requestListFocus() }
     updateClock()
   }
   private func detailRow(for item: InboxItem) -> InboxFeedRow {
-    if let decision = item.decision, reviewed[item.id] != decision.id,
-      let summary = InboxApprovalRowView.inlineSummary(for: item, environment: environment)
-    {
+    if let decision = item.decision, reviewed[item.id] != decision.id, let summary = InboxApprovalRowView.inlineSummary(for: item, environment: environment) {
       approvals[item.id] = summary
       return .approval(item.id)
     }
     return item.hasReplyDetail && !item.isUnresolved ? .reply(item.id) : .detail(item.id)
   }
-  private func refreshVisible(
-    _ next: InboxFeed, prior: InboxFeed?, priorItems: [String: InboxItem], redraw: Bool
-  ) {
+  private func refreshVisible(_ next: InboxFeed, prior: InboxFeed?, priorItems: [String: InboxItem], redraw: Bool) {
     let width = currentWidth
     for section in list.sections {
       for row in section.rows {
         guard let view = list.visibleRowView(for: row) else { continue }
         if case .summary(let id) = row, let prior, !redraw, priorItems[id] == items[id],
-          (prior.selection == id) == (next.selection == id),
-          prior.expanded.contains(id) == next.expanded.contains(id),
-          (prior.actions.open == nil) == (next.actions.open == nil),
-          (prior.actions.markRead == nil) == (next.actions.markRead == nil),
+          (prior.selection == id) == (next.selection == id), prior.expanded.contains(id) == next.expanded.contains(id),
+          (prior.actions.open == nil) == (next.actions.open == nil), (prior.actions.markRead == nil) == (next.actions.markRead == nil),
           (prior.actions.respond == nil) == (next.actions.respond == nil)
-        {
-          continue
-        }
+        { continue }
         configure(view, for: row, width: width)
       }
     }
   }
   private func makeRowView(for key: String) -> NativeView {
-    let view: NativeView =
-      switch key {
-      case "inbox-summary": InboxSummaryButton(frame: .zero)
-      case "inbox-reply": InboxReplyRowView(frame: .zero)
-      case "inbox-approval": InboxApprovalRowView(frame: .zero)
-      case "inbox-paging": InboxPagingCell(frame: .zero)
-      default: InboxExpandedCell(frame: .zero)
-      }
+    let view: NativeView = switch key {
+    case "inbox-summary": InboxSummaryButton(frame: .zero)
+    case "inbox-reply": InboxReplyRowView(frame: .zero)
+    case "inbox-approval": InboxApprovalRowView(frame: .zero)
+    case "inbox-paging": InboxPagingCell(frame: .zero)
+    default: InboxExpandedCell(frame: .zero)
+    }
     observeRowResize(view)
     return view
   }
@@ -748,21 +570,14 @@ final class InboxFeedList: NativeLayoutView {
     case .summary(let id):
       guard let item = items[id], let button = view as? InboxSummaryButton else { return }
       button.show(item, feed: feed, environment: environment, width: width)
-      button.toggle = { [weak self] in
-        if let cur = self?.items[$0] { self?.feed?.row(cur).toggle() }
-      }
+      button.toggle = { [weak self] in if let cur = self?.items[$0] { self?.feed?.row(cur).toggle() } }
       button.perform = { [weak self] in self?.performAction($1, on: $0) == true }
     case .reply(let id):
       guard let item = items[id], let cell = view as? InboxReplyRowView else { return }
-      cell.show(
-        feed.row(item), environment: environment, commandReturnSends: feed.commandReturnSends,
-        width: width)
+      cell.show(feed.row(item), environment: environment, commandReturnSends: feed.commandReturnSends, width: width)
     case .approval(let id):
-      guard let item = items[id], let summary = approvals[id],
-        let cell = view as? InboxApprovalRowView
-      else { return }
-      cell.show(feed.row(item), content: summary, environment: environment, width: width) {
-        [weak self] in
+      guard let item = items[id], let summary = approvals[id], let cell = view as? InboxApprovalRowView else { return }
+      cell.show(feed.row(item), content: summary, environment: environment, width: width) { [weak self] in
         guard let self, let current = self.feed, let card = self.items[id]?.decision else { return }
         self.reviewed[id] = card.id
         self.applyFeed(current, environment: self.environment)
@@ -772,27 +587,20 @@ final class InboxFeedList: NativeLayoutView {
       var detailRow = feed.row(item)
       detailRow.reviewingDecision = reviewed[id] != nil
       cell.show(detailRow, environment: environment, width: width)
-    case .paging:
-      (view as? InboxPagingCell)?.show(feed.paging, environment: environment, width: width)
+    case .paging: (view as? InboxPagingCell)?.show(feed.paging, environment: environment, width: width)
     }
   }
   @discardableResult private func performAction(_ option: InboxItemAction, on id: String) -> Bool {
-    guard let actions = feed?.actions, let item = items[id],
-      InboxItemAction.options(for: item, actions: actions).contains(option),
-      option.isAvailable(for: item, enabled: true)
-    else { return false }
+    guard let actions = feed?.actions, let item = items[id], InboxItemAction.options(for: item, actions: actions).contains(option), option.isAvailable(for: item, enabled: true) else { return false }
     option.perform(on: item, actions: actions)
     return true
   }
-  private func listActions(for row: InboxFeedRow, swipe: Bool, include: (InboxItemAction) -> Bool)
-    -> [NativeListAction]
-  {
+  private func listActions(for row: InboxFeedRow, swipe: Bool, include: (InboxItemAction) -> Bool) -> [NativeListAction] {
     guard let id = row.itemID, let item = items[id], let actions = feed?.actions else { return [] }
     return InboxItemAction.options(for: item, actions: actions).filter(include).map { option in
-      NativeListAction(
-        title: swipe ? option.swipeTitle : option.title(for: item), symbol: option.symbol,
-        isEnabled: option.isAvailable(for: item, enabled: environment.isEnabled)
-      ) { [weak self] in _ = self?.performAction(option, on: id) }
+      NativeListAction(title: swipe ? option.swipeTitle : option.title(for: item), symbol: option.symbol, isEnabled: option.isAvailable(for: item, enabled: environment.isEnabled)) { [weak self] in
+        _ = self?.performAction(option, on: id)
+      }
     }
   }
   private func handleKey(_ key: NativeListKey) -> Bool {
@@ -830,27 +638,19 @@ final class InboxFeedList: NativeLayoutView {
       let width = self.currentWidth
       for section in self.list.sections {
         for row in section.rows {
-          if case .summary = row, let view = self.list.visibleRowView(for: row) {
-            self.configure(view, for: row, width: width)
-          }
+          if case .summary = row, let view = self.list.visibleRowView(for: row) { self.configure(view, for: row, width: width) }
         }
       }
     }
   }
   #if os(macOS)
     private var currentWidth: CGFloat { list.tableView.tableColumns.first?.width ?? bounds.width }
-    private var isListFocused: Bool {
-      unsafe list.tableView.window?.firstResponder === list.tableView
-    }
+    private var isListFocused: Bool { unsafe list.tableView.window?.firstResponder === list.tableView }
     private var isWindowVisible: Bool { unsafe list.tableView.window?.isVisible == true }
     private func configurePlatformTable() { list.tableView.identify("inbox-feed") }
-    private func deferShowIfEditing(_ next: InboxFeed, environment: NativeViewContext) -> Bool {
-      false
-    }
+    private func deferShowIfEditing(_ next: InboxFeed, environment: NativeViewContext) -> Bool { false }
     private func captureEditingReply() -> (id: String, range: NSRange)? { nil }
-    private func restoreEditingReply(
-      _ saved: (id: String, range: NSRange), expectedSelection: String?
-    ) {}
+    private func restoreEditingReply(_ saved: (id: String, range: NSRange), expectedSelection: String?) {}
     private func observeRowResize(_ view: NativeView) {}
   #else
     private var currentWidth: CGFloat { list.tableView.bounds.width }
@@ -877,23 +677,14 @@ final class InboxFeedList: NativeLayoutView {
     private func captureEditingReply() -> (id: String, range: NSRange)? {
       for section in list.sections {
         for row in section.rows {
-          if case .reply(let id) = row,
-            let cell = list.visibleRowView(for: row) as? InboxReplyRowView,
-            let range = cell.editingRange
-          {
-            return (id, range)
-          }
+          if case .reply(let id) = row, let cell = list.visibleRowView(for: row) as? InboxReplyRowView, let range = cell.editingRange { return (id, range) }
         }
       }
       return nil
     }
-    private func restoreEditingReply(
-      _ saved: (id: String, range: NSRange), expectedSelection: String?
-    ) {
+    private func restoreEditingReply(_ saved: (id: String, range: NSRange), expectedSelection: String?) {
       Task { @MainActor [weak self] in
-        guard let self, self.feed?.selection == expectedSelection,
-          let cell = self.list.visibleRowView(for: .reply(saved.id)) as? InboxReplyRowView
-        else { return }
+        guard let self, self.feed?.selection == expectedSelection, let cell = self.list.visibleRowView(for: .reply(saved.id)) as? InboxReplyRowView else { return }
         cell.restoreEditing(at: saved.range)
       }
     }
@@ -909,9 +700,8 @@ final class InboxFeedList: NativeLayoutView {
       }
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if let key = presses.first?.key, key.keyCode == .keyboardReturnOrEnter,
-        key.modifierFlags == .command, let feed, let id = feed.selection,
-        feed.expanded.contains(id), let item = items[id],
+      if let key = presses.first?.key, key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .command,
+        let feed, let id = feed.selection, feed.expanded.contains(id), let item = items[id],
         InboxApprovalRowView.inlineSummary(for: item, environment: environment) != nil,
         item.approvesDirectly, let decision = item.decision, let respond = feed.actions.respond
       {

@@ -8,24 +8,18 @@
     public func shownText() throws -> [String] {
       try text(under: [window.contentView, window.attachedSheet?.contentView].compactMap(\.self))
     }
-
     /// The text the window's toolbar items draw now, outside the content view.
     public func toolbarText() throws -> [String] {
       try text(under: window.toolbar?.items.compactMap(\.view) ?? [])
     }
-
     /// The text drawn under one view of the window, such as one table row.
-    public func shownText(under view: NSView) throws -> [String] {
-      try text(under: [view])
-    }
-
+    public func shownText(under view: NSView) throws -> [String] { try text(under: [view]) }
     private func text(under roots: [NSView]) throws -> [String] {
-      var found: [String] = []
-      var pending = roots
+      var (found, pending): ([String], [NSView]) = ([], roots)
       while let view = pending.popLast() {
         guard !view.isHidden, view.alphaValue > 0, view.layer?.opacity != 0 else { continue }
-        if let label = view as? NSTextField, !label.isEditable,
-          !label.isHiddenOrHasHiddenAncestor, !label.visibleRect.isEmpty
+        if let label = view as? NSTextField, !label.isEditable, !label.isHiddenOrHasHiddenAncestor,
+          !label.visibleRect.isEmpty
         {
           found += TextKitTextReader.pieces(of: label.stringValue)
         } else if let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor,
@@ -39,36 +33,26 @@
       }
       return found
     }
-
     /// Whether any drawn text contains `text`.
     public func shows(_ text: String) throws -> Bool {
       try shownText().contains { $0.contains(text) }
     }
   }
-
-  /// Read-only text views and drawings that expose their laid-out text.
   enum TextKitTextReader {
-    /// The property a view showing a drawing of laid-out text reads its text from.
     static let drawnTextKey = "drawnText"
-
     @MainActor static func text(of view: NSView) -> String? {
       if let textView = view as? NSTextView {
-        guard !textView.isEditable, !textView.isFieldEditor else { return nil }
-        return textView.string
+        return !textView.isEditable && !textView.isFieldEditor ? textView.string : nil
       }
       if view.responds(to: NSSelectorFromString(drawnTextKey)) {
         return view.value(forKey: drawnTextKey) as? String
       }
-      let selector = NSSelectorFromString("textLayoutManager")
-      guard view.responds(to: selector),
+      guard view.responds(to: NSSelectorFromString("textLayoutManager")),
         let layout = view.value(forKey: "textLayoutManager") as? NSTextLayoutManager,
         let storage = layout.textContentManager as? NSTextContentStorage
       else { return nil }
       return storage.attributedString?.string
     }
-
-    /// `text` split at line breaks and tabs, without attachment characters, blank pieces or the
-    /// spaces around them.
     static func pieces(of text: String) -> [String] {
       text.split { $0.isNewline || $0 == "\t" }
         .map { $0.replacing("\u{FFFC}", with: "").trimmingCharacters(in: .whitespaces) }

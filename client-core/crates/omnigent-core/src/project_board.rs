@@ -188,7 +188,6 @@ pub fn filter_columns(
 
 /// The lane a phone opens on: the first with cards, else the first.
 #[must_use]
-#[cfg_attr(feature = "uniffi", uniffi::export(name = "board_opening_lane"))]
 pub fn opening_lane(columns: &[BoardColumn]) -> BoardLane {
     columns
         .iter()

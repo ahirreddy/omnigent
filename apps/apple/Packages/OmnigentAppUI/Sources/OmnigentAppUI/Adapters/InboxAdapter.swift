@@ -6,8 +6,7 @@ import OmnigentStores
 import OmnigentUIComponents
 
 enum InboxFeedsMapping {
-  static let suggestionPrefix = "suggestion-"
-  static let automationPrefix = "automation-"
+  static let (suggestionPrefix, automationPrefix) = ("suggestion-", "automation-")
   static func items(_ connection: ConnectionStore) -> [InboxItem] {
     guard let pages = connection.pages, let offered = pages.offered else { return [] }
     let (feeds, choices) = (pages.feeds, inboxDismissOptions())
@@ -48,14 +47,12 @@ enum InboxFeedsMapping {
       (state.suggestionsFailed, state.hasMoreSuggestions, state.isLoadingMoreSuggestions) = (
         feeds.itemsError != nil, feeds.hasMoreItems, feeds.isLoadingItems && feeds.itemsLoaded
       )
-      (state.allSuggestionsReadPending, state.advisorReadPending, state.suggestionWriteFailed) = (
-        feeds.hasReadContinuation(for: nil),
-        feeds.hasReadContinuation(for: feeds.advisor.settings.value?.agentId),
-        feeds.itemWriteError != nil
-      )
-      (state.unreadSuggestionCount, state.unreadSuggestionsCapped) = (
-        Int(clamping: feeds.unreadCount), feeds.unreadCountCapped
-      )
+      state.allSuggestionsReadPending = feeds.hasReadContinuation(for: nil)
+      state.advisorReadPending = feeds.hasReadContinuation(
+        for: feeds.advisor.settings.value?.agentId)
+      state.suggestionWriteFailed = feeds.itemWriteError != nil
+      state.unreadSuggestionCount = Int(clamping: feeds.unreadCount)
+      state.unreadSuggestionsCapped = feeds.unreadCountCapped
     }
     if offered.advisor {
       state.advisorTab = feeds.advisor.settings.project(
@@ -84,29 +81,25 @@ enum InboxTriageMapping {
     var items: [InboxItem] = []
     var seenRequests: Set<String> = []
     for summary in connection.sessionList.sessionsByID.values.sortedNewestFirst {
-      let conversation = connection.conversations[summary.id]
+      let chat = connection.conversations[summary.id]
       let cards =
-        conversation?.decisions.cards.filter {
-          !$0.answered || conversation?.decisions.errors[$0.id] != nil
-        } ?? []
+        chat?.decisions.cards.filter { !$0.answered || chat?.decisions.errors[$0.id] != nil } ?? []
       for card in cards {
         let identity = "\(card.targetSessionId):\(card.id)"
         guard seenRequests.insert(identity).inserted else { continue }
         let target = connection.sessionList.session(card.targetSessionId) ?? summary
         var entry = item(target, serverName: serverName, unread: unread)
-        let decision = OmnigentUIComponents.DecisionCard(card)
-        (entry.id, entry.decision, entry.kind, entry.preview) = (
-          "request-\(identity)", decision, decision.kind == .approval ? .approval : .question,
-          summaryText(decision)
-        )
-        let store = conversation?.decisions
+        let (decision, store) = (UIDecision(card), chat?.decisions)
+        (entry.id, entry.decision) = ("request-\(identity)", decision)
+        entry.kind = decision.kind == .approval ? .approval : .question
+        entry.preview = summaryText(decision)
         entry.phase =
           if let failure = store?.errors[card.id] {
             .failed(message: failure.message)
           } else if let answer = store?.answers[card.id] { answer.answeredPhase } else {
             card.answered ? .answered(summary: "Answered") : .pending
           }
-        entry.isReadOnly = conversation?.header?.readOnly ?? summary.isReadOnly
+        entry.isReadOnly = chat?.header?.readOnly ?? summary.isReadOnly
         items.append(entry)
       }
       if cards.isEmpty {
@@ -115,14 +108,13 @@ enum InboxTriageMapping {
         if summary.status == .needsResponse || unread.contains(summary.id) || unseen || reply != nil
         {
           var entry = item(summary, serverName: serverName, unread: unread)
-          if let failure = conversation?.errors.last { entry.preview = failure.message }
+          if let failure = chat?.errors.last { entry.preview = failure.message }
           if summary.status != .needsResponse {
             if let output = connection.pages?.latestOutputs[summary.id] {
               (entry.preview, entry.fullText) = (output.preview, output.fullText)
             }
-            (entry.isUnread, entry.isError) = (
-              entry.isUnread || unseen || reply != nil, summary.failureMessage != nil
-            )
+            entry.isUnread = entry.isUnread || unseen || reply != nil
+            entry.isError = summary.failureMessage != nil
             if let failure = summary.failureMessage, entry.preview == "Failed" {
               entry.preview = failure
             }
@@ -149,11 +141,10 @@ enum InboxTriageMapping {
           id: commentPrefix + comment.id, kind: .comment, sessionId: comment.sessionId,
           sessionTitle: session.title, preview: "\(author): \(comment.body)",
           date: comment.createdAt.unixDate)
-        (entry.comment, entry.agentName) = (
-          InboxComment(
-            author: author, path: comment.path, anchor: comment.anchor.map(anchorDisplayText),
-            body: comment.body), session.agentName
-        )
+        entry.comment = InboxComment(
+          author: author, path: comment.path, anchor: comment.anchor.map(anchorDisplayText),
+          body: comment.body)
+        entry.agentName = session.agentName
         return entry
       }
     }
@@ -168,44 +159,41 @@ enum InboxTriageMapping {
       }
     }
     var state = InboxViewState(items: items + InboxFeedsMapping.items(connection))
-    (state.needsYouCount, state.failedSessionCount, state.isAssembling) = (
-      Int(connection.sessionList.attentionTotals.sessionsNeedingYou),
-      (connection.pages?.commentErrors.count ?? 0) + (connection.pages?.outputErrors.count ?? 0),
-      isAssembling(connection)
-    )
-    (state.hasMoreSessions, state.isLoadingMoreSessions) = (
-      connection.sessionList.paging.hasMore, connection.sessionList.paging.isLoading
-    )
+    state.needsYouCount = Int(connection.sessionList.attentionTotals.sessionsNeedingYou)
+    state.failedSessionCount =
+      (connection.pages?.commentErrors.count ?? 0) + (connection.pages?.outputErrors.count ?? 0)
+    state.isAssembling = isAssembling(connection)
+    state.hasMoreSessions = connection.sessionList.paging.hasMore
+    state.isLoadingMoreSessions = connection.sessionList.paging.isLoading
     InboxFeedsMapping.apply(connection, to: &state)
     return state
   }
   static func isAssembling(_ connection: ConnectionStore) -> Bool {
     if !connection.sessionList.isLoaded || connection.pages?.isReadingInbox == true { return true }
     return connection.sessionList.needsResponse.contains {
-      guard let conversation = connection.conversations[$0.id] else { return false }
-      return !conversation.isHydrated && conversation.errors.isEmpty
+      guard let chat = connection.conversations[$0.id] else { return false }
+      return !chat.isHydrated && chat.errors.isEmpty
     }
   }
   static func commentID(_ item: InboxItem) -> String? {
     item.kind == .comment ? item.id.strippingPrefix(commentPrefix) : nil
   }
-  static func summaryText(_ card: OmnigentUIComponents.DecisionCard) -> String {
+  static func summaryText(_ card: UIDecision) -> String {
     if let command = card.permissions.command { return command.command }
     if case .form(let fields) = card.kind {
       return ([card.detail] + fields.map(\.title)).filter { !$0.isEmpty }.joined(separator: "\n")
     }
     return card.detail.isEmpty ? card.title : card.detail
   }
-  private static func item(
-    _ summary: OmnigentCoreFFI.SessionSummary, serverName: String?, unread: Set<String>
-  ) -> InboxItem {
+  private static func item(_ summary: CoreSession, serverName: String?, unread: Set<String>)
+    -> InboxItem
+  {
     var entry = InboxItem(
       id: "session-\(summary.id)", kind: summary.status == .needsResponse ? .approval : .unread,
       sessionId: summary.id, sessionTitle: summary.title, preview: summary.preview,
       date: summary.updatedAt.unixDate, isUnread: unread.contains(summary.id))
-    (entry.agentName, entry.isPinned, entry.isReadOnly) = (
-      summary.agentName, summary.isPinned, summary.isReadOnly
-    )
+    (entry.agentName, entry.isPinned) = (summary.agentName, summary.isPinned)
+    entry.isReadOnly = summary.isReadOnly
     entry.executionContext = [serverName ?? "Connected server", summary.workspace].filter {
       !$0.isEmpty
     }.joined(separator: " · ")
@@ -214,10 +202,8 @@ enum InboxTriageMapping {
 }
 final class InboxFeedsPolling {
   static let interval: Duration = .seconds(300)
-  private let feeds = NativeObservation()
-  private let comments = NativeObservation()
-  private var polling: Task<Void, Never>?
-  private var reading: Task<Void, Never>?
+  private let (feeds, comments) = (Watch(), Watch())
+  private var (polling, reading): (Task<Void, Never>?, Task<Void, Never>?) = (nil, nil)
   init(connection: ConnectionStore) {
     feeds.bind(
       {
@@ -229,8 +215,7 @@ final class InboxFeedsPolling {
         guard let self else { return }
         polling?.cancel()
         guard let pages = connection.pages, connection.connectedServer != nil else { return }
-        pages.bindSeenComments(key: Self.seenCommentsKey(connection))
-        pages.feeds.bindReadFailures(key: Self.readFailuresKey(connection))
+        Self.bindFeeds(connection)
         polling = Task {
           while !Task.isCancelled {
             await pages.refreshInboxFeeds()
@@ -243,15 +228,19 @@ final class InboxFeedsPolling {
       update: { [weak self] _ in
         guard let self else { return }
         reading?.cancel()
-        reading = Task {
-          guard !Task.isCancelled else { return }
-          await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
-        }
+        reading = Task { if !Task.isCancelled { await Self.refreshComments(connection) } }
       })
   }
   isolated deinit {
     polling?.cancel()
     reading?.cancel()
+  }
+  static func bindFeeds(_ connection: ConnectionStore) {
+    connection.pages?.bindSeenComments(key: seenCommentsKey(connection))
+    connection.pages?.feeds.bindReadFailures(key: readFailuresKey(connection))
+  }
+  static func refreshComments(_ connection: ConnectionStore) async {
+    await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
   }
   static func seenCommentsKey(_ connection: ConnectionStore) -> String {
     "omnigent.inbox.seenComments.\(connection.accountStorageScope)"
@@ -268,9 +257,8 @@ final class InboxFeedsPolling {
 extension InboxView: PageContent {}
 struct InboxTriageAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: @MainActor (String) -> Void
-  var startSession: ((String) -> Void)?
-  var openAutomation: ((String) -> Void)?
+  let open: IDAction
+  var startSession, openAutomation: ((String) -> Void)?
   var openURL: ((URL) -> Void)?
   var openFile: ((String, UInt64?, String) -> Void)?
   var defaults = UserDefaults.standard
@@ -284,7 +272,7 @@ struct InboxTriageAdapter: PageAdapter {
     @ObservationIgnored var previousReplies: [String] = []
   }
   private var readKey: String { "omnigent.inbox.read.\(connection.accountStorageScope)" }
-  private var unreadSessions: [OmnigentCoreFFI.SessionSummary] {
+  private var unreadSessions: [CoreSession] {
     connection.sessionList.unreadIDs.compactMap { connection.sessionList.session($0) }.filter {
       !$0.isArchived && $0.status != .needsResponse
     }
@@ -301,8 +289,7 @@ struct InboxTriageAdapter: PageAdapter {
       if local.readKey != readKey {
         (local.readKey, local.previousReplies) = (readKey, replySignature)
         local.readRevisions = defaults.dictionary(forKey: readKey) as? [String: Double] ?? [:]
-        connection.pages?.bindSeenComments(key: InboxFeedsPolling.seenCommentsKey(connection))
-        connection.pages?.feeds.bindReadFailures(key: InboxFeedsPolling.readFailuresKey(connection))
+        InboxFeedsPolling.bindFeeds(connection)
       }
       let offered = connection.pages?.offered
       page.load(
@@ -312,7 +299,7 @@ struct InboxTriageAdapter: PageAdapter {
         ]
       ) { await connection.pages?.refreshInboxFeeds() }
       page.load("comments", key: InboxFeedsPolling.commentSignature(connection)) {
-        await connection.pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
+        await InboxFeedsPolling.refreshComments(connection)
       }
       page.load("outputs", key: unreadSessions.map { "\($0.id):\($0.updatedAt)" }.sorted()) {
         await connection.pages?.refreshLatestOutputs(unreadSessions)
@@ -365,28 +352,24 @@ struct InboxTriageAdapter: PageAdapter {
         }
       },
       respond: { card, response in
-        guard let conversation = connection.conversations[card.carryingSessionId],
-          let original = conversation.decisions.pending.first(where: { $0.id == card.id }),
-          conversation.header?.readOnly != true
+        guard let chat = connection.conversations[card.carryingSessionId],
+          let original = chat.decisions.pending.first(where: { $0.id == card.id }),
+          chat.header?.readOnly != true
         else { return }
-        Task { await conversation.decisions.resolve(original, with: response) }
+        Task { await chat.decisions.resolve(original, with: response) }
       })
-    let paging = connection.sessionList.paging
-    (
-      actions.markAllRead, actions.editReply, actions.loadMoreSessions, actions.openTaggedSession,
-      actions.validateForm, actions.retry
-    ) = (
-      markAllRead, { pages?.clearReply($0.sessionId) }, paging.loadMore, open,
-      { card, values in
-        .fromCore(
-          cards: connection.conversations[card.carryingSessionId]?.decisions.pending ?? [],
-          cardID: card.id, values: values)
-      },
-      asyncAction {
-        await pages?.refreshComments(Array(connection.sessionList.sessionsByID.values))
-        await pages?.refreshLatestOutputs(unreadSessions)
-      }
-    )
+    (actions.markAllRead, actions.openTaggedSession) = (markAllRead, open)
+    actions.editReply = { pages?.clearReply($0.sessionId) }
+    actions.loadMoreSessions = connection.sessionList.paging.loadMore
+    actions.validateForm = { card, values in
+      .fromCore(
+        cards: connection.conversations[card.carryingSessionId]?.decisions.pending ?? [],
+        cardID: card.id, values: values)
+    }
+    actions.retry = asyncAction {
+      await InboxFeedsPolling.refreshComments(connection)
+      await pages?.refreshLatestOutputs(unreadSessions)
+    }
     if let feeds = pages?.feeds {
       actions.takeSuggestionAction = { item, index in
         guard let id = InboxFeedsMapping.suggestionID(item),
@@ -413,14 +396,11 @@ struct InboxTriageAdapter: PageAdapter {
           if let id = $0.automationFailure?.automationID { openAutomation(id) }
         }
       }
-      (
-        actions.retrySuggestions, actions.loadMoreSuggestions, actions.retryAutomations,
-        actions.retryAdvisorSettings, actions.loadMoreAutomations
-      ) = (
-        asyncAction(feeds.refreshItems), asyncAction(feeds.loadMoreItems),
-        asyncAction(feeds.refreshFailures), asyncAction(feeds.advisor.loadSettings),
-        asyncAction(feeds.loadMoreFailures)
-      )
+      actions.retrySuggestions = asyncAction(feeds.refreshItems)
+      actions.loadMoreSuggestions = asyncAction(feeds.loadMoreItems)
+      actions.retryAutomations = asyncAction(feeds.refreshFailures)
+      actions.loadMoreAutomations = asyncAction(feeds.loadMoreFailures)
+      actions.retryAdvisorSettings = asyncAction(feeds.advisor.loadSettings)
     }
     return actions
   }
@@ -493,9 +473,10 @@ struct InboxTriageAdapter: PageAdapter {
   }
 }
 enum SidebarAdapter {
-  static let offlineText = "Offline \u{2014} showing saved sessions"
-  static let refreshingText = "Updating saved sessions\u{2026}"
-  static let sharedRunsFolderID = "automation-runs-placeholder"
+  static let (offlineText, refreshingText, sharedRunsFolderID) = (
+    "Offline \u{2014} showing saved sessions", "Updating saved sessions\u{2026}",
+    "automation-runs-placeholder"
+  )
   static func creatorLookup(_ connection: ConnectionStore) -> SessionCreatorLookup? {
     guard !connection.isOffline, let creation = connection.creationStore else { return nil }
     return SessionCreatorLookup(owner: creation) {
@@ -503,9 +484,8 @@ enum SidebarAdapter {
     }
   }
   static func state(
-    list: SessionListStore, display: SessionDisplayOptions,
-    sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
-    servers: [ServerChoice] = [], hasProjectDirectory: Bool = false
+    list: ListStore, display: SessionDisplayOptions, sorts: SessionGroupSorts = SessionGroupSorts(),
+    server: ConnectedServer?, servers: [ServerChoice] = [], hasProjectDirectory: Bool = false
   ) -> SidebarViewState {
     let (contents, filter) = (list.contents, list.filter)
     let badges = counts(contents.totals)
@@ -548,21 +528,21 @@ enum SidebarAdapter {
       inbox: Int(max(totals.requests, totals.sessionsNeedingYou)) + Int(totals.unread),
       filters: [.running: Int(totals.working), .needsResponse: Int(totals.sessionsNeedingYou)])
   }
-  static func counts(_ totals: AttentionTotals, list: SessionListStore, pages: PagesStore?)
+  static func counts(_ totals: AttentionTotals, list: ListStore, pages: PagesStore?)
     -> SidebarCounts
   { includingInboxPages(counts(totals), list: list, pages: pages) }
   private static func includingInboxPages(
-    _ counts: SidebarCounts, list: SessionListStore, pages: PagesStore?
+    _ counts: SidebarCounts, list: ListStore, pages: PagesStore?
   ) -> SidebarCounts {
     guard let pages else { return counts }
     var counts = counts
     counts.inbox += pages.unseenComments(viewerID: list.viewerID).count
     if pages.offered?.automationInbox == true {
-      counts.inbox += pages.feeds.unreadFailures.count
+      counts.inbox = counts.inbox + pages.feeds.unreadFailures.count
       counts.inboxIsAtLeast = pages.feeds.hasMoreFailures
     }
     if pages.offered?.inboxItems == true {
-      counts.inbox += Int(clamping: pages.feeds.unreadCount)
+      counts.inbox = counts.inbox + Int(clamping: pages.feeds.unreadCount)
       counts.inboxIsAtLeast = counts.inboxIsAtLeast || pages.feeds.unreadCountCapped
     }
     return counts
@@ -570,7 +550,7 @@ enum SidebarAdapter {
   static func requests(_ attention: SessionAttention) -> Int? {
     attention.state == .needsYou ? Int(attention.requests) : nil
   }
-  static func live(_ list: SessionListStore, pages: PagesStore? = nil) -> SidebarLive {
+  static func live(_ list: ListStore, pages: PagesStore? = nil) -> SidebarLive {
     SidebarLive(
       rowSource: list, row: { row($0, list: list, showsDraft: $1) },
       counts: { counts(list.attentionTotals, list: list, pages: pages) },
@@ -586,7 +566,7 @@ enum SidebarAdapter {
           : $0 == .needsResponse ? Int(list[total: \.sessionsNeedingYou]) : nil
       })
   }
-  static func row(_ id: String, list: SessionListStore, showsDraft: Bool) -> SidebarRowContent? {
+  static func row(_ id: String, list: ListStore, showsDraft: Bool) -> SidebarRowContent? {
     guard let session = list.session(id) else { return nil }
     let attention = list.attention(of: id)
     var info = rowInfo(
@@ -597,10 +577,10 @@ enum SidebarAdapter {
       session: summary(session, attention: attention, list: list), info: info,
       isUnread: list.isUnread(id), requests: requests(attention))
   }
-  static func summary(
-    _ record: OmnigentCoreFFI.SessionSummary, attention: SessionAttention, list: SessionListStore
-  ) -> OmnigentUIComponents.SessionSummary {
-    var result = OmnigentUIComponents.SessionSummary(record, attention: attention)
+  static func summary(_ record: CoreSession, attention: SessionAttention, list: ListStore)
+    -> UISession
+  {
+    var result = UISession(record, attention: attention)
     let muted = list.mutedProjects
     if !muted.isEmpty,
       projectMembers(projects: muted, sessions: [record], viewerId: list.viewerID).contains(where: {
@@ -612,11 +592,10 @@ enum SidebarAdapter {
     return result
   }
   static func layout(
-    sessions: [OmnigentCoreFFI.SessionSummary], projects: [ProjectSummary],
-    display: SessionDisplayOptions, members: ([OmnigentCoreFFI.SessionSummary]) -> [[String]],
-    isOwned: (OmnigentCoreFFI.SessionSummary) -> Bool, manualOrder: Bool = false,
-    hasProjectDirectory: Bool = false
-  ) -> (sessions: [OmnigentCoreFFI.SessionSummary], projects: [SessionProject]) {
+    sessions: [CoreSession], projects: [ProjectSummary], display: SessionDisplayOptions,
+    members: ([CoreSession]) -> [[String]], isOwned: (CoreSession) -> Bool,
+    manualOrder: Bool = false, hasProjectDirectory: Bool = false
+  ) -> (sessions: [CoreSession], projects: [SessionProject]) {
     let loaded = sessions.keyed(by: \.id)
     let pinned = Set(
       sessions.filter { session in
@@ -647,9 +626,8 @@ enum SidebarAdapter {
     return (shown, folders)
   }
   static func rowInfo(
-    _ session: OmnigentCoreFFI.SessionSummary, isOwned: Bool,
-    environments: [String: SessionEnvironment] = [:], hasDraft: Bool = false,
-    lookup: (String) -> OmnigentCoreFFI.SessionSummary? = { _ in nil }
+    _ session: CoreSession, isOwned: Bool, environments: [String: SessionEnvironment] = [:],
+    hasDraft: Bool = false, lookup: (String) -> CoreSession? = { _ in nil }
   ) -> SessionRowInfo {
     let config = session.configuration
     let repo: String? =
@@ -662,21 +640,16 @@ enum SidebarAdapter {
       repo: repo, branch: config?.gitBranch, createdAt: session.createdAt, isShared: !isOwned,
       hasDraft: hasDraft,
       isDisconnected: config.map { executionUnavailableReason(configuration: $0) != nil } ?? false)
-    (info.createdBy, info.goal, info.backgroundOnly) = (
-      isOwned ? (session.owner == nil ? nil : "You") : session.owner,
-      session.currentGoalObservation?.goal.map(SessionToolsAdapter.goal),
-      session.backgroundWorkRunning && session.status == .idle
-    )
-    (info.projectID, info.projectLabel, info.creatorSessionID, info.runsOnHost) = (
-      session.projectId, session.projectLabel, session.createdBySessionId, config?.hostId != nil
-    )
-    (info.pullRequest, info.pullRequestsSynced) = (
-      session.pullRequest.map(SessionRowPullRequest.init), session.pullRequestsSynced
-    )
+    info.createdBy = isOwned ? (session.owner == nil ? nil : "You") : session.owner
+    info.goal = session.currentGoalObservation?.goal.map(SessionToolsAdapter.goal)
+    info.backgroundOnly = session.backgroundWorkRunning && session.status == .idle
+    (info.projectID, info.projectLabel) = (session.projectId, session.projectLabel)
+    (info.creatorSessionID, info.runsOnHost) = (session.createdBySessionId, config?.hostId != nil)
+    info.pullRequest = session.pullRequest.map(SessionRowPullRequest.init)
+    info.pullRequestsSynced = session.pullRequestsSynced
     if let phase = SandboxAdapter.phase(session, environments: environments, lookup: lookup) {
-      (info.hasLiveSandbox, info.isSandboxOff) = (
-        SandboxAdapter.isAlive(phase), phase == .asleep || phase == .offline
-      )
+      info.hasLiveSandbox = SandboxAdapter.isAlive(phase)
+      info.isSandboxOff = phase == .asleep || phase == .offline
     }
     if let launch = SandboxAdapter.launchNote(config?.sandboxLaunch) {
       info.environment = launch.label
@@ -707,13 +680,11 @@ enum SidebarAdapter {
         id: $0.navigation.id, label: $0.navigation.label, icon: $0.navigation.icon,
         extensionID: $0.extensionId, route: $0.page.route)
     }
-    (state.showsAutomations, state.showsWorkflows, state.showsUsage, state.showsCanvas) = (
-      offered?.automations == true, offered?.workflows == true, offered?.usage == true,
-      offered?.canvas == true
-    )
-    (state.projectBoards, state.showsSharedScope) = (
-      offered?.projectKanban == true, offered?.sharing ?? true
-    )
+    state.showsAutomations = offered?.automations == true
+    (state.showsWorkflows, state.showsUsage) = (offered?.workflows == true, offered?.usage == true)
+    state.showsCanvas = offered?.canvas == true
+    state.projectBoards = offered?.projectKanban == true
+    state.showsSharedScope = offered?.sharing ?? true
   }
   static func pagesFailure(_ connection: ConnectionStore) -> String? {
     connection.isSignedIn ? connection.pages?.offeredReadFailure?.message : nil
@@ -725,7 +696,7 @@ enum SidebarAdapter {
     else { return nil }
     return URL(string: url)
   }
-  static func paging(_ list: SessionListStore) -> SidebarPaging {
+  static func paging(_ list: ListStore) -> SidebarPaging {
     let (paging, projects) = (list.paging, list.paging.projects)
     var result = SidebarPaging(
       hasMore: paging.hasMore, isLoading: paging.isLoading,
@@ -735,15 +706,14 @@ enum SidebarAdapter {
     result.loadedCount = list.contents.attention.count
     return result
   }
-  static func phase(_ list: SessionListStore) -> SessionListPhase {
+  static func phase(_ list: ListStore) -> SessionListPhase {
     if let error = list.lastError, !list.isLoaded || !error.isConnectivityProblem {
       return .failed(message: error.message)
     }
     return list.isLoaded ? .loaded : .loading
   }
   static func withAutomationRuns(
-    _ folders: [SessionProject], sessions: [OmnigentCoreFFI.SessionSummary], pinned: Set<String>,
-    manualOrder: Bool
+    _ folders: [SessionProject], sessions: [CoreSession], pinned: Set<String>, manualOrder: Bool
   ) -> [SessionProject] {
     let (name, filed) = (AutomationsMapping.defaultProjectName, Set(folders.flatMap(\.sessionIds)))
     let runs = sessions.filter {
@@ -776,7 +746,7 @@ extension ProjectSummary {
   }
 }
 enum SidebarNestedDraftRows {
-  static func applied(to state: SidebarViewState, creation: CreationStore?, list: SessionListStore)
+  static func applied(to state: SidebarViewState, creation: CreationStore?, list: ListStore)
     -> SidebarViewState
   {
     var state = state
@@ -796,7 +766,7 @@ enum SidebarNestedDraftRows {
         source.family = family
         state.list.sessions[index] = source
         state.list.sessions.insert(
-          OmnigentUIComponents.SessionSummary(
+          UISession(
             id: draft.id, title: NestedSessionDraft.title, updatedAt: source.updatedAt,
             workspace: source.workspace, canRename: false, canPin: false, canArchive: false,
             isNestedMember: true, family: family), at: index + 1)
@@ -811,11 +781,10 @@ enum SidebarNestedDraftRows {
     return state
   }
 }
-@MainActor @Observable
-final class SidebarStateMemo: SessionListFollower {
+@MainActor @Observable final class SidebarStateMemo: SessionListFollower {
   private struct Inputs: Equatable {
     var placement: Int
-    var filter: OmnigentCoreFFI.SessionFilter
+    var filter: CoreFilter
     var projects: [ProjectSummary]
     var viewerID: String?
     var environments: [String: SessionEnvironment]
@@ -830,12 +799,12 @@ final class SidebarStateMemo: SessionListFollower {
   @ObservationIgnored private var inputs: Inputs?
   @ObservationIgnored private var cached: SidebarViewState?
   @ObservationIgnored private var draftRows: SidebarDraftRows?
-  @ObservationIgnored private weak var followed: SessionListStore?
+  @ObservationIgnored private weak var followed: ListStore?
   @ObservationIgnored private var isStale = false
   private var rearrangements = 0
   @ObservationIgnored private(set) var builds = 0
   func state(
-    list: SessionListStore, display: SessionDisplayOptions,
+    list: ListStore, display: SessionDisplayOptions,
     savedFilters: SidebarSessionFilters = SidebarSessionFilters(),
     sorts: SessionGroupSorts = SessionGroupSorts(), server: ConnectedServer?,
     servers: [ServerChoice] = [], hasProjectDirectory: Bool = false
@@ -859,9 +828,8 @@ final class SidebarStateMemo: SessionListFollower {
         list: list, display: display, sorts: sorts, server: server, servers: servers,
         hasProjectDirectory: hasProjectDirectory)
     }
-    (inputs, cached, isStale, draftRows) = (
-      current, state, false, SidebarDraftRows(state, filters: savedFilters)
-    )
+    (inputs, cached, isStale) = (current, state, false)
+    draftRows = SidebarDraftRows(state, filters: savedFilters)
     builds += 1
     if SidebarLoadSignposts.isEnabled {
       let detail = Self.signpostDetail(state)
@@ -873,7 +841,7 @@ final class SidebarStateMemo: SessionListFollower {
     }
     return state
   }
-  func sessionListChanged(_ list: SessionListStore) {
+  func sessionListChanged(_ list: ListStore) {
     guard list === followed else { return }
     isStale = true
     guard let inputs, let cached,
@@ -891,7 +859,7 @@ final class SidebarStateMemo: SessionListFollower {
       rearrangements += 1
     }
   }
-  func sessionDraftsChanged(_ list: SessionListStore, ids: Set<String>) {
+  func sessionDraftsChanged(_ list: ListStore, ids: Set<String>) {
     guard list === followed, let inputs else { return }
     if isStale {
       if inputs.display.groupBy == .status || inputs.savedFilters.status != nil {

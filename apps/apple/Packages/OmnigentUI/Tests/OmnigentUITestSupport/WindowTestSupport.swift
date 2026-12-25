@@ -5,27 +5,27 @@ import OmnigentPlatform
 @testable import OmnigentUIComponents
 
 @MainActor final class ActionLog {
-  private(set) var entries: [String] = []
-  func record(_ entry: String) { entries.append(entry) }
+  var entries: [String] = []
+  var last: String? { entries.last }
   func add(_ entry: String) { entries.append(entry) }
   func clear() { entries.removeAll() }
-  func take() -> [String] {
-    defer { entries.removeAll() }
-    return entries
-  }
+  func take() -> [String] { also({ entries.removeAll() }, entries) }
   func tap(_ name: String) -> @MainActor () -> Void { { [self] in entries.append(name) } }
-  func tap<Value>(_ name: String) -> @MainActor (Value) -> Void {
-    { [self] in entries.append("\(name) \($0)") }
-  }
+  func tap<T>(_ name: String) -> @MainActor (T) -> Void { { [self] in add("\(name) \($0)") } }
+  #if os(macOS)
+    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
+      .exp(self.take() == want, loc)
+    }
+    func none(loc: Loc = #_sourceLocation) -> UIStep { .exp(self.entries.isEmpty, loc) }
+  #endif
 }
 typealias HostLog = ActionLog
-
 @MainActor @Observable final class EditedValue<Value> {
   var value: Value
   init(_ value: Value) { self.value = value }
   var binding: NativeValue<Value> { .init(get: { self.value }, set: { self.value = $0 }) }
 }
-
+typealias Val<Value> = EditedValue<Value>
 @MainActor final class AsyncGate {
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var isOpen = false
@@ -36,71 +36,66 @@ typealias HostLog = ActionLog
     waiters = []
   }
 }
-
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import Testing
 
+  typealias Win = OffscreenWindow<NSView>
+  typealias Side = SystemSideEffects
+  typealias Mod = NSEvent.ModifierFlags
+  typealias ModalResp = NSApplication.ModalResponse
+  typealias StepAct = @MainActor (Win) async throws -> Void
+  @MainActor func lbl(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
+  @MainActor func settled(_ cond: () throws -> Bool, timeout: TimeInterval = 10) rethrows -> Bool {
+    try MainLoop.settle(until: cond, timeout: timeout)
+  }
   @MainActor final class ObservedSlot: NativeSlot {
-    private let observation = NativeObservation()
+    private let obs = NativeObservation()
     init<Input>(
       _ read: @escaping @MainActor () -> Input,
       apply: @escaping @MainActor (Input, ObservedSlot) -> Void
     ) {
       super.init(frame: .zero)
-      observation.start(read) { [weak self] input in if let self { apply(input, self) } }
+      obs.start(read) { [weak self] inp in if let self { apply(inp, self) } }
     }
     init(observe: @escaping @MainActor (ObservedSlot) -> Void) {
       super.init(frame: .zero)
-      observation.observe { [weak self] in if let self { observe(self) } }
+      obs.observe { [weak self] in if let self { observe(self) } }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func mount(make: () -> NSView, update: (NSView) -> Void) {
-      if let content { update(content) } else { content = make() }
+    func mount(_ make: () -> NSView, _ update: (NSView) -> Void) {
+      if let content { update(content) }
+      if content == nil { content = make() }
     }
   }
-
   @MainActor final class ViewSlot: NativeSlot {
     init(_ view: NSView) {
       super.init(frame: .zero)
       content = view
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func show(_ view: NSView, on screen: OffscreenWindow<NSView>) {
-      content = view
-      screen.settle()
-    }
-    func showAsync(_ view: NSView, on screen: OffscreenWindow<NSView>) async {
-      content = view
-      await screen.settleTasks()
-    }
+    func show(_ view: NSView, on scr: Win) { (content, _) = (view, scr.settle()) }
   }
-
   @MainActor final class LiveSlot<State>: NativeSlot {
-    let state: EditedValue<State>
-    private let observation = NativeObservation()
-    init(_ initial: State, build: @escaping @MainActor (State, NativeViewContext) -> NSView) {
-      let holder = EditedValue(initial)
+    let state: Val<State>
+    private let obs = NativeObservation()
+    init(_ initial: State, build: @escaping @MainActor (State, Ctx) -> NSView) {
+      let holder = Val(initial)
       state = holder
       super.init(frame: .zero)
-      let ctx = NativeViewContext(view: self)
-      observation.observe { [weak self] in if let self { self.content = build(holder.value, ctx) } }
+      let env = Ctx(view: self)
+      obs.observe { [weak self] in if let self { self.content = build(holder.value, env) } }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func show(_ next: State, on screen: OffscreenWindow<NSView>) {
+    func show(_ next: State, on scr: Win) { (state.value, _) = (next, scr.settle()) }
+    func showAsync(_ next: State, on scr: Win) async {
       state.value = next
-      screen.settle()
-    }
-    func showAsync(_ next: State, on screen: OffscreenWindow<NSView>) async {
-      state.value = next
-      await screen.settleTasks()
+      await scr.settleTasks()
     }
   }
-
-  extension CGRect { var center: CGPoint { CGPoint(x: midX, y: midY) } }
-
+  extension CGRect { var center: CGPoint { pos(midX, midY) } }
   extension NSMenu {
     var titles: [String] { items.filter { !$0.isSeparatorItem }.map(\.title) }
     func item(named title: String) -> NSMenuItem? {
@@ -111,41 +106,44 @@ typealias HostLog = ActionLog
       return nil
     }
   }
-
   extension NSScrollView {
-    func scrollTo(_ point: CGPoint) {
-      contentView.scroll(to: point)
-      reflectScrolledClipView(contentView)
+    var scrollX: CGFloat { contentView.bounds.minX }
+    var scrollY: CGFloat { contentView.bounds.minY }
+    func scrollTo(_ pnt: CGPoint) {
+      _ = (contentView.scroll(to: pnt), reflectScrolledClipView(contentView))
     }
   }
-
   extension NSView {
-    func firstSubview<View: NSView>(_ type: View.Type) throws -> View {
-      try #require(subviews.compactMap { $0 as? View }.first)
-    }
+    func frameIn(_ dst: NSView? = nil) -> CGRect { convert(bounds, to: dst) }
+    var isVis: Bool { !isHiddenOrHasHiddenAncestor }
+    var axID: String { accessibilityIdentifier() }
+    var axLbl: String? { accessibilityLabel() }
+    var axVal: String? { accessibilityValue() as? String }
+    func axPress() -> Bool { accessibilityPerformPress() }
+    func subviewsOf<V: NSView>(_ type: V.Type) -> [V] { subviews.compactMap { $0 as? V } }
+    func firstSubview<V: NSView>(_ type: V.Type) throws -> V { try req(subviewsOf(type).first) }
     func hoveredByPointer(_ inside: Bool, at point: CGPoint? = nil) throws {
-      let area = try #require(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
-      let (window, center) = (try #require(unsafe self.window), point ?? bounds.center)
-      #expect(area.owner === self && (point == nil || area.rect.contains(center)))
-      let event = try #require(
+      let area = try req(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
+      let (win, center) = (try req(unsafe self.window), point ?? bounds.center)
+      chk(area.owner === self, point == nil || area.rect.contains(center))
+      let evt = try req(
         unsafe NSEvent.enterExitEvent(
           with: inside ? .mouseEntered : .mouseExited, location: convert(center, to: nil),
           modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0,
+          windowNumber: win.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0,
           userData: nil))
-      if inside { mouseEntered(with: event) } else { mouseExited(with: event) }
+      inside ? mouseEntered(with: evt) : mouseExited(with: evt)
     }
   }
-
   @MainActor func menuTitles(_ menu: NSMenu) -> [String] {
     menu.items.flatMap { item -> [String] in
       guard let sub = item.submenu else { return item.isSeparatorItem ? [] : [item.title] }
       return (item.title.isEmpty ? [] : [item.title]) + menuTitles(sub)
     }
   }
-  @MainActor func copiedText() -> String? { SystemSideEffects.pasteboard.string(forType: .string) }
-  @MainActor private func axAttr(_ name: String, of element: NSObject) -> Any? {
-    element.responds(to: NSSelectorFromString(name)) ? element.value(forKey: name) : nil
+  @MainActor func copiedText() -> String? { Side.pasteboard.string(forType: .string) }
+  @MainActor private func axAttr(_ name: String, of elem: NSObject) -> Any? {
+    elem.responds(to: NSSelectorFromString(name)) ? elem.value(forKey: name) : nil
   }
   @MainActor private func axWalk(
     roots: [Any], includeLegacy: Bool = false, visit: (NSObject) -> Bool
@@ -166,63 +164,62 @@ typealias HostLog = ActionLog
       }
     }
   }
-
   enum ComposerKey { static let (tab, returnKey, escape): (UInt16, UInt16, UInt16) = (48, 36, 53) }
-
   extension OffscreenWindow {
-    func views<View: NSView>(_ type: View.Type) -> [View] { allViews.compactMap { $0 as? View } }
-    func first<View: NSView>(_ type: View.Type) throws -> View { try #require(views(type).first) }
-    func view<View: NSView>(
-      _ type: View.Type, id identifier: String, visibleOnly: Bool = false
-    ) throws -> View {
-      try #require(
-        views(type).first {
-          $0.accessibilityIdentifier() == identifier
-            && (!visibleOnly || !$0.isHiddenOrHasHiddenAncestor)
-        }, "missing \(type) '\(identifier)'")
-    }
-    func button(_ identifier: String, visibleOnly: Bool = false) throws -> NSButton {
-      try view(NSButton.self, id: identifier, visibleOnly: visibleOnly)
-    }
-    func clickButton(id identifier: String, visibleOnly: Bool = false) throws {
-      try click(try button(identifier, visibleOnly: visibleOnly))
-    }
-    private var slotView: ViewSlot {
-      guard let slot = host.subviews.first as? ViewSlot else {
-        preconditionFailure("show requires withSlot")
+    var sheet: NSWindow? { window.attachedSheet }
+    var responder: NSResponder? { window.firstResponder }
+    func resize(_ wid: CGFloat, _ hgt: CGFloat) { window.setContentSize(dim(wid, hgt)) }
+    func focus(_ resp: NSResponder?) -> Bool { window.makeFirstResponder(resp) }
+    func tap(_ view: NSView) async throws { _ = (try click(view), try await letTasksRun()) }
+    func hasText(_ txt: String, exact: Bool = false) -> Bool {
+      views(NSTextField.self).contains {
+        $0.isVis && (exact ? $0.stringValue == txt : $0.stringValue.contains(txt))
       }
+    }
+    func views<V: NSView>(_ type: V.Type) -> [V] { allViews.compactMap { $0 as? V } }
+    func first<V: NSView>(_ type: V.Type) throws -> V { try req(views(type).first) }
+    func view<V: NSView>(_ type: V.Type, id: String, visibleOnly: Bool = false) throws -> V {
+      try req(views(type).first { $0.axID == id && (!visibleOnly || $0.isVis) }, "missing \(id)")
+    }
+    func button(_ id: String, visibleOnly: Bool = false) throws -> NSButton {
+      try view(NSButton.self, id: id, visibleOnly: visibleOnly)
+    }
+    func clickButton(id: String, visibleOnly: Bool = false) throws {
+      try click(button(id, visibleOnly: visibleOnly))
+    }
+    fileprivate func clickVis(_ id: String) throws { try clickButton(id: id, visibleOnly: true) }
+    private var slotView: ViewSlot {
+      guard let slot = host.subviews.first as? ViewSlot else { preconditionFailure("withSlot") }
       return slot
     }
-    func show(_ view: NSView) {
-      slotView.content = view
-      settle()
-    }
+    func show(_ view: NSView) { (slotView.content, _) = (view, settle()) }
     func showAsync(_ view: NSView) async {
       slotView.content = view
       await settleTasks()
     }
-    func waitSheet(_ open: Bool = true) -> Bool {
-      MainLoop.settle(until: { (self.window.attachedSheet != nil) == open })
-    }
+    func waitSheet(_ open: Bool = true) -> Bool { settled { (self.sheet != nil) == open } }
+    func expectShows(_ expected: String..., hidden: [String] = [], loc: Loc = #_sourceLocation)
+      throws
+    { try expectShows(all: expected, hidden: hidden, sourceLocation: loc) }
     func expectShows(
-      _ expected: String..., hidden: [String] = [],
-      sourceLocation: SourceLocation = #_sourceLocation
-    ) throws { try expectShows(all: expected, hidden: hidden, sourceLocation: sourceLocation) }
-    func expectShows(
-      all expected: [String], hidden: [String] = [],
-      sourceLocation: SourceLocation = #_sourceLocation
+      all expected: [String], hidden: [String] = [], sourceLocation loc: Loc = #_sourceLocation
     ) throws {
       let shown = try shownText()
-      for text in expected {
-        #expect(
-          shown.contains { $0.contains(text) }, "expected '\(text)'", sourceLocation: sourceLocation
-        )
+      for txt in expected {
+        #expect(shown.contains { $0.contains(txt) }, "missing '\(txt)'", sourceLocation: loc)
       }
-      for text in hidden {
-        #expect(
-          !shown.contains { $0.contains(text) }, "unexpected '\(text)'",
-          sourceLocation: sourceLocation)
+      for txt in hidden {
+        #expect(!shown.contains { $0.contains(txt) }, "unexpected '\(txt)'", sourceLocation: loc)
       }
+    }
+    func rowIndex(containing text: String) throws -> Int {
+      let tbl = try req(list)
+      return try req(
+        (0..<tbl.numberOfRows).first { row in
+          try tbl.rowView(atRow: row, makeIfNecessary: false).map {
+            try shownText(under: $0).contains(text)
+          } ?? false
+        })
     }
     func send(_ event: NSEvent, to targetWindow: NSWindow? = nil) {
       nonisolated(unsafe) let sent = event
@@ -237,23 +234,22 @@ typealias HostLog = ActionLog
       _ type: NSEvent.EventType, location: CGPoint, delay: TimeInterval = 0,
       window target: NSWindow? = nil, count: Int = 1, pressure: Float = 1
     ) throws -> NSEvent {
-      try #require(
+      try req(
         NSEvent.mouseEvent(
           with: type, location: location, modifierFlags: [],
           timestamp: ProcessInfo.processInfo.systemUptime + delay,
           windowNumber: (target ?? window).windowNumber, context: nil, eventNumber: 1,
           clickCount: count, pressure: pressure))
     }
-    func sendMouse(_ type: NSEvent.EventType, _ point: CGPoint) throws {
-      send(try mouseEvent(type, location: host.convert(point, to: nil)), to: window)
-      settle(0.02)
+    func sendMouse(_ type: NSEvent.EventType, _ pnt: CGPoint) throws {
+      let evt = try mouseEvent(type, location: host.convert(pnt, to: nil))
+      _ = (send(evt, to: window), settle(0.02))
     }
     func liveScroll(_ scrollView: NSScrollView, began: Bool) {
-      NotificationCenter.default.post(
-        name: began
-          ? NSScrollView.willStartLiveScrollNotification
-          : NSScrollView.didEndLiveScrollNotification, object: scrollView)
-      settle(0.03)
+      let name =
+        began
+        ? NSScrollView.willStartLiveScrollNotification : NSScrollView.didEndLiveScrollNotification
+      _ = (NotificationCenter.default.post(name: name, object: scrollView), settle(0.03))
     }
     var popoverWindow: NSWindow? {
       NSApp.windows.first {
@@ -265,93 +261,78 @@ typealias HostLog = ActionLog
       guard let root = popoverWindow?.contentView else { return [] }
       var (found, pending): ([NSView], [NSView]) = ([], [root])
       while let view = pending.popLast() {
-        found.append(view)
-        pending.append(contentsOf: view.subviews.reversed())
+        _ = (found.append(view), pending.append(contentsOf: view.subviews.reversed()))
       }
       return found
     }
     func clickInPopover(at location: CGPoint) throws {
-      let popover = try #require(popoverWindow, "popover")
-      popover.makeKey()
+      let pop = try req(popoverWindow, "popover")
+      pop.makeKey()
       press(
-        try mouseEvent(.leftMouseDown, location: location, window: popover),
-        releasedBy: try mouseEvent(.leftMouseUp, location: location, delay: 0.03, window: popover),
-        in: popover
+        try mouseEvent(.leftMouseDown, location: location, window: pop),
+        releasedBy: try mouseEvent(.leftMouseUp, location: location, delay: 0.03, window: pop),
+        in: pop
       ) { false }
-      NSApp.discardEvents(matching: .leftMouseUp, before: nil)
-      settle(0.2)
+      _ = (NSApp.discardEvents(matching: .leftMouseUp, before: nil), settle(0.2))
     }
-    func clickInPopover(_ view: NSView) throws {
-      try clickInPopover(at: view.convert(view.bounds, to: nil).center)
-    }
+    func clickInPopover(_ view: NSView) throws { try clickInPopover(at: view.frameIn().center) }
     func drop(_ text: String, at point: CGPoint) async throws {
       let root = activeWindow.contentView ?? host
-      let dest = try #require(
-        allViews.last {
-          !$0.registeredDraggedTypes.isEmpty && $0.convert($0.bounds, to: root).contains(point)
-        }, "a drop destination")
+      let dest = try req(
+        allViews.last { !$0.registeredDraggedTypes.isEmpty && $0.frameIn(root).contains(point) },
+        "drop")
       let info = DraggingInfoStub(
         window: window, location: root.convert(point, to: nil), string: text)
-      _ = dest.draggingEntered(info)
-      settle(0.02)
+      _ = (dest.draggingEntered(info), settle(0.02))
       if !(dest is MacSidebarProjectCell || dest is MacSidebarSessionCell
         || dest is MacSidebarHeadingCell)
       {
         _ = dest.draggingUpdated(info)
       }
-      settle(0.02)
-      _ = dest.prepareForDragOperation(info)
-      _ = dest.performDragOperation(info)
-      try await letTasksRun(passes: 12)
-      dest.concludeDragOperation(info)
+      _ = (settle(0.02), dest.prepareForDragOperation(info), dest.performDragOperation(info))
+      _ = (try await letTasksRun(passes: 12), dest.concludeDragOperation(info))
       try await letTasksRun()
     }
-    func withAccessibilityTree<Result>(_ body: () throws -> Result) throws -> Result {
-      let setter = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-      _ = unsafe NSApp.perform(setter, with: true, with: "AXEnhancedUserInterface")
-      defer { _ = unsafe NSApp.perform(setter, with: false, with: "AXEnhancedUserInterface") }
+    func withAccessibilityTree<Res>(_ body: () throws -> Res) throws -> Res {
+      let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+      _ = unsafe NSApp.perform(set, with: true, with: "AXEnhancedUserInterface")
+      defer { _ = unsafe NSApp.perform(set, with: false, with: "AXEnhancedUserInterface") }
+      let result = try body()
       settle(0.2)
-      return try body()
+      return result
     }
     private func findAX(_ id: String, roots: [Any], includeLegacy: Bool) throws -> NSObject {
       var found: NSObject?
       axWalk(roots: roots, includeLegacy: includeLegacy) { obj in
         guard axAttr("accessibilityIdentifier", of: obj) as? String == id else { return false }
-        found = obj
-        return true
+        return also({ found = obj }, true)
       }
-      return try #require(found, "\(id)")
+      return try req(found, "\(id)")
     }
     func accessibilityElement(_ id: String) throws -> NSObject {
       try findAX(id, roots: [activeWindow.contentView ?? host], includeLegacy: true)
     }
-    private func axFrame(of element: NSObject, in container: NSView, window: NSWindow) throws
-      -> CGRect
-    {
-      container.convert(
-        window.convertFromScreen(
-          try #require((axAttr("accessibilityFrame", of: element) as? NSValue)?.rectValue)),
-        from: nil)
+    private func axFrame(of obj: NSObject, in view: NSView, win: NSWindow) throws -> CGRect {
+      let raw = try req((axAttr("accessibilityFrame", of: obj) as? NSValue)?.rectValue)
+      return view.convert(win.convertFromScreen(raw), from: nil)
     }
     func accessibilityFrame(_ id: String) throws -> CGRect {
       try axFrame(
-        of: try accessibilityElement(id), in: activeWindow.contentView ?? host, window: activeWindow
-      )
+        of: accessibilityElement(id), in: activeWindow.contentView ?? host, win: activeWindow)
     }
     func clickElement(_ id: String) throws {
-      try click(try withAccessibilityTree { try accessibilityFrame(id) }.center)
+      try click(withAccessibilityTree { try accessibilityFrame(id) }.center)
     }
     func listElementFrame(_ id: String) throws -> CGRect {
       try axFrame(
-        of: try findAX(
-          id, roots: allViews.filter { !$0.isHiddenOrHasHiddenAncestor }, includeLegacy: false),
-        in: host, window: window)
+        of: findAX(id, roots: allViews.filter(\.isVis), includeLegacy: false), in: host, win: window
+      )
     }
     func clickListElement(_ id: String) throws {
-      try click(try withAccessibilityTree { try listElementFrame(id) }.center)
+      try click(withAccessibilityTree { try listElementFrame(id) }.center)
     }
-    func eventually(_ condition: @MainActor () throws -> Bool) async throws -> Bool {
-      try await waitUntil(timeout: .seconds(10), condition)
+    func eventually(_ cond: @MainActor () throws -> Bool) async throws -> Bool {
+      try await waitUntil(timeout: .seconds(10), cond)
     }
     func letTasksRun(passes: Int = 4) async throws {
       await settleTasks(limit: .milliseconds(20 * passes + 10))
@@ -370,56 +351,51 @@ typealias HostLog = ActionLog
       }
     }
     var firstTextField: NSTextField? {
-      allViews.lazy.compactMap { $0 as? NSTextField }.first { $0.isEditable }
+      allViews.lazy.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
     }
-    func firstSwitch() throws -> NSControl { try #require(switches.first) }
-    func firstPopUp() throws -> NSPopUpButton { try #require(popUps.first) }
-    func firstField() throws -> NSTextField { try #require(textFields.first) }
-    func firstSecure() throws -> NSSecureTextField { try #require(secureFields.first) }
-    func firstSearch() throws -> NSSearchField { try #require(searchFields.first) }
-    func fill(_ placeholder: String, _ text: String) throws {
-      try replaceText(
-        in: try #require(textFields.first { $0.placeholderString == placeholder }), with: text)
+    func firstSwitch() throws -> NSControl { try req(switches.first) }
+    func firstPopUp() throws -> NSPopUpButton { try req(popUps.first) }
+    func firstField() throws -> NSTextField { try req(textFields.first) }
+    func firstSecure() throws -> NSSecureTextField { try req(secureFields.first) }
+    func firstSearch() throws -> NSSearchField { try req(searchFields.first) }
+    func fill(_ holder: String, _ text: String) throws {
+      try replaceText(in: req(textFields.first { $0.placeholderString == holder }), with: text)
     }
-    func fillField(_ text: String) throws { try replaceText(in: try firstField(), with: text) }
+    func fillField(_ text: String) throws { try replaceText(in: firstField(), with: text) }
     var fields: [NSTextField] {
       let root = activeWindow.contentView
       return views(NSTextField.self).filter(\.isEditable).sorted {
-        $0.convert($0.bounds, to: root).minY < $1.convert($1.bounds, to: root).minY
+        $0.frameIn(root).minY < $1.frameIn(root).minY
       }
     }
-    func focusEditor() {
-      if let textView { _ = window.makeFirstResponder(textView) }
-      settle(0.05)
-    }
+    func focusEditor() { _ = (textView.map { window.makeFirstResponder($0) }, settle(0.05)) }
     private var freshControls: [CGRect] {
       controlFrames { view in
         (view as? ComposerActionButton)?.isEnabled == true
           || (view as? ComposerEditorButtonView)?.isEnabled == true
           || (view as? MacDecisionButton)?.isEnabled == true
           || (view as? MacApprovalSummaryButton)?.isEnabled == true
-          || ((view as? MacPressButton)?.accessibilityIdentifier().hasPrefix("draft-attachment-")
-            == true)
+          || ((view as? MacPressButton)?.axID.hasPrefix("draft-attachment-") == true)
       }
     }
     var menus: [CGRect] {
       let root = activeWindow.contentView
       return allViews.filter {
-        !$0.isHiddenOrHasHiddenAncestor
+        $0.isVis
           && ($0 is NSPopUpButton
             || (($0 as? NSButton)?.isEnabled == true && $0.accessibilityRole() == .popUpButton))
-      }.map { $0.convert($0.bounds, to: root) }.sorted {
+      }.map { $0.frameIn(root) }.sorted {
         abs($0.midY - $1.midY) > 8 ? $0.midY < $1.midY : $0.minX < $1.minX
       }
     }
     var buttons: [CGRect] {
-      let current = menus
-      return freshControls.filter { control in !current.contains { $0.intersects(control) } }
+      let cur = menus
+      return freshControls.filter { ctl in !cur.contains { $0.intersects(ctl) } }
     }
     var chips: [CGRect] {
       guard let editor = textView?.enclosingScrollView else { return [] }
-      let bottom = editor.convert(editor.bounds, to: activeWindow.contentView).maxY
-      let appKit = menus.filter { menu in !freshControls.contains { $0.intersects(menu) } }
+      let bottom = editor.frameIn(activeWindow.contentView).maxY
+      let appKit = menus.filter { mnu in !freshControls.contains { $0.intersects(mnu) } }
       return (freshControls + appKit).filter { $0.minY > bottom + 6 }.sorted { $0.minX < $1.minX }
     }
     var buttonFrames: [CGRect] { buttonFrames(including: { _ in false }) }
@@ -428,161 +404,133 @@ typealias HostLog = ActionLog
       let excluded =
         (switches + textFields + secureFields + searchFields + popUps + segmentedControls
         + allViews.filter { $0 is NSStepper || $0 is NSDatePicker }
-        + views(NSButton.self).filter { !$0.isEnabled }).map { $0.convert($0.bounds, to: root) }
-      return controlFrames(including: matches).filter { frame in
-        !excluded.contains { $0.contains(frame.center) }
+        + views(NSButton.self).filter { !$0.isEnabled }).map { $0.frameIn(root) }
+      return controlFrames(including: matches).filter { frm in
+        !excluded.contains { $0.contains(frm.center) }
       }
     }
-    func clickPoint(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY + 0.5) }
-    private func frame(at index: Int, in frames: [CGRect], label: String) throws -> CGRect {
-      try #require(frames.indices.contains(index) ? frames[index] : nil, "\(label) \(index)")
+    func clickPoint(_ frm: CGRect) -> CGPoint { pos(frm.midX, frm.midY + 0.5) }
+    private func frame(at idx: Int, in frms: [CGRect], label: String) throws -> CGRect {
+      try req(frms.indices.contains(idx) ? frms[idx] : nil, "\(label) \(idx)")
     }
-    func clickButton(at index: Int) throws {
-      try click(try frame(at: index, in: buttonFrames, label: "button").center)
+    func clickButton(at idx: Int) throws {
+      try click(frame(at: idx, in: buttonFrames, label: "button").center)
     }
-    func tapButton(_ index: Int) throws {
-      try click(clickPoint(try frame(at: index, in: buttons, label: "button")))
+    func tapButton(_ idx: Int) throws {
+      try click(clickPoint(frame(at: idx, in: buttons, label: "button")))
     }
-    func tapButton(fromEnd offset: Int) throws {
-      let frames = buttons
-      try click(clickPoint(try frame(at: frames.count - 1 - offset, in: frames, label: "button")))
+    func tapButton(fromEnd off: Int) throws {
+      let frms = buttons
+      try click(clickPoint(frame(at: frms.count - 1 - off, in: frms, label: "button")))
     }
-    func menu(at index: Int) throws -> NSMenu {
-      try openMenu(clickPoint(try frame(at: index, in: menus, label: "menu")))
+    func menu(at idx: Int) throws -> NSMenu {
+      try openMenu(clickPoint(frame(at: idx, in: menus, label: "menu")))
     }
-    func openMenu(_ popUp: NSView) throws -> NSMenu {
-      try openMenu(popUp.convert(popUp.bounds, to: activeWindow.contentView).center)
+    func openMenu(_ pop: NSView) throws -> NSMenu {
+      try openMenu(pop.frameIn(activeWindow.contentView).center)
     }
-    func openMenu(control index: Int) throws -> NSMenu {
-      try openMenu(try frame(at: index, in: controlFrames, label: "control").center)
+    func openMenu(control idx: Int) throws -> NSMenu {
+      try openMenu(frame(at: idx, in: controlFrames, label: "control").center)
     }
-    func choose(_ title: String, inPopUp popUp: NSView) throws {
-      try choose(title, in: try openMenu(popUp))
+    func choose(_ val: String, inPopUp pop: NSView) throws { try choose(val, in: openMenu(pop)) }
+    func choose(_ title: String, inPopUpTitled cur: String) throws {
+      try choose(title, inPopUp: req(popUps.first { $0.title == cur }, "no picker \(cur)"))
     }
-    func choose(_ title: String, inPopUpTitled current: String) throws {
-      try choose(
-        title, inPopUp: try #require(popUps.first { $0.title == current }, "no picker \(current)"))
-    }
-    func titles(inPopUp popUp: NSView) throws -> [String] { try openMenu(popUp).items.map(\.title) }
-    func typeIntoField(_ text: String) throws {
-      try click(try #require(firstTextField))
-      try type(text)
-    }
-    func type(_ text: String, intoField index: Int) throws {
+    func titles(inPopUp pop: NSView) throws -> [String] { try openMenu(pop).items.map(\.title) }
+    func type(_ text: String, intoField idx: Int) throws {
       let found = fields
-      try #require(found.indices.contains(index), "field \(index)")
-      _ = activeWindow.makeFirstResponder(found[index])
-      settle(0.05)
-      try type(text)
+      try #require(found.indices.contains(idx), "field \(idx)")
+      _ = (activeWindow.makeFirstResponder(found[idx]), settle(0.05), try type(text))
     }
-    func replaceText(in field: NSTextField, with text: String) throws {
-      try click(field)
-      field.currentEditor()?.selectAll(nil)
-      if text.isEmpty { try press(keyCode: 51, characters: "\u{7F}") } else { try type(text) }
-      settle(0.02)
+    func replaceText(in fld: NSTextField, with txt: String) throws {
+      _ = (try click(fld), fld.currentEditor()?.selectAll(nil))
+      _ = (try txt.isEmpty ? press(keyCode: 51, characters: "\u{7F}") : type(txt), settle(0.02))
     }
     func step(_ picker: NSDatePicker, element: Int = 0, upward: Bool) throws {
-      let frame = picker.convert(picker.bounds, to: activeWindow.contentView)
-      try click(CGPoint(x: frame.minX + 8, y: frame.midY))
+      let frm = picker.frameIn(activeWindow.contentView)
+      try click(pos(frm.minX + 8, frm.midY))
       for _ in 0..<element { try press(keyCode: 124, characters: "\u{F703}") }
       try press(keyCode: upward ? 126 : 125, characters: upward ? "\u{F700}" : "\u{F701}")
       settle()
     }
-    func set(_ control: NSControl, isOn: Bool) throws {
-      let frame = control.convert(control.bounds, to: activeWindow.contentView)
-      try click(CGPoint(x: isOn ? frame.maxX - 6 : frame.minX + 6, y: frame.midY))
+    func set(_ ctrl: NSControl, isOn: Bool) throws {
+      let frm = ctrl.frameIn(activeWindow.contentView)
+      try click(pos(isOn ? frm.maxX - 6 : frm.minX + 6, frm.midY))
     }
-    func click(segment index: Int, of control: NSSegmentedControl) throws {
-      let frame = control.convert(control.bounds, to: activeWindow.contentView)
-      try click(
-        CGPoint(
-          x: frame.minX + frame.width / CGFloat(control.segmentCount) * (CGFloat(index) + 0.5),
-          y: frame.midY))
+    func click(segment idx: Int, of ctrl: NSSegmentedControl) throws {
+      let frm = ctrl.frameIn(activeWindow.contentView)
+      let xPos = frm.minX + frm.width / CGFloat(ctrl.segmentCount) * (CGFloat(idx) + 0.5)
+      try click(pos(xPos, frm.midY))
     }
     func scrollToEnd() {
       guard
-        let scroll = views(NSScrollView.self).max(by: {
+        let scr = views(NSScrollView.self).max(by: {
           ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0)
         })
       else { return }
-      let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height)
-      scroll.scrollTo(NSPoint(x: 0, y: maxY))
-      settle(0.1)
+      let maxY = max(0, (scr.documentView?.frame.height ?? 0) - scr.contentView.bounds.height)
+      _ = (scr.scrollTo(pos(0, maxY)), settle(0.1))
     }
-    func pressShortcut(
-      keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags
-    ) throws -> Bool {
-      let event = try #require(
+    func pressShortcut(keyCode: UInt16, characters: String, modifiers: Mod) throws -> Bool {
+      let evt = try req(
         NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: modifiers,
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, characters: characters, charactersIgnoringModifiers: characters,
           isARepeat: false, keyCode: keyCode))
-      let handled = window.performKeyEquivalent(with: event)
-      settle(0.05)
-      return handled
+      return also({ settle(0.05) }, window.performKeyEquivalent(with: evt))
     }
-    func pressReturn(_ modifiers: NSEvent.ModifierFlags = []) throws {
-      try press(keyCode: ComposerKey.returnKey, characters: "\r", modifiers: modifiers)
+    private func key(_ cod: UInt16, _ chr: String, _ mod: Mod = []) throws {
+      try press(keyCode: cod, characters: chr, modifiers: mod)
     }
-    func pressTab(_ modifiers: NSEvent.ModifierFlags = []) throws {
-      try press(keyCode: ComposerKey.tab, characters: "\t", modifiers: modifiers)
-    }
-    func pressEscape() throws { try press(keyCode: ComposerKey.escape, characters: "\u{1B}") }
-    func pressUp(_ modifiers: NSEvent.ModifierFlags = []) throws {
-      try press(keyCode: 126, characters: "\u{F700}", modifiers: modifiers.union(.function))
-    }
-    func pressDown(_ modifiers: NSEvent.ModifierFlags = []) throws {
-      try press(keyCode: 125, characters: "\u{F701}", modifiers: modifiers.union(.function))
-    }
+    func pressReturn(_ mods: Mod = []) throws { try key(36, "\r", mods) }
+    func pressTab(_ mods: Mod = []) throws { try key(48, "\t", mods) }
+    func pressEscape() throws { try key(53, "\u{1B}") }
+    func pressUp(_ mods: Mod = []) throws { try key(126, "\u{F700}", mods.union(.function)) }
+    func pressDown(_ mods: Mod = []) throws { try key(125, "\u{F701}", mods.union(.function)) }
     func center(ofRow row: Int) throws -> CGPoint {
-      let table = try #require(list)
-      return table.convert(table.rect(ofRow: row), to: activeWindow.contentView).center
+      let tbl = try req(list)
+      return tbl.convert(tbl.rect(ofRow: row), to: activeWindow.contentView).center
     }
     func selectRow(_ row: Int) throws {
-      try #require(list).selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-      settle()
+      let tbl = try req(list)
+      _ = (tbl.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false), settle())
     }
-    func menu(ofRow row: Int) throws -> NSMenu? { try contextMenu(at: try center(ofRow: row)) }
-    func rowMenu(_ row: Int) throws -> NSMenu { try #require(try menu(ofRow: row)) }
+    func menu(ofRow row: Int) throws -> NSMenu? { try contextMenu(at: center(ofRow: row)) }
+    func rowMenu(_ row: Int) throws -> NSMenu { try req(menu(ofRow: row)) }
     func hoverTab(_ id: String) throws {
-      try #require(drawnViews.compactMap { $0 as? MacTabStripButton }.first { $0.tabID == id })
-        .hoveredByPointer(true)
-      settle()
+      let btn = try req(drawnViews.compactMap { $0 as? MacTabStripButton }.first { $0.tabID == id })
+      _ = (try btn.hoveredByPointer(true), settle())
     }
     func tabButton(_ id: String) throws -> NSButton {
-      try #require(
-        drawnViews.compactMap { $0 as? NSButton }.first {
-          $0.accessibilityIdentifier() == id && !$0.isHiddenOrHasHiddenAncestor
-        }, "missing tab button '\(id)'")
+      try req(
+        drawnViews.compactMap { $0 as? NSButton }.first { $0.axID == id && $0.isVis },
+        Comment(rawValue: id))
     }
     var tabControlFrames: [CGRect] {
       drawnViews.compactMap { view -> CGRect? in
-        guard let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor else {
-          return nil
-        }
-        let id = button.accessibilityIdentifier()
+        guard let btn = view as? NSButton, btn.isVis else { return nil }
+        let id = btn.axID
         guard
           ["tab-new", "tab-overview", "tab-toggle-split", "arrange-panes"].contains(id)
             || id.hasPrefix("tab-close-") || id.hasPrefix("tab-view-mode-")
         else { return nil }
-        let visible = button.bounds.intersection(button.visibleRect)
-        return visible.isEmpty ? nil : button.convert(visible, to: host)
+        let vis = btn.bounds.intersection(btn.visibleRect)
+        return vis.isEmpty ? nil : btn.convert(vis, to: host)
       }.sorted { $0.midX < $1.midX }
     }
-    func clickTabControl(at index: Int) throws {
-      try click(try frame(at: index, in: tabControlFrames, label: "tab control").center)
+    func clickTabControl(at idx: Int) throws {
+      try click(frame(at: idx, in: tabControlFrames, label: "tab control").center)
     }
     func firstContextMenu(step: CGFloat = 12) throws -> NSMenu? {
       for row in stride(from: step / 2, to: host.bounds.height, by: step) {
         for col in stride(from: step / 2, to: host.bounds.width, by: step) {
-          if let menu = try contextMenu(at: CGPoint(x: col, y: row)) { return menu }
+          if let menu = try contextMenu(at: pos(col, row)) { return menu }
         }
       }
       return nil
     }
   }
-
   @MainActor final class DraggingInfoStub: NSObject, NSDraggingInfo {
     let draggingDestinationWindow: NSWindow?
     let draggingLocation: NSPoint
@@ -596,9 +544,9 @@ typealias HostLog = ActionLog
     var springLoadingHighlight: NSSpringLoadingHighlight { .none }
     init(window: NSWindow?, location: NSPoint, string: String) {
       (draggingDestinationWindow, draggingLocation) = (window, location)
-      draggingPasteboard = NSPasteboard(name: .init("DraggingInfoStub-\(UUID())"))
-      draggingPasteboard.clearContents()
-      draggingPasteboard.setString(string, forType: .string)
+      let pbd = NSPasteboard(name: .init("DraggingInfoStub-\(UUID())"))
+      draggingPasteboard = pbd
+      _ = (pbd.clearContents(), pbd.setString(string, forType: .string))
     }
     func slideDraggedImage(to screenPoint: NSPoint) {}
     func enumerateDraggingItems(
@@ -608,15 +556,16 @@ typealias HostLog = ActionLog
     ) {}
     func resetSpringLoading() {}
   }
-
   @MainActor enum MessageTextFixture {
     static let ramp = TypeRamp(body: TypeRamp.defaultBody)
-    static var style: MessageTextStyle {
-      MessageTextStyle(environment: NativeViewContext(), code: MessageCodeFont())
+    static var style: MessageTextStyle { style() }
+    static func style(_ env: Ctx = .init()) -> MessageTextStyle {
+      .init(environment: env, code: MessageCodeFont())
     }
-    static func document(_ markdown: String) -> MessageTextDocument {
-      var builder = MessageTextBuilder(palette: MessageTextPalette(style))
-      return builder.document(MarkdownParser.parse(markdown))
+    static var palette: MessageTextPalette { MessageTextPalette(style) }
+    static func document(_ src: String) -> MessageTextDocument {
+      var bld = MessageTextBuilder(palette: palette)
+      return bld.document(MarkdownParser.parse(src))
     }
     static func offset(of word: String, in text: NSAttributedString, after: String? = nil) -> Int {
       let str = text.string
@@ -625,87 +574,77 @@ typealias HostLog = ActionLog
         str.utf16.distance(from: str.startIndex, to: $0.lowerBound)
       } ?? -1
     }
-    static func value<Value>(
-      _ key: NSAttributedString.Key, at offset: Int, in text: NSAttributedString, as _: Value.Type
-    ) -> Value? {
-      offset >= 0 && offset < text.length
-        ? unsafe text.attribute(key, at: offset, effectiveRange: nil) as? Value : nil
+    static func value<T>(
+      _ key: NSAttributedString.Key, at off: Int, in text: NSAttributedString, as _: T.Type
+    ) -> T? {
+      guard off >= 0, off < text.length else { return nil }
+      return unsafe text.attribute(key, at: off, effectiveRange: nil) as? T
     }
-    static func value<Value>(
-      _ key: NSAttributedString.Key, at word: String, in text: NSAttributedString,
-      as type: Value.Type
-    ) -> Value? { value(key, at: offset(of: word, in: text), in: text, as: type) }
-    static func font(at offset: Int, in text: NSAttributedString) -> NSFont? {
-      value(.font, at: offset, in: text, as: NSFont.self)
+    static func value<T>(
+      _ key: NSAttributedString.Key, at word: String, in text: NSAttributedString, as type: T.Type
+    ) -> T? { value(key, at: offset(of: word, in: text), in: text, as: type) }
+    static func font(at off: Int, in text: NSAttributedString) -> NSFont? {
+      value(.font, at: off, in: text, as: NSFont.self)
     }
     static func font(at word: String, in text: NSAttributedString) -> NSFont? {
       font(at: offset(of: word, in: text), in: text)
     }
-    static func paragraph(at offset: Int, in text: NSAttributedString) -> NSParagraphStyle? {
-      value(.paragraphStyle, at: offset, in: text, as: NSParagraphStyle.self)
+    static func paragraph(at off: Int, in text: NSAttributedString) -> NSParagraphStyle? {
+      value(.paragraphStyle, at: off, in: text, as: NSParagraphStyle.self)
     }
     static func weight(of font: NSFont) -> CGFloat {
       ((font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any])?[.weight]
         as? CGFloat) ?? 0
     }
-    static func contentViews(in screen: OffscreenWindow<NSView>) -> [MessageTextContentView] {
-      screen.views(MessageTextContentView.self)
-        .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+    static func contentViews(in scr: Win) -> [MessageTextContentView] {
+      scr.views(MessageTextContentView.self).sorted { $0.frameIn().maxY > $1.frameIn().maxY }
     }
   }
-
   @MainActor @Observable final class ComposerScreenModel {
     var draft: String
     var state: ComposerViewState
     var focusRequest = 0
     init(draft: String = "", state: ComposerViewState) { (self.draft, self.state) = (draft, state) }
   }
-
-  @MainActor enum DictationStub {
-    static var (count, isAccepted) = (0, true)
-    private static var isInstalled = false
-    private typealias SendAction =
+  @MainActor private enum DictationStub {
+    static var (count, isInstalled) = (0, false)
+    private typealias SendAct =
       @convention(c) (NSApplication, Selector, Selector, Any?, Any?) -> Bool
-    nonisolated(unsafe) private static var originalSendAction: IMP?
+    nonisolated(unsafe) private static var orig: IMP?
     static func install() {
       guard !isInstalled else { return }
       isInstalled = true
       guard
         let method = unsafe class_getInstanceMethod(
           NSApplication.self, #selector(NSApplication.sendAction(_:to:from:)))
-      else { preconditionFailure("NSApplication has no sendAction:to:from:") }
-      unsafe originalSendAction = unsafe method_getImplementation(method)
-      let replacement: SendAction = { app, name, action, target, sender in
+      else { preconditionFailure("no sendAction") }
+      unsafe orig = unsafe method_getImplementation(method)
+      let repl: SendAct = { app, name, action, target, sender in
         if action == NSSelectorFromString("startDictation:") {
-          return MainActor.assumeIsolated {
-            guard Self.isAccepted else { return false }
-            Self.count += 1
-            return true
-          }
+          return MainActor.assumeIsolated { also({ Self.count += 1 }, true) }
         }
-        return unsafe unsafeBitCast(Self.originalSendAction, to: SendAction.self)(
-          app, name, action, target, sender)
+        return unsafe unsafeBitCast(Self.orig, to: SendAct.self)(app, name, action, target, sender)
       }
-      unsafe method_setImplementation(method, unsafeBitCast(replacement, to: IMP.self))
+      unsafe method_setImplementation(method, unsafeBitCast(repl, to: IMP.self))
     }
   }
-
   @MainActor final class ComposerActionLog {
     var events: [String] = []
     var attachments: [ComposerAttachmentInput] = []
     var lastQueued: String?
     var prompts: [String] = []
     init() { DictationStub.install() }
-    func take() -> [String] {
-      defer { events.removeAll() }
-      return events
+    func take() -> [String] { also({ events.removeAll() }, events) }
+    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
+      .exp(self.take() == want, loc)
     }
+    func none(loc: Loc = #_sourceLocation) -> UIStep { .exp(self.events.isEmpty, loc) }
     private func rec(_ name: String) -> @MainActor () -> Void { { [self] in events.append(name) } }
-    private func rec<Value>(_ name: String) -> @MainActor (Value) -> Void {
+    private func rec<T>(_ name: String) -> @MainActor (T) -> Void {
       { [self] in events.append("\(name):\($0)") }
     }
     var actions: ComposerActions {
-      var extras = ComposerExtraActions(
+      var ext = ComposerExtraActions(
         selectHost: { [self] in events.append("host:\($0.id)") }, connectHost: rec("connectHost"),
         selectApprovalMode: { [self] in events.append("mode:\($0.id)") },
         newSideChat: rec("sideChat"), setGoal: rec("goal"), togglePlan: rec("plan"),
@@ -713,19 +652,17 @@ typealias HostLog = ActionLog
         sendQueuedNow: { [self] in events.append("sendNow:\($0.id)") },
         removeQueued: { [self] in events.append("remove:\($0.id)") },
         moveQueued: { [self] in events.append("move:\(Array($0)):\($1)") },
-        recallPrevious: { [self] in
-          events.append("recallPrevious")
-          return prompts.last
-        }, queueDraft: rec("queueDraft"), reconnect: rec("reconnect"),
+        recallPrevious: { [self] in also({ events.append("recallPrevious") }, prompts.last) },
+        queueDraft: rec("queueDraft"), reconnect: rec("reconnect"),
         dismissCommandNotice: rec("dismissNotice"), createAgent: rec("createAgent"),
         importAgentBundle: rec("importBundle"))
-      extras.indicators = ComposerIndicatorActions(
+      ext.indicators = .init(
         openPullRequests: rec("pullRequests"), openSubagent: rec("subagent"),
         openGoal: rec("openGoal"))
-      (extras.attachMention, extras.removeMention) = (rec("attachMention"), rec("removeMention"))
-      extras.quotes = ComposerQuoteActions(
+      (ext.attachMention, ext.removeMention) = (rec("attachMention"), rec("removeMention"))
+      ext.quotes = .init(
         remove: rec("removeQuote"), editLead: { [self] in events.append("lead:\($0):\($1)") })
-      (extras.setSmartRouting, extras.restoreUnsent) = (rec("smartRouting"), rec("restoreUnsent"))
+      (ext.setSmartRouting, ext.restoreUnsent) = (rec("smartRouting"), rec("restoreUnsent"))
       return ComposerActions(
         send: rec("send"), interrupt: rec("stop"),
         addAttachments: { [self] in attachments.append(contentsOf: $0) },
@@ -734,29 +671,21 @@ typealias HostLog = ActionLog
         selectModel: { [self] in events.append("model:\($0 ?? "default")") },
         selectEffort: { [self] in events.append("effort:\($0 ?? "default")") },
         selectAgent: rec("agent"), acknowledgeUncertainDelivery: rec("acknowledge"),
-        dismissDeliveryError: rec("dismissDelivery"), extras: extras)
+        dismissDeliveryError: rec("dismissDelivery"), extras: ext)
     }
     var history: ComposerHistoryActions {
-      ComposerHistoryActions(
+      .init(
         prompts: { [self] in prompts },
-        takeLastQueued: { [self] in
-          defer { lastQueued = nil }
-          return lastQueued
-        }, sendAllQueued: rec("sendAll"))
+        takeLastQueued: { [self] in also({ lastQueued = nil }, lastQueued) },
+        sendAllQueued: rec("sendAll"))
     }
   }
-
-  @MainActor final class ComposerScreen: NativeSlot {
+  @MainActor private final class ComposerScreen: NativeSlot {
     private let changes = NativeObservation()
-    init(
-      model: ComposerScreenModel, actions: ComposerActions, owner: CommandReturnOwner? = nil,
-      layout: ComposerLayoutStyle = .platformDefault, layoutWidth: LayoutWidth = .regular
-    ) {
+    init(model: ComposerScreenModel, actions: ComposerActions, owner: CommandReturnOwner?) {
       super.init(frame: .zero)
-      var ctx = NativeViewContext(view: self)
-      (ctx.commandReturnOwner, ctx.composerLayoutStyle, ctx.layoutWidth) = (
-        owner, layout, layoutWidth
-      )
+      var env = Ctx(view: self)
+      env.commandReturnOwner = owner
       let draft = NativeValue(get: { model.draft }, set: { model.draft = $0 })
       changes.start(
         {
@@ -765,87 +694,74 @@ typealias HostLog = ActionLog
         },
         deliver: { [weak self] src in
           guard let self else { return }
-          if let content { src.update(content, in: ctx) } else { content = src.makeView(in: ctx) }
+          if let content { src.update(content, in: env) }
+          if content == nil { content = src.makeView(in: env) }
         })
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func arrange(in rect: CGRect) {
       guard let content else { return }
-      let height = min(rect.height, content.contentSizeThatFits(width: rect.width).height)
-      content.place(in: CGRect(x: 0, y: rect.maxY - height, width: rect.width, height: height))
+      let hgt = min(rect.height, content.contentSizeThatFits(width: rect.width).height)
+      content.place(in: box(0, rect.maxY - hgt, rect.width, hgt))
     }
   }
-
   @MainActor func withComposer(
     _ model: ComposerScreenModel, _ actions: ComposerActions, owner: CommandReturnOwner? = nil,
-    appearance: NSAppearance.Name = .darkAqua,
-    _ body: (OffscreenWindow<NSView>) async throws -> Void
+    appearance: NSAppearance.Name = .darkAqua, _ body: (Win) async throws -> Void
   ) async throws {
     try await withWindow(
       ComposerScreen(model: model, actions: actions, owner: owner), appearance: appearance,
       resetSideEffects: false
-    ) { screen in
-      screen.focusEditor()
-      screen.settle()
-      try await body(screen)
-    }
+    ) { scr in _ = (scr.focusEditor(), scr.settle(), try await body(scr)) }
   }
-
   @MainActor final class ComposerSheetHost: NativeLayoutView {
-    init(
-      size: CGSize = CGSize(width: 580, height: 540),
-      sheet: @escaping @MainActor (NativeViewContext) -> NSView
-    ) {
+    init(size: CGSize = dim(580, 540), sheet: @escaping @MainActor (Ctx) -> NSView) {
       super.init(frame: .zero)
       attachmentDidChange = { [weak self] attached in
         guard let self, attached else { return }
-        NativeViewContext(view: self).presentSheet("", size: size, showsDone: false, content: sheet)
+        Ctx(view: self).presentSheet("", size: size, showsDone: false, content: sheet)
       }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
   }
-
-  @MainActor func withWindow<Result>(
+  @MainActor func withWindow<Res>(
     _ view: NSView, width: CGFloat = 700, height: CGFloat = 600,
     appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (OffscreenWindow<NSView>) throws -> Result
-  ) rethrows -> Result {
-    if resetSideEffects { SystemSideEffects.reset() }
-    let screen = OffscreenWindow(
-      view, width: width, height: height, appearance: appearance, styleMask: styleMask)
-    defer { screen.close() }
-    return try body(screen)
+    resetSideEffects: Bool = true, _ body: (Win) throws -> Res
+  ) rethrows -> Res {
+    if resetSideEffects { Side.reset() }
+    let scr = Win(view, width: width, height: height, appearance: appearance, styleMask: styleMask)
+    defer { scr.close() }
+    return try body(scr)
   }
-  @MainActor func withWindow<Result>(
+  @MainActor func withWindow<Res>(
     _ view: NSView, width: CGFloat = 700, height: CGFloat = 600,
     appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (OffscreenWindow<NSView>) async throws -> Result
-  ) async rethrows -> Result {
-    if resetSideEffects { SystemSideEffects.reset() }
-    let screen = OffscreenWindow(
-      view, width: width, height: height, appearance: appearance, styleMask: styleMask)
-    defer { screen.close() }
-    return try await body(screen)
+    resetSideEffects: Bool = true, _ body: (Win) async throws -> Res
+  ) async rethrows -> Res {
+    if resetSideEffects { Side.reset() }
+    let scr = Win(view, width: width, height: height, appearance: appearance, styleMask: styleMask)
+    defer { scr.close() }
+    return try await body(scr)
   }
-  @MainActor func withSlot<Result>(
+  @MainActor func withSlot<Res>(
     _ view: NSView = NSView(), width: CGFloat = 700, height: CGFloat = 600,
     appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (OffscreenWindow<NSView>) throws -> Result
-  ) rethrows -> Result {
+    resetSideEffects: Bool = true, _ body: (Win) throws -> Res
+  ) rethrows -> Res {
     try withWindow(
       ViewSlot(view), width: width, height: height, appearance: appearance, styleMask: styleMask,
       resetSideEffects: resetSideEffects, body)
   }
-  @MainActor func withSlot<Result>(
+  @MainActor func withSlot<Res>(
     _ view: NSView = NSView(), width: CGFloat = 700, height: CGFloat = 600,
     appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (OffscreenWindow<NSView>) async throws -> Result
-  ) async rethrows -> Result {
+    resetSideEffects: Bool = true, _ body: (Win) async throws -> Res
+  ) async rethrows -> Res {
     try await withWindow(
       ViewSlot(view), width: width, height: height, appearance: appearance, styleMask: styleMask,
       resetSideEffects: resetSideEffects, body)
   }
-
   @MainActor func axInfo(under root: NSObject) -> [String: String] {
     var map: [String: String] = [:]
     axWalk(roots: [root]) { obj in
@@ -856,136 +772,132 @@ typealias HostLog = ActionLog
     }
     return map
   }
-
   @MainActor func settingsFormRoot<Pane: SettingsContent>(
     store: UserDefaults, scheme: InterfaceScheme? = nil, _ pane: Pane
   ) -> NSView {
     let root = NativeLayoutView(frame: .zero)
-    var ctx = NativeViewContext(view: root)
-    ctx.settingsDefaults = store
-    if let scheme { ctx.colorScheme = scheme }
+    var env = Ctx(view: root)
+    env.settingsDefaults = store
+    if let scheme { env.colorScheme = scheme }
     root.addSubview(
-      NativeScrollPane(content: NativeStack(insets: .init(20), views: [pane.makeView(in: ctx)])))
+      NativeScrollPane(content: NativeStack(insets: .init(20), views: [pane.makeView(in: env)])))
     return root
   }
-
   extension WorkspaceSlots {
     static var filled: WorkspaceSlots {
-      WorkspaceSlots(
-        files: NSTextField(labelWithString: "files slot"),
-        changes: NSTextField(labelWithString: "changes slot"),
-        search: NSTextField(labelWithString: "search slot"),
-        agents: NSTextField(labelWithString: "agents slot"))
+      .init(
+        files: lbl("files slot"), changes: lbl("changes slot"), search: lbl("search slot"),
+        agents: lbl("agents slot"))
     }
   }
-
   struct UIStep {
-    let apply: @MainActor (OffscreenWindow<NSView>) async throws -> Void
+    let apply: StepAct
+    private static func each<T>(_ seq: [T], _ act: @escaping @MainActor (Win, T) throws -> Void)
+      -> Self
+    { Self { for item in seq { try act($0, item) } } }
+    private static func shw(_ inc: [String], _ hid: [String], _ loc: Loc) -> Self {
+      Self { try $0.expectShows(all: inc, hidden: hid, sourceLocation: loc) }
+    }
     static func show(_ view: NSView) -> Self { Self { $0.show(view) } }
-    static func tap(_ indices: Int...) -> Self {
-      Self { for idx in indices { try $0.tapButton(idx) } }
+    static func showA(_ view: NSView) -> Self { Self { await $0.showAsync(view) } }
+    static func clk(_ view: NSView) -> Self { Self { try $0.click(view) } }
+    static func clkPt(_ pnt: CGPoint) -> Self { Self { try $0.click(pnt) } }
+    static func resz(_ wid: CGFloat, _ hgt: CGFloat) -> Self { Self { $0.resize(wid, hgt) } }
+    static func chs(_ ttl: String, _ mnu: NSMenu) -> Self { Self { try $0.choose(ttl, in: mnu) } }
+    static func run(_ act: @escaping @MainActor () throws -> Void) -> Self {
+      Self { _ in try act() }
     }
-    static func tapEnd(_ offset: Int) -> Self { Self { try $0.tapButton(fromEnd: offset) } }
-    static func btn(_ indices: Int...) -> Self {
-      Self { for idx in indices { try $0.clickButton(at: idx) } }
+    static func run(_ dur: Int = 60) -> Self {
+      Self { await $0.settleTasks(limit: .milliseconds(dur)) }
     }
-    static func ctl(_ indices: Int...) -> Self {
-      Self { for idx in indices { try $0.clickControl(at: idx) } }
+    static func tap(_ seq: Int...) -> Self { each(seq) { try $0.tapButton($1) } }
+    static func tapEnd(_ off: Int) -> Self { Self { try $0.tapButton(fromEnd: off) } }
+    static func btn(_ seq: Int...) -> Self { each(seq) { try $0.clickButton(at: $1) } }
+    static func ctl(_ seq: Int...) -> Self { each(seq) { try $0.clickControl(at: $1) } }
+    static func hit(_ seq: String...) -> Self { each(seq) { try $0.clickElement($1) } }
+    static func vis(_ seq: String...) -> Self { each(seq) { try $0.clickVis($1) } }
+    static func swi(_ seq: Int...) -> Self { each(seq) { try $0.click($0.switches[$1]) } }
+    static func fld(_ txt: String) -> Self { Self { try $0.fillField(txt) } }
+    static func fldIn(_ txt: String) -> Self {
+      Self { _ = (try $0.click(req($0.firstTextField)), try $0.type(txt)) }
     }
-    static func hit(_ ids: String...) -> Self {
-      Self { for id in ids { try $0.clickElement(id) } }
+    static func fill(_ hld: String, _ txt: String) -> Self { Self { try $0.fill(hld, txt) } }
+    static func typ(_ idx: Int, _ txt: String) -> Self { Self { try $0.type(txt, intoField: idx) } }
+    static func type(_ txt: String) -> Self { Self { try $0.type(txt) } }
+    static func slp(_ sec: TimeInterval) -> Self { Self { $0.settle(sec) } }
+    static func act(_ body: @escaping StepAct) -> Self { Self(apply: body) }
+    static func has(_ txt: String..., loc: Loc = #_sourceLocation) -> Self { shw(txt, [], loc) }
+    static func not(_ txt: String..., loc: Loc = #_sourceLocation) -> Self { shw([], txt, loc) }
+    static func hasAll(_ all: [String], loc: Loc = #_sourceLocation) -> Self { shw(all, [], loc) }
+    static func see(_ inc: [String], hidden: [String], loc: Loc = #_sourceLocation) -> Self {
+      shw(inc, hidden, loc)
     }
-    static func btnID(_ id: String, visibleOnly: Bool = false) -> Self {
-      Self { try $0.clickButton(id: id, visibleOnly: visibleOnly) }
+    static func sees(_ txt: String, loc: Loc = #_sourceLocation) -> Self {
+      evn({ try $0.shows(txt) }, loc: loc)
     }
-    static func swi(_ indices: Int...) -> Self {
-      Self { for idx in indices { try $0.click($0.switches[idx]) } }
+    static func key(_ cod: UInt16, _ chr: String, _ mod: Mod = []) -> Self {
+      Self { try $0.press(keyCode: cod, characters: chr, modifiers: mod) }
     }
-    static func pop(_ item: String, _ current: String) -> Self {
-      Self { try $0.choose(item, inPopUpTitled: current) }
+    static func btnID(_ id: String) -> Self { Self { try $0.clickButton(id: id) } }
+    static func popID(_ txt: String, _ id: String) -> Self {
+      Self { try $0.choose(txt, inPopUp: $0.tabButton(id)) }
     }
-    static func pick(_ item: String) -> Self {
-      Self { try $0.choose(item, inPopUp: try $0.firstPopUp()) }
+    static func pop(_ val: String, _ cur: String) -> Self {
+      Self { try $0.choose(val, inPopUpTitled: cur) }
     }
-    static func popLast(_ item: String) -> Self {
-      Self { try $0.choose(item, inPopUp: try #require($0.popUps.last)) }
+    static func pick(_ val: String) -> Self {
+      Self { try $0.choose(val, inPopUp: $0.firstPopUp()) }
     }
-    static func mnu(_ idx: Int, _ item: String) -> Self {
-      Self { try $0.choose(item, in: try $0.menu(at: idx)) }
+    static func popLast(_ val: String) -> Self {
+      Self { try $0.choose(val, inPopUp: req($0.popUps.last)) }
+    }
+    static func mnu(_ idx: Int, _ val: String) -> Self {
+      Self { try $0.choose(val, in: $0.menu(at: idx)) }
     }
     static func seg(_ idx: Int) -> Self {
-      Self { try $0.click(segment: idx, of: try $0.first(NSSegmentedControl.self)) }
+      Self { try $0.click(segment: idx, of: $0.first(NSSegmentedControl.self)) }
     }
-    static func fld(_ text: String) -> Self { Self { try $0.fillField(text) } }
-    static func fill(_ holder: String, _ text: String) -> Self {
-      Self { try $0.fill(holder, text) }
+    static func rep(_ idx: Int, _ txt: String) -> Self {
+      Self { try $0.replaceText(in: $0.fields[idx], with: txt) }
     }
-    static func typ(_ idx: Int, _ text: String) -> Self {
-      Self { try $0.type(text, intoField: idx) }
+    static func sec(_ txt: String) -> Self {
+      Self { try $0.replaceText(in: $0.firstSecure(), with: txt) }
     }
-    static func rep(_ idx: Int, _ text: String) -> Self {
-      Self { try $0.replaceText(in: $0.fields[idx], with: text) }
+    static func srch(_ txt: String) -> Self {
+      Self { try $0.replaceText(in: $0.firstSearch(), with: txt) }
     }
-    static func type(_ text: String) -> Self { Self { try $0.type(text) } }
-    static func sec(_ text: String) -> Self {
-      Self { try $0.replaceText(in: try $0.firstSecure(), with: text) }
-    }
-    static func has(_ texts: String..., loc: SourceLocation = #_sourceLocation) -> Self {
-      Self { try $0.expectShows(all: texts, sourceLocation: loc) }
-    }
-    static func not(_ texts: String..., loc: SourceLocation = #_sourceLocation) -> Self {
-      Self { try $0.expectShows(all: [], hidden: texts, sourceLocation: loc) }
-    }
-    static func see(
-      _ shown: [String], hidden: [String], loc: SourceLocation = #_sourceLocation
-    ) -> Self { Self { try $0.expectShows(all: shown, hidden: hidden, sourceLocation: loc) } }
-    static func slp(_ sec: TimeInterval) -> Self { Self { $0.settle(sec) } }
-    static func sht(_ open: Bool = true, loc: SourceLocation = #_sourceLocation) -> Self {
-      Self { #expect($0.waitSheet(open), sourceLocation: loc) }
-    }
-    static func alr(_ ans: NSApplication.ModalResponse) -> Self {
-      Self { _ in SystemSideEffects.answer(alert: ans) }
+    static func sht(_ open: Bool = true, loc: Loc = #_sourceLocation) -> Self {
+      Self { chk($0.waitSheet(open), loc: loc) }
     }
     static func exp(
-      _ cond: @autoclosure @escaping @MainActor () throws -> Bool,
-      loc: SourceLocation = #_sourceLocation
-    ) -> Self {
-      Self { _ in
-        let ok = try cond()
-        #expect(ok, sourceLocation: loc)
-      }
-    }
-    static func evn(
-      _ cond: @escaping @MainActor (OffscreenWindow<NSView>) throws -> Bool,
-      loc: SourceLocation = #_sourceLocation
-    ) -> Self {
-      Self { win in
-        let ok = try await win.eventually { try cond(win) }
-        #expect(ok, sourceLocation: loc)
-      }
-    }
-    static func act(_ body: @escaping @MainActor (OffscreenWindow<NSView>) async throws -> Void)
+      _ cond: @autoclosure @escaping @MainActor () throws -> Bool, _ loc: Loc = #_sourceLocation,
+      loc altLoc: Loc? = nil
+    ) -> Self { Self { _ in chk(try cond(), loc: altLoc ?? loc) } }
+    static func til(
+      _ cond: @autoclosure @escaping @MainActor () throws -> Bool, loc: Loc = #_sourceLocation
+    ) -> Self { Self { chk(try await $0.eventually(cond), loc: loc) } }
+    static func evn(_ cond: @escaping @MainActor (Win) throws -> Bool, loc: Loc = #_sourceLocation)
       -> Self
-    { Self(apply: body) }
+    { Self { win in chk(try await win.eventually { try cond(win) }, loc: loc) } }
     static let (
       ret, cmdRet, esc, down, wait, tasks, drain, tick, lastBtn, lastCtl, allBtns, allTaps, swiLast,
-      endScroll
+      endScroll, alr1, alr2, blur, endSht
     ) = (
       Self { try $0.pressReturn() }, Self { try $0.pressReturn(.command) },
-      Self { try $0.pressEscape() }, Self { try $0.pressDown() },
-      Self { await $0.settleTasks() }, Self { try await $0.letTasksRun() },
-      Self { await $0.drainTasks() }, Self { $0.settle() },
-      Self { try $0.click(try #require($0.buttonFrames.last).center) },
-      Self { try $0.click(try #require($0.controlFrames.last).center) },
+      Self { try $0.pressEscape() }, Self { try $0.pressDown() }, Self { await $0.settleTasks() },
+      Self { try await $0.letTasksRun() }, Self { await $0.drainTasks() }, Self { $0.settle() },
+      Self { try $0.click(req($0.buttonFrames.last).center) },
+      Self { try $0.click(req($0.controlFrames.last).center) },
       Self { for btn in $0.buttonFrames { try $0.click(btn.center) } },
-      Self { for frame in $0.buttons { try $0.click($0.clickPoint(frame)) } },
-      Self { try $0.click(try #require($0.switches.last)) }, Self { $0.scrollToEnd() }
+      Self { for frm in $0.buttons { try $0.click($0.clickPoint(frm)) } },
+      Self { try $0.click(req($0.switches.last)) }, Self { $0.scrollToEnd() },
+      Self { _ in Side.answer(alert: .alertFirstButtonReturn) },
+      Self { _ in Side.answer(alert: .alertSecondButtonReturn) },
+      Self { _ = $0.activeWindow.makeFirstResponder(nil) },
+      Self { if let sht = $0.sheet { $0.window.endSheet(sht) } }
     )
   }
-
   extension OffscreenWindow where Content == NSView {
-    func drive(_ steps: UIStep...) async throws {
-      for step in steps { try await step.apply(self) }
-    }
+    func drive(_ steps: UIStep...) async throws { for step in steps { try await step.apply(self) } }
   }
 #endif

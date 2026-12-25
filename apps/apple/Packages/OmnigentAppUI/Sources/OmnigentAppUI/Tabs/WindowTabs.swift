@@ -26,23 +26,22 @@ public struct TabWindowContext {
     browser: (any BrowserTabHosting)? = nil,
     reportCommands: (@MainActor (TabCommandActions?) -> Void)? = nil
   ) {
-    (self.window, self.persistence, self.browser, self.reportCommands) = (
-      window, persistence, browser, reportCommands
-    )
+    (self.window, self.persistence, self.browser) = (window, persistence, browser)
+    self.reportCommands = reportCommands
   }
 }
 struct WindowTabs {
   let session: ServerSession
   let context: TabWindowContext
-  let showAll: @MainActor () -> Void
-  let fail: @MainActor (String) -> Void
+  let showAll: VoidAction
+  let fail: IDAction
   var supportsSplit = true
-  var openInNewWindow: (@MainActor (String) -> Void)?
-  var chooseNewTabSession: (@MainActor () -> Void)?
+  var openInNewWindow: IDAction?
+  var chooseNewTabSession: VoidAction?
   var preferences = UserDefaults.standard
   var groups: SessionTabGroups { session.tabs }
   var store: TabStore? { groups.current }
-  var browser: (any BrowserTabHosting)? { context.browser }
+  var browser: BrowserHost? { context.browser }
   var strip: (state: TabsState, actions: TabActions)? { store.map { (state($0), actions($0)) } }
   func state(_ store: TabStore) -> TabsState {
     TabAdapter.state(
@@ -54,13 +53,11 @@ struct WindowTabs {
       move: store.move, setPinned: store.setPinned, duplicate: { duplicate($0, in: store) },
       closeOthers: store.closeOthers, closeToRight: store.closeToRight)
     let closable = store.bulkClosableIDs
-    (actions.closeAll, actions.canCloseGroup) = (
-      store.closeAll, { keep in closable.contains { $0 != keep } }
-    )
+    actions.closeAll = store.closeAll
+    actions.canCloseGroup = { keep in closable.contains { $0 != keep } }
     if !store.closed.isEmpty {
-      (actions.reopenClosed, actions.reopenTab) = (
-        { store.reopenClosed() }, { store.reopenClosed($0) }
-      )
+      actions.reopenClosed = { store.reopenClosed() }
+      actions.reopenTab = { store.reopenClosed($0) }
     }
     if openInNewWindow != nil { actions.moveToNewWindow = { moveToNewWindow($0, from: store)?() } }
     let groups = groups
@@ -71,18 +68,15 @@ struct WindowTabs {
     }
     if supportsSplit {
       if store.tilingEnabled {
-        (actions.focusedTabID, actions.splitPane, actions.arrangePanes, actions.showTabInPane) = (
-          store.selectedID, store.splitPane, store.arrangePanes, store.showTab
-        )
-        (actions.hidePane, actions.movePane, actions.resizePane) = (
-          store.hidePane, store.movePane, store.resizePane
-        )
+        (actions.focusedTabID, actions.splitPane) = (store.selectedID, store.splitPane)
+        (actions.arrangePanes, actions.showTabInPane) = (store.arrangePanes, store.showTab)
+        (actions.hidePane, actions.movePane) = (store.hidePane, store.movePane)
+        actions.resizePane = store.resizePane
       } else {
         actions.toggleSplit = store.toggleSplit
       }
-      (actions.showInPane, actions.focusPane, actions.setSplitFraction) = (
-        store.show, store.focus, store.setSplitFraction
-      )
+      (actions.showInPane, actions.focusPane) = (store.show, store.focus)
+      actions.setSplitFraction = store.setSplitFraction
     }
     actions.newTabMenu = {
       NewTabOptions(state: newTabState, actions: newTabActions(replacing: nil))
@@ -122,9 +116,8 @@ struct WindowTabs {
       }
     }
     if supportsSplit {
-      (commands.supportsSplit, commands.hasNumberedLayout, commands.isSplit) = (
-        true, store.layout != nil, store.split != nil || store.layout != nil
-      )
+      (commands.supportsSplit, commands.hasNumberedLayout) = (true, store.layout != nil)
+      commands.isSplit = store.split != nil || store.layout != nil
       if store.tilingEnabled, let selected {
         commands.splitPane = { store.splitPane(selected.id, axis: $0) }
       }
@@ -174,8 +167,8 @@ struct WindowTabs {
       canOpenBrowser: browser != nil, terminals: terminals,
       remoteBrowserProfiles: Array(Set(profiles.map(\.name))).sorted {
         $0 == "default" || ($1 != "default" && $0 < $1)
-      }, usesRemoteChrome: chrome,
-      remoteBrowserIssue: session.remoteBrowserLaunchIssue(in: current))
+      }, usesRemoteChrome: chrome, remoteBrowserIssue: session.remoteBrowserLaunchIssue(in: current)
+    )
   }
   func newTabActions(replacing id: String?) -> NewTabPageActions {
     var actions = NewTabPageActions()
@@ -202,7 +195,7 @@ struct WindowTabs {
     {
       return actions
     }
-    let launch: @MainActor (String) -> Void = { profile in
+    let launch: IDAction = { profile in
       let target = id ?? groups.group(current).open(.newTab).id
       Task {
         await openRemoteBrowser(
@@ -368,12 +361,11 @@ struct WindowTabs {
     }
     return routes
   }
-  func routes(
-    for sessionID: String, in ownerID: String? = nil,
-    childrenApart: (@MainActor (String) -> Void)? = nil
-  ) -> ConversationTabRoutes {
+  func routes(for sessionID: String, in ownerID: String? = nil, childrenApart: IDAction? = nil)
+    -> ConversationTabRoutes
+  {
     let (groups, ownerID) = (groups, ownerID ?? sessionID)
-    let openChildTab: @MainActor (String) -> Void = {
+    let openChildTab: IDAction = {
       openChild($0, from: sessionID, in: ownerID, apart: childrenApart)
     }
     var routes = ConversationTabRoutes(
@@ -382,22 +374,19 @@ struct WindowTabs {
       openSideChat: { open(.sideChat(sessionID: sessionID, rowID: $0), in: ownerID, title: $1) },
       openSession: { openSession($0, from: sessionID, in: ownerID, openChild: openChildTab) })
     let forks = session.forkedSideChats
-    (
-      routes.openBrowserHandoff, routes.openPullRequest, routes.openPullRequestCommit,
-      routes.openChild, routes.viewChoice
-    ) = (
-      { openHandoffTab(in: $0, tabID: $1, remote: $2) },
-      { openPullRequest(in: sessionID, url: $0) },
-      { openPullRequest(in: sessionID, url: $0, commit: $1) }, openChildTab,
-      groups.viewChoice(sessionID)
-    )
-    (routes.awaitForkedSideChat, routes.openNewSideChat, routes.newTerminal) = (
-      {
-        guard let wait = awaitForkedSideChat(of: sessionID, in: ownerID) else { return nil }
-        return { forks.cancel(wait, of: sessionID) }
-      }, { openPendingSideChat(sessionID, draft: $0, sendNow: $1) },
-      asyncAction { await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID) }
-    )
+    routes.openBrowserHandoff = { openHandoffTab(in: $0, tabID: $1, remote: $2) }
+    routes.openPullRequest = { openPullRequest(in: sessionID, url: $0) }
+    routes.openPullRequestCommit = { openPullRequest(in: sessionID, url: $0, commit: $1) }
+    (routes.openChild, routes.viewChoice) = (openChildTab, groups.viewChoice(sessionID))
+    routes.awaitForkedSideChat = {
+      awaitForkedSideChat(of: sessionID, in: ownerID).map { wait in
+        { @MainActor in forks.cancel(wait, of: sessionID) }
+      }
+    }
+    routes.openNewSideChat = { openPendingSideChat(sessionID, draft: $0, sendNow: $1) }
+    routes.newTerminal = asyncAction {
+      await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID)
+    }
     if SessionChromeState.isWindowHosted {
       routes.windowPanel = windowPanel(of: ownerID, isSessionChat: sessionID == ownerID)
     }
@@ -506,7 +495,7 @@ struct WindowTabs {
       fail("The unused remote browser tab could not be closed: \(error)")
     }
   }
-  func pullRequestLauncher(replacing id: String? = nil) -> (@MainActor () -> Void)? {
+  func pullRequestLauncher(replacing id: String? = nil) -> VoidAction? {
     guard let current = groups.currentSessionID,
       session.panel(of: current)?.usesHostPullRequests == true
     else { return nil }
@@ -553,20 +542,19 @@ extension TabStore {
   }
 }
 struct ConversationTabRoutes {
-  var openHarness: @MainActor () -> Void
-  var openTerminal: @MainActor (String) -> Void
+  var openHarness: VoidAction
+  var openTerminal: IDAction
   var openSideChat: @MainActor (String, String?) -> Void
   var openNewSideChat: (@MainActor (String, Bool) -> Void)?
-  var openSession: @MainActor (String) -> Void
-  var openChild: (@MainActor (String) -> Void)?
+  var openSession: IDAction
+  var openChild: IDAction?
   var awaitForkedSideChat: (@MainActor () -> ForkedSideChats.Withdraw?)?
-  var newTerminal: (@MainActor (String?) -> Void)?
-  var openPullRequest: (@MainActor (String?) -> Void)?
+  var newTerminal, openPullRequest: (@MainActor (String?) -> Void)?
   var openPullRequestCommit: (@MainActor (_ url: String, _ sha: String) -> Void)?
-  var openBrowser: (@MainActor () -> Void)?
+  var openBrowser: VoidAction?
   var openBrowserHandoff:
     (@MainActor (_ sessionID: String, _ tabID: String, _ remote: Bool) -> Void)?
-  var applyDefaultView: (@MainActor () -> Void)?
+  var applyDefaultView: VoidAction?
   var viewChoice: SessionViewChoice?
   var windowPanel: WindowPanelRoute?
 }
@@ -580,14 +568,13 @@ extension TabOverviewPresentation: PageContent {}
 struct PullRequestTabPage: PageAdapter {
   let session: ServerSession
   let sessionID: String
-  let url: String?
-  let commit: String?
+  let url, commit: String?
   let opener: ExternalURLOpener
   let open: @MainActor (String?) -> Void
-  let openCommit: @MainActor (String) -> Void
+  let openCommit: IDAction
   var local = Local()
   final class Local {
-    let panel = NativeValue<SessionPanelStore?>.local(nil)
+    let panel = NativeValue<PanelStore?>.local(nil)
     var openedCommit = false
   }
   var identity: AnyHashable {
@@ -621,29 +608,25 @@ struct PullRequestTabPage: PageAdapter {
 }
 final class WindowTabEffects: NSObject {
   let anchor: NativeStack
-  private let overview = NativeSlot(content: nil)
-  private let picker = NativeSlot(content: nil)
-  private let presenter = TabOverviewPresenter()
-  private let showingOverview = NativeValue.local(
-    ProcessInfo.processInfo.arguments.contains("-OmnigentShowTabOverview"))
-  private let choosingSession = NativeValue.local(false)
-  private let commands = NativeObservation()
-  private let relay = FocusedActionsRelay<TabCommandActions>()
+  private let (overview, picker, presenter, relay) = (
+    Slot(), Slot(), TabOverviewPresenter(), FocusedActionsRelay<TabCommandActions>()
+  )
+  private let (showingOverview, choosingSession) = (
+    NativeValue.local(ProcessInfo.processInfo.arguments.contains("-OmnigentShowTabOverview")),
+    NativeValue.local(false)
+  )
+  private let (commands, viewed, navigation, closing) = (Watch(), Watch(), Watch(), Watch())
   private var published: TabCommandActions?
   private var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
-  private let viewed = NativeObservation()
   private var previousViewed: (sessionID: String?, focused: Bool)?
-  private let navigation = NativeObservation()
   private var previousPages: WindowPages?
-  private let closing = NativeObservation()
   private var closeTarget: TabPageOwner?
-  private var closeTask: Task<Void, Never>?
+  private var closeTask, restoration: Task<Void, Never>?
   private weak var owner: ServerSession?
-  private var restoration: Task<Void, Never>?
   struct Actions {
-    let restored: @MainActor (SidebarDestination?) -> Void
-    let report: @MainActor () -> Void
-    let rename: @MainActor (String) -> Void
+    let restored: @MainActor (NavTarget?) -> Void
+    let report: VoidAction
+    let rename: IDAction
   }
   override init() {
     anchor = NativeStack(views: [overview, picker])
@@ -658,7 +641,7 @@ final class WindowTabEffects: NSObject {
   }
   func showOverview() { showingOverview.value = true }
   func chooseNewTabSession() { choosingSession.value = true }
-  func newTabButton(in context: NativeViewContext) -> NativeView {
+  func newTabButton(in context: ViewContext) -> NativeView {
     let button = ContentAction("New Tab", symbol: "plus", iconOnly: true, in: context) {
       [weak self] in self?.chooseNewTabSession()
     }
@@ -666,8 +649,8 @@ final class WindowTabEffects: NSObject {
     return button.named("tab-new-without-session")
   }
   func update(
-    tabs: WindowTabs, selection: NativeValue<SidebarDestination?>, focused: Bool,
-    context: inout NativeViewContext, actions: Actions
+    tabs: WindowTabs, selection: NativeValue<NavTarget?>, focused: Bool, context: inout ViewContext,
+    actions: Actions
   ) {
     if owner != nil, owner !== tabs.session { stop() }
     owner = tabs.session
@@ -703,9 +686,7 @@ final class WindowTabEffects: NSObject {
       guard previousViewed.map({ $0 != current }) ?? true else { return }
       let shouldReport = owned || previousViewed != nil
       previousViewed = current
-      if shouldReport {
-        tabs.session.connection.setView(sessionID: current.0, focused: current.1)
-      }
+      if shouldReport { tabs.session.connection.setView(sessionID: current.0, focused: current.1) }
     }
     reportCommands = tabs.context.reportCommands
     commands.observe { [weak self] in
@@ -767,7 +748,7 @@ final class WindowTabEffects: NSObject {
     picker.mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), in: values)
   }
   func stop() {
-    for observer in [commands, closing, viewed, navigation] { observer.cancel() }
+    cancelAll(commands, closing, viewed, navigation)
     _ = relay.publish(nil)
     reportCommands?(nil)
     closeTask?.cancel()
@@ -782,7 +763,7 @@ final class WindowTabEffects: NSObject {
   private struct OverviewAdapter: PageAdapter {
     let tabs: WindowTabs
     let isPresented: NativeValue<Bool>
-    let renameSession: @MainActor (String) -> Void
+    let renameSession: IDAction
     var identity: AnyHashable { ObjectIdentifier(tabs.groups) }
     func render(in page: PageAdapterContent<Self>) {
       let strip = isPresented.value ? tabs.strip : nil
@@ -842,15 +823,14 @@ extension SessionTabGroups {
   var shareStore: ShareStore?
   @ObservationIgnored var hasReadPullRequests = false
   private let viewChoice: SessionViewChoice
-  private let revealChat: @MainActor () -> Void
-  init(viewChoice: SessionViewChoice, revealChat: @escaping @MainActor () -> Void) {
+  private let revealChat: VoidAction
+  init(viewChoice: SessionViewChoice, revealChat: @escaping VoidAction) {
     (self.viewChoice, self.revealChat) = (viewChoice, revealChat)
     let panel = ConversationPanelRoute()
     panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
     self.panel = panel
-    (panelIsShown, panelWidth, panelChoice) = (
-      .bind(panel, \.isShown), .bind(panel, \.preferredWidth), .bind(panel, \.choice)
-    )
+    (panelIsShown, panelWidth) = (.bind(panel, \.isShown), .bind(panel, \.preferredWidth))
+    panelChoice = .bind(panel, \.choice)
   }
   var mode: SessionViewMode {
     get { viewChoice.mode ?? .chat }
@@ -885,10 +865,8 @@ extension NativeViewContext {
   }
 }
 struct WindowPages: Equatable {
-  let selected: SidebarDestination?
-  let shown: SidebarDestination?
-  func reconcile(from previous: Self, tabs: SessionTabGroups, select: (SidebarDestination?) -> Void)
-  {
+  let selected, shown: NavTarget?
+  func reconcile(from previous: Self, tabs: SessionTabGroups, select: (NavTarget?) -> Void) {
     guard selected != shown else { return }
     // Explicit navigation wins over a tab change in the same turn.
     if selected != previous.selected { tabs.show(selected) } else { select(shown) }
@@ -931,22 +909,22 @@ struct ShellCloseTarget {
 struct ShellClosePrompt {
   let pending: NativeValue<String?>
   let targets: @MainActor (String) -> [ShellCloseTarget?]
-  let close: @MainActor (String) -> Void
-  func present(in context: NativeViewContext) async {
+  let close: IDAction
+  func present(in context: ViewContext) async {
     guard let id = pending.value, !Task.isCancelled else { return }
     let (targets, started) = (targets(id), ContinuousClock.now)
     var finished = false
     let reader = Task {
-      var readings: [ShellActivity] = []
       let tasks = targets.map { target in
-        Task { () -> ShellActivity in
+        Task {
           if let target {
             await target.store.terminals.shellActivity(target.terminalID)
           } else {
-            .unknown
+            ShellActivity.unknown
           }
         }
       }
+      var readings: [ShellActivity] = []
       await withTaskCancellationHandler {
         for task in tasks { readings.append(await task.value) }
       } onCancel: {
@@ -975,7 +953,7 @@ struct ShellClosePrompt {
       reader.cancel()
     }
   }
-  private func confirm(_ id: String, message: String, in context: NativeViewContext) {
+  private func confirm(_ id: String, message: String, in context: ViewContext) {
     let asked = context.confirm(
       "Close shell?", message: message, accept: "Close Shell", destructive: true,
       onCancel: { if pending.value == id { pending.value = nil } },

@@ -9,46 +9,39 @@ enum AutomationsMapping {
     now: Date
   ) -> AutomationsViewState {
     let all = pages.automations.value ?? []
-    let rows = arrangeAutomations(automations: all, filter: filter, sort: sort, search: search).map
-    { row($0, pages: pages, now: now) }
+    let project = { (items: [Automation]) in
+      arrangeAutomations(automations: items, filter: filter, sort: sort, search: search).map {
+        row($0, pages: pages, now: now)
+      }
+    }
     var state = AutomationsViewState(
-      rows: rows, hasAny: !all.isEmpty, isLoading: pages.automations.isLoading,
+      rows: project(all), hasAny: !all.isEmpty, isLoading: pages.automations.isLoading,
       loadError: pages.automations.errorMessage, actionError: pages.automationError?.message)
     if pages.offered?.automationTriggers == true { state.templates = TriggerTemplate.allCards }
     if pages.offered?.automationSharedWithMe == true {
       state.shared = .from(
         pages.sharedAutomations, cursor: pages.sharedAutomationsCursor,
-        isLoadingMore: pages.isLoadingMoreSharedAutomations
-      ) { shared in
-        arrangeAutomations(automations: shared, filter: filter, sort: sort, search: search).map {
-          row($0, pages: pages, now: now)
-        }
-      }
+        isLoadingMore: pages.isLoadingMoreSharedAutomations, rows: project)
     }
     return state
   }
-  static func row(_ automation: Automation, pages: PagesStore, now: Date) -> AutomationRow {
-    let canShare = !automation.sharedWithMe && pages.offered?.automationSharing == true
+  static func row(_ item: Automation, pages: PagesStore, now: Date) -> AutomationRow {
+    let canShare = !item.sharedWithMe && pages.offered?.automationSharing == true
     return AutomationRow(
-      automation, now: now, isBusy: pages.busyAutomationIDs.contains(automation.id),
-      canShare: canShare,
+      item, now: now, isBusy: pages.busyAutomationIDs.contains(item.id), canShare: canShare,
       shareDisabledReason: canShare
-        ? ShareAdapter.unavailableReason(pages.offered, automation: automation) : nil)
+        ? ShareAdapter.unavailableReason(pages.offered, automation: item) : nil)
   }
-  static func agents(_ catalog: OmnigentCoreFFI.CreationCatalog?, selectedID: String? = nil)
-    -> [AutomationOption]
-  {
+  static func agents(_ catalog: CoreCatalog?, selectedID: String? = nil) -> [AutomationOption] {
     PickerVisibilityAdapter.shown(
       (catalog?.agents ?? []).filter(\.supportsCreation), selectedID: selectedID
     ).map { AutomationOption(id: $0.id, name: $0.name) }
   }
-  static func newDraft(catalog: OmnigentCoreFFI.CreationCatalog?) -> AutomationDraftState {
+  static func newDraft(catalog: CoreCatalog?) -> AutomationDraftState {
     let agent = catalog?.agents.first(where: \.supportsCreation)
     var draft = AutomationDraftState(agentID: agent?.id ?? "")
-    (draft.hostID, draft.permissionMode) = (
-      catalog?.hosts.first { $0.status == "online" }?.hostId ?? "",
-      AutomationEditorMapping.newAutomationPermission(agent)
-    )
+    draft.hostID = catalog?.hosts.first { $0.status == "online" }?.hostId ?? ""
+    draft.permissionMode = AutomationEditorMapping.newAutomationPermission(agent)
     return draft
   }
   static func triggerSchedule(_ offered: ServerPages?, continuesSession: Bool, inSandbox: Bool)
@@ -65,39 +58,35 @@ enum AutomationsMapping {
     return validateSchedule(model: interval, now: 0, allowPastEnd: true, limits: limits) == nil
       ? interval : hourly
   }
-  static func draft(_ automation: Automation, workflows: Bool = false) -> AutomationDraftState {
-    let schedule = parseScheduleRrule(rrule: automation.rrule)
+  static func draft(_ item: Automation, workflows: Bool = false) -> AutomationDraftState {
+    let schedule = parseScheduleRrule(rrule: item.rrule)
     var draft = AutomationDraftState(
-      name: automation.name, prompt: automation.prompt, agentID: automation.agentId,
-      schedule: schedule, keptRule: schedule == nil ? automation.scheduleText : nil,
-      continuesSession: automation.continuesSession)
-    (draft.hostID, draft.workspace, draft.baseBranch, draft.runsInSandbox) = (
-      automation.hostId ?? "", automation.workspace ?? "", automation.baseBranch,
-      automation.runsInSandbox
-    )
-    (draft.projectID, draft.maxCost, draft.mcpServices) = (
-      automation.projectId ?? "", automation.maxCostUsd ?? "", automation.mcpServices
-    )
-    if !automation.timezone.isEmpty { draft.timezone = automation.timezone }
-    (draft.sourceSessionID, draft.isTrigger) = (automation.sourceSessionId, automation.isTrigger)
-    restoreOverrides(&draft, from: automation)
-    if automation.isTrigger, let config = decodeTriggerPrompt(prompt: automation.prompt) {
+      name: item.name, prompt: item.prompt, agentID: item.agentId, schedule: schedule,
+      keptRule: schedule == nil ? item.scheduleText : nil, continuesSession: item.continuesSession)
+    (draft.hostID, draft.workspace) = (item.hostId ?? "", item.workspace ?? "")
+    (draft.baseBranch, draft.runsInSandbox) = (item.baseBranch, item.runsInSandbox)
+    (draft.projectID, draft.maxCost) = (item.projectId ?? "", item.maxCostUsd ?? "")
+    draft.mcpServices = item.mcpServices
+    if !item.timezone.isEmpty { draft.timezone = item.timezone }
+    (draft.sourceSessionID, draft.isTrigger) = (item.sourceSessionId, item.isTrigger)
+    restoreOverrides(&draft, from: item)
+    if item.isTrigger, let config = decodeTriggerPrompt(prompt: item.prompt) {
       (draft.prompt, draft.systemPrompt, draft.isTrigger) = ("", nil, true)
       var trigger = AutomationTriggerDraft(config)
       if workflows {
-        trigger.instructions = openWorkflow(trigger.instructions, stored: automation, in: &draft)
+        trigger.instructions = openWorkflow(trigger.instructions, stored: item, in: &draft)
       }
       draft.trigger = trigger
       return draft
     }
-    let withoutHeader = stripTriggerHeader(prompt: automation.prompt)
-    if withoutHeader != automation.prompt {
+    let withoutHeader = stripTriggerHeader(prompt: item.prompt)
+    if withoutHeader != item.prompt {
       draft.prompt = withoutHeader
     } else {
-      let parts = splitTriggerPrompt(prompt: automation.prompt)
+      let parts = splitTriggerPrompt(prompt: item.prompt)
       (draft.prompt, draft.systemPrompt) = (parts.userPrompt, parts.systemPrompt)
     }
-    if workflows { draft.prompt = openWorkflow(draft.prompt, stored: automation, in: &draft) }
+    if workflows { draft.prompt = openWorkflow(draft.prompt, stored: item, in: &draft) }
     return draft
   }
   static func prompt(
@@ -165,7 +154,7 @@ enum AutomationsMapping {
   }
   @MainActor static func withProject(
     _ request: OmnigentCoreFFI.AutomationDraft, draft: AutomationDraftState, pages: PagesStore,
-    list: SessionListStore
+    list: ListStore
   ) async -> OmnigentCoreFFI.AutomationDraft? {
     guard draft.projectID.isEmpty, let name = draft.projectName else { return request }
     let named = { (projects: [ProjectSummary]) in
@@ -187,11 +176,9 @@ enum AutomationsMapping {
     return filed
   }
   struct WorktreeQuery: Hashable {
-    let hostID: String
-    let path: String
+    let hostID, path: String
     let isOnline: Bool
   }
-  @MainActor
   static func worktreeQuery(_ draft: AutomationDraftState, pages: PagesStore) -> WorktreeQuery? {
     let path = draft.workspace.trimmedText
     guard !draft.runsInSandbox, !draft.hostID.isEmpty, path.hasPrefix("/") else { return nil }
@@ -202,10 +189,8 @@ enum AutomationsMapping {
     @MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>
   )? {
     guard let creation else { return nil }
-    return { hostID, path in
-      await creation.directory(hostID: hostID, path: path).mapError {
-        FolderBrowseError(message: $0.message)
-      }
+    return { @MainActor hostID, path in
+      await creation.directory(hostID: hostID, path: path).mapError(FolderBrowseError.init)
     }
   }
   @MainActor static func worktreeCheck(_ query: WorktreeQuery?, creation: CreationStore?) async
@@ -219,17 +204,15 @@ enum AutomationsMapping {
     else { return .unavailable }
     return worktrees.isEmpty ? .notRepository : .repository
   }
-  static func restoreOverrides(_ draft: inout AutomationDraftState, from automation: Automation?) {
-    (draft.model, draft.effort, draft.permissionMode) = (
-      automation?.modelOverride ?? "", automation?.reasoningEffort ?? "",
-      automation?.permissionMode ?? ""
-    )
+  static func restoreOverrides(_ draft: inout AutomationDraftState, from item: Automation?) {
+    (draft.model, draft.effort) = (item?.modelOverride ?? "", item?.reasoningEffort ?? "")
+    draft.permissionMode = item?.permissionMode ?? ""
     if draft.trigger?.workerFollowsTarget == true {
       draft.trigger?.worker = nil
       draft.trigger?.workerFollowsTarget = false
     }
   }
-  static func workflowDraft(_ workflow: SavedWorkflow, catalog: OmnigentCoreFFI.CreationCatalog?)
+  static func workflowDraft(_ workflow: SavedWorkflow, catalog: CoreCatalog?)
     -> AutomationDraftState
   {
     var draft = newDraft(catalog: catalog)
@@ -283,22 +266,18 @@ private struct AutomationModelCatalog: Equatable {
   var failed = false
   var hostOffline = false
   var blockedReason: String?
-  static func resolve(
-    pages: PagesStore, agent: OmnigentCoreFFI.CreationAgent, hostID: String, inSandbox: Bool
-  ) -> Self {
-    let (harness, native) = (
-      agent.harnessId, AutomationEditorMapping.modelHarnesses.contains(agent.harnessId)
-    )
+  static func resolve(pages: PagesStore, agent: CoreAgent, hostID: String, inSandbox: Bool) -> Self
+  {
+    let harness = agent.harnessId
+    let native = AutomationEditorMapping.modelHarnesses.contains(harness)
     guard inSandbox else {
       let load = pages.automationModels[PagesStore.modelsKey(agentID: agent.id, hostID: hostID)]
       let host = pages.automationCatalog.value?.hosts.first { $0.hostId == hostID }
-      var catalog = Self(takesModel: native, effortHarness: harness)
-      (catalog.listed, catalog.offersClaudeAliases, catalog.isLoading, catalog.failed) = (
-        (load?.value ?? []).filter { $0.hidden != true }, harness == "claude-native",
-        load == .loading, load?.error != nil
-      )
-      catalog.hostOffline = host?.status == "offline"
-      return catalog
+      var cat = Self(takesModel: native, effortHarness: harness)
+      cat.listed = (load?.value ?? []).filter { $0.hidden != true }
+      (cat.offersClaudeAliases, cat.isLoading) = (harness == "claude-native", load == .loading)
+      (cat.failed, cat.hostOffline) = (load?.error != nil, host?.status == "offline")
+      return cat
     }
     let server = pages.automationCatalog.value
     guard let provider = previewingProvider(server) else {
@@ -312,25 +291,23 @@ private struct AutomationModelCatalog: Equatable {
     let gatewayDefaults =
       server?.defaultModelProviders.contains(provider) == true
       && !(authoritative && preview?.status == .unconfigured)
-    var catalog = Self(
+    var cat = Self(
       takesModel: native || gatewayDefaults || (authoritative && preview?.configured == true),
       effortHarness: gatewayDefaults ? "codex-native" : harness)
-    (catalog.listed, catalog.isLoading, catalog.failed) = (
-      authoritative && preview?.status == .ready ? preview?.models ?? [] : [], load == .loading,
-      load?.error != nil || preview?.status == .unavailable
-    )
+    cat.listed = authoritative && preview?.status == .ready ? preview?.models ?? [] : []
+    cat.isLoading = load == .loading
+    cat.failed = load?.error != nil || preview?.status == .unavailable
     if preview?.status == .unsupported {
-      catalog.blockedReason =
+      cat.blockedReason =
         preview?.error
         ?? "No models are available for \(agent.name) in this sandbox. Choose another harness."
     }
-    return catalog
+    return cat
   }
-  static func previewingProvider(_ server: OmnigentCoreFFI.CreationCatalog?) -> String? {
-    guard let provider = server?.defaultSandboxProvider,
-      server?.modelPreviewProviders.contains(provider) == true
-    else { return nil }
-    return provider
+  static func previewingProvider(_ server: CoreCatalog?) -> String? {
+    server?.defaultSandboxProvider.flatMap {
+      server?.modelPreviewProviders.contains($0) == true ? $0 : nil
+    }
   }
   var emptyMessage: String {
     if hostOffline { return "Connect your host to load models." }
@@ -340,9 +317,7 @@ private struct AutomationModelCatalog: Equatable {
   }
 }
 struct AutomationModelSource: Hashable {
-  let agentID: String
-  let harness: String
-  let hostID: String
+  let agentID, harness, hostID: String
   let provider: String?
   static func of(_ draft: AutomationDraftState, pages: PagesStore) -> Self? {
     let server = pages.automationCatalog.value
@@ -379,9 +354,8 @@ enum AutomationTriggerMapping {
     var next = draft
     if let saved = kept[target] {
       (next.name, next.prompt, next.systemPrompt) = (saved.name, saved.prompt, saved.systemPrompt)
-      (next.trigger, next.isTrigger, next.schedule, next.continuesSession) = (
-        saved.trigger, saved.isTrigger, saved.schedule, saved.continuesSession
-      )
+      (next.trigger, next.isTrigger) = (saved.trigger, saved.isTrigger)
+      (next.schedule, next.continuesSession) = (saved.schedule, saved.continuesSession)
     } else if let id, let source = TriggerSource(id: id) {
       next = newDraft(
         source, base: draft,
@@ -391,9 +365,8 @@ enum AutomationTriggerMapping {
       if typedName { next.name = draft.name }
     } else {
       (next.trigger, next.isTrigger, next.systemPrompt) = (nil, false, nil)
-      (next.prompt, next.schedule, next.continuesSession, next.name) = (
-        instructions, ScheduleChoice(), false, typedName ? draft.name : ""
-      )
+      (next.prompt, next.schedule) = (instructions, ScheduleChoice())
+      (next.continuesSession, next.name) = (false, typedName ? draft.name : "")
     }
     return next
   }
@@ -401,9 +374,8 @@ enum AutomationTriggerMapping {
     _ source: TriggerSource, base: AutomationDraftState, schedule: ScheduleChoice
   ) -> AutomationDraftState {
     var draft = base
-    (draft.name, draft.prompt, draft.continuesSession, draft.isTrigger, draft.schedule) = (
-      triggerTemplate(source: source).name, "", true, true, schedule
-    )
+    (draft.name, draft.prompt) = (triggerTemplate(source: source).name, "")
+    (draft.continuesSession, draft.isTrigger, draft.schedule) = (true, true, schedule)
     draft.trigger = AutomationTriggerDraft(source: source)
     return draft
   }
@@ -439,7 +411,7 @@ enum AutomationEditorMapping {
     var isSaving = false
     var saveError: String?
     var now = Date()
-    var switchTriggerEvent: (@MainActor (String) -> Void)?
+    var switchTriggerEvent: IDAction?
     var replaceSchedule: (@MainActor (ScheduleChoice) -> Void)?
     var switchTriggerType: (@MainActor (String?) -> Void)?
     var workflows: [SavedWorkflow] = []
@@ -462,7 +434,7 @@ enum AutomationEditorMapping {
   static let approvalSkippingModes: Set<String> = [
     "bypassPermissions", "dontAsk", "full-access", "bypass", "yolo", "skip", "dangerous",
   ]
-  static func newAutomationPermission(_ agent: OmnigentCoreFFI.CreationAgent?) -> String {
+  static func newAutomationPermission(_ agent: CoreAgent?) -> String {
     guard let agent else { return "" }
     let mode =
       agent.harnessId == "claude-native"
@@ -472,42 +444,39 @@ enum AutomationEditorMapping {
   }
   static func context(pages: PagesStore, inputs: Inputs) -> AutomationEditorContext {
     let (offered, draft) = (pages.offered, inputs.draft)
-    var context = AutomationEditorContext(
+    var ctx = AutomationEditorContext(
       agents: AutomationsMapping.agents(pages.automationCatalog.value, selectedID: draft.agentID),
       supportsSessionModes: offered?.automationSessionModes == true, describe: \.summary,
       isEditing: inputs.saved != nil, isSaving: inputs.isSaving,
       error: inputs.saveError ?? pages.automationCatalog.errorMessage)
-    context.hosts = (pages.automationCatalog.value?.hosts ?? []).map {
+    ctx.hosts = (pages.automationCatalog.value?.hosts ?? []).map {
       AutomationOption(
         id: $0.hostId, name: $0.status == "online" ? $0.name : "\($0.name) (offline)")
     }
-    (context.sandboxLabel, context.sandboxNotice, context.worktreeCheck) = (
-      offered?.managedSandboxes == true ? "New Sandbox" : nil,
-      pages.automationCatalog.value?.automationSandboxNotice, inputs.worktreeCheck
-    )
+    ctx.sandboxLabel = offered?.managedSandboxes == true ? "New Sandbox" : nil
+    ctx.sandboxNotice = pages.automationCatalog.value?.automationSandboxNotice
+    ctx.worktreeCheck = inputs.worktreeCheck
     if let browse = inputs.browseFolders, !draft.hostID.isEmpty {
       let hostID = draft.hostID
-      context.browseWorkspace = { await browse(hostID, $0) }
+      ctx.browseWorkspace = { await browse(hostID, $0) }
     }
-    context.supportsProjects = offered?.automationProjects == true
-    if context.supportsProjects {
-      context.projects = (pages.automationProjects.value ?? []).compactMap { project in
+    ctx.supportsProjects = offered?.automationProjects == true
+    if ctx.supportsProjects {
+      ctx.projects = (pages.automationProjects.value ?? []).compactMap { project in
         project.id.map { AutomationOption(id: $0, name: project.name) }
       }
     }
-    context.overrides = overrides(
+    ctx.overrides = overrides(
       pages: pages, agentID: draft.agentID, hostID: draft.hostID, inSandbox: draft.runsInSandbox,
       model: draft.model)
     let limits = AutomationsMapping.limits(draft, offered: offered)
-    let minimum = Int(minimumScheduleInterval(frequency: .minutely, limits: limits))
-    (
-      context.anchoredScheduling, context.ruleConversion, context.minuteRange, context.offersMinutes
-    ) = (
-      offered?.automationsV2 == true, ScheduleModel.defaultRuleConversion,
-      minimum...Int(maximumScheduleInterval(frequency: .minutely)), minimum < 60
-    )
-    context.scheduleProblem = AutomationsMapping.scheduleProblem(
-      draft.schedule, saved: inputs.saved, anchored: context.anchoredScheduling, now: inputs.now,
+    let minVal = Int(minimumScheduleInterval(frequency: .minutely, limits: limits))
+    ctx.anchoredScheduling = offered?.automationsV2 == true
+    ctx.ruleConversion = ScheduleModel.defaultRuleConversion
+    ctx.minuteRange = minVal...Int(maximumScheduleInterval(frequency: .minutely))
+    ctx.offersMinutes = minVal < 60
+    ctx.scheduleProblem = AutomationsMapping.scheduleProblem(
+      draft.schedule, saved: inputs.saved, anchored: ctx.anchoredScheduling, now: inputs.now,
       limits: limits)
     let sandboxBlock: String? =
       draft.runsInSandbox
@@ -516,28 +485,24 @@ enum AutomationEditorMapping {
           pages: pages, agent: $0, hostID: draft.hostID, inSandbox: true
         ).blockedReason
       } : nil
-    (context.blocker, context.hasContinuingSession, context.costLimitProblem) = (
-      blocker(draft, isEditing: inputs.saved != nil) ?? sandboxBlock,
-      inputs.saved?.sessionId != nil,
-      costLimitProblem(text: draft.maxCost)
-    )
+    ctx.blocker = blocker(draft, isEditing: inputs.saved != nil) ?? sandboxBlock
+    ctx.hasContinuingSession = inputs.saved?.sessionId != nil
+    ctx.costLimitProblem = costLimitProblem(text: draft.maxCost)
     if let saved = inputs.saved, draft.agentID != saved.agentId {
-      let name = context.agents.first { $0.id == draft.agentID }?.name ?? draft.agentID
-      context.agentNote = "Future runs use \(name); past runs keep the agent they ran with"
+      let name = ctx.agents.first { $0.id == draft.agentID }?.name ?? draft.agentID
+      ctx.agentNote = "Future runs use \(name); past runs keep the agent they ran with"
     }
     if offered?.workflows == true {
-      (context.offersWorkflows, context.workflows) = (
-        true, inputs.workflows.map { AutomationOption(id: $0.id, name: $0.name) }
-      )
+      ctx.offersWorkflows = true
+      ctx.workflows = inputs.workflows.map { AutomationOption(id: $0.id, name: $0.name) }
       if AutomationsMapping.runsSavedWorkflow(draft) {
-        (context.workflowNeedsNewWorkers, context.workflowNeedsNewSessions) = (
-          true, workflowStartsScheduleSession(draft)
-        )
+        ctx.workflowNeedsNewWorkers = true
+        ctx.workflowNeedsNewSessions = workflowStartsScheduleSession(draft)
         if draft.trigger == nil,
           isTaskSessionTriggerPrompt(
             prompt: AutomationsMapping.prompt(draft, triggerPrompt: "", skillPrefix: "/"))
         {
-          context.blocker =
+          ctx.blocker =
             "Remove the workflow to save. This trigger sends every match to one task session."
         }
       }
@@ -547,47 +512,45 @@ enum AutomationEditorMapping {
       let services = (catalog.value ?? []).map {
         AutomationMcpOption(id: $0.id, title: $0.title, isConnected: $0.connected)
       }
-      context.mcpServices = services
+      ctx.mcpServices = services
       if !draft.mcpServices.isEmpty {
-        context.mcpProblem =
+        ctx.mcpProblem =
           if catalog.isPending { "Loading MCP services\u{2026}" } else if catalog.error != nil {
             "Could not load MCP services. Retry, or turn them off."
           } else if services.contains(where: {
             draft.mcpServices.contains($0.id) && !$0.isConnected
-          }) {
-            "Sign in to each selected MCP service, or turn it off."
-          } else { nil }
+          }) { "Sign in to each selected MCP service, or turn it off." } else { nil }
       }
     }
-    if draft.trigger != nil || draft.isTrigger, context.scheduleProblem != nil, inputs.saved != nil
-    {
+    if draft.trigger != nil || draft.isTrigger, ctx.scheduleProblem != nil, inputs.saved != nil {
       let replacement = AutomationsMapping.triggerSchedule(
         offered, continuesSession: draft.continuesSession, inSandbox: draft.runsInSandbox)
-      (context.triggerScheduleUnsupported, context.useSupportedTriggerSchedule) = (
-        true, inputs.replaceSchedule.map { replace in { @MainActor in replace(replacement) } }
-      )
+      ctx.triggerScheduleUnsupported = true
+      ctx.useSupportedTriggerSchedule = inputs.replaceSchedule.map { fn in
+        { @MainActor in fn(replacement) }
+      }
     }
     if inputs.saved == nil, draft.sourceSessionID == nil, offered?.automationTriggers == true {
-      context.triggerTypes = triggerSources().map {
+      ctx.triggerTypes = triggerSources().map {
         AutomationOption(id: $0.id, name: triggerTemplate(source: $0).serviceName)
       }
-      context.switchTriggerType = inputs.switchTriggerType
+      ctx.switchTriggerType = inputs.switchTriggerType
     }
     if let trigger = draft.trigger {
       let (id, name) = (
         trigger.source.id, triggerTemplate(source: trigger.source).serviceName.lowercased()
       )
-      context.trigger = AutomationTriggerTemplate(
+      ctx.trigger = AutomationTriggerTemplate(
         source: trigger.source, budget: budget(pages: pages, draft: draft, saved: inputs.saved))
-      context.triggerPrompt = triggerPrompt(
+      ctx.triggerPrompt = triggerPrompt(
         pages: pages, draft: draft, saved: inputs.saved, sessionLink: inputs.sessionLink)
-      context.switchTriggerEvent = inputs.switchTriggerEvent
-      context.triggerMcp = context.mcpServices.first {
+      ctx.switchTriggerEvent = inputs.switchTriggerEvent
+      ctx.triggerMcp = ctx.mcpServices.first {
         $0.id == id || $0.id.hasSuffix(".\(id)") || $0.title.lowercased() == name
       }
-      workers(&context, pages: pages, inputs: inputs)
+      workers(&ctx, pages: pages, inputs: inputs)
     }
-    return context
+    return ctx
   }
   static func showsMcpServices(_ offered: ServerPages?, draft: AutomationDraftState) -> Bool {
     offered?.automationMcpServices == true && draft.trigger?.worker == nil
@@ -649,15 +612,14 @@ enum AutomationEditorMapping {
   }
   static func workerPermissionMode(_ draft: AutomationDraftState, pages: PagesStore) -> String {
     let mode = draft.permissionMode
-    guard pages.offered?.sessionCreatePermissionModes == true, !mode.isEmpty,
-      !approvalSkippingModes.contains(mode)
-    else { return "" }
-    return mode
+    return pages.offered?.sessionCreatePermissionModes == true && !mode.isEmpty
+      && !approvalSkippingModes.contains(mode) ? mode : ""
   }
   static func blocker(_ draft: AutomationDraftState, isEditing: Bool) -> String? {
     guard !draft.runsInSandbox, draft.hostID.trimmedText.isEmpty else { return nil }
-    if !draft.workspace.trimmedText.isEmpty { return "Pick a host before pinning a workspace." }
-    return isEditing ? nil : "Pick the host this automation runs on."
+    return !draft.workspace.trimmedText.isEmpty
+      ? "Pick a host before pinning a workspace."
+      : isEditing ? nil : "Pick the host this automation runs on."
   }
   static func overrides(
     pages: PagesStore, agentID: String, hostID: String, inSandbox: Bool, model: String = ""

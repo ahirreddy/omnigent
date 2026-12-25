@@ -3,19 +3,8 @@ public import OmnigentCoreFFI
 public import UniformTypeIdentifiers
 
 // swiftlint:disable discouraged_optional_boolean
-/// Hint indicating a draft runs as a shell command, or why it is refused.
-public typealias ComposerShellHint = OmnigentCoreFFI.ShellInput
-nonisolated extension ShellInput {
-  /// Displayed hint text.
-  public var text: String { refusal ?? "Shell command" }
-}
-extension ComposerViewState {
-  func withShellHint(_ hint: ComposerShellHint?) -> Self {
-    var state = self
-    state.shellHint = hint
-    return state
-  }
-}
+typealias ComposerShellHint = OmnigentCoreFFI.ShellInput
+nonisolated extension ShellInput { var text: String { refusal ?? "Shell command" } }
 /// Whether the composer can send, or the core reason it cannot.
 nonisolated public enum ComposerAvailability: Hashable, Sendable {
   case available
@@ -31,9 +20,8 @@ nonisolated public enum DeliveryState: Hashable, Sendable {
 }
 /// Upload state of one draft attachment.
 nonisolated public enum DraftAttachmentState: Hashable, Sendable {
-  case ready
+  case ready, uploaded
   case uploading(progress: Double?)
-  case uploaded
   case failed(message: String)
   case uncertain(message: String)
   var failureMessage: String? {
@@ -47,14 +35,10 @@ nonisolated public enum DraftAttachmentState: Hashable, Sendable {
 nonisolated public struct DraftAttachment: Hashable, Sendable, Identifiable {
   /// Stable draft id.
   public var id: String
-  /// File name.
-  public var title: String
-  /// Attachment media kind.
-  public var kind: AttachmentKind
-  /// Size in bytes, when known.
-  public var byteCount: Int64?
-  /// Upload state.
-  public var state: DraftAttachmentState
+  var title: String
+  var kind: AttachmentKind
+  var byteCount: Int64?
+  var state: DraftAttachmentState
   /// Creates a draft attachment.
   public init(
     id: String, title: String, kind: AttachmentKind, byteCount: Int64? = nil,
@@ -68,13 +52,11 @@ nonisolated public struct DraftAttachment: Hashable, Sendable, Identifiable {
 nonisolated public struct HarnessChoice: Hashable, Sendable, Identifiable {
   /// Agent id.
   public var id: String
-  /// Display name.
+  /// Display name of the harness or agent.
   public var name: String
-  /// Harness wire identifier.
-  public var harness: String?
-  /// Whether this is a built-in agent.
-  public var builtin: Bool?
-  /// Reason this harness cannot be chosen now, if any.
+  var harness: String?
+  var builtin: Bool?
+  /// Reason this choice cannot currently be started, if any.
   public var unavailableReason: String?
   /// Creates a harness choice.
   public init(
@@ -87,34 +69,25 @@ nonisolated public struct HarnessChoice: Hashable, Sendable, Identifiable {
 }
 /// Composer view state (draft text itself is owned by the host binding).
 nonisolated public struct ComposerViewState: Hashable, Sendable {
-  /// Whether sending is currently allowed.
-  public var availability: ComposerAvailability
-  /// Last send delivery state.
-  public var delivery: DeliveryState
-  /// Whether a turn is currently running.
-  public var isRunning: Bool
-  /// Whether an interrupt request is in flight.
-  public var isStopping: Bool
-  /// Staged draft attachments.
-  public var attachments: [DraftAttachment]
-  /// Whether the host accepts attachments.
-  public var acceptsAttachments: Bool
+  var availability: ComposerAvailability
+  var delivery: DeliveryState
+  var isRunning: Bool
+  var isStopping: Bool
+  var attachments: [DraftAttachment]
+  var acceptsAttachments: Bool
   /// Harness, model, and effort picker state.
   public var configuration: ComposerConfiguration?
   /// Input placeholder text.
   public var placeholder: String
-  /// Host chip state.
-  public var hosts: ComposerHosts?
-  /// Approval-mode chip state.
-  public var approvalModes: ApprovalModes?
+  var hosts: ComposerHosts?
+  var approvalModes: ApprovalModes?
   /// Context tray above the composer card.
   public var tray: ComposerTray?
   /// Commands and skills for the `/` menu.
   public var slashCommands: [SlashCommand]
   /// Workspace paths for the `@` menu.
   public var mentionCandidates: [String]
-  /// Queued and steering messages.
-  public var queue: [QueuedMessage]
+  var queue: [QueuedMessage]
   /// User prompt associated with the running turn.
   public var activePrompt: String?
   /// Inputs tracked by the native harness queue.
@@ -123,18 +96,14 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var harnessQueueScope: String?
   /// Whether starting a harness queue item awaits confirmation.
   public var startingHarnessQueue = false
-  /// Composer purpose (existing session vs new session).
-  public var purpose: ComposerPurpose
-  /// Whether the draft field and pickers accept input.
-  public var isEditable: Bool { purpose == .start || availability.reason == nil }
+  var purpose: ComposerPurpose
+  var isEditable: Bool { purpose == .start || availability.reason == nil }
   /// Whether Return inserts a newline and Command-Return sends.
   public var submitWithCommandReturn: Bool
   /// Whether sending is permitted with an empty draft.
   public var sendsWithoutText = false
-  /// Execution context summary under the composer.
-  public var context: ExecutionContext?
-  /// Whether mid-turn sends steer the running turn.
-  public var canSteer: Bool
+  var context: ExecutionContext?
+  var canSteer: Bool
   /// Whether the busy harness accepts queued follow-ups.
   public var canQueueWhileRunning = true
   /// Whether mid-turn sends prefer steering over queueing.
@@ -145,8 +114,7 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var offersUnsentMessage = false
   /// Output banner from a local slash command.
   public var commandNotice: String?
-  /// Shell command hint when the draft starts with `!`.
-  public var shellHint: ComposerShellHint?
+  var shellHint: ShellInput?
   /// `/mcp` panel state when active.
   public var mcpPanel: McpServersPanelState?
   /// Active `/btw` quick answer overlay.
@@ -157,14 +125,13 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   public var mentionsNote: String?
   /// Counter bumped by `/permissions` to open the approval picker.
   public var approvalPickerRequest = 0
-  /// Counter bumped by Control-Shift-M to open the model picker.
-  public var modelPickerRequest = 0
+  var modelPickerRequest = 0
   /// Tagged workspace path chips sent with the next message.
   public var mentions: [String] = []
   /// Attached local review comment chips.
   public var reviewComments: [ComposerReviewComment] = []
   /// Quoted transcript blocks attached to the draft.
-  public var quotes: [ComposerQuote] = []
+  public var quotes: [ReplyQuote] = []
   /// Pending Browser design tool requests.
   public var designRequests: [DesignRequestRow] = []
   /// Live connection notice when the stream is not live.
@@ -196,27 +163,26 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
     (self.mentionCandidates, self.queue) = (mentionCandidates, queue)
     (self.submitWithCommandReturn, self.context) = (submitWithCommandReturn, context)
   }
+  func withShellHint(_ hint: ShellInput?) -> Self {
+    var copy = self
+    copy.shellHint = hint
+    return copy
+  }
 }
 /// Primary composer actions.
 public struct ComposerActions {
   /// Send the current draft and attachments.
   public var send: @MainActor () -> Void
-  /// Interrupt the running turn.
+  /// Stop the running turn.
   public var interrupt: (@MainActor () -> Void)?
   /// Stage new attachment inputs.
   public var addAttachments: (@MainActor ([ComposerAttachmentInput]) -> Void)?
-  /// Remove a staged attachment.
-  public var removeAttachment: (@MainActor (DraftAttachment) -> Void)?
-  /// Retry uploading a failed attachment.
-  public var retryAttachment: (@MainActor (DraftAttachment) -> Void)?
-  /// Select a model id (`nil` for harness default).
-  public var selectModel: (@MainActor (String?) -> Void)?
-  /// Select a reasoning effort (`nil` for model default).
-  public var selectEffort: (@MainActor (String?) -> Void)?
-  /// Switch harness by agent id.
-  public var selectAgent: (@MainActor (String) -> Void)?
-  /// Acknowledge an uncertain delivery so sending resumes.
-  public var acknowledgeUncertainDelivery: (@MainActor () -> Void)?
+  var removeAttachment: (@MainActor (DraftAttachment) -> Void)?
+  var retryAttachment: (@MainActor (DraftAttachment) -> Void)?
+  var selectModel: (@MainActor (String?) -> Void)?
+  var selectEffort: (@MainActor (String?) -> Void)?
+  var selectAgent: (@MainActor (String) -> Void)?
+  var acknowledgeUncertainDelivery: (@MainActor () -> Void)?
   /// Dismiss a failed delivery banner.
   public var dismissDeliveryError: (@MainActor () -> Void)?
   /// Secondary composer actions (host, approvals, queue, mentions, tools).
@@ -261,12 +227,10 @@ nonisolated public enum SmartRoutingState: Hashable, Sendable {
 nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   /// Current harness identifier.
   public var harness: String?
-  /// Agent display name.
-  public var agentName: String?
+  var agentName: String?
   /// Switchable harness choices.
   public var harnessChoices: [HarnessChoice]
-  /// Selected agent id among ``harnessChoices``.
-  public var selectedAgentId: String?
+  var selectedAgentId: String?
   /// Picker rows for the selected agent.
   public var modelOptions: [ModelOption]
   /// Selected model id; `nil` is agent default.
@@ -291,8 +255,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public var busyReason: String?
   var acceptsChanges: Bool { !isApplying && busyReason == nil }
   static let smartRoutingTitle = "Smart Routing"
-  /// Whether Smart Routing is enabled.
-  public var isSmartRoutingOn: Bool { smartRouting == .enabled }
+  var isSmartRoutingOn: Bool { smartRouting == .enabled }
   var pickedModelId: String? {
     (isSmartRoutingOn || (usesModelReport && selectedModelId == nil))
       ? Self.noSelection : selectedModelId
@@ -312,15 +275,12 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     selectedModelId: String? = nil, baseModel: String? = nil, selectedEffort: String? = nil,
     isApplying: Bool = false, errorMessage: String? = nil
   ) {
-    (self.harness, self.agentName, self.harnessChoices) = (harness, agentName, harnessChoices)
-    (self.selectedAgentId, self.modelOptions) = (selectedAgentId, modelOptions)
-    (self.selectedModelId, self.baseModel) = (selectedModelId, baseModel)
-    (self.selectedEffort, self.isApplying, self.errorMessage) = (
-      selectedEffort, isApplying, errorMessage
-    )
+    (self.selectedAgentId, self.selectedModelId) = (selectedAgentId, selectedModelId)
+    (self.harnessChoices, self.selectedEffort) = (harnessChoices, selectedEffort)
+    (self.modelOptions, self.errorMessage, self.agentName) = (modelOptions, errorMessage, agentName)
+    (self.isApplying, self.baseModel, self.harness) = (isApplying, baseModel, harness)
   }
-  /// Selected agent row.
-  public var selectedAgent: HarnessChoice? {
+  var selectedAgent: HarnessChoice? {
     selectedAgentId.flatMap { id in harnessChoices.first { $0.id == id } }
   }
   var agentTitle: String {
@@ -328,15 +288,15 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
       ?? HarnessAppearance(harness: harness).label
   }
   var visibleModels: [ModelOption] { modelOptions.filter { !$0.hidden } }
-  /// Selected model row.
-  public var selectedModel: ModelOption? {
+  var selectedModel: ModelOption? {
     selectedModelId.flatMap { id in modelOptions.first { $0.id == id } }
   }
   var defaultModel: ModelOption? { modelOptions.first(where: \.isDefault) }
   var resolvedDefaultModelName: String? {
-    if let defaultModel { return defaultModel.label }
-    guard !usesModelReport, let baseModel, !baseModel.isEmpty else { return nil }
-    return modelOptions.first { $0.id == baseModel || $0.model == baseModel }?.label ?? baseModel
+    defaultModel?.label
+      ?? (!usesModelReport ? baseModel?.nilIfEmpty : nil).map { base in
+        modelOptions.first { $0.id == base || $0.model == base }?.label ?? base
+      }
   }
   var defaultModelTitle: String {
     resolvedDefaultModelName.map { "Default (\($0))" } ?? "Agent default"
@@ -350,22 +310,15 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     if usesModelReport { return "Model not reported" }
     return selectedModel?.label ?? selectedModelId ?? resolvedDefaultModelName ?? "Agent default"
   }
-  var nextModelID: String? {
-    Self.nextCyclic(in: visibleModels.map(\.id), after: effectiveModel?.id)
-  }
-  var nextEffort: String? {
-    Self.nextCyclic(in: efforts, after: observedSelection ?? defaultEffort)
-  }
-  private static func nextCyclic(in items: [String], after current: String?) -> String? {
-    guard items.count > 1 else { return nil }
-    return items[current.flatMap(items.firstIndex(of:)).map { ($0 + 1) % items.count } ?? 0]
+  var nextModelID: String? { Self.nextCyclic(visibleModels.map(\.id), after: effectiveModel?.id) }
+  var nextEffort: String? { Self.nextCyclic(efforts, after: observedSelection ?? defaultEffort) }
+  private static func nextCyclic(_ items: [String], after current: String?) -> String? {
+    items.count > 1
+      ? items[current.flatMap(items.firstIndex(of:)).map { ($0 + 1) % items.count } ?? 0] : nil
   }
   var isModelInherited: Bool { selectedModelId == nil && !isSmartRoutingOn }
-  var effectiveModel: ModelOption? {
-    usesModelReport ? selectedModel : (selectedModel ?? defaultModel)
-  }
-  /// Reasoning efforts supported by ``effectiveModel``.
-  public var efforts: [String] { effectiveModel?.supportedReasoningEfforts ?? [] }
+  var effectiveModel: ModelOption? { selectedModel ?? (usesModelReport ? nil : defaultModel) }
+  var efforts: [String] { effectiveModel?.supportedReasoningEfforts ?? [] }
   var defaultEffort: String? { effectiveModel?.defaultReasoningEffort }
   var defaultEffortTitle: String {
     defaultEffort.map { "Default (\(Self.effortLabel($0)))" } ?? "Agent default"
@@ -377,24 +330,20 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     if let effort = reportedEffort?.reportedValue { return Self.effortLabel(effort) }
     guard !isSmartRoutingOn, let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort)
     else { return nil }
-    let label = Self.effortLabel(effort)
-    return usesModelReport ? "\(label) (configured)" : label
+    return usesModelReport ? "\(Self.effortLabel(effort)) (configured)" : Self.effortLabel(effort)
   }
-  /// Combined `Agent · Model · Effort` tooltip and accessibility title.
-  public var title: String { [agentTitle, modelTitle, effortTitle].joinedNonNil() }
-  /// Whether `model` (`nil` for default) is selectable.
-  public func canSelect(model: String?) -> Bool {
+  var title: String { [agentTitle, modelTitle, effortTitle].joinedNonNil() }
+  func canSelect(model: String?) -> Bool {
     model.map { id in visibleModels.contains { $0.id == id } } ?? true
   }
   /// Current effort kept after switching to `model`, or `nil` to reset to default.
   public func effortKept(selecting model: String?) -> String? {
-    guard let selectedEffort else { return nil }
+    guard let effort = selectedEffort else { return nil }
     let row = model.flatMap { id in modelOptions.first { $0.id == id } } ?? defaultModel
-    let supported = row?.supportedReasoningEfforts ?? []
-    return supported.isEmpty || supported.contains(selectedEffort) ? selectedEffort : nil
+    let list = row?.supportedReasoningEfforts ?? []
+    return list.isEmpty || list.contains(effort) ? effort : nil
   }
-  /// Copy with unsupported model or effort choices reset to defaults.
-  public var validated: Self {
+  var validated: Self {
     var copy = self
     if !canSelect(model: selectedModelId) { copy.selectedModelId = nil }
     if let effort = copy.selectedEffort, !copy.efforts.isEmpty, !copy.efforts.contains(effort) {
@@ -402,29 +351,24 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     }
     return copy
   }
-  /// Formatted effort label (e.g. `"Low"`, `"xHigh"`).
-  public static func effortLabel(_ effort: String) -> String {
+  static func effortLabel(_ effort: String) -> String {
     ["xhigh", "x-high", "extra_high"].contains(effort.lowercased()) ? "xHigh" : effort.sentenceCased
   }
 }
 /// Immediate action performed when the user submits the composer.
 nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   case send, steer, queue
-  /// Helper label next to Send, or `nil` for a normal send.
-  public var label: String? {
+  var label: String? {
     self == .send
       ? nil : self == .steer ? "Send now \u{00B7} steer" : "Queued \u{00B7} after this turn"
   }
-  /// Resolves the send intent from running, steering, and queue capabilities.
-  public static func resolve(
+  static func resolve(
     isRunning: Bool, canSteer: Bool, hasQueue: Bool, canQueue: Bool, prefersSteer: Bool = true
   ) -> Self {
     guard canQueue else { return isRunning && canSteer ? .steer : .send }
-    if hasQueue { return .queue }
-    return !isRunning ? .send : canSteer && prefersSteer ? .steer : .queue
+    return hasQueue ? .queue : !isRunning ? .send : canSteer && prefersSteer ? .steer : .queue
   }
-  /// Alternate mid-turn intent offered by Option-Return and the Send menu.
-  public func alternative(canSteer: Bool, canQueue: Bool) -> Self? {
+  func alternative(canSteer: Bool, canQueue: Bool) -> Self? {
     self == .steer ? (canQueue ? .queue : nil) : self == .queue && canSteer ? .steer : nil
   }
 }
@@ -469,12 +413,9 @@ nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
   public enum Kind: Hashable, Sendable { case cloud, machine }
   /// Host id.
   public var id: String
-  /// Display name.
-  public var name: String
-  /// Cloud or machine kind.
-  public var kind: Kind
-  /// Online reachability flag.
-  public var isOnline: Bool
+  var name: String
+  var kind: Kind
+  var isOnline: Bool
   /// Creates a composer host entry.
   public init(id: String, name: String, kind: Kind, isOnline: Bool) {
     (self.id, self.name, self.kind, self.isOnline) = (id, name, kind, isOnline)
@@ -482,27 +423,20 @@ nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
 }
 /// State for the Host chip and menu.
 nonisolated public struct ComposerHosts: Hashable, Sendable {
-  /// Offered hosts.
-  public var hosts: [ComposerHost]
-  /// Selected host id.
-  public var selectedID: String?
-  /// Whether host selection is locked after session creation.
-  public var isLocked: Bool
+  var hosts: [ComposerHost]
+  var selectedID: String?
+  var isLocked: Bool
   /// Creates host chip state.
   public init(hosts: [ComposerHost], selectedID: String?, isLocked: Bool = false) {
     (self.hosts, self.selectedID, self.isLocked) = (hosts, selectedID, isLocked)
   }
-  /// Currently selected host.
-  public var selected: ComposerHost? { hosts.first { $0.id == selectedID } }
+  var selected: ComposerHost? { hosts.first { $0.id == selectedID } }
 }
 /// Callbacks for Up/Down prompt recall and queued-message shortcuts.
 public struct ComposerHistoryActions {
-  /// Earlier user prompts in this session, oldest first.
-  public var prompts: (@MainActor () -> [String])?
-  /// Pop the newest queued message for editing.
-  public var takeLastQueued: (@MainActor () -> String?)?
-  /// Send all queued messages now, steering the running turn.
-  public var sendAllQueued: (@MainActor () -> Void)?
+  var prompts: (@MainActor () -> [String])?
+  var takeLastQueued: (@MainActor () -> String?)?
+  var sendAllQueued: (@MainActor () -> Void)?
   /// Creates composer history actions.
   public init(
     prompts: (@MainActor () -> [String])? = nil, takeLastQueued: (@MainActor () -> String?)? = nil,
@@ -538,46 +472,29 @@ struct PromptRecall: Equatable {
 }
 /// Whether the composer sends to an existing session or starts a new one.
 nonisolated public enum ComposerPurpose: Hashable, Sendable { case session, start }
-/// Risk level for an approval mode, ordered safest to most permissive.
-public typealias ApprovalRisk = OmnigentCoreFFI.ApprovalRisk
 /// One approval mode offered by a harness.
 public typealias ApprovalModeOption = OmnigentCoreFFI.ApprovalModeOption
-/// Slash command or skill entry for the `/` menu.
-public typealias SlashCommand = OmnigentCoreFFI.SlashCommand
-/// Quoted transcript text attached to the draft.
-public typealias ComposerQuote = OmnigentCoreFFI.ReplyQuote
+typealias ComposerQuote = OmnigentCoreFFI.ReplyQuote
 nonisolated extension ApprovalRisk: @retroactive Comparable, @retroactive CaseIterable {
   /// All risk levels from safest to most permissive.
-  public static let allCases: [ApprovalRisk] = [
-    .readOnly, .ask, .autoEdit, .autoApprove, .fullAccess,
-  ]
-  private static let symbols: [Self: String] = [
-    .readOnly: "lock.shield", .ask: "shield", .autoEdit: "shield.lefthalf.filled",
-    .autoApprove: "checkmark.shield", .fullAccess: "shield.slash",
-  ]
+  public static let allCases: [Self] = [.readOnly, .ask, .autoEdit, .autoApprove, .fullAccess]
   /// Orders lower risk levels first.
   public static func < (lhs: Self, rhs: Self) -> Bool {
     (allCases.firstIndex(of: lhs) ?? 0) < (allCases.firstIndex(of: rhs) ?? 0)
   }
-  /// Shield-family SF Symbol.
-  public var systemImage: String { Self.symbols[self] ?? "shield" }
+  var systemImage: String {
+    pick("lock.shield", "shield", "shield.lefthalf.filled", "checkmark.shield", "shield.slash")
+  }
 }
 nonisolated extension ApprovalModeOption: @retroactive Identifiable {
   /// Wire value identifier.
-  public var id: String {
-    get { value }
-    set { value = newValue }
-  }
+  public var id: String { value }
   /// Clear display title.
   public var label: String { title }
-  /// Description shown in menus and HUD.
-  public var detail: String? { description.nilIfEmpty }
-  /// Harness-native mode name.
+  var detail: String? { description.nilIfEmpty }
+  /// Harness-native mode label, when distinct.
   public var harnessLabel: String? { harnessTitle.nilIfEmpty }
-  var isSwitchable: Bool {
-    get { switchable }
-    set { switchable = newValue }
-  }
+  var isSwitchable: Bool { switchable }
   /// Creates an approval mode option using UI labels.
   public init(
     id: String, label: String, detail: String? = nil, harnessLabel: String? = nil,
@@ -590,8 +507,7 @@ nonisolated extension ApprovalModeOption: @retroactive Identifiable {
 }
 /// Approval-mode chip state for a harness.
 nonisolated public struct ApprovalModes: Hashable, Sendable {
-  /// Menu section title.
-  public var title: String
+  var title: String
   /// Modes in harness order.
   public var options: [ApprovalModeOption]
   /// Selected mode id, or `nil` when unreported.
@@ -602,8 +518,7 @@ nonisolated public struct ApprovalModes: Hashable, Sendable {
   }
   /// Currently selected mode.
   public var selected: ApprovalModeOption? { options.first { $0.id == selectedID } }
-  /// Next switchable mode wrapping around for Shift-Tab, or `nil` when locked.
-  public var next: ApprovalModeOption? {
+  var next: ApprovalModeOption? {
     guard let current = selected, current.isSwitchable else { return nil }
     let switchable = options.filter(\.isSwitchable)
     guard let index = switchable.firstIndex(where: { $0.id == current.id }) else { return nil }
@@ -613,18 +528,15 @@ nonisolated public struct ApprovalModes: Hashable, Sendable {
 }
 /// Context tray displayed above the composer card.
 nonisolated public struct ComposerTray: Hashable, Sendable {
-  /// Working directory label.
-  public var directory: String?
-  /// Git branch label.
-  public var branch: String?
+  var directory: String?
+  var branch: String?
   /// Linked pull request label.
   public var pullRequest: String?
   /// Highest-priority linked PR status.
   public var pullRequestStatus: PullRequestSummary.Status?
   /// Linked PRs ordered by urgency for hover preview.
   public var pullRequestPreview: [PullRequestSummary] = []
-  /// Context window fill fraction in `0...1`.
-  public var contextFraction: Double?
+  var contextFraction: Double?
   /// Context token usage counts for tooltips.
   public var contextTokens: ContextTokens?
   /// Background tasks, sub-agents, and goal indicators.
@@ -644,12 +556,10 @@ nonisolated extension SlashCommand: @retroactive Identifiable {
 }
 /// Stream connection notice displayed under the composer when not live.
 nonisolated public struct ComposerConnectionNotice: Hashable, Sendable {
-  /// Human-readable connection status message.
-  public var message: String
+  var message: String
   /// Whether recovery stopped and requires user reconnection.
   public var isFailure: Bool
-  /// Whether the app is offline displaying cached data.
-  public var isOffline: Bool
+  var isOffline: Bool
   /// Creates a connection notice.
   public init(message: String, isFailure: Bool = false, isOffline: Bool = false) {
     (self.message, self.isFailure, self.isOffline) = (message, isFailure, isOffline)
@@ -673,13 +583,11 @@ public struct ComposerExtraActions {
   /// Synchronously stage a large clipboard text paste.
   public var stagePastedText: (@MainActor (String, Data) -> Bool)?
   /// Evaluate live shell-command hint for the current draft text.
-  public var shellHint: (@MainActor (String) -> ComposerShellHint?)?
-  /// Choose a host.
-  public var selectHost: (@MainActor (ComposerHost) -> Void)?
-  /// Connect a new host.
+  public var shellHint: (@MainActor (String) -> ShellInput?)?
+  var selectHost: (@MainActor (ComposerHost) -> Void)?
+  /// Open the Connect a Host sheet.
   public var connectHost: (@MainActor () -> Void)?
-  /// Choose an approval mode.
-  public var selectApprovalMode: (@MainActor (ApprovalModeOption) -> Void)?
+  var selectApprovalMode: (@MainActor (ApprovalModeOption) -> Void)?
   /// Start a side chat.
   public var newSideChat: (@MainActor () -> Void)?
   /// Open the session goal sheet.
@@ -692,14 +600,12 @@ public struct ComposerExtraActions {
   public var isPlanOn: Bool
   /// Edit a queued message's text.
   public var editQueued: (@MainActor (QueuedMessage, String) -> Void)?
-  /// Send a queued message immediately.
-  public var sendQueuedNow: (@MainActor (QueuedMessage) -> Void)?
+  var sendQueuedNow: (@MainActor (QueuedMessage) -> Void)?
   /// Start an input already held by the native harness queue.
   public var startHarnessQueue: (@MainActor (String) -> Void)?
   /// Remove a queued message.
   public var removeQueued: (@MainActor (QueuedMessage) -> Void)?
-  /// Reorder queued messages.
-  public var moveQueued: (@MainActor (IndexSet, Int) -> Void)?
+  var moveQueued: (@MainActor (IndexSet, Int) -> Void)?
   /// Recall the previous prompt into an empty field.
   public var recallPrevious: (@MainActor () -> String?)?
   /// Queue the draft instead of steering mid-turn.
@@ -708,14 +614,10 @@ public struct ComposerExtraActions {
   public var submitToHarness: (@MainActor (ComposerSendIntent) -> Bool)?
   /// Restore failed unsent messages back into the field.
   public var restoreUnsent: (@MainActor () -> Void)?
-  /// Reconnect the session stream.
-  public var reconnect: (@MainActor () -> Void)?
-  /// Dismiss the local command notice banner.
-  public var dismissCommandNotice: (@MainActor () -> Void)?
-  /// Open Create custom agent flow.
-  public var createAgent: (@MainActor () -> Void)?
-  /// Open Import agent bundle flow.
-  public var importAgentBundle: (@MainActor () -> Void)?
+  var reconnect: (@MainActor () -> Void)?
+  var dismissCommandNotice: (@MainActor () -> Void)?
+  var createAgent: (@MainActor () -> Void)?
+  var importAgentBundle: (@MainActor () -> Void)?
   /// Tray indicator callbacks.
   public var indicators = ComposerIndicatorActions()
   /// Prompt recall and queue shortcut callbacks.
@@ -724,8 +626,7 @@ public struct ComposerExtraActions {
   public var attachMention: (@MainActor (String) -> Void)?
   /// Remove an attached mention chip.
   public var removeMention: (@MainActor (String) -> Void)?
-  /// Undo-aware mention removal callback.
-  public private(set) var removeMentionWithUndo: (@MainActor (String, UndoManager?) -> Void)?
+  private(set) var removeMentionWithUndo: (@MainActor (String, UndoManager?) -> Void)?
   /// Open an attached local review comment by id.
   public var openReviewComment: (@MainActor (String) -> Void)?
   /// Delete an attached local review comment by id.
@@ -787,16 +688,11 @@ nonisolated public struct ContextTokens: Hashable, Sendable {
 nonisolated public struct ComposerGoal: Hashable, Sendable {
   /// Goal objective text.
   public var objective: String
-  /// Harness status string.
-  public var status: String
-  /// Formatted usage summary.
-  public var usage: String
-  /// Optional token budget cap.
-  public var tokenBudget: UInt64?
-  /// Whether the goal can be paused now.
-  public var canPause: Bool
-  /// Whether the goal can be resumed now.
-  public var canResume: Bool
+  var status: String
+  var usage: String
+  var tokenBudget: UInt64?
+  var canPause: Bool
+  var canResume: Bool
   /// Creates a composer goal.
   public init(
     objective: String, status: String, usage: String = "", tokenBudget: UInt64? = nil,
@@ -805,25 +701,22 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
     (self.objective, self.status, self.usage) = (objective, status, usage)
     (self.tokenBudget, self.canPause, self.canResume) = (tokenBudget, canPause, canResume)
   }
-  private static let symbols = [
-    "complete": "checkmark.circle", "completed": "checkmark.circle", "paused": "pause.circle",
-    "blocked": "exclamationmark.circle", "budgetLimited": "exclamationmark.circle",
-    "usageLimited": "exclamationmark.circle",
-  ]
-  /// Display label for ``status``.
-  public var statusLabel: String {
+  var statusLabel: String {
     status == "budgetLimited"
       ? "Budget limited" : status == "usageLimited" ? "Usage limited" : status.sentenceCased
   }
-  /// SF Symbol reflecting goal state.
-  public var symbol: String { Self.symbols[status] ?? "target" }
-  /// Full status and objective string.
-  public var detail: String { "Goal (\(statusLabel)): \(objective)" }
+  var symbol: String {
+    [
+      "complete": "checkmark.circle", "completed": "checkmark.circle", "paused": "pause.circle",
+      "blocked": "exclamationmark.circle", "budgetLimited": "exclamationmark.circle",
+      "usageLimited": "exclamationmark.circle",
+    ][status] ?? "target"
+  }
+  var detail: String { "Goal (\(statusLabel)): \(objective)" }
   /// Formats token and duration usage for display.
   public static func usage(tokensUsed: UInt64, tokenBudget: UInt64?, seconds: UInt64) -> String {
     let tokens =
-      tokenBudget.map { "\(tokensUsed.formatted()) / \($0.formatted()) tokens" }
-      ?? "\(tokensUsed.formatted()) tokens"
+      "\(tokensUsed.formatted())\(tokenBudget.map { " / \($0.formatted())" } ?? "") tokens"
     return seconds >= 60 ? "\(tokens) \u{00B7} \((seconds / 60).formatted()) min" : tokens
   }
 }
@@ -831,10 +724,8 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
 nonisolated public struct ComposerBackgroundTask: Hashable, Sendable, Identifiable {
   /// Stable identifier.
   public var id: String
-  /// Task description or command.
-  public var title: String
-  /// Command string when ``title`` holds a description.
-  public var command: String?
+  var title: String
+  var command: String?
   /// Creates a background task row.
   public init(id: String, title: String, command: String? = nil) {
     (self.id, self.title, self.command) = (id, title, command)
@@ -842,16 +733,11 @@ nonisolated public struct ComposerBackgroundTask: Hashable, Sendable, Identifiab
 }
 /// Background tasks, active sub-agents, and goal shown in the composer tray.
 nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
-  /// Count of running background tasks.
-  public var backgroundTasks: Int
-  /// Named running background tasks.
-  public var backgroundTaskList: [ComposerBackgroundTask]
-  /// Note when some background tasks lack details.
-  public var backgroundTaskNote: String?
-  /// Active sub-agents tallied in the indicator.
-  public var subagents: [SubagentChild]
-  /// Active session goal, if any.
-  public var goal: ComposerGoal?
+  var backgroundTasks: Int
+  var backgroundTaskList: [ComposerBackgroundTask]
+  var backgroundTaskNote: String?
+  var subagents: [SubagentChild]
+  var goal: ComposerGoal?
   /// Whether the agent's own turn is currently running.
   public var agentWorking = false
   /// Creates task indicators.
@@ -865,9 +751,7 @@ nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
   /// Whether there is nothing to show.
   public var isEmpty: Bool { backgroundTasks <= 0 && subagents.isEmpty && goal == nil }
   var subagentSummary: String {
-    let count = { (statuses: Set<AgentTreeActivity>) in
-      subagents.count { statuses.contains($0.status) }
-    }
+    let count: (Set<AgentActivity>) -> Int = { set in subagents.count { set.contains($0.status) } }
     let errors = count([.failed])
     let parts = [
       (count([.launching, .working]), "active"), (count([.needsYou]), "awaiting input"),
@@ -877,21 +761,17 @@ nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
     let total = "\(subagents.count) sub-agent\(subagents.count == 1 ? "" : "s")"
     return parts.isEmpty ? total : "\(total): \(parts.joined(separator: ", "))"
   }
-  var subagentAlert: AgentTreeActivity? {
+  var subagentAlert: AgentActivity? {
     subagents.contains { $0.status == .failed }
       ? .failed : subagents.contains { $0.status == .needsYou } ? .needsYou : nil
   }
 }
 /// Actions for composer tray indicators.
 public struct ComposerIndicatorActions {
-  /// Show the Pull Requests tab.
-  public var openPullRequests: (@MainActor () -> Void)?
-  /// Show one linked pull request by URL.
-  public var openPullRequest: (@MainActor (String) -> Void)?
-  /// Open a sub-agent's chat by session id.
-  public var openSubagent: (@MainActor (String) -> Void)?
-  /// Open the session goal sheet.
-  public var openGoal: (@MainActor () -> Void)?
+  var openPullRequests: (@MainActor () -> Void)?
+  var openPullRequest: (@MainActor (String) -> Void)?
+  var openSubagent: (@MainActor (String) -> Void)?
+  var openGoal: (@MainActor () -> Void)?
   /// Creates tray indicator actions.
   public init(
     openPullRequests: (@MainActor () -> Void)? = nil,
@@ -911,23 +791,17 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
   }
   /// File attached to a queued message.
   public struct File: Hashable, Sendable {
-    /// File name.
-    public var name: String
-    /// Whether this file is an image.
-    public var isImage: Bool
+    var name: String
+    var isImage: Bool
     /// Creates a queued file entry.
     public init(name: String, isImage: Bool = false) { (self.name, self.isImage) = (name, isImage) }
   }
   /// Stable message identifier.
   public var id: String
-  /// Queued text content.
-  public var text: String
-  /// Delivery state.
-  public var state: State
-  /// Attached files.
-  public var files: [File] = []
-  /// Attached workspace path mentions.
-  public var mentions: [String] = []
+  var text: String
+  var state: State
+  var files: [File] = []
+  var mentions: [String] = []
   /// Creates a queued message.
   public init(
     id: String, text: String, state: State = .queued, files: [File] = [], mentions: [String] = []
@@ -952,8 +826,7 @@ nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable 
   public let id: String
   /// Prompt or attachment preview shown in the composer.
   public let text: String
-  /// Host token for starting this input, when available.
-  public let action: String?
+  let action: String?
   /// Whether queue membership is confirmed.
   public let isQueued: Bool
   /// Creates a harness-queued prompt row.
@@ -964,12 +837,9 @@ nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable 
 /// Action starting a pending harness prompt without re-sending its text.
 @MainActor public struct PendingSubmission {
   private let startsAll: Bool
-  /// Whether the harness can accept this request now.
-  public let isEnabled: Bool
-  /// Reason a confirmed receipt cannot start yet.
-  public let unavailableReason: String?
-  /// Revalidate the receipt and ask the harness to start it.
-  public let submit: @MainActor () -> Void
+  let isEnabled: Bool
+  let unavailableReason: String?
+  let submit: @MainActor () -> Void
   /// Creates a pending submission action.
   public init(
     startsAll: Bool = false, isEnabled: Bool = true, unavailableReason: String? = nil,
@@ -980,9 +850,7 @@ nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable 
   }
   func title(locale: Locale) -> String { Self.title(startsAll: startsAll, locale: locale) }
   static func title(startsAll: Bool, locale: Locale) -> String {
-    startsAll
-      ? String(localized: "Submit all now", locale: locale)
-      : String(localized: "Submit now", locale: locale)
+    locale.loc(startsAll ? "Submit all now" : "Submit now")
   }
 }
 /// Pending Browser design tool request displayed above the composer field.
@@ -990,10 +858,7 @@ nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
   /// Design tool that created the request.
   public enum Tool: Hashable, Sendable {
     case annotate, draw
-    /// Toolbar SF Symbol for the tool.
-    public var systemImage: String {
-      self == .annotate ? "cursorarrow.click.2" : "pencil.and.scribble"
-    }
+    var systemImage: String { self == .annotate ? "cursorarrow.click.2" : "pencil.and.scribble" }
   }
   /// Delivery status of the design request.
   public enum State: Hashable, Sendable {
@@ -1002,12 +867,9 @@ nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
   }
   /// Unique identifier.
   public var id: UUID
-  /// Source design tool.
-  public var tool: Tool
-  /// Single-line label.
-  public var label: String
-  /// Current delivery state.
-  public var state: State
+  var tool: Tool
+  var label: String
+  var state: State
   /// Creates a design request row.
   public init(id: UUID, tool: Tool, label: String, state: State) {
     (self.id, self.tool, self.label, self.state) = (id, tool, label, state)
@@ -1015,10 +877,8 @@ nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
 }
 /// Actions for composer design request rows.
 public struct DesignRequestActions {
-  /// Retry sending a failed request.
-  public var retry: @MainActor (UUID) -> Void
-  /// Remove an unsent request.
-  public var remove: @MainActor (UUID) -> Void
+  var retry: @MainActor (UUID) -> Void
+  var remove: @MainActor (UUID) -> Void
   /// Creates design request actions.
   public init(
     retry: @escaping @MainActor (UUID) -> Void, remove: @escaping @MainActor (UUID) -> Void

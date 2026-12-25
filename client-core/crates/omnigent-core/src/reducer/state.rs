@@ -11,16 +11,14 @@ use omnigent_protocol::sessions::{
 };
 use serde_json::{Map, Value};
 
-use crate::macros::{enum_table, pub_enums, pub_structs};
+use crate::macros::{build, enum_table, lut, methods, pub_consts, pub_enums, pub_structs};
 use crate::sandbox_state::{SandboxLaunch, SandboxProfileName};
 
-/// Bound on keyed session records (resources, children, changed-file environments).
-pub const MAX_RECORDS: usize = 500;
-
-/// Prefix of live previews that a persisted item replaces.
-pub const LIVE_PREFIX: &str = "live:";
-/// Prefix of rows synthesised from display-only stream events.
-pub const EVENT_PREFIX: &str = "event:";
+pub_consts! {
+    pub const MAX_RECORDS: usize = 500 => "Bound on keyed session records (resources, children, changed-file environments).";
+    pub const LIVE_PREFIX: &str = "live:" => "Prefix of live previews that a persisted item replaces.";
+    pub const EVENT_PREFIX: &str = "event:" => "Prefix of rows synthesised from display-only stream events.";
+}
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RowRole { User, Assistant, Tool }
@@ -34,52 +32,19 @@ pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum ChangedFiles { Loading, Loaded { entries: Vec<ChangedFile> }, Failed { message: String } }
 }
 
+enum_table! { impl RowRole; #[doc = "Stable lowercase name."] #[must_use] pub const fn as_str; { User => "user", Assistant => "assistant", Tool => "tool" } }
 enum_table! {
-    impl RowRole;
-    /// Stable lowercase name.
-    #[must_use] pub const fn as_str;
-    { User => "user", Assistant => "assistant", Tool => "tool" }
-}
-
-enum_table! {
-    impl ActivityKind;
-    /// Stable camelCase name.
-    #[must_use] pub const fn as_str;
-    {
-        ToolCall => "toolCall", ToolResult => "toolResult", NativeTool => "nativeTool",
-        Reasoning => "reasoning", Compaction => "compaction", Command => "command",
-        Terminal => "terminal", Routing => "routing", Resource => "resource", Error => "error",
-        Unknown => "unknown", Retry => "retry", File => "file", Policy => "policy",
-        ClientTask => "clientTask", Browser => "browser", Sidechat => "sidechat",
-        SystemNotice => "systemNotice", SubagentMarker => "subagentMarker",
-        TaskMarker => "taskMarker", AnsweredDecision => "answeredDecision",
+    impl ActivityKind; #[doc = "Stable camelCase name."] #[must_use] pub const fn as_str; {
+        ToolCall => "toolCall", ToolResult => "toolResult", NativeTool => "nativeTool", Reasoning => "reasoning",
+        Compaction => "compaction", Command => "command", Terminal => "terminal", Routing => "routing",
+        Resource => "resource", Error => "error", Unknown => "unknown", Retry => "retry", File => "file",
+        Policy => "policy", ClientTask => "clientTask", Browser => "browser", Sidechat => "sidechat",
+        SystemNotice => "systemNotice", SubagentMarker => "subagentMarker", TaskMarker => "taskMarker",
+        AnsweredDecision => "answeredDecision",
     }
 }
-
-enum_table! {
-    impl AttachmentKind;
-    /// Stable lowercase name.
-    #[must_use] pub const fn as_str;
-    { Image => "image", File => "file", Audio => "audio", Video => "video" }
-}
-
-enum_table! {
-    impl TurnStatus;
-    /// Stable camelCase name.
-    #[must_use] pub const fn as_str;
-    { Idle => "idle", Running => "running", NeedsResponse => "needsResponse" }
-}
-
-impl ActivityKind {
-    /// Whether this row is a muted runtime marker (never a failure).
-    #[must_use]
-    pub const fn is_marker(self) -> bool {
-        matches!(
-            self,
-            Self::SystemNotice | Self::SubagentMarker | Self::TaskMarker
-        )
-    }
-}
+enum_table! { impl AttachmentKind; #[doc = "Stable lowercase name."] #[must_use] pub const fn as_str; { Image => "image", File => "file", Audio => "audio", Video => "video" } }
+enum_table! { impl TurnStatus; #[doc = "Stable camelCase name."] #[must_use] pub const fn as_str; { Idle => "idle", Running => "running", NeedsResponse => "needsResponse" } }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DetailSection { pub id: String, pub title: String, pub text: String, pub is_code: bool }
@@ -121,193 +86,104 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Default)] pub struct ConversationSnapshot { pub revision: u64, pub header: SessionHeader, pub rows: Vec<Row>, pub decisions: Vec<Decision>, pub event_state: SessionEventState }
 }
 
+impl ActivityKind {
+    methods! { #[must_use] pub const fn is_marker(self) -> bool => "Whether this row is a muted runtime marker (never a failure)." { matches!(self, Self::SystemNotice | Self::SubagentMarker | Self::TaskMarker) } }
+}
 impl DetailSection {
-    /// A detail section.
-    #[must_use]
-    pub fn new(id: &str, title: &str, text: impl Into<String>, is_code: bool) -> Self {
-        Self {
-            id: id.to_owned(),
-            title: title.to_owned(),
-            text: text.into(),
-            is_code,
-        }
-    }
+    methods! { #[must_use] pub fn new(id: &str, title: &str, text: impl Into<String>, is_code: bool) -> Self => "A detail section." { Self { id: id.to_owned(), title: title.to_owned(), text: text.into(), is_code } } }
 }
-
 impl Activity {
-    /// True for errors and failed, error or denied statuses.
-    #[must_use]
-    pub fn is_failure(&self) -> bool {
-        self.kind == ActivityKind::Error
-            || (!self.kind.is_marker() && self.status_is(&["failed", "error", "denied"]))
-    }
-
-    /// True for routine bookkeeping that belongs in an activity drawer rather than the transcript.
-    #[must_use]
-    pub fn is_routine_lifecycle(&self) -> bool {
-        !self.is_failure()
-            && (self.kind == ActivityKind::Resource
-                || (self.kind == ActivityKind::ClientTask
-                    && self.status_is(&["cancelled", "canceled", "completed"])))
-    }
-
-    fn status_is(&self, values: &[&str]) -> bool {
-        let status = self.status.as_deref().unwrap_or_default().to_lowercase();
-        values.contains(&status.as_str())
-    }
-
-    /// The text of the detail section with `id`.
-    #[must_use]
-    pub fn detail(&self, id: &str) -> Option<&str> {
-        self.details
-            .iter()
-            .find(|d| d.id == id)
-            .map(|d| d.text.as_str())
+    methods! {
+        #[must_use] pub fn is_failure(&self) -> bool => "True for errors and failed, error or denied statuses." {
+            self.kind == ActivityKind::Error || (!self.kind.is_marker() && self.status_is(&["failed", "error", "denied"]))
+        }
+        #[must_use] pub fn is_routine_lifecycle(&self) -> bool => "True for routine bookkeeping that belongs in an activity drawer." {
+            !self.is_failure() && (self.kind == ActivityKind::Resource || (self.kind == ActivityKind::ClientTask && self.status_is(&["cancelled", "canceled", "completed"])))
+        }
+        fn status_is(&self, values: &[&str]) -> bool { values.contains(&self.status.as_deref().unwrap_or_default().to_lowercase().as_str()) }
+        #[must_use] pub fn detail(&self, id: &str) -> Option<&str> => "The text of the detail section with `id`." { self.details.iter().find(|d| d.id == id).map(|d| d.text.as_str()) }
     }
 }
-
 impl Row {
-    /// A plain row with no activity.
-    #[must_use]
-    pub fn text(id: impl Into<String>, role: RowRole, text: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            role,
-            text: text.into(),
-            is_streaming: false,
-            activity: None,
-            attachments: Vec::new(),
-            call_id: None,
-            response_id: None,
-            interrupted: false,
-            startup_delivery: None,
-            author: None,
-            agent: None,
-            created_at: None,
-            origin_session_id: None,
-            question_replies: Vec::new(),
+    methods! {
+        #[must_use] pub fn text(id: impl Into<String>, role: RowRole, text: impl Into<String>) -> Self => "A plain row with no activity." {
+            build! { Self {
+                id: id.into(), role, text: text.into(), is_streaming: false, activity: None, attachments: Vec::new(),
+                call_id: None, response_id: None, interrupted: false, startup_delivery: None, author: None, agent: None,
+                created_at: None, origin_session_id: None, question_replies: Vec::new(),
+            } }
         }
-    }
-
-    /// True for a live preview or an event row that a persisted item may replace.
-    #[must_use]
-    pub fn is_ephemeral(&self) -> bool {
-        self.id.starts_with(LIVE_PREFIX) || self.id.starts_with(EVENT_PREFIX)
-    }
-
-    /// True for a routine lifecycle row with no attachments.
-    #[must_use]
-    pub fn is_activity_only(&self) -> bool {
-        self.role == RowRole::Tool
-            && self
-                .activity
-                .as_ref()
-                .is_some_and(Activity::is_routine_lifecycle)
-            && self.attachments.is_empty()
-    }
-
-    /// The kind of the row's activity.
-    #[must_use]
-    pub fn activity_kind(&self) -> Option<ActivityKind> {
-        self.activity.as_ref().map(|a| a.kind)
-    }
-
-    /// True for a sub-agent's handed-back report shown as an assistant answer.
-    #[must_use]
-    pub fn is_handback_report(&self) -> bool {
-        self.role == RowRole::Assistant && self.activity.is_none() && self.call_id.is_some()
+        #[must_use] pub fn is_ephemeral(&self) -> bool => "True for a live preview or an event row that a persisted item may replace." { self.id.starts_with(LIVE_PREFIX) || self.id.starts_with(EVENT_PREFIX) }
+        #[must_use] pub fn is_activity_only(&self) -> bool => "True for a routine lifecycle row with no attachments." { self.role == RowRole::Tool && self.activity.as_ref().is_some_and(Activity::is_routine_lifecycle) && self.attachments.is_empty() }
+        #[must_use] pub fn activity_kind(&self) -> Option<ActivityKind> => "The kind of the row's activity." { self.activity.as_ref().map(|a| a.kind) }
+        #[must_use] pub fn is_handback_report(&self) -> bool => "True for a sub-agent's handed-back report shown as an assistant answer." { self.role == RowRole::Assistant && self.activity.is_none() && self.call_id.is_some() }
     }
 }
-
 impl ReportedValue {
-    pub(crate) fn observation(
-        field: &omnigent_protocol::Field<omnigent_protocol::sessions::NativeReasoningEffort>,
-    ) -> Option<Self> {
-        use omnigent_protocol::Field;
-        match field {
-            Field::Absent => None,
-            Field::Null => Some(Self::NotReported),
-            Field::Present(obs) => Some(match &obs.value {
-                Field::Absent => Self::NotReported,
-                Field::Null => Self::HarnessDefault,
-                Field::Present(value) => Self::Value {
-                    value: value.clone(),
-                },
-            }),
+    methods! {
+        pub(crate) fn observation(field: &omnigent_protocol::Field<omnigent_protocol::sessions::NativeReasoningEffort>) -> Option<Self> {
+            use omnigent_protocol::Field;
+            lut! { field;
+                Field::Absent => None; Field::Null => Some(Self::NotReported);
+                Field::Present(obs) => Some(lut! { &obs.value; Field::Absent => Self::NotReported; Field::Null => Self::HarnessDefault; Field::Present(v) => Self::Value { value: v.clone() }; });
+            }
         }
-    }
-
-    /// The value, when one was reported.
-    #[must_use]
-    pub fn value(&self) -> Option<&str> {
-        match self {
-            Self::Value { value } => Some(value),
-            Self::NotReported | Self::HarnessDefault => None,
-        }
-    }
-
-    /// True once the server reported a value or `null`.
-    #[must_use]
-    pub const fn is_reported(&self) -> bool {
-        !matches!(self, Self::NotReported)
-    }
-
-    /// From a reported optional value (`None` is an explicit `null`).
-    #[must_use]
-    pub fn reported(value: Option<String>) -> Self {
-        value.map_or(Self::HarnessDefault, |value| Self::Value { value })
+        #[must_use] pub fn value(&self) -> Option<&str> => "The value, when one was reported." { lut! { self; Self::Value { value } => Some(value); Self::NotReported | Self::HarnessDefault => None; } }
+        #[must_use] pub const fn is_reported(&self) -> bool => "True once the server reported a value or `null`." { !matches!(self, Self::NotReported) }
+        #[must_use] pub fn reported(value: Option<String>) -> Self => "From a reported optional value (`None` is an explicit `null`)." { value.map_or(Self::HarnessDefault, |value| Self::Value { value }) }
     }
 }
-
 impl SessionSettings {
-    pub(crate) fn observe_model(&mut self, model: &omnigent_protocol::Field<String>) {
-        if model.is_reported() {
-            model.clone().apply_to(&mut self.base_model);
-            self.has_model_report = true;
+    methods! {
+        pub(crate) fn observe_model(&mut self, model: &omnigent_protocol::Field<String>) {
+            if model.is_reported() { model.clone().apply_to(&mut self.base_model); self.has_model_report = true; }
         }
     }
 }
-
 impl SessionHeader {
-    pub(crate) fn merge_goal(
-        &mut self,
-        incoming: Option<&omnigent_protocol::goal::SessionGoalObservation>,
-    ) -> bool {
-        let s = self.settings.as_ref();
-        let next = crate::config::session::newest_scoped_goal(
-            s.and_then(|s| s.harness.as_deref()),
-            s.and_then(|s| s.wrapper.as_deref()),
-            self.goal_observation.as_ref(),
-            incoming,
-        );
-        if next == self.goal_observation.as_ref() {
-            return false;
+    methods! {
+        pub(crate) fn merge_goal(&mut self, incoming: Option<&omnigent_protocol::goal::SessionGoalObservation>) -> bool {
+            let s = self.settings.as_ref();
+            let next = crate::config::session::newest_scoped_goal(s.and_then(|s| s.harness.as_deref()), s.and_then(|s| s.wrapper.as_deref()), self.goal_observation.as_ref(), incoming);
+            if next == self.goal_observation.as_ref() { return false; }
+            self.goal_observation = next.cloned();
+            true
         }
-        self.goal_observation = next.cloned();
-        true
+        #[must_use] pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self => "A header with only an id and title, idle and writable." { Self { id: id.into(), title: title.into(), ..Self::default() } }
     }
-
-    /// A header with only an id and title, idle and writable.
-    #[must_use]
-    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            ..Self::default()
+}
+impl Decision {
+    methods! {
+        #[must_use] pub fn pending(request: ElicitationRequest, session_id: &str) -> Self => "A pending decision from a request carried by `session_id`." {
+            Self { id: request.elicitation_id.clone(), target_session_id: request.target_session(session_id).to_owned(), request, answered: false }
         }
     }
 }
-
-impl Decision {
-    /// A pending decision from a request carried by `session_id`'s stream or snapshot.
-    #[must_use]
-    pub fn pending(request: ElicitationRequest, session_id: &str) -> Self {
-        Self {
-            id: request.elicitation_id.clone(),
-            target_session_id: request.target_session(session_id).to_owned(),
-            request,
-            answered: false,
+impl SessionEventState {
+    methods! {
+        pub fn hide_costs(&mut self) => "Drops the session's cost and each model's, keeping tokens." {
+            self.total_cost_usd = None;
+            if let Some(models) = &mut self.usage_by_model { for u in models.values_mut() { u.total_cost_usd = None; } }
         }
+        pub fn merge(&mut self, newer: &Self) => "Replaces every field `newer` reports." {
+            macro_rules! take { ($($field:ident),+ $(,)?) => { $(take_newer(&mut self.$field, newer.$field.as_ref());)+ }; }
+            take! { status, background_task_count, background_tasks, collaboration_mode, permission_mode, approval_mode, context_tokens, context_window, total_cost_usd, usage_by_model }
+            if newer.cost_hidden == Some(true) { self.hide_costs(); }
+            take! { todos, viewers, mcp_startup, terminal_pending }
+            if newer.sandbox_settled == Some(true) && let Some(sb) = &mut self.sandbox { sb.stage = SandboxStage::Ready; sb.error = None; sb.details = None; }
+            take! { sandbox, resources, terminal_activity, children, changed_files, superseded_by, quick_answer }
+        }
+    }
+}
+impl ConversationSnapshot {
+    methods! {
+        #[must_use] pub fn new(header: SessionHeader) -> Self => "An empty conversation." { Self { header, ..Self::default() } }
+        #[must_use] pub fn id(&self) -> &str => "The session id." { &self.header.id }
+        pub fn pending_decisions(&self) -> impl Iterator<Item = &Decision> => "Decisions the user has not answered." { self.decisions.iter().filter(|d| !d.answered) }
+        #[must_use] pub fn has_pending_decisions(&self) -> bool => "True when any decision is pending." { self.pending_decisions().next().is_some() }
+        pub fn transcript_rows(&self) -> impl Iterator<Item = &Row> => "Rows that belong in the transcript." { self.rows.iter().filter(|r| !r.is_activity_only()) }
+        pub fn lifecycle_rows(&self) -> impl Iterator<Item = &Row> => "Routine lifecycle rows that belong in the activity drawer." { self.rows.iter().filter(|r| r.is_activity_only()) }
+        #[must_use] pub fn row(&self, id: &str) -> Option<&Row> => "The row with `id`." { self.rows.iter().find(|r| r.id == id) }
     }
 }
 
@@ -317,100 +193,11 @@ fn take_newer<T: Clone>(target: &mut Option<T>, newer: Option<&T>) {
     }
 }
 
-impl SessionEventState {
-    /// Drops the session's cost and each model's, keeping tokens.
-    pub fn hide_costs(&mut self) {
-        self.total_cost_usd = None;
-        if let Some(models) = &mut self.usage_by_model {
-            for usage in models.values_mut() {
-                usage.total_cost_usd = None;
-            }
-        }
-    }
-
-    /// Replaces every field `newer` reports.
-    pub fn merge(&mut self, newer: &Self) {
-        macro_rules! take {
-            ($($field:ident),+ $(,)?) => { $(take_newer(&mut self.$field, newer.$field.as_ref());)+ };
-        }
-        take! { status, background_task_count, background_tasks, collaboration_mode, permission_mode, approval_mode, context_tokens, context_window, total_cost_usd, usage_by_model }
-        if newer.cost_hidden == Some(true) {
-            self.hide_costs();
-        }
-        take! { todos, viewers, mcp_startup, terminal_pending }
-        if newer.sandbox_settled == Some(true)
-            && let Some(sandbox) = &mut self.sandbox
-        {
-            sandbox.stage = SandboxStage::Ready;
-            sandbox.error = None;
-            sandbox.details = None;
-        }
-        take! { sandbox, resources, terminal_activity, children, changed_files, superseded_by, quick_answer }
-    }
-}
-
-pub(super) fn update_record<T>(
-    records: &mut Option<BTreeMap<String, T>>,
-    id: &str,
-    value: Option<T>,
-) {
-    if id.is_empty() {
-        return;
-    }
-    let records = records.get_or_insert_with(BTreeMap::new);
-    match value {
-        Some(value) => {
-            records.insert(id.to_owned(), value);
-        }
-        None => {
-            records.remove(id);
-        }
-    }
-    if records.len() > MAX_RECORDS {
-        records.pop_first();
-    }
-}
-
-impl ConversationSnapshot {
-    /// An empty conversation.
-    #[must_use]
-    pub fn new(header: SessionHeader) -> Self {
-        Self {
-            header,
-            ..Self::default()
-        }
-    }
-
-    /// The session id.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.header.id
-    }
-
-    /// Decisions the user has not answered.
-    pub fn pending_decisions(&self) -> impl Iterator<Item = &Decision> {
-        self.decisions.iter().filter(|d| !d.answered)
-    }
-
-    /// True when any decision is pending.
-    #[must_use]
-    pub fn has_pending_decisions(&self) -> bool {
-        self.pending_decisions().next().is_some()
-    }
-
-    /// Rows that belong in the transcript.
-    pub fn transcript_rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|r| !r.is_activity_only())
-    }
-
-    /// Routine lifecycle rows that belong in the activity drawer.
-    pub fn lifecycle_rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|r| r.is_activity_only())
-    }
-
-    /// The row with `id`.
-    #[must_use]
-    pub fn row(&self, id: &str) -> Option<&Row> {
-        self.rows.iter().find(|r| r.id == id)
+methods! {
+    pub(super) fn update_record<T>(records: &mut Option<BTreeMap<String, T>>, id: &str, value: Option<T>) {
+        if id.is_empty() { return; }
+        let records = records.get_or_insert_with(BTreeMap::new);
+        match value { Some(v) => { records.insert(id.to_owned(), v); } None => { records.remove(id); } }
+        if records.len() > MAX_RECORDS { records.pop_first(); }
     }
 }

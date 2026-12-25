@@ -14,13 +14,13 @@ import OmnigentWorkspaceUI
 extension NewSessionPage: PageContent {}
 struct NewSessionContainer: PageAdapter {
   let connection: ConnectionStore
-  let open: @MainActor (String) -> Void
+  let open: IDAction
   let nestedSourceID: String?
   let openWithNotice: (@MainActor (String, String) -> Void)?
-  let continueInNewSession: (@MainActor () -> Void)?
+  let continueInNewSession: VoidAction?
   let project: ProjectSummary?
   let isFloating: Bool
-  let openWorkflow: (@MainActor (String) -> Void)?
+  let openWorkflow: IDAction?
   let onlyThisMachine: Bool
   let nestedDrafts: NestedComposerDrafts?
   var local: NewSessionLifecycle
@@ -35,11 +35,11 @@ struct NewSessionContainer: PageAdapter {
   var serverURLText: String { connection.connectedServer?.baseUrl ?? "" }
   init(
     connection: ConnectionStore, form: NewSessionForm = NewSessionForm(),
-    nestedSourceID: String? = nil, open: @escaping @MainActor (String) -> Void,
+    nestedSourceID: String? = nil, open: @escaping IDAction,
     openWithNotice: (@MainActor (String, String) -> Void)? = nil,
-    continueInNewSession: (@MainActor () -> Void)? = nil, project: ProjectSummary? = nil,
-    isFloating: Bool = false, openWorkflow: (@MainActor (String) -> Void)? = nil,
-    onlyThisMachine: Bool = false, nestedDrafts: NestedComposerDrafts? = nil
+    continueInNewSession: VoidAction? = nil, project: ProjectSummary? = nil,
+    isFloating: Bool = false, openWorkflow: IDAction? = nil, onlyThisMachine: Bool = false,
+    nestedDrafts: NestedComposerDrafts? = nil
   ) {
     (self.connection, self.open, self.nestedSourceID) = (connection, open, nestedSourceID)
     (self.openWithNotice, self.continueInNewSession) = (openWithNotice, continueInNewSession)
@@ -58,9 +58,9 @@ struct NewSessionContainer: PageAdapter {
     if local.creation == nil {
       local.attach(page, creation: creation, connection: connection)
       if onlyThisMachine {
-        (form.limitsMachines, form.allowedMachineIDs) = (
-          true, Set([connection.sessionList.thisMachineHostID()].compactMap(\.self))
-        )
+        form.limitsMachines = true
+        form.allowedMachineIDs = Set(
+          [connection.sessionList.thisMachineHostID()].compactMap(\.self))
       }
       if let nestedSourceID, form.nested?.sourceID != nestedSourceID {
         form.nested = NestedComposer(sourceID: nestedSourceID)
@@ -81,7 +81,7 @@ struct NewSessionContainer: PageAdapter {
       await form.loadNested(creation)
     }
     if let nested = form.nested, nested.source == nil {
-      let action: (title: String, run: @MainActor () -> Void)? =
+      let action: (title: String, run: VoidAction)? =
         if nested.phase == .sourceUnavailable, let continueInNewSession {
           (
             "Continue in a new session",
@@ -107,9 +107,8 @@ struct NewSessionContainer: PageAdapter {
         creation.composerDrafts[sourceID] = draft.isEmpty ? nil : draft
       }
     }
-    let context = page.context
-    let list = connection.sessionList
-    let importSessions: (@MainActor () -> Void)? =
+    let (context, list) = (page.context, connection.sessionList)
+    let importSessions: VoidAction? =
       if list.isLoaded, list.sessionsByID.isEmpty {
         if let openSettingsAt = context.openSettingsAt {
           {
@@ -171,9 +170,8 @@ struct NewSessionContainer: PageAdapter {
         let current = ComposerConfiguration(
           modelOptions: NewSessionAdapter.models(creation.models.value ?? []),
           selectedModelId: form.selection.model, selectedEffort: form.selection.reasoningEffort)
-        (form.selection.reasoningEffort, form.selection.model) = (
-          current.effortKept(selecting: model), model
-        )
+        form.selection.reasoningEffort = current.effortKept(selecting: model)
+        form.selection.model = model
       }, selectEffort: { form.selection.reasoningEffort = $0 },
       selectAgent: { form.selectAgent($0, creation) },
       acknowledgeUncertainDelivery: { creation.acknowledgeUncertain() },
@@ -188,9 +186,8 @@ struct NewSessionContainer: PageAdapter {
   func extraActions(_ creation: CreationStore) -> ComposerExtraActions {
     let (form, allowsCustom) = (form, !form.isSandbox && form.nested == nil)
     let offersConnect = form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil)
-    let connectHost: (@MainActor () -> Void)? =
-      offersConnect ? { @MainActor in presentHost(creation) } : nil
-    let createAgent: (@MainActor () -> Void)? =
+    let connectHost: VoidAction? = offersConnect ? { @MainActor in presentHost(creation) } : nil
+    let createAgent: VoidAction? =
       allowsCustom
       ? { @MainActor in
         guard let store = local.customAgents else { return }
@@ -207,7 +204,7 @@ struct NewSessionContainer: PageAdapter {
             }, cancel: { local.page?.dismissSheet() }), id: "create-agent",
           title: "Create Custom Agent", size: CGSize(width: 600, height: 600), onDismiss: {})
       } : nil
-    let importBundle: (@MainActor () -> Void)? =
+    let importBundle: VoidAction? =
       allowsCustom && creation.catalog.value?.agentInstall == true
       ? { @MainActor in
         if let context = local.page?.context {
@@ -217,18 +214,16 @@ struct NewSessionContainer: PageAdapter {
         }
       } : nil
     var extras = ComposerExtraActions(
-      selectHost: { form.chooseHostRow($0.id, creation) },
-      connectHost: connectHost,
+      selectHost: { form.chooseHostRow($0.id, creation) }, connectHost: connectHost,
       selectApprovalMode: {
         form.selection.approvalMode = $0.id == NewSessionForm.inheritMode ? nil : $0.id
-      }, togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn,
-      createAgent: createAgent, importAgentBundle: importBundle)
+      }, togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn, createAgent: createAgent,
+      importAgentBundle: importBundle)
     extras.pasteTarget = ComposerPasteTarget(owner: creation) {
       creation.stagePastedFile(filename: $0, mediaType: $1, data: $2, isTextPaste: $3)?.uuidString
     }
-    (extras.stagePastedText, extras.setSmartRouting) = (
-      { creation.stagePastedText(filename: $0, data: $1) }, { form.selection.smartRouting = $0 }
-    )
+    extras.stagePastedText = { creation.stagePastedText(filename: $0, data: $1) }
+    extras.setSmartRouting = { form.selection.smartRouting = $0 }
     if let launch = local.launch {
       extras.attachMention = { launch.addMention($0) }
       extras.setMentionRemoval(launch.removeMention)
@@ -298,7 +293,7 @@ struct NewSessionContainer: PageAdapter {
       if let use = context.useThisMachine, let url = URL(string: serverURLText) {
         { await use(url) }
       } else { nil }
-    let close: @MainActor () -> Void = { [weak local] in local?.hostSheet?.dismiss() }
+    let close: VoidAction = { [weak local] in local?.hostSheet?.dismiss() }
     let sheet = ConnectHostSheet(
       serverURL: serverURLText, useThisMachine: useLocal,
       sshConnected: asyncAction { id in
@@ -341,19 +336,16 @@ final class NewSessionLifecycle: NSObject {
   let draft = NativeValue.local("")
   let preferences = NativeValue.local(StoredComposerPreferences.stored())
   weak var page: PageAdapterContent<NewSessionContainer>?
-  var previousDraft = ""
-  var creation: CreationStore?
-  var harnessSetup: HarnessSetupStore?
-  var customAgents: CustomAgentsStore?
-  var launch: LaunchCompletionsStore?
-  var hostSheet: NativeSheet?
-  private var preferenceReader: ComposerPreferencesReader?
+  var (previousDraft, creation, hostSheet): (String, CreationStore?, NativeSheet?) = ("", nil, nil)
+  var (harnessSetup, customAgents, launch):
+    (HarnessSetupStore?, CustomAgentsStore?, LaunchCompletionsStore?) = (nil, nil, nil)
   private lazy var alwaysUseWorktree = StoredPreference(
     GitPreferences.alwaysUseWorktreeKey, default: false, store: form.preferences)
-  private var waitingForSignIn = false
-  private var priorWorktreeDefault = false
-  private var priorWorktrees: CreationLoad<[HostWorktree]>?
-  private var priorCatalog: CreationLoad<OmnigentCoreFFI.CreationCatalog>?
+  private var preferenceReader: ComposerPreferencesReader?
+  private var (waitingForSignIn, priorWorktreeDefault) = (false, false)
+  private var (priorWorktrees, priorCatalog): (Load<[HostWorktree]>?, Load<CoreCatalog>?) = (
+    nil, nil
+  )
   private var phase: OmnigentStores.CreationPhase = .editing
   init(form: NewSessionForm) {
     self.form = form
@@ -367,12 +359,10 @@ final class NewSessionLifecycle: NSObject {
     _ page: PageAdapterContent<NewSessionContainer>, creation: CreationStore,
     connection: ConnectionStore
   ) {
-    (self.page, self.creation, phase, priorCatalog) = (
-      page, creation, creation.phase, creation.catalog
-    )
-    (customAgents, launch, form.sandboxes) = (
-      connection.customAgents(), connection.launchCompletions(), connection.sandboxes()
-    )
+    (self.page, self.creation) = (page, creation)
+    (phase, priorCatalog) = (creation.phase, creation.catalog)
+    (customAgents, launch) = (connection.customAgents(), connection.launchCompletions())
+    form.sandboxes = connection.sandboxes()
     preferenceReader = ComposerPreferencesReader(
       preferences: preferences, defaults: page.context.settingsDefaults)
   }
@@ -419,8 +409,7 @@ final class NewSessionLifecycle: NSObject {
     }
   }
   func handleCompletion(
-    _ creation: CreationStore, list: SessionListStore, opened: @MainActor (String) -> Void,
-    unfinished: (@MainActor (String) -> Void)?
+    _ creation: CreationStore, list: ListStore, opened: IDAction, unfinished: IDAction?
   ) {
     guard phase != creation.phase else { return }
     phase = creation.phase
@@ -450,7 +439,7 @@ final class NewSessionLifecycle: NSObject {
   /// The floating New Agent panel's content (the desktop app's `/compose/floating`).
   public struct FloatingNewAgentView {
     private let connection: ConnectionStore
-    private let opened: @MainActor (String) -> Void
+    private let opened: IDAction
     private let claimsEscape: @MainActor (Bool) -> Void
     /// Creates the panel's content.
     public init(
@@ -461,17 +450,17 @@ final class NewSessionLifecycle: NSObject {
       NewSessionContainer(
         connection: connection, open: opened, isFloating: true, onlyThisMachine: true)
     }
-    private func panelContext(_ context: NativeViewContext) -> NativeViewContext {
+    private func panelContext(_ context: ViewContext) -> ViewContext {
       var child = context
       (child.composerFillsWindow, child.composerClaimsEscape) = (true, claimsEscape)
       return child
     }
     /// The composer's top inset clears the panel's Close button.
     public func makeView(in context: NativeViewContext = .init()) -> NSView {
-      let stack = NativeStack(insets: .init(top: 24, leading: 12, bottom: 12, trailing: 12))
-      stack.identify("floating-new-agent")
-      stack.append(composer.makeView(in: panelContext(context)), share: 1)
-      return stack
+      NativeStack.filling(
+        insets: .init(top: 24, leading: 12, bottom: 12, trailing: 12),
+        fill: composer.makeView(in: panelContext(context))
+      ).named("floating-new-agent")
     }
     /// Refreshes the panel while retaining its draft and first responder.
     public func update(_ view: NSView, in context: NativeViewContext) {

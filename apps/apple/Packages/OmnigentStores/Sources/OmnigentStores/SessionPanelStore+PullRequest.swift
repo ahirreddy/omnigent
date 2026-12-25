@@ -19,9 +19,8 @@ nonisolated public struct PullRequestFiles: Equatable, Sendable {
     files: [OmnigentWorkspaceUI.FileDiff], unavailable: String? = nil, headSha: String? = nil,
     baseSha: String? = nil
   ) {
-    (self.files, self.unavailable, self.headSha, self.baseSha) = (
-      files, unavailable, headSha, baseSha
-    )
+    (self.files, self.unavailable, self.headSha) = (files, unavailable, headSha)
+    self.baseSha = baseSha
   }
   /// The diff of `path`, by its current or old path.
   public func diff(for path: String) -> OmnigentWorkspaceUI.FileDiff? {
@@ -57,9 +56,8 @@ extension SessionPanelStore {
   /// Back to the list of linked pull requests.
   public func showPullRequestList() { if openPullRequest != nil { resetOpenPullRequest(to: nil) } }
   private func resetOpenPullRequest(to url: String?) {
-    (openPullRequest, detail, detailRefreshError, editError) = (
-      url, url == nil ? .idle : .loading, nil, nil
-    )
+    (openPullRequest, detail) = (url, url == nil ? .idle : .loading)
+    (detailRefreshError, editError) = (nil, nil)
     if url != nil { (repositoryLabels, reviewCandidates, mergeOptions) = (.idle, .idle, .idle) }
     (files, changes, filesHead, fileContext) = (.idle, .idle, nil, [:])
     (commits, commitPatch, commitPatchKey, failedHostReads) = (.idle, .idle, nil, 0)
@@ -73,12 +71,11 @@ extension SessionPanelStore {
   public func reloadDetail(refreshingFiles: Bool = true) async {
     defer { resumePollingIfRested() }
     guard let url = openPullRequest else { return }
-    detailGeneration += 1
-    let (current, heldWrite) = (detailGeneration, writeToCheck(for: url))
-    let result: CreationLoad<PullRequestInfo> = await .fetch {
+    let (cur, heldWrite) = (bump(\.detailGeneration), writeToCheck(for: url))
+    let result: Load<PullRequestInfo> = await .fetch {
       try await core.pullRequestInfo(sessionId: sessionID, prUrl: url)
     }
-    guard current == detailGeneration, openPullRequest == url else { return }
+    guard cur == detailGeneration, openPullRequest == url else { return }
     observeHostRead(result)
     if let failure = result.error, usesHostPullRequests, detail.value != nil,
       failure.isHostOffline || failure.isConnectivityProblem
@@ -87,38 +84,38 @@ extension SessionPanelStore {
       return
     }
     detailRefreshError = nil
-    setIfChanged(on: self, \.detail, to: result)
+    set(\.detail, result)
     if let info = result.value {
       reconcileWrite(heldWrite, url: url) { $0.confirmed(by: info, url: url) }
     }
-    guard let pullRequest = result.value?.pullRequest else { return }
-    setLive(pullRequest, for: url)
+    guard let item = result.value?.pullRequest else { return }
+    setLive(item, for: url)
     async let queue: Void = refreshMergeQueue()
     await loadStackIfNeeded()
     if refreshingFiles || pendingReview == .idle { await refreshPendingReview() }
     await queue
-    guard current == detailGeneration, openPullRequest == url,
-      refreshingFiles || files == .idle || filesHead != pullRequest.headSha
+    guard cur == detailGeneration, openPullRequest == url,
+      refreshingFiles || files == .idle || filesHead != item.headSha
     else { return }
     if files.value == nil { files = .loading }
     if changes.value == nil { changes = .loading }
-    let (base, head) = (pullRequest.baseSha, pullRequest.headSha)
-    async let patchRead: CreationLoad<PullRequestFiles> = .fetch {
+    let (base, head) = (item.baseSha, item.headSha)
+    async let patchRead: Load<PullRequestFiles> = .fetch {
       try PullRequestFiles.parse(
         try await core.pullRequestPatch(
           sessionId: sessionID, prUrl: url, baseSha: base, headSha: head), commit: false)
     }
-    async let listRead: CreationLoad<PullRequestChanges> = .fetch {
+    async let listRead: Load<PullRequestChanges> = .fetch {
       try await core.pullRequestChanges(
         sessionId: sessionID, prUrl: url, baseSha: base, headSha: head)
     }
     let (patch, list) = await (patchRead, listRead)
-    guard current == detailGeneration, openPullRequest == url else { return }
+    guard cur == detailGeneration, openPullRequest == url else { return }
     let moved = filesHead != head
     if moved { fileContext = [:] }
     filesHead = head
-    setIfChanged(on: self, \.files, to: patch)
-    setIfChanged(on: self, \.changes, to: list)
+    set(\.files, patch)
+    set(\.changes, list)
     seedViewedCollapses()
     revealLocalCommentIfReady()
     if moved, commits.value != nil || changesMode != .changes { await loadCommits() }
@@ -140,7 +137,7 @@ extension SessionPanelStore {
         }
       } catch { offline = offline || coreError(error).isHostOffline }
     }
-    if !open.isEmpty { setIfChanged(on: self, \.linkedHostOffline, to: offline) }
+    if !open.isEmpty { set(\.linkedHostOffline, offline) }
     return offline
   }
   private func setLive(_ pullRequest: PullRequestDetail, for url: String) {
@@ -214,11 +211,10 @@ extension SessionPanelStore {
   @discardableResult public func mergePullRequest(_ method: MergeMethod, as account: String? = nil)
     async -> Bool
   {
-    guard let url = openPullRequest, let head = detail.value?.pullRequest?.headSha
-    else { return false }
+    guard let url = openPullRequest, let head = currentPR?.headSha else { return false }
     let merged: Void? = await guardedEdit(
       .merge, evidence: .merged, staleMessage: "The pull request changed. Refresh before merging.",
-      while: !replacesDirectMerge && detail.value?.pullRequest?.headSha == head
+      while: !replacesDirectMerge && currentPR?.headSha == head
     ) { core, session in
       if let account {
         try await core.mergePullRequestAs(
@@ -278,11 +274,11 @@ extension SessionPanelStore {
   }
   @discardableResult private func editOpenDetail<Value>(
     _ kind: PullRequestEdit, evidence: PullRequestWriteEvidence,
-    _ operation: (ClientCore, String, String) async throws -> Value,
+    _ body: (ClientCore, String, String) async throws -> Value,
     apply: (inout PullRequestDetail, Value) -> Void
   ) async -> Bool {
     guard let url = openPullRequest,
-      let value = await edit(kind, evidence: evidence, { try await operation($0, $1, url) })
+      let value = await edit(kind, evidence: evidence, { try await body($0, $1, url) })
     else { return false }
     if openPullRequest == url, var info = detail.value, var pullRequest = info.pullRequest {
       apply(&pullRequest, value)
@@ -295,9 +291,10 @@ extension SessionPanelStore {
   public func uploadAttachment(fileName: String, contentType: String, data: Data) async -> Result<
     String, CoreError
   > {
-    guard let url = openPullRequest
-    else { return .failure(.InvalidState(message: "Open the pull request first.")) }
-    return await coreTry {
+    guard let url = openPullRequest else {
+      return .failure(.InvalidState(message: "Open the pull request first."))
+    }
+    return await tryCore {
       try await $0.uploadPullRequestAttachment(
         sessionId: sessionID, prUrl: url, fileName: fileName, contentType: contentType, bytes: data
       ).markdown
@@ -306,21 +303,21 @@ extension SessionPanelStore {
   func guardedEdit<Value>(
     _ kind: PullRequestEdit, evidence: PullRequestWriteEvidence? = nil, staleMessage: String,
     while valid: @autoclosure @MainActor () -> Bool,
-    _ operation: (ClientCore, String) async throws -> Value
+    _ body: (ClientCore, String) async throws -> Value
   ) async -> Value? {
     guard valid() else { return nil }
     return await edit(kind, evidence: evidence) { core, session in
       guard valid() else { throw CoreError.InvalidState(message: staleMessage) }
-      return try await operation(core, session)
+      return try await body(core, session)
     }
   }
   func edit<Value>(
     _ kind: PullRequestEdit, evidence: PullRequestWriteEvidence? = nil,
-    _ operation: (ClientCore, String) async throws -> Value
+    _ body: (ClientCore, String) async throws -> Value
   ) async -> Value? {
     guard pendingEdit == nil else { return nil }
     pendingEdit = kind
-    setIfChanged(on: self, \.editError, to: nil)
+    set(\.editError, nil)
     defer { pendingEdit = nil }
     let (originalURL, key) = (openPullRequest, openPullRequest.flatMap(writeKey))
     var token: UUID?
@@ -335,11 +332,12 @@ extension SessionPanelStore {
         throw CoreError.InvalidState(message: "Check the earlier change before making another.")
       }
       if let evidence, usesHostPullRequests {
-        guard let key
-        else { throw CoreError.InvalidState(message: "Reconnect before making this change.") }
+        guard let key else {
+          throw CoreError.InvalidState(message: "Reconnect before making this change.")
+        }
         token = try writeHolds.begin(key, evidence: evidence)
       }
-      let result = try await operation(core, sessionID)
+      let result = try await body(core, sessionID)
       if let key, let token { writeHolds.finish(key, token: token, uncertain: false) }
       return result
     } catch {
@@ -354,7 +352,7 @@ extension SessionPanelStore {
     }
   }
   /// Clears the last change's failure.
-  public func dismissEditError() { setIfChanged(on: self, \.editError, to: nil) }
+  public func dismissEditError() { set(\.editError, nil) }
   /// What the Commits view says once the server turns out to lack the routes.
   public static let commitsNeedNewerServer = "Commits need an updated Omnigent server."
   /// Reads the commit list at the listed head, once per head; a failed read is tried again.
@@ -363,7 +361,7 @@ extension SessionPanelStore {
       !commits.isLoading, commits.value == nil || commitsReadHead != head
     else { return }
     if commits.value == nil { commits = .loading }
-    let result: CreationLoad<PullRequestCommits>? = await .fetchOptional {
+    let result: Load<PullRequestCommits>? = await .fetchOptional {
       try await core.pullRequestCommits(sessionId: sessionID, prUrl: url, headSha: head)
     }
     guard openPullRequest == url, changes.value?.headSha == head else { return }
@@ -382,7 +380,7 @@ extension SessionPanelStore {
   }
   /// Shows the commit saved with a standalone native PR tab.
   public func showPullRequestCommit(_ sha: String) {
-    guard commitsSupported, servesPullRequestMethod("GetCommitDiff") else { return }
+    guard commitsSupported, serves("GetCommitDiff") else { return }
     opensChangesTab = true
     openCommit(sha)
   }
@@ -391,7 +389,7 @@ extension SessionPanelStore {
     guard let url = openPullRequest, let key = patchKey else { return }
     if commitPatchKey == key, commitPatch.value != nil || commitPatch.isLoading { return }
     (commitPatchKey, commitPatch) = (key, .loading)
-    let result: CreationLoad<PullRequestFiles>?
+    let result: Load<PullRequestFiles>?
     if case .commit(let sha) = changesMode {
       result = await .fetchOptional {
         try await core.pullRequestCommitDiff(sessionId: sessionID, prUrl: url, commitSha: sha).map {
@@ -429,16 +427,16 @@ extension SessionPanelStore {
   /// The open commit, with the ones before (older) and after (newer) it in the list.
   public var openCommitNeighbours: PullRequestCommitNeighbours {
     guard case .commit(let sha) = changesMode, let list = commits.value?.commits,
-      let index = list.firstIndex(where: { $0.sha == sha })
-    else { return PullRequestCommitNeighbours() }
+      let idx = list.firstIndex(where: { $0.sha == sha })
+    else { return .init() }
     return PullRequestCommitNeighbours(
-      commit: list[index], previous: index > 0 ? list[index - 1] : nil,
-      next: index < list.count - 1 ? list[index + 1] : nil)
+      commit: list[idx], previous: idx > 0 ? list[idx - 1] : nil,
+      next: idx < list.count - 1 ? list[idx + 1] : nil)
   }
   private var queueScope: String? {
-    guard hasLifecycleHost, servesPullRequestMethod("GetMergeQueue"),
-      let pullRequest = detail.value?.pullRequest, pullRequest.status == .open,
-      pullRequest.autoMergeMethod == nil, pullRequest.url == openPullRequest
+    guard hasLifecycleHost, serves("GetMergeQueue"), let pullRequest = currentPR,
+      pullRequest.status == .open, pullRequest.autoMergeMethod == nil,
+      pullRequest.url == openPullRequest
     else { return nil }
     return scopedKey(url: pullRequest.url, suffix: pullRequest.headSha ?? "")
   }
@@ -452,9 +450,9 @@ extension SessionPanelStore {
   }
   /// The exact revision eligible for an enqueue confirmation.
   public var enqueueHead: String? {
-    guard !providerHandlesStackMerge, servesPullRequestMethod("EnqueuePullRequest"),
+    guard !providerHandlesStackMerge, serves("EnqueuePullRequest"),
       mergeQueue.value?.enabled == true, mergeQueue.value?.queued == false,
-      let pullRequest = detail.value?.pullRequest, let head = pullRequest.headSha, !head.isEmpty,
+      let pullRequest = currentPR, let head = pullRequest.headSha, !head.isEmpty,
       mergeQueue.value?.headSha == head,
       ["CLEAN", "UNSTABLE", "HAS_HOOKS"].contains(pullRequest.mergeStateStatus?.uppercased() ?? "")
     else { return nil }
@@ -462,15 +460,14 @@ extension SessionPanelStore {
   }
   /// The host reports current membership and grants this caller permission to remove it.
   public var canLeaveMergeQueue: Bool {
-    !providerHandlesStackMerge && mergeQueue.value?.queued == true
-      && servesPullRequestMethod("DequeuePullRequest")
+    !providerHandlesStackMerge && mergeQueue.value?.queued == true && serves("DequeuePullRequest")
   }
   /// Refreshes the current membership, settling only an exact read begun after an uncertain change.
   public func refreshMergeQueue() async {
     guard let scope = queueScope, let url = openPullRequest else { return }
     let token = writeToCheck(for: url)
     let result = await loadScopedPR(
-      \.queueLoad, scope: scope, current: \.queueScope, options: [.keepExisting, .keepOnError]
+      \.queueLoad, scope: scope, current: \.queueScope, options: [.keep, .keepErr]
     ) { _ in try await core.pullRequestMergeQueue(sessionId: sessionID, prUrl: url) }
     guard let result else { return }
     reconcileWrite(token, url: url, dismissOnClear: true) {
@@ -523,8 +520,9 @@ extension SessionPanelStore {
       self.attachmentViewer(for: url) == scope
         && (self.imageScope(for: url) == scope) == readsThroughHost
     }
-    guard current()
-    else { throw CoreError.InvalidState(message: "This pull request’s images are unavailable.") }
+    guard current() else {
+      throw CoreError.InvalidState(message: "This pull request’s images are unavailable.")
+    }
     if readsThroughHost {
       let bytes = try await core.readPullRequestImage(
         sessionId: sessionID, prUrl: url, imageUrl: image)
@@ -532,8 +530,9 @@ extension SessionPanelStore {
       guard current() else { throw CancellationError() }
       if let bytes { return bytes }
     }
-    guard let publicReader
-    else { throw CoreError.InvalidState(message: "The attachment could not be found.") }
+    guard let publicReader else {
+      throw CoreError.InvalidState(message: "The attachment could not be found.")
+    }
     let bytes = try await publicReader(image)
     try Task.checkCancellation()
     guard current() else { throw CancellationError() }
@@ -549,7 +548,7 @@ extension SessionPanelStore {
   }
   func loadHostPullRequestMethods() async {
     guard features?.hostPullRequests == true else { return }
-    await runCatching(error: \.featuresError) {
+    await run(error: \.featuresError) {
       hostPullRequestMethods = .loaded(
         Set(try await $0.pullRequestHostMethods(sessionId: sessionID)))
     }
@@ -607,9 +606,8 @@ nonisolated public struct PullRequestViewedIdentity: Hashable, Sendable {
   public var number: UInt64
   /// Creates an identity.
   public init(provider: String, host: String, repository: String, number: UInt64) {
-    (self.provider, self.host, self.repository, self.number) = (
-      provider.isEmpty ? "github" : provider, host, repository, number
-    )
+    (self.provider, self.host) = (provider.isEmpty ? "github" : provider, host)
+    (self.repository, self.number) = (repository, number)
   }
 }
 /// Which files of a pull request are viewed, and which changed since they were.
@@ -659,11 +657,10 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
     _ = version
     var state = PullRequestViewedState()
     for (path, prints) in entries()[Self.key(scope, pullRequest)]?.marks ?? [:] {
-      let current = fingerprint(path)
-      if prints.contains(current) {
+      let cur = fingerprint(path)
+      if prints.contains(cur) {
         state.viewed.insert(path)
-      } else if DiffFingerprint.isVerified(current),
-        prints.contains(where: DiffFingerprint.isVerified)
+      } else if DiffFingerprint.isVerified(cur), prints.contains(where: DiffFingerprint.isVerified)
       {
         state.changed.insert(path)
       }
@@ -683,8 +680,7 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
         marks[path] = nil
         continue
       }
-      let print = fingerprint(path)
-      let kept = marks[path] ?? []
+      let (print, kept) = (fingerprint(path), marks[path] ?? [])
       guard !kept.contains(print) else { continue }
       marks[path] = Array(
         (kept.filter(DiffFingerprint.isVerified) + [print]).suffix(Self.maxFingerprints))
@@ -694,9 +690,7 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
     let kept = all.filter { $0.key == key || stamp - $0.value.updatedAt <= Self.maxAge }.sorted {
       $0.value.updatedAt > $1.value.updatedAt
     }.prefix(Self.maxEntries)
-    guard
-      defaults.encodeJSON(
-        Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }), forKey: Self.storageKey)
+    guard defaults.encodeJSON(kept.keyedFirst { ($0.key, $0.value) }, forKey: Self.storageKey)
     else { return }
     version += 1
   }
@@ -720,28 +714,25 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
   }
   func confirmed(by info: PullRequestInfo, url: String) -> Bool {
-    guard let pullRequest = info.pullRequest, pullRequest.url == url else { return false }
+    guard let item = info.pullRequest, item.url == url else { return false }
     switch self {
     case .label(let name, let added):
-      return pullRequest.labels.map { $0.contains { $0.name == name } == added } ?? false
+      return item.labels.map { $0.contains { $0.name == name } == added } ?? false
     case .reviewer(let login, let team, let requested):
-      return pullRequest.reviewers.map { reviewers in
-        reviewers.contains {
-          $0.login == login && ($0.kind == .team) == team && $0.state == .pending
-        } == requested
+      return item.reviewers.map { list in
+        list.contains { $0.login == login && ($0.kind == .team) == team && $0.state == .pending }
+          == requested
       } ?? false
     case .details(let title, let body):
-      return (title == nil || title == Self.digest(pullRequest.title))
-        && (body == nil || body == Self.digest(pullRequest.body ?? ""))
-    case .openState(let open):
-      return open ? pullRequest.status.isActive : pullRequest.status == .closed
-    case .draftState(let draft): return pullRequest.status == (draft ? .draft : .open)
-    case .merged: return pullRequest.status == .merged
-    case .autoMergeDisabled:
-      return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
+      return (title == nil || title == Self.digest(item.title))
+        && (body == nil || body == Self.digest(item.body ?? ""))
+    case .openState(let open): return open ? item.status.isActive : item.status == .closed
+    case .draftState(let draft): return item.status == (draft ? .draft : .open)
+    case .merged: return item.status == .merged
+    case .autoMergeDisabled: return item.reportsMergeState && item.autoMergeMethod == nil
     case .account(let login): return info.selectedAccount == login
     case .publication(let account, let change):
-      return account == info.selectedAccount && change.confirmed(by: pullRequest)
+      return account == info.selectedAccount && change.confirmed(by: item)
     case .startedReview, .editedDraft, .deletedDraft, .queueMembership, .checkProvider: return false
     }
   }
@@ -800,9 +791,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     if uncertain { revision += 1 } else { clear(key) }
   }
   func readToken(_ key: String) -> UUID? { canReview(key) ? read(key)?.token : nil }
-  func reconcile(
-    _ key: String, token: UUID, if confirmed: (PullRequestWriteEvidence) -> Bool
-  ) {
+  func reconcile(_ key: String, token: UUID, if confirmed: (PullRequestWriteEvidence) -> Bool) {
     guard canReview(key), let record = read(key), record.token == token, confirmed(record.evidence)
     else { return }
     clear(key)

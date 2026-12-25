@@ -8,27 +8,31 @@ import OmnigentPlatform
   typealias MacInspectorResourceCell = SessionResourceRowView
   typealias DetailKey = Int
   private typealias DetailItem = EventSection
-  extension NativeSelectableText {
-    fileprivate var textControl: NativeView { textField }
-    fileprivate func configureText(singleLine: Bool, selectable: Bool) {
-      textField.maximumNumberOfLines = singleLine ? 1 : 0
-      textField.lineBreakMode = singleLine ? .byTruncatingMiddle : .byWordWrapping
-      textField.isSelectable = selectable
-    }
-  }
 #else
   import UIKit
   private typealias DetailKey = MobileToolDetailSection.ID
   private typealias DetailItem = MobileToolDetailSection.Item
-  extension NativeSelectableText {
-    fileprivate var textControl: NativeView { textView }
-    fileprivate func configureText(singleLine: Bool, selectable: Bool) {
-      textView.textContainer.maximumNumberOfLines = singleLine ? 1 : 0
-      textView.textContainer.lineBreakMode = singleLine ? .byTruncatingMiddle : .byWordWrapping
-      textView.isSelectable = selectable
-    }
-  }
 #endif
+extension NativeSelectableText {
+  fileprivate var textControl: NativeView {
+    #if os(macOS)
+      textField
+    #else
+      textView
+    #endif
+  }
+  fileprivate func configureText(singleLine: Bool, selectable: Bool) {
+    let mode: NSLineBreakMode = singleLine ? .byTruncatingMiddle : .byWordWrapping
+    #if os(macOS)
+      (textField.maximumNumberOfLines, textField.lineBreakMode) = (singleLine ? 1 : 0, mode)
+      textField.isSelectable = selectable
+    #else
+      textView.textContainer.maximumNumberOfLines = singleLine ? 1 : 0
+      textView.textContainer.lineBreakMode = mode
+      textView.isSelectable = selectable
+    #endif
+  }
+}
 final class SessionInspectorListView: NativeLayoutView {
   typealias ID = SessionInspectorRows.ID
   private static let wrap = NativeValue(
@@ -39,37 +43,18 @@ final class SessionInspectorListView: NativeLayoutView {
   private var content: [ID: SessionInspectorRows.Content] = [:]
   fileprivate var environment = NativeViewContext()
   fileprivate var wrap: NativeValue<Bool> { Self.wrap }
-  private var wrapsCode = true
-  private var defaultsObserver: NativeDefaultsObservation?
+  private var (wrapsCode, defaultsObserver): (Bool, NativeDefaultsObservation?) = (true, nil)
   #if os(iOS)
-    fileprivate final class DetailContext {
-      let transcript = TranscriptTableEnvironment()
-      private var style: TranscriptCollectionTextStyle?
-      private var wrapsCode = true
-      private var setCodeWrap: (Bool) -> Void = { _ in }
-      var detailStyle: TranscriptCollectionTextStyle {
-        if let style { return style }
-        let created = TranscriptCollectionTextStyle(environment: transcript)
-        created.setCodeWrap = setCodeWrap
-        created.refresh(
-          from: transcript.unobservedValues ?? NativeViewContext(), wrapsCode: wrapsCode)
-        style = created
-        return created
-      }
-      func update(_ env: NativeViewContext, wrapsCode: Bool, setCodeWrap: @escaping (Bool) -> Void)
-        -> Bool
-      {
-        (transcript.values, self.wrapsCode, self.setCodeWrap) = (env, wrapsCode, setCodeWrap)
-        style?.setCodeWrap = setCodeWrap
-        return style?.refresh(from: env, wrapsCode: wrapsCode) ?? false
-      }
+    private let transcriptEnv = TranscriptTableEnvironment()
+    private var cachedDetailStyle: TranscriptCollectionTextStyle?
+    fileprivate var detailStyle: TranscriptCollectionTextStyle {
+      if let cachedDetailStyle { return cachedDetailStyle }
+      let created = TranscriptCollectionTextStyle(environment: transcriptEnv)
+      created.setCodeWrap = { Self.wrap.value = $0 }
+      created.refresh(from: transcriptEnv.unobservedValues ?? .init(), wrapsCode: Self.wrap.value)
+      cachedDetailStyle = created
+      return created
     }
-    fileprivate let detailContext = DetailContext()
-    private func updateDetailContext(_ env: NativeViewContext) -> Bool {
-      detailContext.update(env, wrapsCode: Self.wrap.value) { Self.wrap.value = $0 }
-    }
-  #else
-    private func updateDetailContext(_ env: NativeViewContext) -> Bool { false }
   #endif
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -94,42 +79,34 @@ final class SessionInspectorListView: NativeLayoutView {
     }
     list.onWidthChanged = { ($0 as? InspectorAutoRow)?.measure(width: $1) }
     list.contextMenu = { [weak self] id in
-      guard case .file(let file) = self?.content[id] else { return [] }
-      return copyPathListAction(file.path)
+      if case .file(let file) = self?.content[id] { copyPathListAction(file.path) } else { [] }
     }
     defaultsObserver = NativeDefaultsObservation(.standard) { [weak self] in
-      if let self, self.wrapsCode != Self.wrap.value, let sections = self.sections {
-        self.update(sections, environment: self.environment)
+      if let self, wrapsCode != Self.wrap.value, let sections {
+        update(sections, environment: environment)
       }
     }
   }
-  private struct RenderSignature: Equatable {
-    let flags: [Bool]
-    let scheme: InterfaceScheme
-    let contrast: InterfaceContrast
-    let theme: OmnigentTheme
-    let typeSize: InterfaceTextSize
-    let weight: InterfaceTextWeight?
-    let direction: InterfaceDirection
-    let scale: CGFloat
-    let locale: Locale
-    init(_ env: NativeViewContext) {
-      flags = [env.isEnabled, env.markdownBlockIsOpen, env.conversationActions.openSession != nil]
-      (scheme, contrast, theme, typeSize) = (
-        env.colorScheme, env.colorSchemeContrast, env.omnigentTheme, env.dynamicTypeSize
-      )
-      (weight, direction, scale, locale) = (
-        env.legibilityWeight, env.layoutDirection, env.displayScale, env.locale
-      )
-    }
+  private func signature(_ env: NativeViewContext) -> (InspectorRenderKey, [Bool]) {
+    (
+      InspectorRenderKey(env),
+      [env.isEnabled, env.markdownBlockIsOpen, env.conversationActions.openSession != nil]
+    )
   }
   func update(_ next: SessionInspectorSections, environment: NativeViewContext) {
-    let previous = RenderSignature(self.environment)
+    let previous = signature(self.environment)
     self.environment = environment
-    let detailChanged = updateDetailContext(environment)
+    #if os(iOS)
+      transcriptEnv.values = environment
+      cachedDetailStyle?.setCodeWrap = { Self.wrap.value = $0 }
+      let detailChanged =
+        cachedDetailStyle?.refresh(from: environment, wrapsCode: Self.wrap.value) ?? false
+    #else
+      let detailChanged = false
+    #endif
     guard
       detailChanged || sections != next || wrapsCode != Self.wrap.value
-        || previous != RenderSignature(environment)
+        || previous != signature(environment)
     else { return }
     let switched = sections?.sessionID != next.sessionID
     if switched { expanded.removeAll() }
@@ -139,8 +116,7 @@ final class SessionInspectorListView: NativeLayoutView {
   private func display(_ sections: SessionInspectorSections, reset: Bool = false) {
     let next = SessionInspectorRows(
       sections, expanded: expanded, canOpen: environment.conversationActions.openSession != nil)
-    expanded = expanded.filter { next.content[$0]?.selectable == true }
-    content = next.content
+    (expanded, content) = (expanded.filter { next.content[$0]?.selectable == true }, next.content)
     list.apply(sections: next.sections, forceReload: reset)
     if reset { list.scrollToTop() }
   }
@@ -178,7 +154,8 @@ final class SessionInspectorListView: NativeLayoutView {
     case .file(let file): (view as? SessionFileRowView)?.show(file, width: width)
     case .child, .resource, .history:
       (view as? SessionResourceRowView)?.show(row, environment: environment, width: width) {
-        [weak self] in self?.activate(id)
+        [weak self] in
+        self?.activate(id)
       }
     case .detail(let item): (view as? SessionDetailRowView)?.show(item, host: self, width: width)
     }
@@ -189,8 +166,7 @@ struct SessionInspectorRows {
     case key(String)
     case detail(parent: String, isActivity: Bool, key: DetailKey)
     var isActivity: Bool {
-      if case .key(let raw) = self { return raw.hasPrefix("activity:") }
-      return false
+      if case .key(let raw) = self { raw.hasPrefix("activity:") } else { false }
     }
   }
   fileprivate enum Content: Equatable {
@@ -226,36 +202,40 @@ struct SessionInspectorRows {
   fileprivate private(set) var content: [ID: Content] = [:]
   init(_ sections: SessionInspectorSections, expanded: Set<ID>, canOpen: Bool) {
     append(
-      "session", title: String(localized: "Session"),
+      "session", title: sloc("Session"),
       rows: sections.facts.map { (.key("fact:\($0.id)"), .fact($0)) }, skipEmpty: false)
     if let usage = sections.usage {
       var entries: [(ID, Content)] = []
       if let fraction = usage.fraction {
         entries.append((.key("progress"), .progress(fraction, usage.contextLabel)))
       } else if let tokens = usage.contextTokens {
-        let title = String(localized: "Context tokens")
+        let title = sloc("Context tokens")
         entries.append(
           (.key("tokens"), .fact(.init(id: title, title: title, value: tokens.formatted()))))
       }
       if let cost = usage.costLabel {
-        let title = String(localized: "Cost")
+        let title = sloc("Cost")
         entries.append((.key("cost"), .fact(.init(id: title, title: title, value: cost))))
       }
       entries += usage.byModel.enumerated().map {
         (.key("model:\($0.offset)"), .note($0.element, caption: true))
       }
-      append("usage", title: String(localized: "Usage"), rows: entries, skipEmpty: false)
+      append("usage", title: sloc("Usage"), rows: entries, skipEmpty: false)
     }
     append(
-      "plan", title: String(localized: "Plan"),
+      "plan", title: sloc("Plan"),
       rows: sections.todos.map { (.key("todo:\($0.id)"), .todo($0)) })
     append(
-      "viewers", title: String(localized: "Viewers"),
+      "viewers", title: sloc("Viewers"),
       rows: sections.viewers.map { viewer in
-        let text = viewer.isIdle ? String(localized: "Idle") : String(localized: "Active")
-        let fact = SessionInspectorFact(
-          id: viewer.id, title: viewer.name, value: text, face: viewer.isIdle ? .text : .active)
-        return (.key("viewer:\(viewer.id)"), .fact(fact))
+        let text = viewer.isIdle ? sloc("Idle") : sloc("Active")
+        return (
+          .key("viewer:\(viewer.id)"),
+          .fact(
+            .init(
+              id: viewer.id, title: viewer.name, value: text, face: viewer.isIdle ? .text : .active)
+          )
+        )
       })
     for section in sections.files {
       let files = SectionReading.changedFiles(section)
@@ -264,19 +244,26 @@ struct SessionInspectorRows {
         ? [(.key("summary:\(section.id)"), .note(section.summary, caption: false))]
         : files.enumerated().map { (.key("file:\(section.id):\($0.offset)"), .file($0.element)) }
       append(
-        "files:\(section.id)", title: String(localized: "Changed Files"),
+        "files:\(section.id)", title: sloc("Changed Files"),
         footer: files.isEmpty ? nil : section.summary, rows: rows, skipEmpty: false)
     }
     append(
-      "subagents", title: String(localized: "Subagents"),
+      "subagents", title: sloc("Subagents"),
       rows: sections.children.map {
         (.key("child:\($0.id)"), .child($0, enabled: canOpen && $0.sessionId != nil))
       })
-    appendResources(
-      sections.environment, id: "environment", title: String(localized: "Environment"),
-      expanded: expanded)
-    appendResources(
-      sections.others, id: "other", title: String(localized: "Other"), expanded: expanded)
+    for (section, title) in [
+      ("environment", sloc("Environment")), ("other", sloc("Other")),
+    ] {
+      let resources = section == "environment" ? sections.environment : sections.others
+      guard !resources.isEmpty else { continue }
+      var entries: [(ID, Content)] = []
+      for resource in resources {
+        addResource(
+          .init(resource), id: .key("resource:\(resource.id)"), expanded: expanded, to: &entries)
+      }
+      append(section, title: title, rows: entries, skipEmpty: false)
+    }
     if !sections.lifecycle.isEmpty {
       let isOpen = expanded.contains(.key("history"))
       var entries: [(ID, Content)] = [
@@ -286,8 +273,8 @@ struct SessionInspectorRows {
         for row in sections.lifecycle.reversed() {
           let id = ID.key("activity:\(row.id)")
           addResource(
-            SessionInspectorResource(activity: row, expanded: expanded.contains(id)), id: id,
-            expanded: expanded, to: &entries)
+            .init(activity: row, expanded: expanded.contains(id)), id: id, expanded: expanded,
+            to: &entries)
         }
       }
       append("lifecycle", rows: entries, skipEmpty: false)
@@ -300,20 +287,7 @@ struct SessionInspectorRows {
     if skipEmpty && rows.isEmpty { return }
     for (key, item) in rows { content[key] = item }
     sections.append(
-      NativeListSection(
-        id: id, header: title.map(NativeListHeader.title), footer: footer, rows: rows.map(\.0)))
-  }
-  private mutating func appendResources(
-    _ resources: [EventSection], id: String, title: String, expanded: Set<ID>
-  ) {
-    guard !resources.isEmpty else { return }
-    var entries: [(ID, Content)] = []
-    for resource in resources {
-      addResource(
-        SessionInspectorResource(resource), id: .key("resource:\(resource.id)"), expanded: expanded,
-        to: &entries)
-    }
-    append(id, title: title, rows: entries, skipEmpty: false)
+      .init(id: id, header: title.map(NativeListHeader.title), footer: footer, rows: rows.map(\.0)))
   }
   private mutating func addResource(
     _ resource: SessionInspectorResource, id: ID, expanded: Set<ID>,
@@ -341,33 +315,8 @@ private final class SessionFactRowView: InspectorAutoRow {
   private var (rtl, hasTitle, isSingleLineValue) = (false, true, false)
   #if os(macOS)
     private var copyButton: MacToolCopyButton?
-    private func showCopyButton(label: String, value: String) {
-      let copy = copyButton ?? MacToolCopyButton()
-      if copyButton == nil {
-        copy.configureAccessibility(role: .button, isElement: true)
-        copy.setAccessibleElements([])
-        addSubview(copy)
-        copyButton = copy
-      }
-      copy.isHidden = false
-      copy.show(label: label, enabled: true) { value }
-    }
   #else
     private var copyButton: MobileToolCopyButton?
-    private func showCopyButton(label: String, value: String) {
-      let side = Theme.Control.target
-      let copy =
-        copyButton ?? MobileToolCopyButton(frame: CGRect(x: 0, y: 0, width: side, height: side))
-      if copyButton == nil {
-        addSubview(copy)
-        copyButton = copy
-      }
-      copy.isHidden = false
-      copy.show(label: label, sourceChanged: true) { value }
-      setCustomAccessibilityActions([
-        (label, { @MainActor @Sendable [weak copy] in copy?.accessibilityActivate() ?? false })
-      ])
-    }
   #endif
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -377,13 +326,29 @@ private final class SessionFactRowView: InspectorAutoRow {
   }
   func show(fact: SessionInspectorFact, environment: NativeViewContext, width: CGFloat) {
     let isSessionID = fact.face == .sessionID
-    let independent = isSessionID || fact.face == .failure
+    let independent = fact.face == .sessionID || fact.face == .failure
     apply(
       title: fact.title, value: fact.value,
-      font: isSessionID ? Theme.codeFont : environment.font(.body), environment: environment)
-    isSingleLineValue = isSessionID
-    valueField.configureText(singleLine: isSessionID, selectable: true)
-    applyFace(fact, environment: environment)
+      font: isSessionID ? Theme.codeFont : environment.font(.body),
+      singleLine: isSessionID, selectable: true, environment: environment)
+    var valueColor: NativeColor = .secondaryLabel
+    switch fact.face {
+    case .status(let status):
+      valueColor = environment.tint(status.tint)
+      showIcon(symbol: status.systemImage, width: 14, tint: valueColor)
+    case .dot(let color):
+      showIcon(symbol: "circle.fill", width: 7, tint: environment.tint(color))
+    case .harness(let harness):
+      let key = AgentHarnessImageKey(
+        identifier: harness, scheme: environment.colorScheme, scale: environment.displayScale,
+        monogram: true)
+      showIcon(image: key.image(), width: 16)
+    case .active: valueColor = environment.tint(Theme.running)
+    case .failure: valueColor = environment.tint(Theme.failure)
+    case .sessionID: showCopyButton(label: sloc("Copy session ID"), value: fact.value)
+    case .text: break
+    }
+    valueField.textColor = valueColor
     configureAccessibility(
       label: fact.title, value: independent ? nil : fact.value,
       role: independent ? .group : .staticText)
@@ -396,55 +361,52 @@ private final class SessionFactRowView: InspectorAutoRow {
   func show(note text: String, caption: Bool, environment: NativeViewContext, width: CGFloat) {
     apply(
       title: nil, value: text, font: environment.font(caption ? .caption1 : .body),
-      environment: environment)
-    isSingleLineValue = false
-    valueField.configureText(singleLine: false, selectable: caption)
+      singleLine: false, selectable: caption, environment: environment)
     valueField.textColor = .secondaryLabel
     configureAccessibility(label: text, value: nil, role: .staticText)
     refreshRow(width: width)
   }
   private func apply(
-    title: String?, value: String, font: NativeFont, environment: NativeViewContext
+    title: String?, value: String, font: NativeFont, singleLine: Bool, selectable: Bool,
+    environment: NativeViewContext
   ) {
-    (rtl, hasTitle, iconWidth) = (environment.layoutDirection == .rightToLeft, title != nil, 0)
+    (rtl, hasTitle, isSingleLineValue) = (environment.isRightToLeft, title != nil, singleLine)
+    iconWidth = 0
     iconView?.isHidden = true
     copyButton?.isHidden = true
-    titleField.isHidden = !hasTitle
-    titleField.font = environment.font(.body)
+    (titleField.isHidden, titleField.font) = (!hasTitle, environment.font(.body))
     (titleField.textColor, titleField.value) = (.primaryLabel, title ?? "")
     titleField.align(rtl ? .right : .left)
     (valueField.font, valueField.text) = (font, value)
     valueField.alignment = hasTitle ? (rtl ? .left : .right) : (rtl ? .right : .left)
+    valueField.configureText(singleLine: singleLine, selectable: selectable)
   }
-  private func applyFace(_ fact: SessionInspectorFact, environment: NativeViewContext) {
-    var valueColor: NativeColor = .secondaryLabel
-    switch fact.face {
-    case .status(let status):
-      valueColor = status.tint.resolve(in: environment)
-      showIcon(symbol: status.systemImage, width: 14, tint: valueColor)
-    case .dot(let color):
-      showIcon(symbol: "circle.fill", width: 7, tint: color.resolve(in: environment))
-    case .harness(let harness):
-      let img = AgentHarnessImageKey(
-        identifier: harness, scheme: environment.colorScheme, scale: environment.displayScale,
-        monogram: true
-      ).image()
-      showIcon(image: img, width: 16)
-    case .active: valueColor = Theme.running.resolve(in: environment)
-    case .failure: valueColor = Theme.failure.resolve(in: environment)
-    case .sessionID: showCopyButton(label: String(localized: "Copy session ID"), value: fact.value)
-    case .text: break
-    }
-    valueField.textColor = valueColor
+  private func showCopyButton(label: String, value: String) {
+    #if os(macOS)
+      let copy = ensure(&copyButton) {
+        let btn = MacToolCopyButton()
+        btn.configureAccessibility(role: .button, isElement: true)
+        btn.setAccessibleElements([])
+        return btn
+      }
+      copy.isHidden = false
+      copy.show(label: label, enabled: true) { value }
+    #else
+      let side = Theme.Control.target
+      let copy = ensure(&copyButton) {
+        MobileToolCopyButton(frame: CGRect(x: 0, y: 0, width: side, height: side))
+      }
+      copy.isHidden = false
+      copy.show(label: label, sourceChanged: true) { value }
+      setCustomAccessibilityActions([
+        (label, { @MainActor @Sendable [weak copy] in copy?.accessibilityActivate() ?? false })
+      ])
+    #endif
   }
   private func showIcon(
     symbol: String? = nil, image: NativeImage? = nil, width: CGFloat, tint: NativeColor? = nil
   ) {
-    let view = iconView ?? NativeIcon()
-    if iconView == nil {
-      addSubview(view)
-      iconView = view
-    }
+    let view = ensure(&iconView) { NativeIcon() }
     (iconWidth, view.isHidden) = (width, false)
     if let symbol {
       view.show(symbol: symbol, pointSize: width, tintColor: tint)
@@ -454,10 +416,10 @@ private final class SessionFactRowView: InspectorAutoRow {
     }
   }
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
-    let (insetH, insetV) = (Theme.Spacing.medium, CGFloat(8))
+    let (insetH, insetV) = (Space.medium, CGFloat(8))
     let (innerW, hasCopy) = (max(1, width - 2 * insetH), copyButton?.isHidden == false)
-    let copyW: CGFloat = hasCopy ? Theme.Control.target + Theme.Spacing.extraSmall : 0
-    let iconInset: CGFloat = iconWidth > 0 ? iconWidth + Theme.Spacing.extraSmall : 0
+    let copyW: CGFloat = hasCopy ? Theme.Control.target + Space.extraSmall : 0
+    let iconInset: CGFloat = iconWidth > 0 ? iconWidth + Space.extraSmall : 0
     let available = max(1, innerW - copyW - iconInset)
     if !hasTitle {
       let valH = max(valueField.font.lineHeight, valueField.height(for: available))
@@ -471,9 +433,9 @@ private final class SessionFactRowView: InspectorAutoRow {
     }
     let titleNaturalW = min(innerW, titleField.lineWidth)
     let valueNatural = valueField.preferredSize(in: .init(width: available))
-    let stacked = !hasCopy && titleNaturalW + Theme.Spacing.small + valueNatural.width > available
+    let stacked = !hasCopy && titleNaturalW + Space.small + valueNatural.width > available
     let titleW = stacked ? innerW : min(titleNaturalW, max(1, innerW * 0.5))
-    let remaining = available - titleW - Theme.Spacing.small
+    let remaining = available - titleW - Space.small
     let valueW = max(
       1, stacked ? available : (isSingleLineValue ? remaining : min(remaining, valueNatural.width)))
     let titleH = titleField.height(for: titleW)
@@ -481,26 +443,23 @@ private final class SessionFactRowView: InspectorAutoRow {
       isSingleLineValue
       ? ceil(valueField.font.lineHeight)
       : max(ceil(valueField.font.lineHeight), valueField.height(for: valueW))
-    let middle = stacked ? titleH + Theme.Spacing.small + valueH : max(titleH, valueH)
+    let middle = stacked ? titleH + Space.small + valueH : max(titleH, valueH)
     let contentH = hasCopy ? max(middle, Theme.Control.target - 4) : middle
     if placing {
-      func put(
-        _ view: NativeView?, _ left: CGFloat, _ top: CGFloat, _ span: CGFloat, _ height: CGFloat
-      ) {
-        view?.placeDirected(
-          CGRect(x: left, y: floor(top), width: span, height: height), in: innerW, inset: insetH,
-          rtl: rtl)
-      }
-      let valueY =
-        stacked ? insetV + titleH + Theme.Spacing.small : insetV + (contentH - valueH) / 2
       let (end, side) = (innerW - copyW, Theme.Control.target)
+      let valueY = stacked ? insetV + titleH + Space.small : insetV + (contentH - valueH) / 2
       let titleY = stacked ? insetV : insetV + (contentH - titleH) / 2
-      put(titleField, 0, titleY, titleW, titleH)
-      put(valueField, stacked ? iconInset : end - valueW, valueY, valueW, valueH)
-      put(
-        iconView, stacked ? 0 : end - valueW - iconInset, valueY + (valueH - iconWidth) / 2,
-        iconWidth, iconWidth)
-      put(copyButton, innerW - side, insetV + (contentH - side) / 2, side, side)
+      titleField.placeDirected(
+        0, floor(titleY), titleW, titleH, in: innerW, inset: insetH, rtl: rtl)
+      valueField.placeDirected(
+        stacked ? iconInset : end - valueW, floor(valueY), valueW, valueH, in: innerW,
+        inset: insetH, rtl: rtl)
+      iconView?.placeDirected(
+        stacked ? 0 : end - valueW - iconInset, floor(valueY + (valueH - iconWidth) / 2), iconWidth,
+        iconWidth, in: innerW, inset: insetH, rtl: rtl)
+      copyButton?.placeDirected(
+        innerW - side, floor(insetV + (contentH - side) / 2), side, side, in: innerW, inset: insetH,
+        rtl: rtl)
     }
     return ceil(contentH + 2 * insetV)
   }
@@ -511,51 +470,44 @@ private final class SessionFactRowView: InspectorAutoRow {
     layoutPass(width: rect.width, placing: true)
   }
 }
-private final class SessionProgressRowView: InspectorAutoRow {
-  private let caption = NativeLabel(secondary: true)
+private final class SessionProgressRowView: InspectorStackRow {
+  private let caption: NativeLabel
   override var defaultRowHeight: CGFloat { 36 }
   #if os(macOS)
-    private let bar = NSLevelIndicator()
-    private func setupBar() {
-      (bar.levelIndicatorStyle, bar.minValue, bar.maxValue) = (.continuousCapacity, 0, 1)
-    }
-    private func updateBar(_ fraction: Double, tint: NativeColor) {
-      (bar.doubleValue, bar.fillColor) = (fraction, tint)
-    }
+    private let bar: NSLevelIndicator
   #else
-    private let bar = UIProgressView(progressViewStyle: .default)
-    private func setupBar() {}
-    private func updateBar(_ fraction: Double, tint: NativeColor) {
-      (bar.progress, bar.progressTintColor) = (Float(fraction), tint)
-    }
+    private let bar: UIProgressView
   #endif
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    setupBar()
-    addSubviews([bar, caption])
+  init() {
+    let caption = NativeLabel(secondary: true)
+    #if os(macOS)
+      let bar = NSLevelIndicator()
+      (bar.levelIndicatorStyle, bar.minValue, bar.maxValue) = (.continuousCapacity, 0, 1)
+    #else
+      let bar = UIProgressView(progressViewStyle: .default)
+    #endif
+    (self.bar, self.caption) = (bar, caption)
+    super.init(
+      vCol(
+        4, insets: .init(horizontal: Space.medium, vertical: 8),
+        [SizedContent(bar, height: 8), caption]))
     configureAccessibility(isElement: true)
   }
   func show(_ fraction: Double, label: String, environment: NativeViewContext, width: CGFloat) {
-    updateBar(
-      fraction, tint: fraction > 0.85 ? Theme.warning.resolve(in: environment) : .secondaryLabel)
+    let tint: NativeColor = fraction > 0.85 ? environment.tint(Theme.warning) : .secondaryLabel
+    #if os(macOS)
+      (bar.doubleValue, bar.fillColor) = (fraction, tint)
+    #else
+      (bar.progress, bar.progressTintColor) = (Float(fraction), tint)
+    #endif
     (caption.font, caption.value) = (environment.font(.caption1), label)
-    caption.align(environment.layoutDirection == .rightToLeft ? .right : .left)
+    caption.align(environment.isRightToLeft ? .right : .left)
     configureAccessibility(label: label)
     refreshRow(width: width)
   }
-  override func rowHeight(for width: CGFloat) -> CGFloat {
-    ceil(28 + caption.height(for: max(1, width - 2 * Theme.Spacing.medium)))
-  }
-  override func layoutRow(in rect: CGRect) -> CGFloat {
-    let (insetH, inner) = (Theme.Spacing.medium, max(1, rect.width - 2 * Theme.Spacing.medium))
-    let captionH = caption.height(for: inner)
-    bar.place(x: insetH, y: 8, width: inner, height: 8)
-    caption.place(x: insetH, y: 20, width: inner, height: captionH)
-    return ceil(28 + captionH)
-  }
 }
 private final class SessionTodoRowView: InspectorAutoRow {
-  private let step = PlanChecklistStep(frame: .zero)
+  private let step = PlanChecklistStep()
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(step)
@@ -566,19 +518,18 @@ private final class SessionTodoRowView: InspectorAutoRow {
     refreshRow(width: width)
   }
   override func rowHeight(for width: CGFloat) -> CGFloat {
-    ceil(step.height(at: max(1, width - 2 * Theme.Spacing.medium)) + 12)
+    ceil(step.height(at: max(1, width - 2 * Space.medium)) + 12)
   }
   override func layoutRow(in rect: CGRect) -> CGFloat {
-    let (insetH, inner) = (Theme.Spacing.medium, max(1, rect.width - 2 * Theme.Spacing.medium))
+    let inner = max(1, rect.width - 2 * Space.medium)
     let height = step.height(at: inner)
-    step.place(x: insetH, y: 6, width: inner, height: height)
+    step.place(x: Space.medium, y: 6, width: inner, height: height)
     return ceil(height + 12)
   }
 }
 final class SessionFileRowView: InspectorAutoRow {
-  private let (status, name, folder) = (
-    NativeLabel(lines: 1), NativeLabel(lines: 1), NativeLabel(lines: 1)
-  )
+  private let status = NativeLabel(lines: 1)
+  private let (name, folder) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
   private var file: SectionReading.ChangedFile?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -588,13 +539,14 @@ final class SessionFileRowView: InspectorAutoRow {
     name.font = .preferredFont(forTextStyle: .body)
     (folder.font, folder.textColor) = (.preferredFont(forTextStyle: .caption1), .tertiaryLabel)
     (name.lineBreakMode, folder.lineBreakMode) = (.byTruncatingTail, .byTruncatingHead)
-    for label in [status, name, folder] { label.configureAccessibility(isElement: false) }
-    addSubviews([status, name, folder])
+    addPassive([status, name, folder])
     configureAccessibility(role: .staticText, isElement: true)
-    let copyTitle = String(localized: "Copy Path")
+    let copyTitle = sloc("Copy Path")
     attachContextMenu { [weak self] in
-      guard let path = self?.file?.path else { return [] }
-      return [NativeMenuItem(title: copyTitle, symbol: "doc.on.doc") { Pasteboard.copy(path) }]
+      self?.file.map { path in
+        [NativeMenuItem(title: copyTitle, symbol: "doc.on.doc") { Pasteboard.copy(path.path) }]
+      }
+        ?? []
     }
     setCustomAccessibilityActions([
       (
@@ -611,16 +563,10 @@ final class SessionFileRowView: InspectorAutoRow {
     }
     self.file = file
     let url = URL(filePath: file.path)
-    status.value = file.letter
-    name.value = url.lastPathComponent
+    (status.value, name.value) = (file.letter, url.lastPathComponent)
     folder.value = url.deletingLastPathComponent().relativePath
     status.textColor =
-      switch file.letter {
-      case "A": .systemGreen
-      case "D": .systemRed
-      case "R": .systemPurple
-      default: .systemOrange
-      }
+      ["A": .systemGreen, "D": .systemRed, "R": .systemPurple][file.letter] ?? .systemOrange
     setToolTip(file.path)
     configureAccessibility(label: "\(file.path), \(file.status)")
     if width > 1 { measure(width: width) }
@@ -630,31 +576,27 @@ final class SessionFileRowView: InspectorAutoRow {
     max(28, ceil(NativeFont.preferredFont(forTextStyle: .body).pointSize) + 16)
   }
   override func layoutRow(in rect: CGRect) -> CGFloat {
-    let (edge, gap) = (Theme.Spacing.medium, Theme.Spacing.small)
-    let innerW = max(0, rect.width - 2 * edge)
-    let (nameStart, space) = (14 + gap, max(0, innerW - 14 - 2 * gap))
+    let (innerW, nameStart) = (max(0, rect.width - 2 * Space.medium), 14 + Space.small)
+    let space = max(0, innerW - 14 - 2 * Space.small)
     let nameW = min(name.lineWidth, max(0.6 * space, space - folder.lineWidth))
-    let rtl = isLayoutRightToLeft
     for (field, pos, span) in [
       (status, CGFloat(0), CGFloat(14)), (name, nameStart, nameW),
-      (folder, nameStart + nameW + gap, max(0, space - nameW)),
+      (folder, nameStart + nameW + Space.small, max(0, space - nameW)),
     ] {
       let height = ceil(field.contentSizeThatFits().height)
       field.placeDirected(
-        CGRect(x: pos, y: floor((rect.height - height) / 2), width: span, height: height),
-        in: innerW, inset: edge, rtl: rtl)
+        pos, floor((rect.height - height) / 2), span, height, in: innerW, inset: Space.medium,
+        rtl: isLayoutRightToLeft)
     }
     return rowHeight(for: rect.width)
   }
 }
 final class SessionResourceButton: ContentButton {
   enum RowAction: Equatable {
-    case none
+    case none, session
     case disclosure(expanded: Bool)
-    case session
   }
-  var rowAction = RowAction.none
-  var rtl = false
+  var (rowAction, rtl) = (RowAction.none, false)
   var onPress: (@MainActor () -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -676,118 +618,96 @@ final class SessionResourceButton: ContentButton {
     }
   #endif
 }
-final class SessionResourceRowView: InspectorAutoRow {
+final class SessionResourceRowView: InspectorStackRow {
   let button = SessionResourceButton(frame: .zero)
   private let (chevron, activityIcon) = (NativeIcon(), NativeIcon())
   private let (titleField, summaryField) = (NativeLabel(), NativeLabel(secondary: true))
-  private var (rtl, hasChevron, hasActivity) = (false, false, false)
-  private var (bodyPointSize, minimumRowHeight): (CGFloat, CGFloat) = (13, 0)
+  private let (chevronBox, activityBox): (NativeView, NativeView)
+  private var minimumRowHeight: CGFloat = 0
   override var defaultRowHeight: CGFloat { max(32, minimumRowHeight) }
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    let passive: [NativeView] = [chevron, activityIcon, titleField, summaryField]
-    for child in passive {
-      child.configureAccessibility(isElement: false)
-      child.setInteractionEnabled(false)
+  init() {
+    chevronBox = SizedContent(chevron, width: 13, height: 13)
+    activityBox = SizedContent(activityIcon, width: 15, height: 15)
+    let row = hRow(
+      Space.extraSmall, insets: .init(horizontal: Space.medium, vertical: Space.small),
+      alignment: .center)
+    row.append(chevronBox)
+    row.append(activityBox)
+    row.append(titleField, share: 1)
+    row.append(summaryField)
+    super.init(row)
+    for view: NativeView in [chevron, activityIcon, titleField, summaryField] {
+      view.configureAccessibility(isElement: false)
     }
-    addSubviews(passive + [button])
+    row.setInteractionEnabled(false)
+    addSubview(button)
   }
   fileprivate func show(
     _ row: SessionInspectorRows.Content, environment: NativeViewContext, width: CGFloat,
     activate: @escaping @MainActor () -> Void
   ) {
-    rtl = environment.layoutDirection == .rightToLeft
-    func chevronName(_ open: Bool) -> String {
-      open ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right")
-    }
-    func stateText(_ open: Bool) -> String {
-      open ? String(localized: "Expanded") : String(localized: "Collapsed")
-    }
+    let rtl = environment.isRightToLeft
+    let closed = rtl ? "chevron.left" : "chevron.right"
+    func stateText(_ open: Bool) -> String { open ? sloc("Expanded") : sloc("Collapsed") }
     var (title, summary, buttonID) = ("", "", "")
-    var (chevronSym, activitySym, help, value): (String?, String?, String?, String?) = (
-      nil, nil, nil, nil
-    )
-    var action = SessionResourceButton.RowAction.none
-    var enabled = true
+    var (chevronSym, activitySym): (String?, String?) = (nil, nil)
+    var (help, value): (String?, String?) = (nil, nil)
+    var (action, enabled) = (SessionResourceButton.RowAction.none, false)
     minimumRowHeight = 0
     switch row {
     case .child(let section, let canOpen):
-      (title, summary, chevronSym) = (section.title, section.summary, "arrow.triangle.branch")
-      (action, enabled, minimumRowHeight) = (.session, canOpen, 37)
-      buttonID = "inspector-section-\(section.id)"
-      help = String(localized: "Opens the subagent session")
+      (minimumRowHeight, title, summary) = (37, section.title, section.summary)
+      (buttonID, chevronSym) = ("inspector-section-\(section.id)", "arrow.triangle.branch")
+      (help, action, enabled) = (sloc("Opens the subagent session"), .session, canOpen)
     case .resource(let resource, let open):
       let (section, isActivity) = (resource.section, resource.activitySymbol != nil)
       let interactive = !section.details.isEmpty
-      (title, summary, activitySym) = (section.title, section.summary, resource.activitySymbol)
-      chevronSym = interactive ? chevronName(open) : nil
-      action = interactive ? .disclosure(expanded: open) : .none
-      (enabled, value) = (interactive, interactive ? stateText(open) : nil)
-      buttonID = isActivity ? "activity-toggle-\(section.id)" : "inspector-section-\(section.id)"
       if isActivity { identify("activity-\(section.id)") }
+      (title, summary) = (section.title, section.summary)
+      let prefix = isActivity ? "activity-toggle" : "inspector-section"
+      (buttonID, activitySym) = ("\(prefix)-\(section.id)", resource.activitySymbol)
+      if interactive {
+        (chevronSym, value) = (open ? "chevron.down" : closed, stateText(open))
+        (action, enabled) = (.disclosure(expanded: open), true)
+      }
     case .history(let count, let open):
-      title = String(localized: "Lifecycle history (\(count))")
-      (chevronSym, action) = (chevronName(open), .disclosure(expanded: open))
-      (buttonID, value) = ("inspector-lifecycle", stateText(open))
+      (title, buttonID) = (sloc("Lifecycle history (\(count))"), "inspector-lifecycle")
+      (chevronSym, value) = (open ? "chevron.down" : closed, stateText(open))
+      (action, enabled) = (.disclosure(expanded: open), true)
     default: return
     }
     let (font, hasButton) = (environment.font(.body), action != .none)
-    let disabledLink = hasButton && !enabled
-    bodyPointSize = font.pointSize
+    let disabled = hasButton && !enabled
     (titleField.font, summaryField.font) = (font, font)
     (titleField.value, summaryField.value) = (title, summary)
+    summaryField.isHidden = summary.isEmpty
     titleField.align(rtl ? .right : .left)
     summaryField.align(rtl ? .left : .right)
-    titleField.textColor = disabledLink ? .disabledLabel : .primaryLabel
-    summaryField.textColor = disabledLink ? .disabledLabel : .secondaryLabel
-    (hasChevron, chevron.isHidden) = (chevronSym != nil, chevronSym == nil)
-    (hasActivity, activityIcon.isHidden) = (activitySym != nil, activitySym == nil)
+    titleField.textColor = disabled ? .disabledLabel : .primaryLabel
+    summaryField.textColor = disabled ? .disabledLabel : .secondaryLabel
+    (chevronBox.isHidden, activityBox.isHidden) = (chevronSym == nil, activitySym == nil)
     chevron.show(symbol: chevronSym, pointSize: 10, tintColor: .secondaryLabel)
     activityIcon.show(symbol: activitySym, pointSize: font.pointSize, tintColor: .secondaryLabel)
     let spoken = [title, summary].filter { !$0.isEmpty }.joined(separator: ", ")
-    (button.isHidden, button.isEnabled, button.rowAction, button.rtl) = (
-      !hasButton, enabled, action, rtl
-    )
+    (button.isHidden, button.isEnabled) = (!hasButton, enabled)
+    (button.rowAction, button.rtl, button.onPress) = (action, rtl, hasButton ? activate : nil)
     if hasButton {
-      button.onPress = activate
       button.configureAccessibility(
         id: buttonID, label: spoken, value: value, help: help, role: .button, isElement: true)
       configureAccessibility(role: .group, isElement: false)
     } else {
-      button.onPress = nil
       configureAccessibility(label: spoken, role: .staticText, isElement: true)
     }
     refreshRow(width: width)
   }
-  private func layoutPass(width: CGFloat, rect: CGRect?) -> CGFloat {
-    let (insetH, insetV, gap) = (Theme.Spacing.medium, Theme.Spacing.small, Theme.Spacing.small)
-    let glyphW: CGFloat = hasChevron ? 13 : 0
-    let activityStart = insetH + (glyphW > 0 ? glyphW + Theme.Spacing.extraSmall : 0)
-    let activityW: CGFloat = hasActivity ? ceil(bodyPointSize) + 2 : 0
-    let textStart = activityStart + (activityW > 0 ? activityW + Theme.Spacing.extraSmall : 0)
-    let (available, hasSummary) = (max(1, width - textStart - insetH), !summaryField.value.isEmpty)
-    let titleW = min(titleField.lineWidth, hasSummary ? max(1, floor(available * 0.55)) : available)
-    let summaryW = hasSummary ? max(1, available - titleW - gap) : 0
-    let titleH = titleField.height(for: titleW)
-    let summaryH = hasSummary ? summaryField.height(for: summaryW) : 0
-    let rowH = ceil(max(minimumRowHeight, max(titleH, summaryH) + 2 * insetV))
-    if let rect {
-      for (view, left, span, height) in [
-        (chevron as NativeView, insetH, glyphW, glyphW),
-        (activityIcon, activityStart, activityW, activityW),
-        (titleField, textStart, titleW, titleH),
-        (summaryField, textStart + titleW + gap, summaryW, summaryH),
-      ] {
-        view.placeDirected(
-          CGRect(x: left, y: floor((rowH - height) / 2), width: span, height: height), in: width,
-          rtl: rtl)
-      }
-      button.place(in: rect)
-    }
-    return rowH
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    max(minimumRowHeight, super.rowHeight(for: width))
   }
-  override func rowHeight(for width: CGFloat) -> CGFloat { layoutPass(width: width, rect: nil) }
-  override func layoutRow(in rect: CGRect) -> CGFloat { layoutPass(width: rect.width, rect: rect) }
+  override func layoutRow(in rect: CGRect) -> CGFloat {
+    let height = super.layoutRow(in: rect)
+    button.place(x: 0, y: 0, width: rect.width, height: height)
+    return height
+  }
 }
 private final class SessionDetailRowView: InspectorAutoRow {
   override var defaultRowHeight: CGFloat { 1 }
@@ -801,7 +721,7 @@ private final class SessionDetailRowView: InspectorAutoRow {
   #else
     private let detailView = MobileToolDetailSection()
     fileprivate func show(_ item: DetailItem, host: SessionInspectorListView, width: CGFloat) {
-      let style = host.detailContext.detailStyle
+      let style = host.detailStyle
       detailView.semanticContentAttribute =
         style.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       detailView.show(item, style: style)
@@ -814,10 +734,9 @@ private final class SessionDetailRowView: InspectorAutoRow {
     setAccessibleElements([detailView])
   }
   override func rowHeight(for width: CGFloat) -> CGFloat {
-    let (insetH, insetV) = (Theme.Spacing.medium, Theme.Spacing.small)
-    let inner = max(1, width - 2 * insetH)
+    let inner = max(1, width - 2 * Space.medium)
     let height = detailView.place(width: inner)
-    detailView.place(x: insetH, y: insetV, width: inner, height: height)
-    return ceil(height + 2 * insetV)
+    detailView.place(x: Space.medium, y: Space.small, width: inner, height: height)
+    return ceil(height + 2 * Space.small)
   }
 }

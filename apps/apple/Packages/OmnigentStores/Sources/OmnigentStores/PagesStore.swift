@@ -10,9 +10,8 @@ public enum ReplyState: Equatable, Sendable {
   case failed(CoreError)
 }
 enum OfferedPagesRead: Equatable {
-  case read
+  case read, superseded
   case failed(CoreError)
-  case superseded
 }
 /// The top-level pages beside the sessions.
 @Observable public final class PagesStore: CoreBackedStore {
@@ -96,10 +95,11 @@ enum OfferedPagesRead: Equatable {
   private var offeredReads = 0
   private var reportedTimezone: String?
   init(core: ClientCore, defaults: UserDefaults = .standard) {
-    (self.core, self.defaults) = (core, defaults)
+    (self.core, self.defaults, feeds) = (
+      core, defaults, InboxFeedsStore(core: core, defaults: defaults)
+    )
     deviceFeatures =
       defaults === UserDefaults.standard ? .shared : DeviceUIFeaturePreferences(defaults)
-    feeds = InboxFeedsStore(core: core, defaults: defaults)
   }
   func readOffered() async -> OfferedPagesRead {
     offeredReads += 1
@@ -112,16 +112,15 @@ enum OfferedPagesRead: Equatable {
       return .read
     } catch {
       guard read == offeredReads else { return .superseded }
-      let error = coreError(error)
-      offeredError = error
-      return .failed(error)
+      let err = coreError(error)
+      offeredError = err
+      return .failed(err)
     }
   }
   func offeredBelong(to owner: String) {
     guard owner != offeredOwner else { return }
-    (offeredOwner, offeredReads, advertisedPages, offeredError) = (
-      owner, offeredReads + 1, nil, nil
-    )
+    (offeredOwner, offeredReads) = (owner, offeredReads + 1)
+    (advertisedPages, offeredError) = (nil, nil)
     if let featureServer { deviceFeatures.load(featureServer) }
     feeds.reset()
   }
@@ -133,14 +132,12 @@ enum OfferedPagesRead: Equatable {
     if offered.automationInbox { await feeds.refreshFailures() }
   }
   /// Reads the automations; a reload keeps the list on screen until it lands.
-  public func loadAutomations() async {
-    await loadSlot(\.automations, options: .keepExisting) { try await $0.automations() }
-  }
+  public func loadAutomations() async { await fetch(\.automations, .keep, Core.automations) }
   /// Creates an automation, or saves the edits of `saved`.
   @discardableResult public func saveAutomation(
     _ draft: AutomationDraft, editing saved: Automation?
   ) async -> Bool {
-    await writeAutomation(saved?.id) {
+    await writeAuto(saved?.id) {
       if let saved {
         _ = try await $0.updateAutomation(saved: saved, draft: draft)
       } else {
@@ -150,73 +147,67 @@ enum OfferedPagesRead: Equatable {
   }
   /// Reads `id`'s run history; a reload keeps the runs on screen until it lands.
   public func loadAutomationRuns(_ id: String) async {
-    await loadEntry(\.automationRuns, for: id, options: .keepExisting) {
-      try await $0.automationRuns(id: id)
-    }
+    await fetch(\.automationRuns, id, .keep, Core.automationRuns)
   }
   /// Reads the projects an automation can use, unless they are loaded.
   public func loadAutomationProjects() async {
-    await loadSlot(\.automationProjects, options: .skipIfLoaded) { try await $0.projects() }
+    await fetch(\.automationProjects, .skip, Core.projects)
   }
   /// Pauses or resumes `id`.
   @discardableResult public func setAutomationPaused(_ id: String, _ paused: Bool) async -> Bool {
-    await writeAutomation(id) { _ = try await $0.setAutomationPaused(id: id, paused: paused) }
+    await writeAuto(id) { _ = try await $0.setAutomationPaused(id: id, paused: paused) }
   }
   /// Starts a run of `id` now.
   @discardableResult public func runAutomation(_ id: String) async -> Bool {
-    await writeAutomation(id) { startedRuns[id] = try await $0.startAutomationRun(id: id) }
+    await writeAuto(id) { startedRuns[id] = try await $0.startAutomationRun(id: id) }
   }
   /// Deletes `id`; its sessions stay.
   @discardableResult public func deleteAutomation(_ id: String) async -> Bool {
-    await writeAutomation(id) { try await $0.deleteAutomation(id: id) }
+    await writeAuto(id) { try await $0.deleteAutomation(id: id) }
   }
   /// Reads the agents and hosts an automation can use, unless they are loaded.
   public func loadAutomationCatalog() async {
-    await loadSlot(\.automationCatalog, options: .skipIfLoaded) { try await $0.creationCatalog() }
+    await fetch(\.automationCatalog, .skip, Core.creationCatalog)
   }
-  private func writeAutomation(_ id: String?, _ operation: (ClientCore) async throws -> Void) async
-    -> Bool
-  { await writeAutomationValue(id, operation) != nil }
-  private func writeAutomationValue<Value>(
-    _ id: String?, _ operation: (ClientCore) async throws -> Value
+  private func writeAuto(_ id: String?, _ body: (ClientCore) async throws -> Void) async -> Bool {
+    await writeAutoValue(id, body) != nil
+  }
+  private func writeAutoValue<Value>(
+    _ id: String?, _ body: (ClientCore) async throws -> Value
   ) async -> Value? {
     if let id { guard busyAutomationIDs.insert(id).inserted else { return nil } }
     defer { if let id { busyAutomationIDs.remove(id) } }
-    guard let result = await runCatching(error: \.automationError, operation) else { return nil }
+    guard let result = await run(error: \.automationError, body) else { return nil }
     await loadAutomations()
     return result
   }
   /// Reads the spend report.
-  public func loadUsage() async {
-    await loadSlot(\.usage, options: .keepExisting) { try await $0.usageReport() }
-  }
+  public func loadUsage() async { await fetch(\.usage, .keep, Core.usageReport) }
   /// Reads the comments of every listed session whose comment count changed since its last read.
   public func refreshComments(_ sessions: [SessionSummary]) async {
     let counts = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.keyedFirst {
       ($0.id, $0.commentsCount)
     }
-    await refreshInboxEntries(
-      wanted: counts, values: \.comments, errors: \.commentErrors, stamps: \.commentCounts
-    ) { try await core.sessionComments(sessionId: $0) }
+    await refreshEntries(counts, \.comments, \.commentErrors, \.commentCounts) {
+      try await core.sessionComments(sessionId: $0)
+    }
   }
   /// Reads the latest output of each of `sessions` whose activity changed since its last read.
   public func refreshLatestOutputs(_ sessions: [SessionSummary]) async {
-    await refreshInboxEntries(
-      wanted: sessions.keyedFirst { ($0.id, $0.updatedAt) }, values: \.latestOutputs,
-      errors: \.outputErrors, stamps: \.outputStamps
+    await refreshEntries(
+      sessions.keyedFirst { ($0.id, $0.updatedAt) }, \.latestOutputs, \.outputErrors, \.outputStamps
     ) { try await core.latestOutput(sessionId: $0) }
   }
-  private func refreshInboxEntries<Stamp: Equatable, Value>(
-    wanted: [String: Stamp], values: ReferenceWritableKeyPath<PagesStore, [String: Value]>,
-    errors: ReferenceWritableKeyPath<PagesStore, [String: CoreError]>,
-    stamps: ReferenceWritableKeyPath<PagesStore, [String: Stamp]>,
+  private func refreshEntries<Stamp: Equatable, Value>(
+    _ wanted: [String: Stamp], _ values: RWKey<PagesStore, [String: Value]>,
+    _ errors: RWKey<PagesStore, [String: CoreError]>, _ stamps: RWKey<PagesStore, [String: Stamp]>,
     fetch: (String) async throws -> Value?
   ) async {
     for id in self[keyPath: values].keys where wanted[id] == nil { self[keyPath: values][id] = nil }
     for id in self[keyPath: errors].keys where wanted[id] == nil { self[keyPath: errors][id] = nil }
     self[keyPath: stamps] = self[keyPath: stamps].filter { wanted[$0.key] != nil }
-    let stale = wanted.sorted { $0.key < $1.key }.filter { id, stamp in
-      self[keyPath: stamps][id] != stamp || self[keyPath: errors][id] != nil
+    let stale = wanted.sorted { $0.key < $1.key }.filter {
+      self[keyPath: stamps][$0.key] != $0.value || self[keyPath: errors][$0.key] != nil
     }
     guard !stale.isEmpty else { return }
     inboxReads += 1
@@ -240,8 +231,9 @@ enum OfferedPagesRead: Equatable {
   }
   /// Marks a comment seen on this device, which takes it out of the Inbox.
   public func markCommentSeen(_ id: String) {
-    guard seenCommentIDs.insert(id).inserted, let seenKey else { return }
-    defaults.set(seenCommentIDs.sorted(), forKey: seenKey)
+    if seenCommentIDs.insert(id).inserted, let seenKey {
+      defaults.set(seenCommentIDs.sorted(), forKey: seenKey)
+    }
   }
   /// Sends `text` to `session` from the Inbox. A failure keeps the draft with the caller.
   @discardableResult public func reply(_ text: String, to session: SessionSummary) async -> Bool {
@@ -262,15 +254,13 @@ enum OfferedPagesRead: Equatable {
   }
   /// Settles sent replies whose session has moved on: new activity and no turn running.
   public func settleReplies(_ sessions: [String: SessionSummary]) {
-    for (id, state) in replies {
-      guard case .sent(let since) = state, let session = sessions[id], session.updatedAt > since,
-        session.status != .running
-      else { continue }
+    for case (let id, .sent(let since)) in replies
+    where sessions[id].map({ $0.updatedAt > since && $0.status != .running }) == true {
       replies[id] = nil
     }
   }
-  private var sharedAutomationsSlot: PagedSlot<PagesStore, Automation> {
-    PagedSlot(
+  private var sharedSlot: PagedSlot<PagesStore, Automation> {
+    .init(
       items: \.sharedAutomations, cursor: \.sharedAutomationsCursor,
       loading: \.isLoadingMoreSharedAutomations, error: \.automationError)
   }
@@ -283,14 +273,15 @@ enum OfferedPagesRead: Equatable {
   }
   /// Reads the first page of automations shared with the caller; a reload keeps the list.
   public func loadSharedAutomations() async {
-    await loadFirstPage(sharedAutomationsSlot, items: \.automations, cursor: \.nextCursor) {
+    await loadPage(sharedSlot, items: \.automations, cursor: \.nextCursor) {
       try await $0.sharedAutomations(after: nil)
     }
   }
   /// Reads the next page of shared automations, if any; a failure keeps the rows read.
   public func loadMoreSharedAutomations() async {
-    await loadNextPage(sharedAutomationsSlot, id: \.id, items: \.automations, cursor: \.nextCursor)
-    { try await $0.sharedAutomations(after: $1) }
+    await loadMore(sharedSlot, id: \.id, items: \.automations, cursor: \.nextCursor) {
+      try await $0.sharedAutomations(after: $1)
+    }
   }
   /// Reads the PRs `id`'s newest runs created or worked on; a failure keeps the PRs known.
   public func loadAutomationRunPullRequests(_ id: String) async {
@@ -306,9 +297,7 @@ enum OfferedPagesRead: Equatable {
   }
   /// Reads who `id` is shared with.
   public func loadAutomationGrants(_ id: String) async {
-    await loadEntry(\.automationGrants, for: id, options: .keepExisting) {
-      try await $0.automationGrants(id: id)
-    }
+    await fetch(\.automationGrants, id, .keep, Core.automationGrants)
   }
   /// Shares `id` with `userID` at read access, then reads the grants again.
   public func grantAutomationAccess(_ id: String, to userID: String) async {
@@ -321,14 +310,14 @@ enum OfferedPagesRead: Equatable {
   /// Clears the last share failure, as the sheet closes.
   public func dismissAutomationGrantError() { automationGrantError = nil }
   private func changeGrant(_ id: String, _ write: (ClientCore) async throws -> Void) async {
-    await performSaving(busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
+    await save(busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
       try await write($0)
       await loadAutomationGrants(id)
     }
   }
   /// Reads the MCP services runs can start with, unless they are loaded.
   public func loadAutomationMcpServices() async {
-    await loadSlot(\.automationMcpServices, options: .skipIfLoaded) { try await $0.mcpServices() }
+    await fetch(\.automationMcpServices, .skip, Core.mcpServices)
   }
   /// Reads which hosts deliver long session messages, unless known.
   public func loadLongMessageHosts() async {
@@ -340,15 +329,12 @@ enum OfferedPagesRead: Equatable {
   public func dismissAutomationError() { automationError = nil }
   /// Copies `automation` under a new id, then reloads the list.
   public func cloneAutomation(_ automation: Automation) async -> Automation? {
-    await writeAutomationValue(automation.id) {
-      try await $0.cloneAutomation(automation: automation)
-    }
+    await writeAutoValue(automation.id) { try await $0.cloneAutomation(automation: automation) }
   }
   /// Records this device's time zone for the caller's agent-created automations.
   public func reportAutomationTimezone(_ timezone: String) async {
-    guard offered?.automationDefaultTimezone == true else { return }
     let key = "\(offeredOwner ?? "")\n\(timezone)"
-    guard key != reportedTimezone else { return }
+    guard offered?.automationDefaultTimezone == true, key != reportedTimezone else { return }
     reportedTimezone = key
     do { try await core.reportAutomationTimezone(timezone: timezone) } catch {
       reportedTimezone = nil
@@ -366,16 +352,15 @@ enum OfferedPagesRead: Equatable {
   }
   /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
   public func loadAutomationModels(agentID: String, hostID: String) async {
-    await loadEntry(
-      \.automationModels, for: Self.modelsKey(agentID: agentID, hostID: hostID), options: .once
-    ) { try await $0.creationModels(agentId: agentID, hostId: hostID) }
+    await load(\.automationModels, Self.modelsKey(agentID: agentID, hostID: hostID), .once) {
+      try await $0.creationModels(agentId: agentID, hostId: hostID)
+    }
   }
   /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`.
   public func loadAutomationSandboxModels(agentID: String, harness: String, provider: String) async
   {
-    await loadEntry(
-      \.automationSandboxModels, for: Self.sandboxModelsKey(agentID: agentID, provider: provider),
-      options: .once
+    await load(
+      \.automationSandboxModels, Self.sandboxModelsKey(agentID: agentID, provider: provider), .once
     ) { try await $0.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID) }
   }
   /// Reads which pages the server offers.
@@ -591,9 +576,9 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
       guard itemsError == nil, itemsCursor != cursor else { return }
     }
   }
-  private func serialized<Value>(_ fallback: Value, _ body: (InboxItemOperations) async -> Value)
-    async -> Value
-  {
+  private func serialized<Value>(
+    _ fallback: Value, _ body: (InboxItemOperations) async -> Value
+  ) async -> Value {
     let scope = itemOperations
     await scope.enter()
     defer { scope.leave() }
@@ -608,9 +593,8 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
         guard scope === itemOperations else { return }
         let open = page.items.filter(\.isOpen)
         items = cursor == nil ? open : items.appendingUnseen(open, by: \.id)
-        (itemsCursor, unreadCount, unreadCountCapped, itemsLoaded, itemsError) = (
-          page.nextCursor, page.unreadCount, page.unreadCountCapped, true, nil
-        )
+        (itemsCursor, itemsLoaded, itemsError) = (page.nextCursor, true, nil)
+        (unreadCount, unreadCountCapped) = (page.unreadCount, page.unreadCountCapped)
       } catch {
         guard scope === itemOperations else { return }
         itemsError = coreError(error)
@@ -631,11 +615,11 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
             accountId: accountID, agentId: agentID, after: cursor)
           guard scope === itemOperations else { return .failed }
           let marked = Set(batch.markedIds)
-          for index in items.indices where items[index].isUnread && marked.contains(items[index].id)
-          { items[index].isUnread = false }
-          (unreadCount, unreadCountCapped, cursor) = (
-            batch.unreadCount, batch.unreadCountCapped, batch.nextCursor
-          )
+          for idx in items.indices where items[idx].isUnread && marked.contains(items[idx].id) {
+            items[idx].isUnread = false
+          }
+          (unreadCount, unreadCountCapped) = (batch.unreadCount, batch.unreadCountCapped)
+          cursor = batch.nextCursor
           readCursors[agentID] = .some(agentID == nil ? nil : cursor)
           if cursor == nil {
             if !resumed {
@@ -652,10 +636,10 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   /// Marks an unread item read, as expanding it does on the web.
   @discardableResult public func markRead(_ itemID: String) async -> Bool {
     await serialized(false) { _ in
-      guard let index = items.firstIndex(where: { $0.id == itemID }), items[index].isUnread
+      guard let idx = items.firstIndex(where: { $0.id == itemID }), items[idx].isUnread
       else { return true }
-      let before = items[index]
-      items[index].isUnread = false
+      let before = items[idx]
+      items[idx].isUnread = false
       if unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
       return await write(restoring: before) {
         try await $0.markAgentInboxItem(itemId: itemID, read: true)
@@ -670,27 +654,27 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   @discardableResult public func dismiss(_ itemID: String, reason: InboxDismissReason) async -> Bool
   { await resolve(itemID) { try await $0.dismissAgentInboxItem(itemId: itemID, reason: reason) } }
   private func resolve(
-    _ itemID: String, _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
+    _ itemID: String, _ body: (ClientCore) async throws -> AgentInboxUpdateRecord
   ) async -> Bool {
     await serialized(false) { _ in
-      guard let index = items.firstIndex(where: { $0.id == itemID }) else { return false }
-      let before = items.remove(at: index)
+      guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return false }
+      let before = items.remove(at: idx)
       if before.isUnread, unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
-      return await write(restoring: before, at: index, operation)
+      return await write(restoring: before, at: idx, body)
     }
   }
   @discardableResult private func write(
     restoring before: AgentInboxItemRecord, at removedIndex: Int? = nil,
-    _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
+    _ body: (ClientCore) async throws -> AgentInboxUpdateRecord
   ) async -> Bool {
     itemWriteError = nil
     let scope = itemOperations
     do {
-      let update = try await operation(core)
+      let update = try await body(core)
       guard scope === itemOperations else { return false }
       (unreadCount, unreadCountCapped) = (update.unreadCount, update.unreadCountCapped)
-      if let index = items.firstIndex(where: { $0.id == update.item.id }) {
-        if update.item.isOpen { items[index] = update.item } else { items.remove(at: index) }
+      if let idx = items.firstIndex(where: { $0.id == update.item.id }) {
+        if update.item.isOpen { items[idx] = update.item } else { items.remove(at: idx) }
       }
       return true
     } catch {
@@ -701,9 +685,9 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
           items.insert(before, at: min(removedIndex, items.count))
         }
         if before.isUnread, !unreadCountCapped { unreadCount += 1 }
-      } else if let index = items.firstIndex(where: { $0.id == before.id }) {
-        if before.isUnread, !items[index].isUnread, !unreadCountCapped { unreadCount += 1 }
-        items[index] = before
+      } else if let idx = items.firstIndex(where: { $0.id == before.id }) {
+        if before.isUnread, !items[idx].isUnread, !unreadCountCapped { unreadCount += 1 }
+        items[idx] = before
       }
       return false
     }
@@ -735,8 +719,7 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   /// Keeps failed runs marked read under `key`: one server and account on this device.
   public func bindReadFailures(key: String) {
     guard readRunsKey != key else { return }
-    readRunsKey = key
-    readRunOrder = defaults.stringArray(forKey: key) ?? []
+    (readRunsKey, readRunOrder) = (key, defaults.stringArray(forKey: key) ?? [])
     readRunIDs = Set(readRunOrder)
   }
   /// Marks a failed run read on this device; a later failed run shows again.
@@ -754,8 +737,7 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
 /// Completion of one bounded mark-all request from the Inbox.
 public enum InboxReadOutcome: Equatable { case done, partial, failed }
 final class InboxItemOperations {
-  private var busy = false
-  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var (busy, waiters) = (false, [CheckedContinuation<Void, Never>]())
   func enter() async {
     if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
   }
@@ -789,21 +771,19 @@ final class InboxItemOperations {
   public var isOn: Bool { settings.value?.enabled == true }
   func reset() {
     (settingsReads, settings, isSavingSwitch, switchError) = (settingsReads + 1, .idle, false, nil)
-    (prompt, isSavingPrompt, promptError, isRunning, runs, runError) = (
-      .idle, false, nil, false, nil, nil
-    )
+    (prompt, isSavingPrompt, promptError) = (.idle, false, nil)
+    (isRunning, runs, runError) = (false, nil, nil)
   }
   /// Reads the caller's settings.
   public func loadSettings() async {
-    await loadSlot(\.settings, options: [.keepExisting, .keepOnError], generation: \.settingsReads)
-    { try await $0.advisorSettings() }
+    await fetch(\.settings, [.keep, .keepErr], gen: \.settingsReads, Core.advisorSettings)
   }
   /// Turns the advisor on or off for the caller or, for an admin, the workspace.
   @discardableResult public func setEnabled(_ scope: AdvisorScopeRecord, _ enabled: Bool) async
     -> Bool
   {
     guard
-      let saved = await performSaving(
+      let saved = await save(
         busy: \.isSavingSwitch, error: \.switchError,
         { try await $0.setAdvisorEnabled(scope: scope, enabled: enabled) })
     else { return false }
@@ -812,12 +792,10 @@ final class InboxItemOperations {
     return true
   }
   /// Reads the advisor's prompt (admins).
-  public func loadPrompt() async {
-    await loadSlot(\.prompt, options: .keepExisting) { try await $0.advisorPrompt() }
-  }
+  public func loadPrompt() async { await fetch(\.prompt, .keep, Core.advisorPrompt) }
   /// Saves the prompt for every user; `nil` restores the built-in one.
   public func savePrompt(_ text: String?) async -> AdvisorPromptRecord? {
-    let saved = await performSaving(busy: \.isSavingPrompt, error: \.promptError) {
+    let saved = await save(busy: \.isSavingPrompt, error: \.promptError) {
       try await $0.saveAdvisorPrompt(prompt: text)
     }
     if let saved { prompt = .loaded(saved) }
@@ -828,7 +806,7 @@ final class InboxItemOperations {
     let users = advisorRunUsers(text: text)
     guard !users.isEmpty else { return }
     runs = nil
-    runs = await performSaving(busy: \.isRunning, error: \.runError) {
+    runs = await save(busy: \.isRunning, error: \.runError) {
       try await $0.runAdvisor(users: users)
     }
   }

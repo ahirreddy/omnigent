@@ -4,61 +4,50 @@ import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
-  public import AppKit
+  import AppKit
 #else
-  public import UIKit
+  import UIKit
 #endif
-/// Inspector panel displaying plan progress, task rows, history timelines, and workflow runs.
-public struct TasksPanel {
-  private let content: TasksPanelContent
-  /// Creates the tasks panel.
-  public init(content: TasksPanelContent) { self.content = content }
-  /// Creates the task list and progress header.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let panel = TaskPanelContent(frame: .zero)
+struct TasksPanel {
+  let content: TasksPanelContent
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let panel = TaskPanelContent()
     update(panel, in: context)
     return panel
   }
-  /// Applies the latest task states and actions to the panel.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? TaskPanelContent)?.show(content, in: context)
   }
 }
 extension NativeViewContext {
+  private enum TaskMarkerTag {}
   /// How task markers link to the Tasks tab; `nil` leaves them plain text.
   public var taskMarkerLinks: TaskMarkerLinks? {
-    get { self[TaskMarkerLinksOption.self] }
-    set { self[TaskMarkerLinksOption.self] = newValue }
-  }
-  private enum TaskMarkerLinksOption: NativeContextKey {
-    static let defaultValue: TaskMarkerLinks? = nil
+    get { self[NilContextKey<TaskMarkerTag, TaskMarkerLinks>.self] }
+    set { self[NilContextKey<TaskMarkerTag, TaskMarkerLinks>.self] = newValue }
   }
 }
 private final class TaskPanelContent: NativeSlot {
-  private var source: TasksPanelContent?
-  private var context = NativeViewContext()
+  private var (source, ctx): (TasksPanelContent?, NativeViewContext) = (nil, .init())
   private var (expanded, jump): (Set<String>, TaskListJump?) = ([], nil)
   private var (clearFlash, loading): (Task<Void, Never>?, Task<Void, Never>?) = (nil, nil)
   private var (loadedAt, lastRequest, sheet): (Date?, String?, NativeSheet?) = (nil, nil, nil)
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("tasks-panel")
-    attachmentDidChange = { [weak self] attached in
-      if attached { self?.loadRun() } else { self?.cancelLoad() }
-    }
+    attachmentDidChange = { [weak self] in if $0 { self?.loadRun() } else { self?.cancelLoad() } }
   }
   isolated deinit {
     loading?.cancel()
     clearFlash?.cancel()
   }
   func show(_ next: TasksPanelContent, in context: NativeViewContext) {
-    (source, self.context) = (next, context)
-    self.context.presentationAnchor = self
+    (source, ctx) = (next, context.setting(\.presentationAnchor, self))
     if case .loaded(let list) = next.state {
       expanded.formIntersection(list.rows.map(\.id))
-      let (request, changed) = (next.taskToShow, lastRequest != next.taskToShow)
-      lastRequest = request
-      if let request, changed {
+      let changed = lastRequest != next.taskToShow
+      lastRequest = next.taskToShow
+      if let request = next.taskToShow, changed {
         flash(request)
         next.shown()
       } else {
@@ -81,29 +70,26 @@ private final class TaskPanelContent: NativeSlot {
       return inspectorCentered(spinner)
     case .failed(let message):
       return inspectorCentered(
-        contentLabel(message, font: context.font(.callout), color: .secondaryText),
-        ContentAction("Retry", in: context, action: source.retry).named("tasks-retry"))
+        contentLabel(message, font: ctx.font(.callout), color: .secondaryText),
+        ContentAction("Retry", in: ctx, action: source.retry).named("tasks-retry"))
     case .empty:
-      let message =
-        source.runWorkflow == nil
-        ? "Tasks show up here when the agent makes a to-do list."
-        : "Tasks show up here when the agent makes a to-do list or you run a workflow."
-      let contents = NativeStack(
-        spacing: Theme.Spacing.small, alignment: .center,
-        views: [
-          contentIcon("checklist", size: 36),
-          contentLabel("No tasks yet", font: context.font(.headline)),
-          contentLabel(message, font: context.font(.body), color: .secondaryText),
-        ])
-      if let workflow = source.runWorkflow {
-        contents.append(
-          ContentAction("Run a workflow", in: context) { [weak self] in
-            self?.sheet = self?.context.presentSheet("Run a workflow", showsDone: false) { sheet in
-              RunWorkflowSheet(source: workflow, close: sheet.dismiss).makeView(in: sheet)
-            }
-          }.named("tasks-run-workflow"))
+      let suffix = source.runWorkflow == nil ? "." : " or you run a workflow."
+      let msg = "Tasks show up here when the agent makes a to-do list\(suffix)"
+      let runBtn = source.runWorkflow.map { workflow in
+        ContentAction("Run a workflow", in: ctx) { [weak self] in
+          self?.sheet = self?.ctx.presentSheet("Run a workflow", showsDone: false) { sheet in
+            RunWorkflowSheet(source: workflow, close: sheet.dismiss).makeView(in: sheet)
+          }
+        }.named("tasks-run-workflow")
       }
-      return inspectorCentered(contents).named("tasks-empty")
+      return inspectorCentered(
+        vCol(
+          [
+            contentIcon("checklist", size: 36),
+            contentLabel("No tasks yet", font: ctx.font(.headline)),
+            contentLabel(msg, font: ctx.font(.body), color: .secondaryText), runBtn,
+          ], alignment: .center)
+      ).named("tasks-empty")
     case .loaded: return nil
     }
   }
@@ -114,12 +100,11 @@ private final class TaskPanelContent: NativeSlot {
       list: list, content: source, rows: rows, jump: jump, expanded: expanded,
       select: { [weak self] in self?.flash($0) },
       toggle: { [weak self] id in
-        guard let self else { return }
-        self.expanded.toggle(id)
-        self.reload()
+        self?.expanded.toggle(id)
+        self?.reload()
       }, openGraph: { [weak self] in self?.openGraph() },
       saveWorkflow: { [weak self] in self?.saveWorkflow() })
-    reuse({ InspectorTaskListView() }, { $0.update(tasks, environment: self.context) })
+    reuse(InspectorTaskListView.init).update(tasks, environment: ctx)
   }
   private func reload() {
     if let source, case .loaded(let list) = source.state { display(list, source: source) }
@@ -143,8 +128,7 @@ private final class TaskPanelContent: NativeSlot {
     }
     guard loading == nil || loadedAt != list.updatedDate else { return }
     cancelLoad()
-    loadedAt = list.updatedDate
-    loading = Task { await read() }
+    (loadedAt, loading) = (list.updatedDate, Task { await read() })
   }
   private func cancelLoad() {
     loading?.cancel()
@@ -152,44 +136,38 @@ private final class TaskPanelContent: NativeSlot {
   }
   private func saveWorkflow() {
     guard let workflow = source?.saveAsWorkflow else { return }
-    sheet = context.presentSheet("Save as workflow", showsDone: false) { sheet in
+    sheet = ctx.presentSheet("Save as workflow", showsDone: false) { sheet in
       SaveWorkflowSheet(source: workflow, close: sheet.dismiss).makeView(in: sheet)
     }
   }
   private func openGraph() {
     guard let graph = source?.graph, case .loaded(let list) = source?.state else { return }
     let title = list.planName ?? "Plan"
-    sheet = context.presentSheet(title, size: CGSize(width: 720, height: 580), showsDone: false) {
+    sheet = ctx.presentSheet(title, size: CGSize(width: 720, height: 580), showsDone: false) {
       sheet in
       let done = ContentAction("Done", in: sheet, action: sheet.dismiss)
       done.setCancelKey()
       let header = NativeStack.spread(
-        contentLabel(title, font: sheet.font(.headline)), [done], spacing: Theme.Spacing.medium)
-      let stack = NativeStack(
-        spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), views: [header])
+        contentLabel(title, font: sheet.font(.headline)), [done], spacing: Space.medium)
+      let stack = vCol(Space.medium, insets: .large, [header])
       stack.append(WorkflowStepsGraph(graph: graph).makeView(in: sheet), share: 1)
       return stack.named("tasks-graph-sheet")
     }
   }
 }
 extension TaskDetailLine {
-  struct Words {
-    var lead: String?
-    var tint: ThemeColor?
-    let rest: String
-  }
-  func words(at date: Date) -> Words {
+  func words(at date: Date) -> (lead: String?, tint: ThemeColor?, rest: String) {
     switch self {
-    case .text(let text): Words(rest: text)
-    case .cantStart(let failed): Words(lead: "Can't start", rest: " · \(failed) failed")
-    case .ready(let goal):
-      Words(lead: "Ready", tint: .controlTint, rest: goal.map { " · \($0)" } ?? "")
-    case .waitingForYou(let text):
-      Words(lead: TaskTimes.waitingForYou, tint: Theme.brandAccent, rest: " · \(text)")
+    case .text(let text): (nil, nil, text)
+    case .cantStart(let failed): ("Can't start", nil, " · \(failed) failed")
+    case .ready(let goal): ("Ready", .controlTint, goal.map { " · \($0)" } ?? "")
+    case .waitingForYou(let text): (TaskTimes.waitingForYou, Theme.brandAccent, " · \(text)")
     case .started(let startedAt, let text):
-      Words(
-        rest: TaskTimes.started(Date(timeIntervalSince1970: TimeInterval(startedAt)), now: date)
-          + (text.map { " · \($0)" } ?? ""))
+      (
+        nil, nil,
+        TaskTimes.started(Date(timeIntervalSince1970: TimeInterval(startedAt)), now: date)
+          + (text.map { " · \($0)" } ?? "")
+      )
     }
   }
 }
@@ -208,8 +186,8 @@ struct StepDescription {
     return reading
   }
   func makeView(in context: NativeViewContext) -> NativeLayoutView {
-    NativeSlot(content: MarkdownView(text).makeView(in: Self.compactContext(context))).named(
-      "tasks-step-description")
+    NativeSlot(content: MarkdownView(text).makeView(in: Self.compactContext(context)))
+      .named("tasks-step-description")
   }
   func update(_ view: NativeView, in context: NativeViewContext) {
     if let content = (view as? NativeSlot)?.content {
@@ -222,47 +200,35 @@ struct TaskGlyph {
   let number: Int
   func makeView(in context: NativeViewContext) -> NativeView {
     if state == .running { return inspectorSpinner(compact: true) }
-    let style = state.glyph(number: number)
-    let tint = style.tint.resolve(in: context)
+    let (style, text) = (state.glyph(number: number), String(number))
+    let tint = context.tint(style.tint)
     if let symbol = style.symbol { return contentIcon(symbol, size: 18, color: tint) }
-    let (text, center) = (String(number), NativeStack(alignment: .center))
+    let font = NativeFont.monospacedDigit(
+      size: max(5, min(10, 21 / CGFloat(text.count))), weight: .medium)
+    let center = NativeStack(alignment: .center)
     center.appendSpace()
-    center.append(
-      contentLabel(
-        text,
-        font: .monospacedDigit(size: max(5, min(10, 21 / CGFloat(text.count))), weight: .medium),
-        color: tint, lines: 1))
+    center.append(contentLabel(text, font: font, color: tint, lines: 1))
     center.appendSpace()
     center.setSurface(border: tint, borderWidth: 1, cornerRadius: 9)
     return SizedContent(center, width: 18, height: 18)
   }
 }
 nonisolated enum TaskStyle {
+  private static let segmentColors: [TaskState: ThemeColor] = [
+    .waiting: .primary.opacity(0.1), .ready: ThemeColor.controlTint.opacity(0.25),
+    .running: .controlTint, .stopped: .system(.systemGray), .needsInput: .system(.systemPink),
+    .done: .system(.systemGreen), .failed: .system(.systemRed),
+  ]
+  private static let tintColors: [TaskState: ThemeColor] = [
+    .needsInput: .system(.systemPink), .running: .controlTint, .ready: .controlTint,
+    .failed: .system(.systemRed),
+  ]
   static func segment(_ state: TaskState) -> ThemeColor {
-    switch state {
-    case .waiting: .primary.opacity(0.1)
-    case .ready: ThemeColor.controlTint.opacity(0.25)
-    case .running: .controlTint
-    case .stopped: .system(.systemGray)
-    case .needsInput: .system(.systemPink)
-    case .done: .system(.systemGreen)
-    case .failed: .system(.systemRed)
-    }
+    segmentColors[state] ?? .primary.opacity(0.1)
   }
-  static func tint(_ state: TaskState) -> ThemeColor {
-    switch state {
-    case .needsInput: .system(.systemPink)
-    case .running, .ready: .controlTint
-    case .failed: .system(.systemRed)
-    default: .secondary
-    }
-  }
+  static func tint(_ state: TaskState) -> ThemeColor { tintColors[state] ?? .secondary }
   static func symbol(_ action: TaskMenuAction) -> String {
-    switch action {
-    case .stop: "stop.fill"
-    case .retry: "arrow.counterclockwise"
-    case .run, .`continue`, .proceed: "play.fill"
-    }
+    action == .stop ? "stop.fill" : (action == .retry ? "arrow.counterclockwise" : "play.fill")
   }
 }
 nonisolated enum TaskTimes {
@@ -287,11 +253,9 @@ nonisolated enum TaskTimes {
     let time = date.formatted(date: .omitted, time: .shortened)
     if calendar.isDate(date, inSameDayAs: now) { return time }
     let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-    let day =
-      sameYear
-      ? date.formatted(.dateTime.month(.abbreviated).day())
-      : date.formatted(.dateTime.month(.abbreviated).day().year())
-    return "\(day), \(time)"
+    let fmt: Date.FormatStyle =
+      sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year()
+    return "\(date.formatted(fmt)), \(time)"
   }
   static func names(_ names: [String]) -> String {
     guard let last = names.last else { return "" }
@@ -299,13 +263,11 @@ nonisolated enum TaskTimes {
   }
 }
 struct InspectorTaskList {
-  let list: TaskListState
-  let content: TasksPanelContent
-  let rows: InspectorTaskRows
-  let jump: TaskListJump?
-  let expanded: Set<String>
-  let select: (String) -> Void
-  let toggle: (String) -> Void
+  let (list, content, rows, jump, expanded):
+    (
+      TaskListState, TasksPanelContent, InspectorTaskRows, TaskListJump?, Set<String>
+    )
+  let (select, toggle): ((String) -> Void, (String) -> Void)
   var openGraph: () -> Void = {}
   var saveWorkflow: () -> Void = {}
   var header: TaskHeaderPresentation { TaskHeaderPresentation(self) }
@@ -343,8 +305,7 @@ struct InspectorTaskRows {
     return row
   }
   init(_ rows: [TaskRowState], expanded: Set<String>, showsWorkflows: Bool) {
-    var ids: [ID] = [.header]
-    var tasks: [String: TaskRowState] = [:]
+    var (ids, tasks): ([ID], [String: TaskRowState]) = ([.header], [:])
     for row in rows where tasks[row.id] == nil {
       tasks[row.id] = row
       ids.append(.task(row.id))
@@ -369,29 +330,12 @@ extension TaskRowState {
   var glyph: (symbol: String?, tint: ThemeColor) { state.glyph(number: Int(number)) }
   func tint(flashed: Bool) -> ThemeColor {
     if flashed { return ThemeColor.controlTint.opacity(0.14) }
-    switch state {
-    case .running: return ThemeColor.controlTint.opacity(0.06)
-    case .needsInput: return ThemeColor.system(.systemPink).opacity(0.06)
-    default: return .system(.clear)
-    }
+    if state == .running { return ThemeColor.controlTint.opacity(0.06) }
+    return state == .needsInput ? ThemeColor.system(.systemPink).opacity(0.06) : .system(.clear)
   }
   func timestamp(at date: Date) -> String? {
     endedDate.map { TaskTimes.stamp($0, now: date) }
       ?? runningSince.map { TaskTimes.duration(date.timeIntervalSince($0)) }
-  }
-}
-struct InspectorTaskAppearance: Equatable {
-  let theme: OmnigentTheme
-  let scheme: InterfaceScheme
-  let contrast: InterfaceContrast
-  let typeSize: InterfaceTextSize
-  let expanded: Bool
-  let flashed: Bool
-  init(_ environment: NativeViewContext, expanded: Bool, flashed: Bool) {
-    (theme, scheme, contrast) = (
-      environment.omnigentTheme, environment.colorScheme, environment.colorSchemeContrast
-    )
-    (typeSize, self.expanded, self.flashed) = (environment.dynamicTypeSize, expanded, flashed)
   }
 }
 extension TaskHistoryLine {
@@ -416,15 +360,12 @@ extension TaskState {
 }
 struct TaskHeaderPresentation: Equatable {
   enum Run: Equatable { case none, stop, stopping, resume }
-  let planName: String?
+  let (planName, saveDisabledReason, paused): (String?, String?, String?)
   let updatedAt: Date?
   let run: Run
-  let showsGraph: Bool
-  let showsSave: Bool
-  let saveDisabledReason: String?
+  let (showsGraph, showsSave): (Bool, Bool)
   private let title: String
   private let counts: [TaskCountLine]
-  private let paused: String?
   init(_ source: InspectorTaskList) {
     let list = source.list
     (planName, updatedAt, title, counts, paused) = (
@@ -440,21 +381,19 @@ struct TaskHeaderPresentation: Equatable {
       : (list.isStopping
         ? .stopping : (list.canStop ? .stop : (list.canContinue ? .resume : .none)))
   }
-  func summary(in environment: NativeViewContext) -> NSAttributedString {
-    let regular = environment.font(.callout)
-    let medium = environment.font(.callout, weight: .medium)
+  func summary(in env: NativeViewContext) -> NSAttributedString {
+    let (regular, medium) = (env.font(.callout), env.font(.callout, weight: .medium))
     func part(_ text: String, _ tint: ThemeColor, font: PlatformFont) -> NSAttributedString {
-      NSAttributedString(
-        string: text, attributes: [.font: font, .foregroundColor: tint.resolve(in: environment)])
+      prText(text, font: font, color: env.tint(tint))
     }
     let result = NSMutableAttributedString(attributedString: part(title, .primary, font: medium))
-    let separator = part(" · ", Theme.secondary, font: regular)
+    let sep = part(" · ", Theme.secondary, font: regular)
     for count in counts {
-      result.append(separator)
+      result.append(sep)
       result.append(part(count.text, TaskStyle.tint(count.state), font: medium))
     }
     if let paused {
-      result.append(separator)
+      result.append(sep)
       result.append(part(paused, Theme.secondary, font: regular))
     }
     return result
@@ -477,7 +416,7 @@ final class TaskHeaderClock {
     }
   }
   private func refresh() {
-    let next = date.map { String(localized: "Updated \(TaskTimes.ago($0, now: .now))") }
+    let next = date.map { sloc("Updated \(TaskTimes.ago($0, now: .now))") }
     guard label != next else { return }
     label = next
     changed(next)
@@ -486,13 +425,12 @@ final class TaskHeaderClock {
 private final class InspectorTaskListView: NativeLayoutView {
   let list = NativeListView<Int, InspectorTaskRows.ID>(
     style: .plain, rowHeight: .automatic(estimated: platformValue(mac: 38, ios: 52)))
-  private var source: InspectorTaskList?
-  private var environment = NativeViewContext()
+  private var (source, environment): (InspectorTaskList?, NativeViewContext) = (nil, .init())
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
     list.configureNonSelectable(separators: false)
-    list.contentInsets = .init(bottom: Theme.Spacing.medium)
+    list.contentInsets = .init(bottom: Space.medium)
     list.tableView.configureAccessibility(label: "Tasks")
     list.reuseID = {
       switch $0 {
@@ -522,9 +460,7 @@ private final class InspectorTaskListView: NativeLayoutView {
     guard let jump = next.jump, jump != previousJump else { return }
     #if os(macOS)
       MainRunLoop.onMain { [weak self] in
-        if let self, self.source?.jump == jump {
-          self.list.reveal(.task(jump.id), position: .center)
-        }
+        if let self, source?.jump == jump { list.reveal(.task(jump.id), position: .center) }
       }
     #else
       list.reveal(.task(jump.id), position: .center)
@@ -543,49 +479,95 @@ private final class InspectorTaskListView: NativeLayoutView {
       cell.toggle = { [weak self] in self?.source?.toggle($0) }
       cell.perform = { [weak self] in self?.source?.perform($0, action: $1) }
     case .history(let key), .formattedHistory(let key):
-      guard let row = source.rows.tasks[key] else { return }
-      (view as? TaskHistoryCell)?.show(
-        row, formatted: id == .formattedHistory(key), environment: environment, width: width)
+      if let row = source.rows.tasks[key] {
+        (view as? TaskHistoryCell)?.show(row, environment: environment, width: width)
+      }
     case .workflows: (view as? TaskSlotCell)?.show(source, in: environment, width: width)
     }
   }
 }
 private final class TaskHistoryCell: InspectorAutoRow {
-  let card = TaskHistoryCard(frame: .zero)
+  private let card = vCol(Space.small, insets: .medium)
+  private let (dependencies, goalSlot) = (NativeLabel(), NativeSlot())
+  private let (events, empty) = (TaskHistoryDocument(), NativeLabel())
+  private var (displayed, rtl): ((TaskRowState, InspectorRenderKey)?, Bool) = (nil, false)
   override var defaultRowHeight: CGFloat { 1 }
   override init(frame: CGRect) {
     super.init(frame: frame)
+    card.configureSemanticGroup()
+    card.setViews([dependencies, goalSlot, events, empty])
+    card.sizeDidChange = { [weak self] in if let self { refreshRow(width: bounds.width) } }
     addSubview(card)
-    card.heightChanged = { [weak self] width in
-      self?.measure(width: width)
-      self?.invalidateMeasurement()
+  }
+  func show(_ row: TaskRowState, environment env: NativeViewContext, width: CGFloat) {
+    let nextKey = InspectorRenderKey(env)
+    let same = displayed?.0.id == row.id
+    if displayed?.0 != row || displayed?.1 != nextKey {
+      (displayed, rtl) = ((row, nextKey), env.isRightToLeft)
+      if let text = row.goal, !text.isEmpty {
+        let desc = StepDescription(text: text)
+        goalSlot.mountOrUpdate(
+          keeping: same, make: { desc.makeView(in: env) }, update: { desc.update($0, in: env) })
+        goalSlot.isHidden = false
+      } else {
+        goalSlot.display(nil)
+      }
+      events.show(row.history, environment: env)
+      (events.isHidden, empty.isHidden) = (row.history.isEmpty, !row.history.isEmpty)
+      dependencies.isHidden = row.dependsOn.isEmpty
+      card.configureAccessibility(label: sloc("\(row.name) history"))
+      card.setSurface(
+        background: env.tint(.primary).withAlphaComponent(0.055),
+        cornerRadius: Theme.Radius.small)
+      if !dependencies.isHidden {
+        let names = TaskTimes.names(row.dependsOn)
+        set(dependencies, text: sloc("After \(names)"), emphasized: names, in: env)
+      }
+      if !empty.isHidden { set(empty, text: sloc("Nothing recorded yet."), in: env) }
+      card.setAccessibleElements(
+        ([dependencies, goalSlot, empty, events] as [NativeView]).filter { !$0.isHidden })
+      invalidateMeasurement()
     }
-  }
-  func show(_ row: TaskRowState, formatted: Bool, environment: NativeViewContext, width: CGFloat) {
-    card.updateFormattedGoal(formatted ? row : nil, environment: environment)
-    let changed = card.show(row, environment: environment)
     measure(width: width)
-    if changed { invalidateMeasurement() }
   }
-  override func rowHeight(for width: CGFloat) -> CGFloat { card.place(width: width) }
+  private func set(
+    _ label: NativeLabel, text: String, emphasized: String? = nil, in env: NativeViewContext
+  ) {
+    let value = NSMutableAttributedString(
+      attributedString: prText(text, font: env.font(.caption1), color: env.tint(Theme.secondary)))
+    if let emphasized, let range = text.range(of: emphasized, options: .backwards) {
+      value.addAttribute(
+        .foregroundColor, value: env.tint(.primary), range: NSRange(range, in: text))
+    }
+    if label.attributedText != value { label.attributedText = value }
+    label.align(rtl ? .right : .left)
+  }
+  private func cardMetrics(for width: CGFloat) -> (indent: CGFloat, cardW: CGFloat, cardH: CGFloat)
+  {
+    let indent = min(30, max(0, width - 4 * Space.medium - 40))
+    let cardW = max(1, width - 2 * Space.medium - indent)
+    let cardH = ceil(card.preferredSize(in: .init(width: cardW)).height)
+    return (indent, cardW, cardH)
+  }
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    cardMetrics(for: width).cardH + Space.small
+  }
+  override func layoutRow(in rect: CGRect) -> CGFloat {
+    let (indent, cardW, cardH) = cardMetrics(for: rect.width)
+    card.place(x: rtl ? Space.medium : Space.medium + indent, y: 0, width: cardW, height: cardH)
+    return cardH + Space.small
+  }
 }
-private final class TaskSlotCell: InspectorAutoRow {
-  private let rows = NativeSlot()
-  private let stack: NativeStack
+private final class TaskSlotCell: InspectorStackRow {
+  private let rows: NativeSlot
   private var runID: String?
   override var defaultRowHeight: CGFloat { 1 }
-  override init(frame: CGRect) {
-    rows.configureAccessibility(id: "tasks-descendant-runs", label: "Workflow runs")
-    stack = NativeStack(
-      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
-      views: [contentDivider(), rows])
-    super.init(frame: frame)
-    addSubview(stack)
-    stack.sizeDidChange = { [weak self] in
-      guard let self else { return }
-      self.measure(width: self.stack.frame.width)
-      self.invalidateMeasurement()
-    }
+  init() {
+    let slot = NativeSlot()
+    slot.configureAccessibility(id: "tasks-descendant-runs", label: "Workflow runs")
+    rows = slot
+    super.init(vCol(Space.large, insets: .medium, [contentDivider(), slot]))
+    stack.sizeDidChange = { [weak self] in if let self { refreshRow(width: stack.frame.width) } }
   }
   func show(_ source: InspectorTaskList, in context: NativeViewContext, width: CGFloat) {
     if let run = source.content.workflowRun, let descendants = run.descendants {
@@ -601,282 +583,21 @@ private final class TaskSlotCell: InspectorAutoRow {
     }
     measure(width: width)
   }
-  override func rowHeight(for width: CGFloat) -> CGFloat {
-    let height = ceil(stack.preferredSize(in: .init(width: width)).height)
-    stack.place(x: 0, y: 0, width: width, height: height)
-    return height
-  }
-}
-private final class TaskHistoryCard: NativeLayoutView {
-  private let events = TaskHistoryDocument()
-  private let (dependencies, empty) = (NativeLabel(), NativeLabel())
-  private let environment = TranscriptTableEnvironment()
-  private var palette: MessageTextPalette?
-  private lazy var prose = TranscriptSecondaryProse(environment: environment) { [weak self] in
-    self?.palette
-  }
-  private struct Display: Equatable {
-    let task: TaskRowState
-    let style: InspectorTaskAppearance
-    let context: NativeFont
-    let locale: Locale
-    let direction: InterfaceDirection
-    let scale: CGFloat
-    let code: MessageCodeFont
-  }
-  private var (display, lastWidth, goal): (Display?, CGFloat?, String?) = (nil, nil, nil)
-  private var rtl = false
-  private var formattedGoal: NativeLayoutView?
-  var heightChanged: ((CGFloat) -> Void)?
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    configureSemanticGroup()
-    addSubviews([dependencies, empty, events])
-  }
-  func updateFormattedGoal(_ row: TaskRowState?, environment: NativeViewContext) {
-    guard let row, let text = row.goal else {
-      if formattedGoal != nil { display = nil }
-      formattedGoal?.removeFromSuperview()
-      formattedGoal = nil
-      return
-    }
-    let description = StepDescription(text: text)
-    if let formattedGoal, display?.task.id == row.id {
-      description.update(formattedGoal, in: environment)
-    } else {
-      display = nil
-      formattedGoal?.removeFromSuperview()
-      let content = description.makeView(in: environment)
-      content.sizeDidChange = { [weak self] in self?.goalResized() }
-      formattedGoal = content
-      addSubview(content)
-    }
-  }
-  private func goalResized() {
-    guard let width = lastWidth, formattedGoal != nil else { return }
-    lastWidth = nil
-    heightChanged?(width)
-  }
-  @discardableResult func show(_ row: TaskRowState, environment values: NativeViewContext) -> Bool {
-    environment.values = values
-    let next = Display(
-      task: row, style: InspectorTaskAppearance(values, expanded: true, flashed: false),
-      context: values.font(.caption1), locale: values.locale, direction: values.layoutDirection,
-      scale: values.displayScale, code: MessageCodeFont())
-    guard display != next else { return false }
-    (display, lastWidth, rtl) = (next, nil, values.layoutDirection == .rightToLeft)
-    goal = formattedGoal == nil ? row.goal.flatMap { $0.isEmpty ? nil : $0 } : nil
-    events.show(row.history, environment: values)
-    events.isHidden = row.history.isEmpty
-    empty.isHidden = !row.history.isEmpty
-    dependencies.isHidden = row.dependsOn.isEmpty
-    configureAccessibility(label: String(localized: "\(row.name) history"))
-    setSurface(
-      background: ThemeColor.primary.resolve(in: values).withAlphaComponent(0.055),
-      cornerRadius: Theme.Radius.small)
-    if !dependencies.isHidden {
-      let names = TaskTimes.names(row.dependsOn)
-      set(dependencies, text: String(localized: "After \(names)"), emphasized: names, in: values)
-    }
-    if !empty.isHidden { set(empty, text: String(localized: "Nothing recorded yet."), in: values) }
-    if goal != nil {
-      let style = MessageTextStyle(
-        environment: StepDescription.compactContext(values), code: next.code)
-      if palette?.style != style { palette = MessageTextPalette(style) }
-    } else {
-      prose.close()
-    }
-    return true
-  }
-  private func set(
-    _ label: NativeLabel, text: String, emphasized: String? = nil, in values: NativeViewContext
-  ) {
-    let value = NSMutableAttributedString(
-      string: text,
-      attributes: [
-        .font: values.font(.caption1), .foregroundColor: Theme.secondary.resolve(in: values),
-      ])
-    if let emphasized, let range = text.range(of: emphasized, options: .backwards) {
-      value.addAttribute(
-        .foregroundColor, value: ThemeColor.primary.resolve(in: values),
-        range: NSRange(range, in: text))
-    }
-    if label.attributedText != value { label.attributedText = value }
-    label.align(rtl ? .right : .left)
-  }
-  @discardableResult func place(width: CGFloat) -> CGFloat {
-    let (inset, gap) = (Theme.Spacing.medium, Theme.Spacing.small)
-    guard width != lastWidth else { return frame.height + gap }
-    lastWidth = width
-    let indent = min(30, max(0, width - 4 * inset - 40))
-    let available = max(1, width - 4 * inset - indent)
-    var top = inset
-    func position(_ label: NativeLabel) {
-      let height = label.height(for: available)
-      label.place(x: inset, y: top, width: available, height: height)
-      top += height
-    }
-    if !dependencies.isHidden {
-      position(dependencies)
-      top += gap
-    }
-    if let formattedGoal {
-      let height = ceil(formattedGoal.preferredSize(in: .init(width: available)).height)
-      formattedGoal.place(x: inset, y: top, width: available, height: height)
-      top += height + gap
-    }
-    if let goal,
-      let height = prose.show(
-        goal, streaming: false, in: self, at: CGPoint(x: inset, y: top), width: available)
-    {
-      top += height + gap
-    }
-    if events.isHidden {
-      position(empty)
-    } else {
-      let height = events.layoutLines(width: available).height
-      events.place(x: inset, y: top, width: available, height: height)
-      top += height
-    }
-    prose.textView?.identify("tasks-step-description")
-    let candidates: [NativeView?] = [dependencies, formattedGoal ?? prose.textView, empty, events]
-    setAccessibleElements(candidates.compactMap(\.self).filter { !$0.isHidden })
-    place(x: rtl ? inset : inset + indent, y: 0, width: available + 2 * inset, height: top + inset)
-    return frame.height + gap
-  }
-}
-final class TaskHistoryEventLayout {
-  struct Geometry {
-    var frames: [CGRect]
-    var height: CGFloat
-    func firstVisible(at offset: CGFloat) -> Int {
-      var (lower, upper) = (0, frames.count)
-      while lower < upper {
-        let middle = lower + (upper - lower) / 2
-        if frames[middle].maxY <= offset { lower = middle + 1 } else { upper = middle }
-      }
-      return lower
-    }
-  }
-  struct Columns {
-    let dot: CGRect
-    let label: CGRect
-    let time: CGRect
-  }
-  final class Line {
-    let entry: TaskHistoryLine
-    let text: NSAttributedString
-    let time: NSAttributedString
-    let timeWidth: CGFloat
-    let tint: PlatformColor
-    private var heights = BoundedCache<CGFloat, CGFloat>(limit: 3)
-    init(_ entry: TaskHistoryLine, layout: TaskHistoryEventLayout, environment: NativeViewContext) {
-      self.entry = entry
-      let label = NSMutableAttributedString(
-        string: entry.label, attributes: [.font: layout.font, .foregroundColor: layout.primary])
-      label.append(
-        NSAttributedString(
-          string: entry.detailSuffix,
-          attributes: [.font: layout.font, .foregroundColor: layout.secondary]))
-      text = label
-      time = NSAttributedString(
-        string: entry.timeText,
-        attributes: [.font: layout.timeFont, .foregroundColor: layout.secondary])
-      timeWidth = ceil(time.size().width)
-      tint = TaskStyle.segment(entry.state).resolve(in: environment)
-    }
-    func messageHeight(width: CGFloat) -> CGFloat {
-      heights.value(for: width) {
-        ceil(
-          text.boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-          ).height)
-      }
-    }
-  }
-  private(set) var font = PlatformFont.preferredFont(forTextStyle: .caption1)
-  private var timeFont = PlatformFont.preferredFont(forTextStyle: .caption1)
-  private var (primary, secondary) = (PlatformColor.clear, PlatformColor.clear)
-  private(set) var lines: [Line] = []
-  private(set) var restart = NSAttributedString()
-  private(set) var stacked = false
-  private var previousStyle: InspectorTaskAppearance?
-  private var (weight, locale): (InterfaceTextWeight?, Locale?) = (nil, nil)
-  private var layouts = BoundedCache<CGFloat, Geometry>(limit: 4)
-  private var entries: [TaskHistoryLine] = []
-  var lineHeight: CGFloat { font.lineHeight }
-  func columns(for line: Line, in frame: CGRect, rtl: Bool) -> Columns {
-    let gap = Theme.Spacing.small
-    let time = CGRect(
-      x: stacked ? 6 + gap : frame.maxX - line.timeWidth,
-      y: stacked ? frame.maxY - lineHeight : frame.minY, width: line.timeWidth, height: lineHeight)
-    let label = CGRect(
-      x: 6 + gap, y: frame.minY,
-      width: max(0, frame.width - 6 - 2 * gap - (stacked ? 0 : time.width)),
-      height: frame.height - (stacked ? lineHeight + gap : 0))
-    let dot = CGRect(x: 0, y: frame.minY + ceil(font.ascender) - 6, width: 6, height: 6)
-    return Columns(
-      dot: directedFrame(dot, in: frame.width, rtl: rtl),
-      label: directedFrame(label, in: frame.width, rtl: rtl),
-      time: directedFrame(time, in: frame.width, rtl: rtl))
-  }
-  func update(_ next: [TaskHistoryLine], environment: NativeViewContext) -> Bool {
-    let style = InspectorTaskAppearance(environment, expanded: true, flashed: false)
-    let ink = ThemeColor.primary.resolve(in: environment)
-    let muted = Theme.secondary.resolve(in: environment)
-    let restyle =
-      style != previousStyle || weight != environment.legibilityWeight || primary != ink
-      || secondary != muted || environment.locale != locale
-    guard restyle || entries != next else { return false }
-    if restyle {
-      (previousStyle, primary, secondary) = (style, ink, muted)
-      (locale, weight) = (environment.locale, environment.legibilityWeight)
-      font = environment.font(.caption1)
-      stacked = environment.dynamicTypeSize.isAccessibilitySize
-      timeFont = .monospacedDigit(
-        size: font.pointSize, weight: environment.legibilityWeight == .bold ? .bold : .regular)
-      restart = NSAttributedString(
-        string: String(localized: "Restarted", locale: environment.locale),
-        attributes: [.font: environment.font(.caption2), .foregroundColor: secondary])
-    }
-    let previous = lines
-    lines = next.enumerated().map { index, entry in
-      !restyle && previous.indices.contains(index) && previous[index].entry == entry
-        ? previous[index] : Line(entry, layout: self, environment: environment)
-    }
-    (entries, layouts) = (next, BoundedCache(limit: 4))
-    return true
-  }
-  func geometry(width: CGFloat) -> Geometry {
-    layouts.value(for: width) {
-      var (frames, top): ([CGRect], CGFloat) = ([], 0)
-      let (gap, separatorH, height) = (Theme.Spacing.small, ceil(restart.size().height), lineHeight)
-      for line in lines {
-        if line.entry.restarted { top += separatorH + gap }
-        let labelW = max(1, width - 6 - 2 * gap - (stacked ? 0 : line.timeWidth))
-        let rowH = max(height, line.messageHeight(width: labelW)) + (stacked ? height + gap : 0)
-        frames.append(CGRect(x: 0, y: top, width: width, height: rowH))
-        top += rowH + gap
-      }
-      return Geometry(frames: frames, height: max(0, top - gap))
-    }
-  }
 }
 struct TaskProgressSegment: Identifiable, Equatable {
-  let id: String
+  let (id, name, stateLabel): (String, String, String?)
   let number: Int
-  let name: String
   let state: TaskState
-  let stateLabel: String?
   let action: TaskMenuItem?
   init(_ task: TaskRowState) {
-    (id, number, name) = (task.id, Int(task.number), task.name)
-    (state, stateLabel, action) = (task.state, task.stateLabel, nil)
+    (id, number, name, state, stateLabel, action) = (
+      task.id, Int(task.number), task.name, task.state, task.stateLabel, nil
+    )
   }
   init(_ step: WorkflowStepState) {
-    (id, number, name) = (step.id, step.number, step.name)
-    (state, stateLabel, action) = (step.state ?? .waiting, nil, step.action)
+    (id, number, name, state, stateLabel, action) = (
+      step.id, step.number, step.name, step.state ?? .waiting, nil, step.action
+    )
   }
   var label: String { "Task \(number), \(name)" + (stateLabel.map { ": \($0)" } ?? "") }
   func help(count: Int) -> String {
@@ -889,7 +610,7 @@ struct TaskProgressStrip {
   let open: (String) -> Void
   var perform: ((String, TaskMenuAction) -> Void)?
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let strip = TaskProgressView(frame: .zero)
+    let strip = TaskProgressView()
     strip.show(self, environment: context)
     return SizedContent(strip, height: 14)
   }

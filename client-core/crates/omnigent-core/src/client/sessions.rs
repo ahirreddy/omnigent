@@ -1,15 +1,4 @@
-//! Session summaries: the list-row model the UI shows, and how REST rows, snapshots and `/v1/sessions/updates` rows become one.
-
-use omnigent_protocol::goal::SessionGoalObservation;
-use std::collections::{BTreeMap, BTreeSet};
-
-use omnigent_protocol::sessions::{
-    PullRequestSummary, SandboxStatus, SessionFamily, SessionList, SessionListItem,
-    SessionSnapshot, SessionStatus,
-};
-use omnigent_protocol::{DecodeError, Field, FromWire, ServerStreamEvent};
-use serde_json::{Value, json};
-
+//! Session summaries: list-row model and REST/snapshot/updates projection.
 use super::pin_order::PinStamp;
 use super::requests::{
     malformed, malformed_detail, page_query, session_not_found, session_path, validate_identifier,
@@ -19,283 +8,129 @@ use crate::config::session::{ModelChoice, SessionConfiguration};
 use crate::creation::MAX_TITLE_CHARS;
 use crate::http::HttpTransport;
 use crate::intents::SessionPatch;
-use crate::macros::pub_structs;
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox_state::SandboxLaunch;
-
-client_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "SessionListStatus"))] pub enum SummaryStatus => "Session list status." {
-        Idle, Running, NeedsResponse,
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionSummary => "One session as the list shows it." {
-        pub goal_observation: Option<SessionGoalObservation>,
-        pub id: String, pub title: String, pub preview: String, pub status: SummaryStatus,
-        pub pending_requests: u32, pub pending_mirrors: BTreeMap<String, u32>,
-        pub background_work_running: bool, pub blocked_on: Option<String>,
-        pub is_read_only: bool, pub updated_at: i64, pub workspace: String, pub agent_name: String,
-        pub is_pinned: bool, pub pin_stamp: Option<String>, pub is_muted: bool, pub is_archived: bool,
-        pub terminal_first: bool, pub permission_level: Option<i64>, pub failure_message: Option<String>,
-        pub configuration: Option<SessionConfiguration>, pub configuration_revision: Option<u64>,
-        pub viewer_read: Option<ViewerRead>, pub created_at: i64, pub owner: Option<String>,
-        pub project_id: Option<String>, pub project_label: Option<String>, pub comments_count: u64,
-        pub created_by_session_id: Option<String>, pub client_create_token: Option<String>,
-        pub automation_source_id: Option<String>, pub family: Option<SessionFamily>,
-        pub pull_request: Option<RowPullRequest>, pub pull_requests_synced: bool,
-        pub is_automation_run: bool, pub archived_at: Option<i64>,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RowPullRequest => "PR summary shown on a session row." {
-        pub number: u64, pub status: super::pull_requests::PullRequestStatus, pub checked_at: Option<i64>,
-        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub url: String,
-        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub repository: String,
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub title: Option<String>,
-        #[cfg_attr(feature = "uniffi", uniffi(default = "#"))] pub number_prefix: String,
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub request_name: Option<String>,
-    }
-}
-
-impl RowPullRequest {
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "float-to-int `as` saturates, and whole seconds are all a tooltip shows"
-    )]
-    fn from_summary(pull_request: &PullRequestSummary) -> Self {
-        let display = |key: &str| {
-            pull_request
-                .provider_display
-                .as_ref()
-                .and_then(|display| display.get(key))
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-        };
-        Self {
-            url: pull_request.url.clone(),
-            repository: pull_request.repository.clone(),
-            title: pull_request
-                .title
-                .clone()
-                .filter(|title| !title.trim().is_empty()),
-            number_prefix: display("number_prefix").unwrap_or_else(|| "#".to_owned()),
-            request_name: display("request_name"),
-            number: pull_request.number,
-            status: super::pull_requests::PullRequestStatus::of(
-                pull_request.state.as_deref(),
-                pull_request.is_draft,
-            ),
-            checked_at: pull_request
-                .state_checked_at
-                .filter(|seconds| seconds.is_finite())
-                .map(|seconds| seconds.floor() as i64),
-        }
-    }
-}
+use omnigent_protocol::goal::SessionGoalObservation;
+use omnigent_protocol::sessions::{
+    PullRequestSummary, SandboxStatus, SessionFamily, SessionList, SessionListItem,
+    SessionSnapshot, SessionStatus,
+};
+use omnigent_protocol::{DecodeError, Field, FromWire, ServerStreamEvent};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 const AUTOMATION_ORIGIN_LABEL: &str = "omnigent.scheduled_task_origin";
 const AUTOMATION_INITIAL_RUN_LABEL: &str = "omnigent.scheduled_task_initial_run";
 const AUTOMATION_LAUNCH_LABEL: &str = "omnigent.scheduled_task_launch";
 const ARCHIVED_AT_LABEL: &str = "omnigent.archived_at";
-
-fn archived_at(labels: &BTreeMap<String, String>) -> Option<i64> {
-    labels
-        .get(ARCHIVED_AT_LABEL)
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .filter(|seconds| *seconds > 0)
-}
-
-fn is_automation_run(labels: &BTreeMap<String, String>) -> bool {
-    let set = |key: &str| labels.get(key).is_some_and(|value| !value.is_empty());
-    (set(AUTOMATION_ORIGIN_LABEL) && set(AUTOMATION_INITIAL_RUN_LABEL))
-        || set(AUTOMATION_LAUNCH_LABEL)
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct ViewerRead => "Caller's read state for one session." {
-        pub last_seen: Option<i64>, pub unread: bool,
-    }
-}
-
-impl SessionSummary {
-    /// A summary with the list defaults for everything but `id`, `title` and `preview`.
-    #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        title: impl Into<String>,
-        preview: impl Into<String>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            preview: preview.into(),
-            status: SummaryStatus::Idle,
-            pending_requests: 0,
-            pending_mirrors: BTreeMap::new(),
-            background_work_running: false,
-            goal_observation: None,
-            blocked_on: None,
-            is_read_only: false,
-            updated_at: 0,
-            workspace: "Omni mobile".to_owned(),
-            agent_name: "Omni".to_owned(),
-            is_pinned: false,
-            pin_stamp: None,
-            is_muted: false,
-            is_archived: false,
-            terminal_first: false,
-            permission_level: None,
-            failure_message: None,
-            configuration: None,
-            configuration_revision: None,
-            viewer_read: None,
-            created_at: 0,
-            owner: None,
-            project_id: None,
-            project_label: None,
-            comments_count: 0,
-            created_by_session_id: None,
-            client_create_token: None,
-            automation_source_id: None,
-            family: None,
-            pull_request: None,
-            pull_requests_synced: false,
-            is_automation_run: false,
-            archived_at: None,
-        }
-    }
-
-    /// Whether its agent waits on a prompt in its terminal (the web's `parkedInTerminal`).
-    #[must_use]
-    pub const fn is_parked_in_terminal(&self) -> bool {
-        matches!(self.status, SummaryStatus::NeedsResponse) && self.blocked_on.is_some()
-    }
-
-    /// Whether it is a family member nested under another representative (the web's `isIndentedSibling`): it cannot be pinned or moved on its own.
-    #[must_use]
-    pub fn is_nested_member(&self) -> bool {
-        self.family
-            .as_ref()
-            .is_some_and(|family| family.nests(&self.id))
-    }
-
-    fn has_permission(&self, min_level: i64) -> bool {
-        self.permission_level
-            .map_or(!self.is_read_only, |level| level >= min_level)
-    }
-
-    /// Edit level (2) or above; without a level, the inverse of [`Self::is_read_only`].
-    #[must_use]
-    pub fn can_rename(&self) -> bool {
-        self.has_permission(2)
-    }
-
-    /// View level (1) or above; without a level, the inverse of [`Self::is_read_only`].
-    #[must_use]
-    pub fn can_pin(&self) -> bool {
-        self.has_permission(1)
-    }
-
-    /// Owner level (4) or above; without a level, the inverse of [`Self::is_read_only`].
-    #[must_use]
-    pub fn can_archive(&self) -> bool {
-        self.has_permission(4)
-    }
-
-    /// Whether `viewer_id` owns it.
-    #[must_use]
-    pub fn is_owned_by(&self, viewer_id: Option<&str>) -> bool {
-        self.owner
-            .as_deref()
-            .is_none_or(|owner| Some(owner) == viewer_id)
-    }
-
-    /// Whether Stop can end it: a host-spawned runner (the server kills it through the host), or a wrapper whose runner kills its own harness.
-    #[must_use]
-    pub fn is_stoppable(&self) -> bool {
-        let Some(configuration) = &self.configuration else {
-            return false;
-        };
-        let wrapper_stops = configuration
-            .wrapper
-            .as_deref()
-            .is_some_and(|wrapper| STOPPABLE_WRAPPERS.contains(&wrapper));
-        let host_spawned =
-            configuration.host_id.is_some() && configuration.runner_bound == Some(true);
-        wrapper_stops || host_spawned
-    }
-
-    /// `self`, unless `current` is the same session with newer metadata: then `current`.
-    #[must_use]
-    pub fn preserving_newer_metadata(self, current: Option<&Self>) -> Self {
-        let Some(current) = current.filter(|current| current.id == self.id) else {
-            return self;
-        };
-        let Some(latest) = current.configuration_revision else {
-            return self;
-        };
-        match self.configuration_revision {
-            Some(incoming) if incoming >= latest => self,
-            _ => current.clone(),
-        }
-    }
-}
-
 const STOPPABLE_WRAPPERS: [&str; 2] = ["claude-code-native-ui", "devin-native-ui"];
-
-/// The legacy label a session's project name is stored under.
 pub const PROJECT_LABEL: &str = "omni_project";
-
-/// The label a pin is stored under; its value is the Pinned section's sort key.
 pub const PINNED_LABEL: &str = "omnigent.pinned";
-
-/// The label the caller.s mute is stored under (the server keeps one per viewer); any value mutes and an empty one unmutes.
 pub const MUTED_LABEL: &str = "omnigent.muted";
-
-/// The label naming the session that started an independent worker.
 pub const CREATED_BY_SESSION_LABEL: &str = "omnigent.created_by_session_id";
-
-/// The label the server puts on an automation's session copy; its value is the automation's id.
 pub const AUTOMATION_SOURCE_LABEL: &str = "omnigent.scheduled_task_source";
+const TERMINAL_PROMPT_BLOCKED_ON: &str = "terminal prompt";
+pub const INVENTORY_PAGE_LIMIT: u32 = 500;
+pub const DEFAULT_PAGE_LIMIT: u32 = 50;
+pub const OLDER_HISTORY_PAGE_LIMIT: u32 = 200;
+pub const CANVAS_PAGE_LIMIT: u32 = 1_000;
+pub const PINNED_PAGE_LIMIT: u32 = 50;
+pub const MAX_CANVAS_SESSIONS: usize = 5_000;
+pub(super) const EXPAND_FAMILIES: (&str, &str) = ("expand_families", "true");
 
 client_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionChange => "A change to a session's organisation." {
-        Title(String),
-        Pinned { pinned: bool, at_ms: u64 },
-        PinnedAt(PinStamp),
-        Archived { archived: bool, delete_worktree: bool },
-        Project(Option<String>),
-        Muted(bool),
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SessionListStatus"))] pub enum SummaryStatus { Idle, Running, NeedsResponse }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionChange {
+        Title(String), Pinned { pinned: bool, at_ms: u64 }, PinnedAt(PinStamp),
+        Archived { archived: bool, delete_worktree: bool }, Project(Option<String>), Muted(bool),
+    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ListedSessions { #[default] Active, WithArchived }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListScope {
+    Visible,
+    Active,
+    Inventory,
+    Archived,
+    Canvas,
+    Pinned,
+}
+client_records! {
+    [Clone, PartialEq, Eq] pub struct SessionSummary {
+        goal_observation: Option<SessionGoalObservation>,
+        id: String, title: String, preview: String, status: SummaryStatus,
+        pending_requests: u32, pending_mirrors: BTreeMap<String, u32>,
+        background_work_running: bool, blocked_on: Option<String>,
+        is_read_only: bool, updated_at: i64, workspace: String, agent_name: String,
+        is_pinned: bool, pin_stamp: Option<String>, is_muted: bool, is_archived: bool,
+        terminal_first: bool, permission_level: Option<i64>, failure_message: Option<String>,
+        configuration: Option<SessionConfiguration>, configuration_revision: Option<u64>,
+        viewer_read: Option<ViewerRead>, created_at: i64, owner: Option<String>,
+        project_id: Option<String>, project_label: Option<String>, comments_count: u64,
+        created_by_session_id: Option<String>, client_create_token: Option<String>,
+        automation_source_id: Option<String>, family: Option<SessionFamily>,
+        pull_request: Option<RowPullRequest>, pull_requests_synced: bool,
+        is_automation_run: bool, archived_at: Option<i64>,
+    }
+    uniffi pub struct RowPullRequest {
+        number: u64, status: super::pull_requests::PullRequestStatus, checked_at: Option<i64>,
+        ?("") url: String, ?("") repository: String, ?title: Option<String>,
+        ?("#") number_prefix: String, ?request_name: Option<String>,
+    }
+    [Clone, Copy, PartialEq, Eq, Hash] pub struct ViewerRead { last_seen: Option<i64>, unread: bool }
+    [Clone, PartialEq] pub struct SessionPage {
+        sessions: Vec<SessionSummary>, next_cursor: Option<String>, selected_rows: usize, rows: Vec<SessionListItem>,
+    }
+    [PartialEq, Eq] pub struct ArchivedProjectMemberships {
+        labels: BTreeSet<String>, ids: BTreeSet<String>, next_cursor: Option<String>,
     }
 }
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct SessionPage => "One page of the session list." {
-        pub sessions: Vec<SessionSummary>, pub next_cursor: Option<String>,
-        pub selected_rows: usize, pub rows: Vec<SessionListItem>,
+impl_fns! {
+    RowPullRequest {
+        #[allow(clippy::as_conversions, clippy::cast_possible_truncation, reason = "float-to-int `as` saturates, and whole seconds are all a tooltip shows")]
+        fn from_summary(pr: &PullRequestSummary) -> Self => {
+            let display = |k: &str| pr.provider_display.as_ref().and_then(|d| d.get(k)).filter(|v| !v.trim().is_empty()).cloned();
+            Self {
+                url: pr.url.clone(), repository: pr.repository.clone(),
+                title: pr.title.clone().filter(|t| !t.trim().is_empty()),
+                number_prefix: display("number_prefix").unwrap_or_else(|| "#".to_owned()),
+                request_name: display("request_name"), number: pr.number,
+                status: super::pull_requests::PullRequestStatus::of(pr.state.as_deref(), pr.is_draft),
+                checked_at: pr.state_checked_at.filter(|s| s.is_finite()).map(|s| s.floor() as i64),
+            }
+        };
     }
-    #[derive(Debug, PartialEq, Eq)] pub struct ArchivedProjectMemberships => "Distinct project memberships from one archive page." {
-        pub labels: BTreeSet<String>, pub ids: BTreeSet<String>, pub next_cursor: Option<String>,
+    SessionSummary {
+        #[must_use] pub fn new(id: impl Into<String>, title: impl Into<String>, preview: impl Into<String>) -> Self => Self {
+            id: id.into(), title: title.into(), preview: preview.into(), status: SummaryStatus::Idle,
+            pending_requests: 0, pending_mirrors: BTreeMap::new(), background_work_running: false,
+            goal_observation: None, blocked_on: None, is_read_only: false, updated_at: 0,
+            workspace: "Omni mobile".to_owned(), agent_name: "Omni".to_owned(), is_pinned: false,
+            pin_stamp: None, is_muted: false, is_archived: false, terminal_first: false,
+            permission_level: None, failure_message: None, configuration: None, configuration_revision: None,
+            viewer_read: None, created_at: 0, owner: None, project_id: None, project_label: None,
+            comments_count: 0, created_by_session_id: None, client_create_token: None,
+            automation_source_id: None, family: None, pull_request: None, pull_requests_synced: false,
+            is_automation_run: false, archived_at: None,
+        };
+        #[must_use] pub const fn is_parked_in_terminal(&self) -> bool => matches!(self.status, SummaryStatus::NeedsResponse) && self.blocked_on.is_some();
+        #[must_use] pub fn is_nested_member(&self) -> bool => self.family.as_ref().is_some_and(|f| f.nests(&self.id));
+        fn has_permission(&self, min_level: i64) -> bool => self.permission_level.map_or(!self.is_read_only, |l| l >= min_level);
+        #[must_use] pub fn can_rename(&self) -> bool => self.has_permission(2);
+        #[must_use] pub fn can_pin(&self) -> bool => self.has_permission(1);
+        #[must_use] pub fn can_archive(&self) -> bool => self.has_permission(4);
+        #[must_use] pub fn is_owned_by(&self, viewer_id: Option<&str>) -> bool => self.owner.as_deref().is_none_or(|o| Some(o) == viewer_id);
+        #[must_use] pub fn is_stoppable(&self) -> bool => self.configuration.as_ref().is_some_and(|c| {
+            c.wrapper.as_deref().is_some_and(|w| STOPPABLE_WRAPPERS.contains(&w))
+                || (c.host_id.is_some() && c.runner_bound == Some(true))
+        });
+        #[must_use] pub fn preserving_newer_metadata(self, current: Option<&Self>) -> Self => {
+            let Some(cur) = current.filter(|c| c.id == self.id) else { return self; };
+            let Some(latest) = cur.configuration_revision else { return self; };
+            match self.configuration_revision { Some(inc) if inc >= latest => self, _ => cur.clone() }
+        };
     }
 }
-
-/// The summaries of session list rows saved on this device, as the list shows them with no other read merged in: repeated ids and side chats dropped.
-pub fn saved_summaries(rows: &[SessionListItem]) -> Result<Vec<SessionSummary>, SessionError> {
-    let mut seen = BTreeSet::new();
-    let mut summaries = Vec::new();
-    for row in rows {
-        let projection = SessionProjection::from_list_item(row);
-        if !seen.insert(row.id.as_str()) || projection.is_side_chat() {
-            continue;
-        }
-        let summary = projection
-            .summary(None)
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
-        summaries.push(summary);
-    }
-    Ok(summaries)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SessionProjection {
     pub(crate) id: String,
@@ -344,7 +179,6 @@ pub(crate) struct SessionProjection {
     pull_request: Field<PullRequestSummary>,
     pull_requests_synced: Field<bool>,
 }
-
 macro_rules! project_common {
     ($src:expr, { $($field:ident : $val:expr),* $(,)? }) => {{
         let mut projection = SessionProjection {
@@ -372,920 +206,487 @@ macro_rules! project_common {
         projection
     }};
 }
-
 macro_rules! apply_fields {
-    ($src:expr => $dst:expr; $($field:ident),+ $(,)?) => {
-        $($src.$field.clone().apply_to(&mut $dst.$field);)+
-    };
+    ($src:expr => $dst:expr; $($field:ident),+ $(,)?) => { $($src.$field.clone().apply_to(&mut $dst.$field);)+ };
 }
-
-impl SessionProjection {
-    pub(crate) fn is_side_chat(&self) -> bool {
-        self.labels
-            .value()
-            .and_then(|labels| labels.get(super::session_tools::SIDE_CHAT_LABEL))
-            .is_some_and(|value| value == "1")
-    }
-
-    pub(crate) fn record_routing(&self, routing: &mut super::routing::ReplicaRouting) {
-        fn reported(field: &Field<String>) -> super::routing::Reported<'_> {
-            match field {
-                Field::Absent => super::routing::Reported::Unsaid,
-                Field::Null => super::routing::Reported::Cleared,
-                Field::Present(value) => super::routing::Reported::Value(value),
+impl_fns! {
+    SessionProjection {
+        pub(crate) fn is_side_chat(&self) -> bool =>
+            self.labels.value().and_then(|l| l.get(super::session_tools::SIDE_CHAT_LABEL)).is_some_and(|v| v == "1");
+        pub(crate) fn record_routing(&self, routing: &mut super::routing::ReplicaRouting) => {
+            fn reported(f: &Field<String>) -> super::routing::Reported<'_> {
+                match f {
+                    Field::Absent => super::routing::Reported::Unsaid,
+                    Field::Null => super::routing::Reported::Cleared,
+                    Field::Present(v) => super::routing::Reported::Value(v),
+                }
             }
-        }
-        routing.record(
-            &self.id,
-            reported(&self.host_id),
-            reported(&self.parent_id),
-            self.labels.value(),
-        );
-    }
-
-    pub(crate) fn from_list_item(row: &SessionListItem) -> Self {
-        project_common!(row, {
+            routing.record(&self.id, reported(&self.host_id), reported(&self.parent_id), self.labels.value());
+        };
+        pub(crate) fn from_list_item(row: &SessionListItem) -> Self => project_common!(row, {
             pending_count: row.pending_elicitations_count.clone(),
             pending_mirrors: row.pending_elicitation_mirrors.value().cloned().unwrap_or_default(),
             background_work_running: reported_or_null(&row.background_work_running),
-            blocked_on: reported_or_null(&row.blocked_on),
-            search_snippet: row.search_snippet.clone(),
-            viewer_last_seen: row.viewer_last_seen.clone(),
-            viewer_unread: row.viewer_unread.clone(),
-            owner: row.owner.clone(),
-            comments_count: row.comments_count.clone(),
-            family: reported_or_null(&row.family),
-            pull_request: reported_or_null(&row.pull_request),
+            blocked_on: reported_or_null(&row.blocked_on), search_snippet: row.search_snippet.clone(),
+            viewer_last_seen: row.viewer_last_seen.clone(), viewer_unread: row.viewer_unread.clone(),
+            owner: row.owner.clone(), comments_count: row.comments_count.clone(),
+            family: reported_or_null(&row.family), pull_request: reported_or_null(&row.pull_request),
             pull_requests_synced: row.pull_requests_synced.clone(),
-        })
-    }
-
-    pub(crate) fn from_snapshot(
-        snapshot: &SessionSnapshot,
-        model_options: Field<Vec<ModelChoice>>,
-    ) -> Self {
-        let pending_mirrors =
-            snapshot
-                .pending_elicitations
-                .iter()
-                .fold(BTreeMap::new(), |mut counts, request| {
-                    let owner = request.target_session(&snapshot.id);
-                    if owner != snapshot.id {
-                        let count = counts.entry(owner.to_owned()).or_insert(0u32);
-                        *count = count.saturating_add(1);
-                    }
-                    counts
-                });
-        project_common!(snapshot, {
-            pending_mirrors: pending_mirrors,
-            pending_elicitations: Some(snapshot.pending_elicitations.len()),
-            last_task_error_message: snapshot.last_task_error.value().and_then(|e| e.get("message").cloned()),
-            model_override: snapshot.model_override.clone(),
-            inference_configured: snapshot.inference_configured.clone(),
-            base_model: snapshot.llm_model.clone(),
-            reported_model: snapshot.reported_model.clone(),
-            model_options: model_options,
-            host_resumable: snapshot.host_resumable.clone(),
-            sandbox_status: snapshot.sandbox_status.clone(),
-            routing_mode: snapshot.cost_control_mode_override.clone(),
-            launch_args: snapshot.terminal_launch_args.clone(),
-            family: snapshot.family.clone(),
-        })
-    }
-
-    pub(crate) const fn has_configuration_identity(&self) -> bool {
-        self.harness.is_reported() && self.model_override.is_reported()
-    }
-
-    fn pending_requests(&self) -> u32 {
-        let reported = self.pending_count.value().copied().unwrap_or(0);
-        let carried = u64::try_from(self.pending_elicitations.unwrap_or(0)).unwrap_or(u64::MAX);
-        // More than four billion pending decisions saturates rather than wrapping.
-        u32::try_from(reported.max(carried)).unwrap_or(u32::MAX)
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one plain field merge per summary field; splitting it scatters the merge rules"
-    )]
-    pub(crate) fn summary(
-        &self,
-        previous: Option<&SessionSummary>,
-    ) -> Result<SessionSummary, String> {
-        let prev_str = |field: &Field<String>, get: fn(&SessionSummary) -> Option<&String>| {
-            reported_or_previous(field, previous.and_then(get))
-        };
-        let label = |key: &str, get: fn(&SessionSummary) -> Option<String>| {
-            label_str(&self.labels, key, previous, get)
-        };
-        let pending_requests = self.pending_requests();
-        let background_work_running = field_bool(&self.background_work_running, previous, |s| {
-            s.background_work_running
         });
-        let blocked_on = prev_str(&self.blocked_on, |s| s.blocked_on.as_ref());
-        let (status, status_preview) = match &self.status {
-            SessionStatus::Idle => (SummaryStatus::Idle, "Idle"),
-            SessionStatus::Running => (SummaryStatus::Running, "Running"),
-            SessionStatus::Waiting => (SummaryStatus::Running, "Waiting"),
-            SessionStatus::Launching => (SummaryStatus::Running, "Launching"),
-            SessionStatus::Failed => (SummaryStatus::Idle, "Failed"),
-            SessionStatus::Unknown { value } => {
-                return Err(format!("unknown session status {value:?}"));
-            }
-        };
-        let permission_level = field_opt(
-            &self.permission_level,
-            previous,
-            |s| s.permission_level,
-            |level| Some(*level),
-        );
-        let is_read_only = permission_level.map_or_else(
-            || self.permission_level.is_reported() || previous.is_none_or(|p| p.is_read_only),
-            |level| level < 2,
-        );
-        let parked = status == SummaryStatus::Running && blocked_on.is_some();
-        let labels = self.labels.value();
-        let pin_stamp = labels
-            .and_then(|labels| labels.get(PINNED_LABEL))
-            .filter(|stamp| !stamp.is_empty())
-            .cloned();
-        let configuration = self.configuration(previous.and_then(|p| p.configuration.as_ref()));
-        Ok(SessionSummary {
-            goal_observation: crate::config::session::newest_scoped_goal(
-                configuration.harness.as_deref(),
-                configuration.wrapper.as_deref(),
-                previous.and_then(|s| s.goal_observation.as_ref()),
-                self.goal_observation.as_ref(),
-            )
-            .cloned(),
-            id: self.id.clone(),
-            title: self
-                .title
-                .value()
-                .filter(|title| !title.is_empty())
-                .cloned()
-                .unwrap_or_else(|| UNTITLED_SESSION.to_owned()),
-            preview: if pending_requests > 0 {
-                "Needs your response".to_owned()
-            } else if let Some(reason) = blocked_on.as_deref().filter(|_| parked) {
-                terminal_wait_preview(reason)
-            } else {
-                self.search_snippet
-                    .value()
-                    .cloned()
-                    .unwrap_or_else(|| status_preview.to_owned())
-            },
-            status: if pending_requests > 0 || parked {
-                SummaryStatus::NeedsResponse
-            } else {
-                status
-            },
-            pending_requests,
-            pending_mirrors: self.pending_mirrors.clone(),
-            background_work_running,
-            blocked_on,
-            is_read_only,
-            updated_at: self
-                .updated_at
-                .value()
-                .copied()
-                .or_else(|| previous.map(|s| s.updated_at))
-                .unwrap_or(self.created_at),
-            workspace: self
-                .workspace
-                .value()
-                .cloned()
-                .unwrap_or_else(|| "Local server".to_owned()),
-            agent_name: self
-                .agent_name
-                .value()
-                .cloned()
-                .unwrap_or_else(|| "Omnigent".to_owned()),
-            is_pinned: pin_stamp.is_some(),
-            pin_stamp,
-            is_muted: labels
-                .and_then(|labels| labels.get(MUTED_LABEL))
-                .is_some_and(|value| !value.is_empty()),
-            is_archived: self.archived.value().copied().unwrap_or(false),
-            terminal_first: field_map_bool(
-                &self.labels,
-                previous,
-                |s| s.terminal_first,
-                crate::terminal::is_terminal_first,
-            ),
-            permission_level,
-            failure_message: (self.status == SessionStatus::Failed).then(|| {
-                self.last_task_error_message.clone().unwrap_or_else(|| {
-                    omnigent_protocol::sessions::DEFAULT_FAILURE_MESSAGE.to_owned()
-                })
-            }),
-            configuration: Some(configuration),
-            configuration_revision: None,
-            viewer_read: self.viewer_read(previous),
-            created_at: self.created_at,
-            owner: prev_str(&self.owner, |p| p.owner.as_ref()),
-            project_id: prev_str(&self.project_id, |p| p.project_id.as_ref()),
-            project_label: label(PROJECT_LABEL, |s| s.project_label.clone()),
-            comments_count: match &self.comments_count {
-                Field::Absent => previous.map_or(0, |s| s.comments_count),
-                Field::Null => 0,
-                Field::Present(count) => *count,
-            },
-            created_by_session_id: label(CREATED_BY_SESSION_LABEL, |s| {
-                s.created_by_session_id.clone()
-            }),
-            client_create_token: label(crate::nested_creation::CLIENT_CREATE_TOKEN_LABEL, |s| {
-                s.client_create_token.clone()
-            }),
-            automation_source_id: label(AUTOMATION_SOURCE_LABEL, |s| {
-                s.automation_source_id.clone()
-            }),
-            family: field_opt(
-                &self.family,
-                previous,
-                |s| s.family.clone(),
-                |f| Some(f.clone()),
-            ),
-            pull_request: field_opt(
-                &self.pull_request,
-                previous,
-                |s| s.pull_request.clone(),
-                |pr| Some(RowPullRequest::from_summary(pr)),
-            ),
-            pull_requests_synced: field_bool(&self.pull_requests_synced, previous, |s| {
-                s.pull_requests_synced
-            }),
-            is_automation_run: field_map_bool(
-                &self.labels,
-                previous,
-                |s| s.is_automation_run,
-                is_automation_run,
-            ),
-            archived_at: field_opt(&self.labels, previous, |s| s.archived_at, archived_at),
-        })
-    }
-
-    fn viewer_read(&self, previous: Option<&SessionSummary>) -> Option<ViewerRead> {
-        if self.viewer_last_seen.is_reported() || self.viewer_unread.is_reported() {
-            Some(ViewerRead {
-                last_seen: self.viewer_last_seen.value().copied(),
-                unread: self.viewer_unread.value().copied().unwrap_or(false),
+        pub(crate) fn from_snapshot(snapshot: &SessionSnapshot, model_options: Field<Vec<ModelChoice>>) -> Self => {
+            let pending_mirrors = snapshot.pending_elicitations.iter().fold(BTreeMap::new(), |mut counts, req| {
+                let owner = req.target_session(&snapshot.id);
+                if owner != snapshot.id {
+                    let c = counts.entry(owner.to_owned()).or_insert(0u32);
+                    *c = c.saturating_add(1);
+                }
+                counts
+            });
+            project_common!(snapshot, {
+                pending_mirrors: pending_mirrors, pending_elicitations: Some(snapshot.pending_elicitations.len()),
+                last_task_error_message: snapshot.last_task_error.value().and_then(|e| e.get("message").cloned()),
+                model_override: snapshot.model_override.clone(), inference_configured: snapshot.inference_configured.clone(),
+                base_model: snapshot.llm_model.clone(), reported_model: snapshot.reported_model.clone(),
+                model_options: model_options, host_resumable: snapshot.host_resumable.clone(),
+                sandbox_status: snapshot.sandbox_status.clone(), routing_mode: snapshot.cost_control_mode_override.clone(),
+                launch_args: snapshot.terminal_launch_args.clone(), family: snapshot.family.clone(),
             })
-        } else {
-            previous.and_then(|previous| previous.viewer_read)
-        }
-    }
-
-    fn apply_execution(&self, configuration: &mut SessionConfiguration) {
-        if self.host_id.is_reported() {
-            let host_id = self.host_id.value().cloned();
-            if configuration.host_id != host_id {
-                // A host arriving ends the launch, whatever the last snapshot said.
-                (
-                    configuration.host_online,
-                    configuration.runner_online,
-                    configuration.runner_bound,
-                    configuration.host_resumable,
-                    configuration.sandbox_launching,
-                    configuration.sandbox_launch,
-                ) = (None, None, None, None, None, None);
+        };
+        pub(crate) const fn has_configuration_identity(&self) -> bool => self.harness.is_reported() && self.model_override.is_reported();
+        fn pending_requests(&self) -> u32 => {
+            let reported = self.pending_count.value().copied().unwrap_or(0);
+            let carried = u64::try_from(self.pending_elicitations.unwrap_or(0)).unwrap_or(u64::MAX);
+            u32::try_from(reported.max(carried)).unwrap_or(u32::MAX)
+        };
+        #[allow(clippy::too_many_lines, reason = "one plain field merge per summary field; splitting it scatters the merge rules")]
+        pub(crate) fn summary(&self, previous: Option<&SessionSummary>) -> Result<SessionSummary, String> => {
+            let prev_str = |f: &Field<String>, get: fn(&SessionSummary) -> Option<&String>| reported_or_previous(f, previous.and_then(get));
+            let label = |k: &str, get: fn(&SessionSummary) -> Option<String>| label_str(&self.labels, k, previous, get);
+            let pending_requests = self.pending_requests();
+            let background_work_running = field_bool(&self.background_work_running, previous, |s| s.background_work_running);
+            let blocked_on = prev_str(&self.blocked_on, |s| s.blocked_on.as_ref());
+            let (status, status_preview) = match &self.status {
+                SessionStatus::Idle => (SummaryStatus::Idle, "Idle"),
+                SessionStatus::Running => (SummaryStatus::Running, "Running"),
+                SessionStatus::Waiting => (SummaryStatus::Running, "Waiting"),
+                SessionStatus::Launching => (SummaryStatus::Running, "Launching"),
+                SessionStatus::Failed => (SummaryStatus::Idle, "Failed"),
+                SessionStatus::Unknown { value } => return Err(format!("unknown session status {value:?}")),
+            };
+            let permission_level = field_opt(&self.permission_level, previous, |s| s.permission_level, |l| Some(*l));
+            let is_read_only = permission_level.map_or_else(|| self.permission_level.is_reported() || previous.is_none_or(|p| p.is_read_only), |l| l < 2);
+            let parked = status == SummaryStatus::Running && blocked_on.is_some();
+            let labels = self.labels.value();
+            let pin_stamp = labels.and_then(|l| l.get(PINNED_LABEL)).filter(|s| !s.is_empty()).cloned();
+            let configuration = self.configuration(previous.and_then(|p| p.configuration.as_ref()));
+            Ok(SessionSummary {
+                goal_observation: crate::config::session::newest_scoped_goal(
+                    configuration.harness.as_deref(), configuration.wrapper.as_deref(),
+                    previous.and_then(|s| s.goal_observation.as_ref()), self.goal_observation.as_ref(),
+                ).cloned(),
+                id: self.id.clone(),
+                title: self.title.value().filter(|t| !t.is_empty()).cloned().unwrap_or_else(|| UNTITLED_SESSION.to_owned()),
+                preview: if pending_requests > 0 { "Needs your response".to_owned() }
+                    else if let Some(reason) = blocked_on.as_deref().filter(|_| parked) { terminal_wait_preview(reason) }
+                    else { self.search_snippet.value().cloned().unwrap_or_else(|| status_preview.to_owned()) },
+                status: if pending_requests > 0 || parked { SummaryStatus::NeedsResponse } else { status },
+                pending_requests, pending_mirrors: self.pending_mirrors.clone(), background_work_running, blocked_on, is_read_only,
+                updated_at: self.updated_at.value().copied().or_else(|| previous.map(|s| s.updated_at)).unwrap_or(self.created_at),
+                workspace: self.workspace.value().cloned().unwrap_or_else(|| "Local server".to_owned()),
+                agent_name: self.agent_name.value().cloned().unwrap_or_else(|| "Omnigent".to_owned()),
+                is_pinned: pin_stamp.is_some(), pin_stamp,
+                is_muted: labels.and_then(|l| l.get(MUTED_LABEL)).is_some_and(|v| !v.is_empty()),
+                is_archived: self.archived.value().copied().unwrap_or(false),
+                terminal_first: field_map_bool(&self.labels, previous, |s| s.terminal_first, crate::terminal::is_terminal_first),
+                permission_level,
+                failure_message: (self.status == SessionStatus::Failed).then(|| {
+                    self.last_task_error_message.clone().unwrap_or_else(|| omnigent_protocol::sessions::DEFAULT_FAILURE_MESSAGE.to_owned())
+                }),
+                configuration: Some(configuration), configuration_revision: None, viewer_read: self.viewer_read(previous),
+                created_at: self.created_at, owner: prev_str(&self.owner, |p| p.owner.as_ref()),
+                project_id: prev_str(&self.project_id, |p| p.project_id.as_ref()),
+                project_label: label(PROJECT_LABEL, |s| s.project_label.clone()),
+                comments_count: match &self.comments_count { Field::Absent => previous.map_or(0, |s| s.comments_count), Field::Null => 0, Field::Present(c) => *c },
+                created_by_session_id: label(CREATED_BY_SESSION_LABEL, |s| s.created_by_session_id.clone()),
+                client_create_token: label(crate::nested_creation::CLIENT_CREATE_TOKEN_LABEL, |s| s.client_create_token.clone()),
+                automation_source_id: label(AUTOMATION_SOURCE_LABEL, |s| s.automation_source_id.clone()),
+                family: field_opt(&self.family, previous, |s| s.family.clone(), |f| Some(f.clone())),
+                pull_request: field_opt(&self.pull_request, previous, |s| s.pull_request.clone(), |pr| Some(RowPullRequest::from_summary(pr))),
+                pull_requests_synced: field_bool(&self.pull_requests_synced, previous, |s| s.pull_requests_synced),
+                is_automation_run: field_map_bool(&self.labels, previous, |s| s.is_automation_run, is_automation_run),
+                archived_at: field_opt(&self.labels, previous, |s| s.archived_at, archived_at),
+            })
+        };
+        fn viewer_read(&self, previous: Option<&SessionSummary>) -> Option<ViewerRead> =>
+            if self.viewer_last_seen.is_reported() || self.viewer_unread.is_reported() {
+                Some(ViewerRead { last_seen: self.viewer_last_seen.value().copied(), unread: self.viewer_unread.value().copied().unwrap_or(false) })
+            } else { previous.and_then(|p| p.viewer_read) };
+        fn apply_execution(&self, cfg: &mut SessionConfiguration) => {
+            if self.host_id.is_reported() {
+                let host_id = self.host_id.value().cloned();
+                if cfg.host_id != host_id {
+                    (cfg.host_online, cfg.runner_online, cfg.runner_bound, cfg.host_resumable, cfg.sandbox_launching, cfg.sandbox_launch) = (None, None, None, None, None, None);
+                }
+                cfg.host_id = host_id;
             }
-            configuration.host_id = host_id;
-        }
-        if self.sandbox_status.is_reported() {
-            configuration.sandbox_launching = Some(
-                self.sandbox_status
-                    .value()
-                    .is_some_and(SandboxStatus::is_launching),
-            );
-            configuration.sandbox_launch = self
-                .sandbox_status
-                .value()
-                .and_then(SandboxLaunch::of)
-                .and_then(SandboxLaunch::unfinished);
-        }
-        if self.runner_id.is_reported() {
-            configuration.runner_bound =
-                Some(self.runner_id.value().is_some_and(|id| !id.is_empty()));
-        }
-        apply_fields!(self => configuration; host_online, runner_online, host_resumable);
-    }
-
-    fn configuration(&self, prior: Option<&SessionConfiguration>) -> SessionConfiguration {
-        let same = |field: &Field<String>, known: Option<&String>| match field {
-            Field::Absent => true,
-            Field::Null => known.is_none(),
-            Field::Present(value) => known == Some(value),
+            if self.sandbox_status.is_reported() {
+                cfg.sandbox_launching = Some(self.sandbox_status.value().is_some_and(SandboxStatus::is_launching));
+                cfg.sandbox_launch = self.sandbox_status.value().and_then(SandboxLaunch::of).and_then(SandboxLaunch::unfinished);
+            }
+            if self.runner_id.is_reported() { cfg.runner_bound = Some(self.runner_id.value().is_some_and(|id| !id.is_empty())); }
+            apply_fields!(self => cfg; host_online, runner_online, host_resumable);
         };
-        let same_agent = same(&self.agent_id, prior.and_then(|p| p.agent_id.as_ref()))
-            && same(&self.harness, prior.and_then(|p| p.harness.as_ref()));
-        let mut config = if same_agent {
-            prior.cloned().unwrap_or_default()
-        } else {
-            SessionConfiguration::default()
+        fn configuration(&self, prior: Option<&SessionConfiguration>) -> SessionConfiguration => {
+            let same = |f: &Field<String>, known: Option<&String>| match f { Field::Absent => true, Field::Null => known.is_none(), Field::Present(v) => known == Some(v) };
+            let mut config = if same(&self.agent_id, prior.and_then(|p| p.agent_id.as_ref())) && same(&self.harness, prior.and_then(|p| p.harness.as_ref())) {
+                prior.cloned().unwrap_or_default()
+            } else { SessionConfiguration::default() };
+            if let Some(prev) = prior {
+                config.host_id.clone_from(&prev.host_id);
+                (config.host_online, config.runner_online, config.runner_bound, config.host_resumable, config.sandbox_launching) =
+                    (prev.host_online, prev.runner_online, prev.runner_bound, prev.host_resumable, prev.sandbox_launching);
+                config.sandbox_launch.clone_from(&prev.sandbox_launch);
+            }
+            apply_fields!(self => config; agent_id, harness, inference_configured, parent_id, routing_mode, git_branch);
+            if self.labels.is_reported() { config.wrapper = self.labels.value().and_then(|l| l.get("omnigent.wrapper").cloned()); }
+            if self.model_override.is_reported() { (config.model_override, config.model_reported) = (self.model_override.value().cloned(), Some(true)); }
+            let model = if self.reported_model.is_reported() && crate::config::session::uses_harness_model_report(config.harness.as_deref(), config.wrapper.as_deref()) {
+                &self.reported_model
+            } else { &self.base_model };
+            model.clone().apply_to(&mut config.base_model);
+            if let Some(r) = crate::reducer::ReportedValue::observation(&self.reported_reasoning_effort) { config.reported_reasoning_effort = Some(r); }
+            if self.effort.is_reported() { (config.effort, config.effort_reported) = (self.effort.value().cloned(), Some(true)); }
+            if self.model_options.is_reported() { config.models = self.model_options.value().cloned().unwrap_or_default(); }
+            self.apply_execution(&mut config);
+            if let Some(mode) = crate::config::approval::reported_approval_mode(config.wrapper.as_deref(), &self.labels, &self.launch_args) {
+                config.approval_mode = mode;
+            }
+            config
         };
-        if let Some(prev) = prior {
-            config.host_id.clone_from(&prev.host_id);
-            config.host_online = prev.host_online;
-            config.runner_online = prev.runner_online;
-            config.runner_bound = prev.runner_bound;
-            config.host_resumable = prev.host_resumable;
-            config.sandbox_launching = prev.sandbox_launching;
-            config.sandbox_launch.clone_from(&prev.sandbox_launch);
-        }
-        apply_fields!(self => config; agent_id, harness, inference_configured, parent_id, routing_mode, git_branch);
-        if self.labels.is_reported() {
-            config.wrapper = self
-                .labels
-                .value()
-                .and_then(|labels| labels.get("omnigent.wrapper").cloned());
-        }
-        if self.model_override.is_reported() {
-            config.model_override = self.model_override.value().cloned();
-            config.model_reported = Some(true);
-        }
-        let model = if self.reported_model.is_reported()
-            && crate::config::session::uses_harness_model_report(
-                config.harness.as_deref(),
-                config.wrapper.as_deref(),
-            ) {
-            &self.reported_model
-        } else {
-            &self.base_model
+    }
+    State {
+        pub(super) fn record_list_page(&mut self, mut page: SessionList, after: Option<&str>, epochs: &BTreeMap<String, u64>) -> Result<SessionPage, SessionError> => {
+            let next = page.next_cursor(after).map_err(|_| SessionError::InvalidPagination)?.map(str::to_owned);
+            let selected_rows = page.selected_rows(|r| &r.id);
+            page.data.retain(|r| self.removal_epochs.get(&r.id).is_none_or(|rem| epochs.get(&r.id).copied().unwrap_or(0) >= *rem));
+            let (mut seen, mut sessions) = (BTreeSet::new(), Vec::new());
+            for row in &page.data {
+                if !seen.insert(row.id.clone()) { continue; }
+                let summary = self.accept_projection(&SessionProjection::from_list_item(row), epochs.get(&row.id).copied().unwrap_or(0))?;
+                self.settle_intents(&summary);
+                sessions.push(summary);
+            }
+            self.unlisted_creations.retain(|id| !seen.contains(id));
+            self.routing.resolve_modal();
+            Ok(SessionPage { sessions: self.shown_rows(sessions), next_cursor: next, selected_rows, rows: page.data })
         };
-        model.clone().apply_to(&mut config.base_model);
-        if let Some(report) =
-            crate::reducer::ReportedValue::observation(&self.reported_reasoning_effort)
-        {
-            config.reported_reasoning_effort = Some(report);
-        }
-        if self.effort.is_reported() {
-            config.effort = self.effort.value().cloned();
-            config.effort_reported = Some(true);
-        }
-        if self.model_options.is_reported() {
-            config.models = self.model_options.value().cloned().unwrap_or_default();
-        }
-        self.apply_execution(&mut config);
-        if let Some(mode) = crate::config::approval::reported_approval_mode(
-            config.wrapper.as_deref(),
-            &self.labels,
-            &self.launch_args,
-        ) {
-            config.approval_mode = mode;
-        }
-        config
+        pub(super) fn keep_unlisted_creations(&mut self, sessions: &mut Vec<SessionSummary>) => {
+            let summaries = &self.summaries;
+            self.unlisted_creations.retain(|id| summaries.contains_key(id));
+            let missing: Vec<_> = self.unlisted_creations.iter()
+                .filter(|id| !sessions.iter().any(|r| &r.id == *id)).filter_map(|id| self.summaries.get(id).cloned()).collect();
+            if !missing.is_empty() { sessions.splice(0..0, self.shown_rows(missing)); }
+        };
+        pub(super) fn accept_projection(&mut self, projection: &SessionProjection, epoch_at_start: u64) -> Result<SessionSummary, SessionError> => {
+            if epoch_at_start != self.metadata_epoch(&projection.id) && let Some(cur) = self.summaries.get(&projection.id) {
+                return Ok(cur.clone());
+            }
+            let summary = projection.summary(self.summaries.get(&projection.id)).map_err(|detail| SessionError::MalformedResponse { detail })?;
+            projection.record_routing(&mut self.routing);
+            if projection.is_side_chat() { self.side_chats.insert(projection.id.clone()); }
+            let summary = self.record_summary(summary);
+            self.cache_summary(&summary);
+            Ok(summary)
+        };
+        pub(super) fn request_rehydration(&mut self, session_id: &str) => {
+            self.events.push(ClientEvent::InventoryInvalidated);
+            if self.live_sessions.contains(session_id) {
+                self.events.push(ClientEvent::HydrationRequested { session_id: session_id.to_owned() });
+            }
+        };
     }
 }
-
-fn field_bool(
-    field: &Field<bool>,
-    previous: Option<&SessionSummary>,
-    get: fn(&SessionSummary) -> bool,
-) -> bool {
-    field_map_bool(field, previous, get, |value| *value)
-}
-
-fn field_map_bool<T>(
-    field: &Field<T>,
-    previous: Option<&SessionSummary>,
-    get: fn(&SessionSummary) -> bool,
-    map: fn(&T) -> bool,
-) -> bool {
-    match field {
-        Field::Absent => previous.is_some_and(get),
-        Field::Null => false,
-        Field::Present(value) => map(value),
-    }
-}
-
-fn field_opt<T, U>(
-    field: &Field<T>,
-    previous: Option<&SessionSummary>,
-    get: fn(&SessionSummary) -> Option<U>,
-    map: impl FnOnce(&T) -> Option<U>,
-) -> Option<U> {
-    match field {
-        Field::Absent => previous.and_then(get),
-        Field::Null => None,
-        Field::Present(value) => map(value),
-    }
-}
-
-fn label_str(
-    labels: &Field<BTreeMap<String, String>>,
-    key: &str,
-    previous: Option<&SessionSummary>,
-    get: fn(&SessionSummary) -> Option<String>,
-) -> Option<String> {
-    field_opt(labels, previous, get, |map| {
-        map.get(key).filter(|value| !value.is_empty()).cloned()
-    })
-}
-
-fn reported_or_previous(field: &Field<String>, previous: Option<&String>) -> Option<String> {
-    match field {
-        Field::Absent => previous.cloned(),
-        Field::Null => None,
-        Field::Present(value) => Some(value.clone()).filter(|value| !value.is_empty()),
-    }
-}
-
-fn reported_or_null<T: Clone>(field: &Field<T>) -> Field<T> {
-    match field {
-        Field::Absent => Field::Null,
-        reported => reported.clone(),
-    }
-}
-
-const TERMINAL_PROMPT_BLOCKED_ON: &str = "terminal prompt";
-
-fn terminal_wait_preview(reason: &str) -> String {
-    if reason == TERMINAL_PROMPT_BLOCKED_ON {
-        "May need your input in the agent's terminal".to_owned()
-    } else {
-        format!("Waiting for you in the agent's terminal ({reason})")
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DecodedSnapshot {
     pub(crate) snapshot: SessionSnapshot,
     pub(crate) projection: SessionProjection,
 }
-
-pub(crate) fn decode_snapshot(body: &[u8]) -> Result<DecodedSnapshot, String> {
-    let value: Value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
-    decode_snapshot_value(value)
-}
-
-pub(crate) fn decode_snapshot_value(value: Value) -> Result<DecodedSnapshot, String> {
-    let model_options = match value.get("model_options") {
-        None => Field::Absent,
-        Some(Value::Null) => Field::Null,
-        Some(Value::Array(options)) => Field::Present(
-            options
-                .iter()
-                .map(ModelChoice::from_value)
-                .collect::<Result<Vec<_>, String>>()?,
-        ),
-        Some(_) => return Err("`model_options` is not an array".to_owned()),
-    };
-    // `SessionResponse` has no count, but sparse payloads (NativeLab's `SessionWire`) may carry
-    // one; it must not be ignored.
-    let pending_count = match value.get("pending_elicitations_count") {
-        None => Field::Absent,
-        Some(Value::Null) => Field::Null,
-        Some(count) => Field::Present(
-            count
-                .as_u64()
-                .ok_or("`pending_elicitations_count` is not a count")?,
-        ),
-    };
-    let snapshot =
-        SessionSnapshot::from_value(value).map_err(|error: DecodeError| error.to_string())?;
-    let mut projection = SessionProjection::from_snapshot(&snapshot, model_options);
-    projection.pending_count = pending_count;
-    Ok(DecodedSnapshot {
-        snapshot,
-        projection,
-    })
-}
-
-pub(crate) fn decode_list_row(value: Value) -> Result<SessionProjection, String> {
-    SessionListItem::from_value(value)
-        .map(|row| SessionProjection::from_list_item(&row))
-        .map_err(|error| error.to_string())
-}
-
-/// How many rows one inventory page asks for.
-pub const INVENTORY_PAGE_LIMIT: u32 = 500;
-/// The default list page size.
-pub const DEFAULT_PAGE_LIMIT: u32 = 50;
-/// How many items one page of older history asks for.
-pub const OLDER_HISTORY_PAGE_LIMIT: u32 = 200;
-/// How many rows one Canvas page asks for: the server's maximum.
-pub const CANVAS_PAGE_LIMIT: u32 = 1_000;
-/// How many pinned sessions the list reads beside its first page; the Pinned section rarely holds more.
-pub const PINNED_PAGE_LIMIT: u32 = 50;
-/// The most sessions the Canvas shows, as the web.
-pub const MAX_CANVAS_SESSIONS: usize = 5_000;
-
-fn is_metadata_event(event_type: &str) -> bool {
-    is_any!(event_type;
-        "session.model", "session.reasoning_effort", "session.model_options",
-        "session.agent_changed", "session.status", "response.created",
-        "response.in_progress", "response.queued", "response.elicitation_request",
-        "response.elicitation_resolved", "response.completed", "response.failed",
-        "response.incomplete", "response.cancelled", "session.interrupted"
-    )
-}
-
-impl State {
-    pub(super) fn record_list_page(
-        &mut self,
-        mut page: SessionList,
-        after: Option<&str>,
-        epochs: &BTreeMap<String, u64>,
-    ) -> Result<SessionPage, SessionError> {
-        let next = page
-            .next_cursor(after)
-            .map_err(|_| SessionError::InvalidPagination)?
-            .map(str::to_owned);
-        let selected_rows = page.selected_rows(|row| &row.id);
-        page.data.retain(|row| {
-            self.removal_epochs
-                .get(&row.id)
-                .is_none_or(|removed_at| epochs.get(&row.id).copied().unwrap_or(0) >= *removed_at)
-        });
-        let mut seen = BTreeSet::new();
-        let mut sessions = Vec::new();
-        for row in &page.data {
-            if !seen.insert(row.id.clone()) {
-                continue;
-            }
-            let projection = SessionProjection::from_list_item(row);
-            let epoch = epochs.get(&row.id).copied().unwrap_or(0);
-            let summary = self.accept_projection(&projection, epoch)?;
-            self.settle_intents(&summary);
-            sessions.push(summary);
-        }
-        // The server lists them now, so from here a page without one means it is gone.
-        self.unlisted_creations.retain(|id| !seen.contains(id));
-        self.routing.resolve_modal();
-        Ok(SessionPage {
-            sessions: self.shown_rows(sessions),
-            next_cursor: next,
-            selected_rows,
-            rows: page.data,
-        })
-    }
-
-    pub(super) fn keep_unlisted_creations(&mut self, sessions: &mut Vec<SessionSummary>) {
-        let summaries = &self.summaries;
-        self.unlisted_creations
-            .retain(|id| summaries.contains_key(id));
-        let missing: Vec<SessionSummary> = self
-            .unlisted_creations
-            .iter()
-            .filter(|id| !sessions.iter().any(|row| &row.id == *id))
-            .filter_map(|id| self.summaries.get(id).cloned())
-            .collect();
-        if !missing.is_empty() {
-            sessions.splice(0..0, self.shown_rows(missing));
-        }
-    }
-
-    pub(super) fn accept_projection(
-        &mut self,
-        projection: &SessionProjection,
-        epoch_at_start: u64,
-    ) -> Result<SessionSummary, SessionError> {
-        if epoch_at_start != self.metadata_epoch(&projection.id)
-            && let Some(current) = self.summaries.get(&projection.id)
-        {
-            return Ok(current.clone());
-        }
-        let summary = projection
-            .summary(self.summaries.get(&projection.id))
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
-        projection.record_routing(&mut self.routing);
-        if projection.is_side_chat() {
-            self.side_chats.insert(projection.id.clone());
-        }
-        let summary = self.record_summary(summary);
-        self.cache_summary(&summary);
-        Ok(summary)
-    }
-}
-
 pub(super) struct EditRequest {
     pub(super) session_id: String,
     pub(super) patch: SessionPatch,
     pub(super) body: Value,
     pub(super) names_project: bool,
 }
-
-pub(super) fn edit_request(
-    session_id: &str,
-    change: SessionChange,
-    cached: Option<&SessionSummary>,
-) -> Result<EditRequest, SessionError> {
-    validate_identifier(session_id)?;
-    let allowed = |tier: fn(&SessionSummary) -> bool| {
-        if cached.is_some_and(|summary| !tier(summary)) {
-            Err(SessionError::ReadOnly)
-        } else {
-            Ok(())
-        }
+fns! {
+    fn archived_at(labels: &BTreeMap<String, String>) -> Option<i64> =>
+        labels.get(ARCHIVED_AT_LABEL).and_then(|raw| raw.trim().parse::<i64>().ok()).filter(|s| *s > 0);
+    fn is_automation_run(labels: &BTreeMap<String, String>) -> bool => {
+        let set = |k: &str| labels.get(k).is_some_and(|v| !v.is_empty());
+        (set(AUTOMATION_ORIGIN_LABEL) && set(AUTOMATION_INITIAL_RUN_LABEL)) || set(AUTOMATION_LAUNCH_LABEL)
     };
-    let representative_only = || {
-        if cached.is_some_and(SessionSummary::is_nested_member) {
-            Err(super::families::nested_member_refusal())
-        } else {
-            Ok(())
+    pub fn saved_summaries(rows: &[SessionListItem]) -> Result<Vec<SessionSummary>, SessionError> => {
+        let (mut seen, mut summaries) = (BTreeSet::new(), Vec::new());
+        for row in rows {
+            let p = SessionProjection::from_list_item(row);
+            if !seen.insert(row.id.as_str()) || p.is_side_chat() { continue; }
+            summaries.push(p.summary(None).map_err(|detail| SessionError::MalformedResponse { detail })?);
         }
+        Ok(summaries)
     };
-    let pin = |stamp: Option<String>| -> Result<_, SessionError> {
-        allowed(SessionSummary::can_pin)?;
-        representative_only()?;
-        let body = json!({"labels": {PINNED_LABEL: stamp.as_deref().unwrap_or_default()}});
-        Ok((SessionPatch::Pin(stamp), body))
+    fn field_bool(field: &Field<bool>, previous: Option<&SessionSummary>, get: fn(&SessionSummary) -> bool) -> bool =>
+        field_map_bool(field, previous, get, |v| *v);
+    fn field_map_bool<T>(field: &Field<T>, previous: Option<&SessionSummary>, get: fn(&SessionSummary) -> bool, map: fn(&T) -> bool) -> bool => match field {
+        Field::Absent => previous.is_some_and(get), Field::Null => false, Field::Present(v) => map(v),
     };
-    let names_project = matches!(&change, SessionChange::Project(Some(_)));
-    let (patch, body) = match change {
-        SessionChange::Title(title) => {
-            allowed(SessionSummary::can_rename)?;
-            let cleaned = title.trim();
-            if cleaned.is_empty() || cleaned.chars().count() > MAX_TITLE_CHARS {
-                return Err(SessionError::InvalidTitle);
-            }
-            (
-                SessionPatch::Title(cleaned.to_owned()),
-                json!({"title": cleaned}),
-            )
-        }
-        SessionChange::Pinned { pinned, at_ms } => pin(pinned.then(|| at_ms.to_string()))?,
-        SessionChange::PinnedAt(stamp) => pin(Some(stamp.label().to_owned()))?,
-        SessionChange::Archived {
-            archived,
-            delete_worktree,
-        } => {
-            allowed(SessionSummary::can_archive)?;
-            // The server rejects `delete_worktree` without `archived: true`.
-            let body = if archived && delete_worktree {
-                json!({"archived": true, "delete_worktree": true})
-            } else {
-                json!({"archived": archived})
-            };
-            (SessionPatch::Archived(archived), body)
-        }
-        SessionChange::Project(project_id) => {
-            allowed(SessionSummary::can_archive)?;
-            representative_only()?;
-            if let Some(id) = &project_id {
-                validate_identifier(id)?;
-            }
-            let body = json!({
-                "project_id": project_id.as_deref().unwrap_or_default(),
-                "labels": {PROJECT_LABEL: ""},
-            });
-            (SessionPatch::Project(project_id), body)
-        }
-        SessionChange::Muted(muted) => {
-            // A viewer's own preference, like a pin: view permission is enough.
-            allowed(SessionSummary::can_pin)?;
-            let body = json!({"labels": {MUTED_LABEL: if muted { "1" } else { "" }}});
-            (SessionPatch::Muted(muted), body)
-        }
+    fn field_opt<T, U>(field: &Field<T>, previous: Option<&SessionSummary>, get: fn(&SessionSummary) -> Option<U>, map: impl FnOnce(&T) -> Option<U>) -> Option<U> => match field {
+        Field::Absent => previous.and_then(get), Field::Null => None, Field::Present(v) => map(v),
     };
-    Ok(EditRequest {
-        session_id: session_id.to_owned(),
-        patch,
-        body,
-        names_project,
-    })
-}
-
-client_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ListedSessions => "Which sessions the sidebar's list pages hold." {
-        #[default] Active, WithArchived,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ListScope {
-    Visible,
-    Active,
-    Inventory,
-    Archived,
-    Canvas,
-    Pinned,
-}
-
-pub(super) const EXPAND_FAMILIES: (&str, &str) = ("expand_families", "true");
-
-fn sorted_page_query(
-    after: Option<&str>,
-    limit: u32,
-) -> Result<Vec<(&'static str, String)>, SessionError> {
-    let mut query = page_query(after, limit)?;
-    query.push(("sort_by", "updated_at".into()));
-    Ok(query)
-}
-
-fn archive_settings_query(
-    after: Option<&str>,
-    limit: u32,
-    project: Option<&str>,
-) -> Result<Vec<(&'static str, String)>, SessionError> {
-    let mut query = sorted_page_query(after, limit)?;
-    query.push(("include_archived", "true".into()));
-    if let Some(name) = project {
-        query.extend([("visibility", "all".into()), ("project", name.into())]);
-    } else {
-        query.push(("visibility", "archived".into()));
-    }
-    Ok(query)
-}
-
-fn list_query(
-    after: Option<&str>,
-    limit: u32,
-    scope: ListScope,
-) -> Result<Vec<(&'static str, String)>, SessionError> {
-    let mut query = sorted_page_query(after, limit)?;
-    if matches!(
-        scope,
-        ListScope::Visible | ListScope::Active | ListScope::Archived | ListScope::Pinned
-    ) {
-        query.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
-    }
-    let extra: &[(&str, &str)] = match scope {
-        ListScope::Active => &[("visibility", "all")],
-        ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
-        ListScope::Canvas => &[
-            ("order", "desc"),
-            ("kind", "default"),
-            ("visibility", "mine"),
-            ("include_archived", "false"),
-        ],
-        ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
-        ListScope::Archived => &[("include_archived", "true"), ("visibility", "archived")],
-        ListScope::Inventory => &[
-            ("include_archived", "true"),
-            ("visibility", "all"),
-            ("kind", "any"),
-        ],
+    fn label_str(labels: &Field<BTreeMap<String, String>>, key: &str, previous: Option<&SessionSummary>, get: fn(&SessionSummary) -> Option<String>) -> Option<String> =>
+        field_opt(labels, previous, get, |map| map.get(key).filter(|v| !v.is_empty()).cloned());
+    fn reported_or_previous(field: &Field<String>, previous: Option<&String>) -> Option<String> => match field {
+        Field::Absent => previous.cloned(), Field::Null => None, Field::Present(v) => Some(v.clone()).filter(|v| !v.is_empty()),
     };
-    query.extend(extra.iter().map(|&(k, v)| (k, v.to_owned())));
-    Ok(query)
-}
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// The first [`DEFAULT_PAGE_LIMIT`] sessions, most recently updated first.
-    pub async fn sessions(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        Ok(self.session_page(None, DEFAULT_PAGE_LIMIT).await?.sessions)
-    }
-
-    /// One page of `GET /v1/sessions`, archived sessions included.
-    pub async fn session_page(
-        &self,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SessionPage, SessionError> {
-        self.listed_page(after, limit, ListedSessions::WithArchived)
-            .await
-    }
-
-    /// One page of the sidebar's list, holding the `listed` sessions; otherwise as [`Self::session_page`].
-    pub async fn listed_page(
-        &self,
-        after: Option<&str>,
-        limit: u32,
-        listed: ListedSessions,
-    ) -> Result<SessionPage, SessionError> {
-        let scope = match listed {
-            ListedSessions::Active => ListScope::Active,
-            ListedSessions::WithArchived => ListScope::Visible,
+    fn reported_or_null<T: Clone>(field: &Field<T>) -> Field<T> => match field { Field::Absent => Field::Null, r => r.clone() };
+    fn terminal_wait_preview(reason: &str) -> String => if reason == TERMINAL_PROMPT_BLOCKED_ON {
+        "May need your input in the agent's terminal".to_owned()
+    } else { format!("Waiting for you in the agent's terminal ({reason})") };
+    pub(crate) fn decode_snapshot(body: &[u8]) -> Result<DecodedSnapshot, String> =>
+        decode_snapshot_value(serde_json::from_slice(body).map_err(|e| e.to_string())?);
+    pub(crate) fn decode_snapshot_value(value: Value) -> Result<DecodedSnapshot, String> => {
+        let model_options = match value.get("model_options") {
+            None => Field::Absent, Some(Value::Null) => Field::Null,
+            Some(Value::Array(o)) => Field::Present(o.iter().map(ModelChoice::from_value).collect::<Result<Vec<_>, String>>()?),
+            Some(_) => return Err("`model_options` is not an array".to_owned()),
         };
+        let pending_count = match value.get("pending_elicitations_count") {
+            None => Field::Absent, Some(Value::Null) => Field::Null,
+            Some(c) => Field::Present(c.as_u64().ok_or("`pending_elicitations_count` is not a count")?),
+        };
+        let snapshot = SessionSnapshot::from_value(value).map_err(|e: DecodeError| e.to_string())?;
+        let mut projection = SessionProjection::from_snapshot(&snapshot, model_options);
+        projection.pending_count = pending_count;
+        Ok(DecodedSnapshot { snapshot, projection })
+    };
+    pub(crate) fn decode_list_row(value: Value) -> Result<SessionProjection, String> =>
+        SessionListItem::from_value(value).map(|r| SessionProjection::from_list_item(&r)).map_err(|e| e.to_string());
+    fn is_metadata_event(event_type: &str) -> bool => is_any!(event_type;
+        "session.model", "session.reasoning_effort", "session.model_options", "session.agent_changed", "session.status",
+        "response.created", "response.in_progress", "response.queued", "response.elicitation_request",
+        "response.elicitation_resolved", "response.completed", "response.failed", "response.incomplete",
+        "response.cancelled", "session.interrupted"
+    );
+    pub(super) fn edit_request(session_id: &str, change: SessionChange, cached: Option<&SessionSummary>) -> Result<EditRequest, SessionError> => {
+        validate_identifier(session_id)?;
+        let allowed = |tier: fn(&SessionSummary) -> bool| if cached.is_some_and(|s| !tier(s)) { Err(SessionError::ReadOnly) } else { Ok(()) };
+        let rep_only = || if cached.is_some_and(SessionSummary::is_nested_member) { Err(super::families::nested_member_refusal()) } else { Ok(()) };
+        let pin = |stamp: Option<String>| -> Result<_, SessionError> {
+            allowed(SessionSummary::can_pin)?; rep_only()?;
+            Ok((SessionPatch::Pin(stamp.clone()), json!({"labels": {PINNED_LABEL: stamp.as_deref().unwrap_or_default()}})))
+        };
+        let names_project = matches!(&change, SessionChange::Project(Some(_)));
+        let (patch, body) = match change {
+            SessionChange::Title(title) => {
+                allowed(SessionSummary::can_rename)?;
+                let cleaned = title.trim();
+                if cleaned.is_empty() || cleaned.chars().count() > MAX_TITLE_CHARS { return Err(SessionError::InvalidTitle); }
+                (SessionPatch::Title(cleaned.to_owned()), json!({"title": cleaned}))
+            }
+            SessionChange::Pinned { pinned, at_ms } => pin(pinned.then(|| at_ms.to_string()))?,
+            SessionChange::PinnedAt(stamp) => pin(Some(stamp.label().to_owned()))?,
+            SessionChange::Archived { archived, delete_worktree } => {
+                allowed(SessionSummary::can_archive)?;
+                let body = if archived && delete_worktree { json!({"archived": true, "delete_worktree": true}) } else { json!({"archived": archived}) };
+                (SessionPatch::Archived(archived), body)
+            }
+            SessionChange::Project(project_id) => {
+                allowed(SessionSummary::can_archive)?; rep_only()?;
+                if let Some(id) = &project_id { validate_identifier(id)?; }
+                let body = json!({"project_id": project_id.as_deref().unwrap_or_default(), "labels": {PROJECT_LABEL: ""}});
+                (SessionPatch::Project(project_id), body)
+            }
+            SessionChange::Muted(muted) => {
+                allowed(SessionSummary::can_pin)?;
+                (SessionPatch::Muted(muted), json!({"labels": {MUTED_LABEL: if muted { "1" } else { "" }}}))
+            }
+        };
+        Ok(EditRequest { session_id: session_id.to_owned(), patch, body, names_project })
+    };
+    fn sorted_page_query(after: Option<&str>, limit: u32) -> Result<Vec<(&'static str, String)>, SessionError> => {
+        let mut q = page_query(after, limit)?;
+        q.push(("sort_by", "updated_at".into()));
+        Ok(q)
+    };
+    fn archive_settings_query(after: Option<&str>, limit: u32, project: Option<&str>) -> Result<Vec<(&'static str, String)>, SessionError> => {
+        let mut q = sorted_page_query(after, limit)?;
+        q.push(("include_archived", "true".into()));
+        if let Some(name) = project { q.extend([("visibility", "all".into()), ("project", name.into())]); }
+        else { q.push(("visibility", "archived".into())); }
+        Ok(q)
+    };
+    fn list_query(after: Option<&str>, limit: u32, scope: ListScope) -> Result<Vec<(&'static str, String)>, SessionError> => {
+        let mut q = sorted_page_query(after, limit)?;
+        if matches!(scope, ListScope::Visible | ListScope::Active | ListScope::Archived | ListScope::Pinned) {
+            q.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
+        }
+        let extra: &[(&str, &str)] = match scope {
+            ListScope::Active => &[("visibility", "all")],
+            ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
+            ListScope::Canvas => &[("order", "desc"), ("kind", "default"), ("visibility", "mine"), ("include_archived", "false")],
+            ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
+            ListScope::Archived => &[("include_archived", "true"), ("visibility", "archived")],
+            ListScope::Inventory => &[("include_archived", "true"), ("visibility", "all"), ("kind", "any")],
+        };
+        q.extend(extra.iter().map(|&(k, v)| (k, v.to_owned())));
+        Ok(q)
+    };
+}
+fn child_link<'a>(session_id: &'a str, event: &'a ServerStreamEvent) -> Option<(&'a str, &'a str)> {
+    let (child, parent) = match event {
+        ServerStreamEvent::SessionCreated(c) => (
+            c.child_session_id.as_str(),
+            c.parent_session_id
+                .as_deref()
+                .or(c.conversation_id.as_deref()),
+        ),
+        ServerStreamEvent::SessionChildSessionUpdated(u) => (
+            u.child_session_id.as_str(),
+            u.child
+                .get("parent_session_id")
+                .and_then(Value::as_str)
+                .or(u.conversation_id.as_deref()),
+        ),
+        _ => return None,
+    };
+    Some((
+        child,
+        parent.filter(|id| !id.is_empty()).unwrap_or(session_id),
+    ))
+}
+client_methods! {
+    pub async fn sessions(&self) -> Vec<SessionSummary> => Ok(self.session_page(None, DEFAULT_PAGE_LIMIT).await?.sessions);
+    pub async fn session_page(&self, after: Option<&str>, limit: u32) -> SessionPage => self.listed_page(after, limit, ListedSessions::WithArchived).await;
+    pub async fn listed_page(&self, after: Option<&str>, limit: u32, listed: ListedSessions) -> SessionPage => {
+        let scope = match listed { ListedSessions::Active => ListScope::Active, ListedSessions::WithArchived => ListScope::Visible };
         let mut page = dispatch!(self, self.list_page(after, limit, scope).await)?;
-        if after.is_none() {
-            lock(&self.state).keep_unlisted_creations(&mut page.sessions);
-        }
+        if after.is_none() { lock(&self.state).keep_unlisted_creations(&mut page.sessions); }
         Ok(page)
-    }
-
-    /// The caller's pinned sessions with their families (`pinned=true`), wherever they fall in the list: the Pinned section, before the pages that hold them load.
-    pub async fn pinned_session_page(&self) -> Result<Option<SessionPage>, SessionError> {
-        let page = dispatch!(
-            self,
-            self.list_page(None, PINNED_PAGE_LIMIT, ListScope::Pinned)
-                .await
-        )?;
-        let honored = page.sessions.iter().all(|session| {
-            session.is_pinned || session.family.as_ref().is_some_and(|family| family.pinned)
-        });
+    };
+    pub async fn pinned_session_page(&self) -> Option<SessionPage> => {
+        let page = dispatch!(self, self.list_page(None, PINNED_PAGE_LIMIT, ListScope::Pinned).await)?;
+        let honored = page.sessions.iter().all(|s| s.is_pinned || s.family.as_ref().is_some_and(|f| f.pinned));
         Ok(honored.then_some(page))
-    }
-
-    /// One page of archived sessions (`visibility=archived`), most recently updated first, for Settings > Archived sessions.
-    pub async fn archived_session_page(
-        &self,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SessionPage, SessionError> {
-        let mut page = dispatch!(
-            self,
-            self.list_page(after, limit, ListScope::Archived).await
-        )?;
-        page.sessions.retain(|session| session.is_archived);
+    };
+    pub async fn archived_session_page(&self, after: Option<&str>, limit: u32) -> SessionPage => {
+        let mut page = dispatch!(self, self.list_page(after, limit, ListScope::Archived).await)?;
+        page.sessions.retain(|s| s.is_archived);
         Ok(page)
-    }
-
-    /// One page of archived sessions filed in a caller-owned project.
-    pub async fn archived_project_page(
-        &self,
-        project: &super::projects::ProjectSummary,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SessionPage, SessionError> {
-        let viewer = self
-            .connected_server()
-            .ok_or(SessionError::NotConnected)?
-            .user_id;
-        let query = archive_settings_query(after, limit, Some(&project.name))?;
-        let mut page = dispatch!(self, self.read_list(&query, after).await)?;
-        page.sessions
-            .retain(|row| row.is_archived && project.contains(row, Some(&viewer)));
+    };
+    pub async fn archived_project_page(&self, project: &super::projects::ProjectSummary, after: Option<&str>, limit: u32) -> SessionPage => {
+        let viewer = self.connected_server().ok_or(SessionError::NotConnected)?.user_id;
+        let mut page = dispatch!(self, self.read_list(&archive_settings_query(after, limit, Some(&project.name))?, after).await)?;
+        page.sessions.retain(|r| r.is_archived && project.contains(r, Some(&viewer)));
         Ok(page)
-    }
-
-    /// Archived memberships on one page, without retaining historical rows in the sidebar cache.
-    pub async fn archived_project_memberships(
-        &self,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<ArchivedProjectMemberships, SessionError> {
+    };
+    pub async fn archived_project_memberships(&self, after: Option<&str>, limit: u32) -> ArchivedProjectMemberships => {
         let query = archive_settings_query(after, limit, None)?;
-        let response = dispatch!(
-            self,
-            self.read(self.prepare("GET", "/v1/sessions", &query, None)?)
-                .await
-        )?;
-        let page = SessionList::from_json(&response.body)
-            .map_err(|error| malformed("/v1/sessions")(error.to_string()))?;
-        let next_cursor = page
-            .next_cursor(after)
-            .map_err(|_| SessionError::InvalidPagination)?
-            .map(str::to_owned);
+        let response = dispatch!(self, self.read(self.prepare("GET", "/v1/sessions", &query, None)?).await)?;
+        let page = SessionList::from_json(&response.body).map_err(|e| malformed("/v1/sessions")(e.to_string()))?;
+        let next_cursor = page.next_cursor(after).map_err(|_| SessionError::InvalidPagination)?.map(str::to_owned);
         let (mut labels, mut ids) = (BTreeSet::new(), BTreeSet::new());
-        for row in page
-            .data
-            .into_iter()
-            .filter(|row| row.archived.value() == Some(&true))
+        for row in page.data.into_iter().filter(|r| r.archived.value() == Some(&true)) {
+            if let Some(l) = row.labels.value().and_then(|l| l.get(PROJECT_LABEL)).filter(|l| !l.is_empty()) { labels.insert(l.clone()); }
+            if let Some(id) = row.project_id.into_value().filter(|id| !id.is_empty()) { ids.insert(id); }
+        }
+        Ok(ArchivedProjectMemberships { labels, ids, next_cursor })
+    };
+    pub async fn session_inventory(&self) -> Vec<SessionSummary> =>
+        dispatch!(self, self.collect_session_pages(ListScope::Inventory, INVENTORY_PAGE_LIMIT, None, |_| true, |_| {}).await);
+    pub async fn canvas_sessions(&self, viewer_id: Option<&str>) -> Vec<SessionSummary> => self.canvas_sessions_with_progress(viewer_id, |_| {}).await;
+    pub async fn canvas_sessions_with_progress(&self, viewer_id: Option<&str>, on_page: impl FnMut(&[SessionSummary])) -> Vec<SessionSummary> =>
+        dispatch!(self, self.collect_session_pages(ListScope::Canvas, CANVAS_PAGE_LIMIT, Some(MAX_CANVAS_SESSIONS), |s| crate::canvas::is_canvas_session(s, viewer_id), on_page).await);
+    async fn list_page(&self, after: Option<&str>, limit: u32, scope: ListScope) -> SessionPage =>
+        self.read_list(&list_query(after, limit, scope)?, after).await;
+    pub(super) async fn read_list(&self, query: &[(&'static str, String)], after: Option<&str>) -> SessionPage => {
+        let prepared = self.prepare("GET", "/v1/sessions", query, None)?;
+        let (epochs, request_epoch) = (lock(&self.state).metadata_epochs.clone(), prepared.epoch);
+        let response = self.read(prepared).await?;
+        let page = SessionList::from_json(&response.body).map_err(|e| malformed("/v1/sessions")(e.to_string()))?;
+        let mut state = lock(&self.state);
+        if state.epoch != request_epoch { return Err(SessionError::NotConnected); }
+        state.record_list_page(page, after, &epochs)
+    };
+    pub(crate) async fn fetch_snapshot(&self, session_id: &str) -> (DecodedSnapshot, u64) => {
+        let path = session_path(session_id, "")?;
+        let prepared = self.prepare("GET", &path, &[("include_items", "false".to_owned())], None)?;
+        let epoch = lock(&self.state).metadata_epoch(session_id);
+        let response = self.read(prepared).await.map_err(session_not_found(session_id))?;
+        let decoded = decode_snapshot(&response.body).map_err(malformed(&path))?;
+        if decoded.snapshot.id != session_id { return Err(malformed_detail(format!("{path} returned session {:?}", decoded.snapshot.id))); }
+        Ok((decoded, epoch))
+    };
+    pub(crate) fn cached_editable(&self, session_id: &str) -> Result<Option<SessionSummary>, SessionError> => {
+        validate_identifier(session_id)?;
+        let cached = self.cached_summary(session_id);
+        if cached.as_ref().is_some_and(|s| s.is_read_only) { return Err(SessionError::ReadOnly); }
+        Ok(cached)
+    };
+    pub async fn edit_session(&self, session_id: &str, change: SessionChange) -> SessionSummary => dispatch!(self, self.edit(session_id, change).await);
+    pub async fn put_read_state(&self, mark: &crate::read_state::ReadMark) -> () =>
+        self.write_empty("PUT", &session_path(&mark.session_id, "/read-state")?, Some(&json!({"last_seen": mark.last_seen, "unread": mark.unread}))).await;
+    pub dispatched declared_terminal_names(&self, session_id: &str) -> Option<Vec<String>> => {
+        let path = session_path(session_id, "/agent")?;
+        let agent = self.get_json(&path, &[]).await.map_err(session_not_found(session_id))?;
+        let Some(terminals) = agent.get("terminals").filter(|v| !v.is_null()) else { return Ok(None); };
+        let bad = || malformed(&path)("`terminals` is not a list of terminal names".into());
+        terminals.as_array().ok_or_else(bad)?.iter().map(|n| n.as_str().filter(|n| !n.is_empty()).map(str::to_owned).ok_or_else(bad)).collect::<Result<Vec<_>, _>>().map(Some)
+    };
+    pub fn apply_session_rows(&self, rows: Vec<Value>) -> Result<Vec<SessionSummary>, SessionError> => dispatch!(self, self.apply_rows(rows));
+    fn apply_rows(&self, rows: Vec<Value>) -> Result<Vec<SessionSummary>, SessionError> => {
+        let (mut unreadable, mut state, mut changed, mut hydrate) = (None, lock(&self.state), Vec::new(), Vec::new());
+        for row in rows {
+            let decoded = decode_list_row(row).and_then(|p| Ok((p.summary(state.summaries.get(&p.id))?, p)));
+            let (summary, projection) = match decoded { Ok(d) => d, Err(e) => { unreadable.get_or_insert_with(|| malformed("session row")(e)); continue; } };
+            let summary = state.record_summary(summary);
+            state.cache_summary(&summary);
+            state.settle_intents(&summary);
+            if state.live_sessions.contains(&projection.id) && !projection.has_configuration_identity() { hydrate.push(projection.id.clone()); }
+            if projection.is_side_chat() { state.side_chats.insert(projection.id.clone()); }
+            changed.push(summary);
+        }
+        if !changed.is_empty() || unreadable.is_none() {
+            state.events.push(ClientEvent::SessionsChanged { sessions: changed.clone() });
+            state.events.push(ClientEvent::InventoryInvalidated);
+        }
+        for session_id in hydrate { state.events.push(ClientEvent::HydrationRequested { session_id }); }
+        unreadable.map_or(Ok(changed), Err)
+    };
+    pub fn remove_sessions(&self, ids: &[String]) => {
         {
-            if let Some(label) = row
-                .labels
-                .value()
-                .and_then(|labels| labels.get(PROJECT_LABEL))
-                .filter(|label| !label.is_empty())
+            let mut state = lock(&self.state);
+            for id in ids { state.remove_summary(id); }
+            state.live_sessions.retain(|live| !ids.contains(live));
+            state.events.push(ClientEvent::SessionsRemoved { ids: ids.to_vec() });
+            state.events.push(ClientEvent::InventoryInvalidated);
+        }
+        self.dispatch();
+    };
+    pub fn record_stream_event(&self, session_id: &str, event: &ServerStreamEvent) => {
+        if let ServerStreamEvent::SessionInputConsumed(consumed) = event {
+            let mut state = lock(&self.state);
+            if !state.send_receipts.is_empty() && let Some(scope) = state.scope_id()
+                && let Some(r) = state.send_receipts.get_mut(&crate::attachments::DraftKey::new(scope, session_id))
             {
-                labels.insert(label.clone());
-            }
-            if let Some(id) = row.project_id.into_value().filter(|id| !id.is_empty()) {
-                ids.insert(id);
+                r.observe_consumed(&consumed.data);
             }
         }
-        Ok(ArchivedProjectMemberships {
-            labels,
-            ids,
-            next_cursor,
-        })
-    }
-
-    /// Every session, following `has_more` pages of [`INVENTORY_PAGE_LIMIT`] (all kinds, archived included), so a pending decision on a session past the visible page is found.
-    pub async fn session_inventory(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        dispatch!(
-            self,
-            self.collect_session_pages(
-                ListScope::Inventory,
-                INVENTORY_PAGE_LIMIT,
-                None,
-                |_| true,
-                |_| {}
-            )
-            .await
-        )
-    }
-
-    /// The Canvas's sessions: `viewer_id`'s own top-level, unarchived sessions, newest first, following pages of [`CANVAS_PAGE_LIMIT`] up to [`MAX_CANVAS_SESSIONS`].
-    pub async fn canvas_sessions(
-        &self,
-        viewer_id: Option<&str>,
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        self.canvas_sessions_with_progress(viewer_id, |_| {}).await
-    }
-
-    /// Lists Canvas sessions, reporting the accumulated visible rows between network pages.
-    pub async fn canvas_sessions_with_progress(
-        &self,
-        viewer_id: Option<&str>,
-        on_page: impl FnMut(&[SessionSummary]),
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        dispatch!(
-            self,
-            self.collect_session_pages(
-                ListScope::Canvas,
-                CANVAS_PAGE_LIMIT,
-                Some(MAX_CANVAS_SESSIONS),
-                |summary| crate::canvas::is_canvas_session(summary, viewer_id),
-                on_page,
-            )
-            .await
-        )
-    }
-
+        if let Some((child, parent)) = child_link(session_id, event) { lock(&self.state).routing.record_parent(child, parent); }
+        if !is_metadata_event(event.event_type()) { return; }
+        let conv = serde_json::to_value(event).ok().and_then(|v| v.get("conversation_id").and_then(Value::as_str).map(str::to_owned));
+        if conv.is_some_and(|id| id != session_id) { return; }
+        lock(&self.state).bump_metadata_epoch(session_id);
+    };
+}
+impl<T: HttpTransport> ClientCore<T> {
     async fn collect_session_pages(
         &self,
         scope: ListScope,
@@ -1294,10 +695,8 @@ impl<T: HttpTransport> ClientCore<T> {
         mut keep: impl FnMut(&SessionSummary) -> bool,
         mut on_page: impl FnMut(&[SessionSummary]),
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let mut result: Vec<SessionSummary> = Vec::new();
-        let mut ids = BTreeSet::new();
-        let mut cursors = BTreeSet::new();
-        let mut after: Option<String> = None;
+        let (mut result, mut ids, mut cursors, mut after) =
+            (Vec::new(), BTreeSet::new(), BTreeSet::new(), None::<String>);
         loop {
             let SessionPage {
                 sessions: page,
@@ -1329,252 +728,7 @@ impl<T: HttpTransport> ClientCore<T> {
             }
         }
     }
-
-    async fn list_page(
-        &self,
-        after: Option<&str>,
-        limit: u32,
-        scope: ListScope,
-    ) -> Result<SessionPage, SessionError> {
-        self.read_list(&list_query(after, limit, scope)?, after)
-            .await
-    }
-
-    pub(super) async fn read_list(
-        &self,
-        query: &[(&'static str, String)],
-        after: Option<&str>,
-    ) -> Result<SessionPage, SessionError> {
-        let prepared = self.prepare("GET", "/v1/sessions", query, None)?;
-        let epochs = lock(&self.state).metadata_epochs.clone();
-        let request_epoch = prepared.epoch;
-        let response = self.read(prepared).await?;
-        let page = SessionList::from_json(&response.body)
-            .map_err(|error| malformed("/v1/sessions")(error.to_string()))?;
-        let mut state = lock(&self.state);
-        if state.epoch != request_epoch {
-            return Err(SessionError::NotConnected);
-        }
-        state.record_list_page(page, after, &epochs)
-    }
-
-    pub(crate) async fn fetch_snapshot(
-        &self,
-        session_id: &str,
-    ) -> Result<(DecodedSnapshot, u64), SessionError> {
-        let path = session_path(session_id, "")?;
-        let prepared =
-            self.prepare("GET", &path, &[("include_items", "false".to_owned())], None)?;
-        let epoch = lock(&self.state).metadata_epoch(session_id);
-        let response = self
-            .read(prepared)
-            .await
-            .map_err(session_not_found(session_id))?;
-        let decoded = decode_snapshot(&response.body).map_err(malformed(&path))?;
-        if decoded.snapshot.id != session_id {
-            return Err(malformed_detail(format!(
-                "{path} returned session {:?}",
-                decoded.snapshot.id
-            )));
-        }
-        Ok((decoded, epoch))
-    }
-
-    pub(crate) fn cached_editable(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<SessionSummary>, SessionError> {
-        validate_identifier(session_id)?;
-        let cached = self.cached_summary(session_id);
-        if cached.as_ref().is_some_and(|summary| summary.is_read_only) {
-            return Err(SessionError::ReadOnly);
-        }
-        Ok(cached)
-    }
-
-    /// Renames, pins or archives a session with one `PATCH /v1/sessions/{id}`: rename needs edit (2), pin view (1), archive owner (4).
-    pub async fn edit_session(
-        &self,
-        session_id: &str,
-        change: SessionChange,
-    ) -> Result<SessionSummary, SessionError> {
-        dispatch!(self, self.edit(session_id, change).await)
-    }
-
-    /// Writes the caller's read state for one session: `PUT /v1/sessions/{id}/read-state`.
-    pub async fn put_read_state(
-        &self,
-        mark: &crate::read_state::ReadMark,
-    ) -> Result<(), SessionError> {
-        let path = session_path(&mark.session_id, "/read-state")?;
-        let body = json!({"last_seen": mark.last_seen, "unread": mark.unread});
-        self.write_empty("PUT", &path, Some(&body)).await
-    }
-
-    /// The terminal names the session's agent declares (`GET /v1/sessions/{id}/agent`, `terminals`), in declaration order: the only names a terminal can be created with (the server rejects others).
-    pub async fn declared_terminal_names(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<Vec<String>>, SessionError> {
-        dispatched!(self, {
-            let path = session_path(session_id, "/agent")?;
-            let agent = self
-                .get_json(&path, &[])
-                .await
-                .map_err(session_not_found(session_id))?;
-            let Some(terminals) = agent.get("terminals").filter(|value| !value.is_null()) else {
-                return Ok(None);
-            };
-            let bad = || malformed(&path)("`terminals` is not a list of terminal names".into());
-            terminals
-                .as_array()
-                .ok_or_else(bad)?
-                .iter()
-                .map(|name| {
-                    name.as_str()
-                        .filter(|name| !name.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(bad)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(Some)
-        })
-    }
-
-    /// Applies `/v1/sessions/updates` `snapshot` or `changed` rows (see [`crate::realtime::UpdatesFrame`]): each becomes a summary merged over the cached one.
-    pub fn apply_session_rows(
-        &self,
-        rows: Vec<Value>,
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        dispatch!(self, self.apply_rows(rows))
-    }
-
-    fn apply_rows(&self, rows: Vec<Value>) -> Result<Vec<SessionSummary>, SessionError> {
-        let mut unreadable = None;
-        let mut state = lock(&self.state);
-        let mut changed = Vec::new();
-        let mut hydrate = Vec::new();
-        for row in rows {
-            let decoded = decode_list_row(row).and_then(|projection| {
-                let summary = projection.summary(state.summaries.get(&projection.id))?;
-                Ok((projection, summary))
-            });
-            let (projection, summary) = match decoded {
-                Ok(decoded) => decoded,
-                Err(error) => {
-                    unreadable.get_or_insert_with(|| malformed("session row")(error));
-                    continue;
-                }
-            };
-            let summary = state.record_summary(summary);
-            state.cache_summary(&summary);
-            state.settle_intents(&summary);
-            if state.live_sessions.contains(&projection.id)
-                && !projection.has_configuration_identity()
-            {
-                hydrate.push(projection.id.clone());
-            }
-            if projection.is_side_chat() {
-                state.side_chats.insert(projection.id.clone());
-            }
-            changed.push(summary);
-        }
-        if !changed.is_empty() || unreadable.is_none() {
-            state.events.push(ClientEvent::SessionsChanged {
-                sessions: changed.clone(),
-            });
-            state.events.push(ClientEvent::InventoryInvalidated);
-        }
-        for session_id in hydrate {
-            state
-                .events
-                .push(ClientEvent::HydrationRequested { session_id });
-        }
-        unreadable.map_or(Ok(changed), Err)
-    }
-
-    /// Applies a `/v1/sessions/updates` `removed` frame: the sessions are forgotten (and a live one stops being live).
-    pub fn remove_sessions(&self, ids: &[String]) {
-        {
-            let mut state = lock(&self.state);
-            for id in ids {
-                state.remove_summary(id);
-            }
-            state.live_sessions.retain(|live| !ids.contains(live));
-            state
-                .events
-                .push(ClientEvent::SessionsRemoved { ids: ids.to_vec() });
-            state.events.push(ClientEvent::InventoryInvalidated);
-        }
-        self.dispatch();
-    }
-
-    /// Records a stream event for `session_id`: settings, status, turn and decision events mean any snapshot read in flight may already be stale, so its configuration is not trusted.
-    pub fn record_stream_event(&self, session_id: &str, event: &ServerStreamEvent) {
-        if let ServerStreamEvent::SessionInputConsumed(consumed) = event {
-            let mut state = lock(&self.state);
-            if !state.send_receipts.is_empty()
-                && let Some(scope) = state.scope_id()
-                && let Some(receipt) = state
-                    .send_receipts
-                    .get_mut(&crate::attachments::DraftKey::new(scope, session_id))
-            {
-                receipt.observe_consumed(&consumed.data);
-            }
-        }
-        if let Some((child, parent)) = child_link(session_id, event) {
-            lock(&self.state).routing.record_parent(child, parent);
-        }
-        if !is_metadata_event(event.event_type()) {
-            return;
-        }
-        let conversation = serde_json::to_value(event).ok().and_then(|value| {
-            value
-                .get("conversation_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        if conversation.is_some_and(|id| id != session_id) {
-            return;
-        }
-        lock(&self.state).bump_metadata_epoch(session_id);
-    }
 }
-
-fn child_link<'a>(session_id: &'a str, event: &'a ServerStreamEvent) -> Option<(&'a str, &'a str)> {
-    let (child, parent) = match event {
-        ServerStreamEvent::SessionCreated(created) => (
-            created.child_session_id.as_str(),
-            created
-                .parent_session_id
-                .as_deref()
-                .or(created.conversation_id.as_deref()),
-        ),
-        ServerStreamEvent::SessionChildSessionUpdated(updated) => (
-            updated.child_session_id.as_str(),
-            updated
-                .child
-                .get("parent_session_id")
-                .and_then(Value::as_str)
-                .or(updated.conversation_id.as_deref()),
-        ),
-        _ => return None,
-    };
-    let parent = parent.filter(|id| !id.is_empty()).unwrap_or(session_id);
-    Some((child, parent))
-}
-
-impl State {
-    pub(super) fn request_rehydration(&mut self, session_id: &str) {
-        self.events.push(ClientEvent::InventoryInvalidated);
-        if self.live_sessions.contains(session_id) {
-            self.events.push(ClientEvent::HydrationRequested {
-                session_id: session_id.to_owned(),
-            });
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -1618,7 +772,6 @@ mod tests {
     fn sum(v: &Value, prev: Option<&SessionSummary>) -> SessionSummary {
         summary_of(v, prev, true)
     }
-
     #[test]
     fn summaries_sparse_merges_and_prompts() {
         let s = decode_list_row(json!({"id": "c", "status": "idle", "created_at": 5, "updated_at": 20, "title": null, "archived": true, "pending_elicitations_count": 1})).unwrap().summary(None).unwrap();
@@ -1645,38 +798,32 @@ mod tests {
             &json!({"pending_elicitations": [{"elicitation_id": "1", "params": {"target_session_id": "worker"}}, {"elicitation_id": "2", "params": {"target_session_id": "conv_a"}}]}),
             Some(&list),
         );
-        let legacy = ls(&json!({"pending_elicitations_count": 1}), Some(&list));
-        let parked = ls(
-            &json!({"status": "running", "blocked_on": "permission prompt"}),
-            None,
-        );
-        let term = ls(
-            &json!({"status": "running", "blocked_on": "terminal prompt"}),
-            None,
+        let (legacy, parked, term) = (
+            ls(&json!({"pending_elicitations_count": 1}), Some(&list)),
+            ls(
+                &json!({"status": "running", "blocked_on": "permission prompt"}),
+                None,
+            ),
+            ls(
+                &json!({"status": "running", "blocked_on": "terminal prompt"}),
+                None,
+            ),
         );
         asserts! {
-            s.is_read_only && s.is_archived;
-            decode_list_row(json!({"id": "x", "status": "future", "created_at": 1})).unwrap().summary(None).is_err();
-            !ed.is_read_only && ed.can_rename() && !ed.can_archive();
-            summary_of(&json!({"permission_level": null}), Some(&prev), false).is_read_only;
-            decode_snapshot_value(wire(&json!({"model_options": 7}), false)).is_err();
-            detail.background_work_running;
+            s.is_read_only && s.is_archived; decode_list_row(json!({"id": "x", "status": "future", "created_at": 1})).unwrap().summary(None).is_err();
+            !ed.is_read_only && ed.can_rename() && !ed.can_archive(); summary_of(&json!({"permission_level": null}), Some(&prev), false).is_read_only;
+            decode_snapshot_value(wire(&json!({"model_options": 7}), false)).is_err(); detail.background_work_running;
             legacy.pending_mirrors.is_empty() && !legacy.background_work_running;
             parked.is_parked_in_terminal() && parked.preview.contains("permission prompt") && term.preview.contains("May need");
             sum(&json!({"status": "running"}), Some(&parked)).is_parked_in_terminal();
         }
         eqs! {
-            (s.title.as_str(), s.status) => ("Untitled session", SummaryStatus::NeedsResponse);
-            ed.failure_message.as_deref() => Some("Sign in");
-            (kept.automation_source_id.as_deref(), kept.created_by_session_id.as_deref()) => (Some("daily"), Some("parent"));
-            (clr.automation_source_id, clr.created_by_session_id) => (None, None);
-            ls(&json!({"comments_count": null}), Some(&prev)).comments_count => 0;
-            (detail.pending_requests, detail.pending_mirrors) => (2, list.pending_mirrors);
-            ls(&json!({"status": "running"}), Some(&parked)).blocked_on => None;
+            (s.title.as_str(), s.status, ed.failure_message.as_deref()) => ("Untitled session", SummaryStatus::NeedsResponse, Some("Sign in"));
+            (kept.automation_source_id.as_deref(), kept.created_by_session_id.as_deref(), clr.automation_source_id, clr.created_by_session_id) => (Some("daily"), Some("parent"), None, None);
+            (ls(&json!({"comments_count": null}), Some(&prev)).comments_count, detail.pending_requests, detail.pending_mirrors, ls(&json!({"status": "running"}), Some(&parked)).blocked_on) => (0, 2, list.pending_mirrors, None);
         }
         chk! { decode_snapshot_value(wire(&json!({"model_options": null}), false)).unwrap().projection.model_options => Field::Null; }
     }
-
     #[test]
     fn edits_and_snapshots() {
         use SessionError as E;
@@ -1714,17 +861,11 @@ mod tests {
             .ok("/v1/sessions/conv_a", row("conv_b").to_string());
         let wrong_id = run(core.fetch_snapshot("conv_a"));
         eqs! {
-            lines_after_connect(&ro).len() => 0;
-            older.preserving_newer_metadata(Some(&newer)) => newer;
-            edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap().patch => SessionPatch::Muted(false);
+            (lines_after_connect(&ro).len(), older.preserving_newer_metadata(Some(&newer)), edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap().patch)
+                => (0, newer, SessionPatch::Muted(false));
         }
-        chk! {
-            bad_pin => Err(E::DeliveryUncertain { .. });
-            bad_arr => Err(E::MalformedResponse { .. });
-            wrong_id => Err(E::MalformedResponse { detail }) if detail.contains("conv_b");
-        }
+        chk! { bad_pin => Err(E::DeliveryUncertain { .. }); bad_arr => Err(E::MalformedResponse { .. }); wrong_id => Err(E::MalformedResponse { detail }) if detail.contains("conv_b"); }
     }
-
     #[test]
     fn remove_events_canvas_and_cycles() {
         use SessionError as E;
@@ -1746,10 +887,8 @@ mod tests {
         idle.record_stream_event("conv_a", &evt("conv_a"));
         let c2 = connected(RouteTransport::local());
         let tr2 = c2.transport();
-        let p1 = r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#;
-        let p2 = r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#;
-        tr2.ok("/v1/sessions", p1)
-            .respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
+        tr2.ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#)
+           .respond(None, "/v1/sessions", Some("c"), Reply::json(200, r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#));
         let mut partial = Vec::new();
         let ids: Vec<_> = run(c2.canvas_sessions_with_progress(Some("me"), |rows| {
             partial.push(rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
@@ -1766,17 +905,19 @@ mod tests {
         let pg = |id: &str| json!({"data": [row(id)], "has_more": true, "last_id": id}).to_string();
         for canvas in [true, false] {
             tr2.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
-            let res = if canvas {
-                run(c2.canvas_sessions(Some("me")))
-            } else {
-                run(c2.session_inventory())
-            };
-            assert_eq!(res.unwrap_err(), E::InvalidPagination);
+            assert_eq!(
+                if canvas {
+                    run(c2.canvas_sessions(Some("me")))
+                } else {
+                    run(c2.session_inventory())
+                }
+                .unwrap_err(),
+                E::InvalidPagination
+            );
         }
         asserts! { !lock(&live_core.state).live_sessions.contains("conv_a"); lock(&idle.state).metadata_epoch("conv_a") != before; }
         eqs! {
-            (after_other, events.take().len(), partial, ids) => (before, 2, vec![vec!["a".into()]], vec!["a".into(), "e".into()]);
-            query_value(&req, "visibility").as_deref() => Some("mine");
+            (after_other, events.take().len(), partial, ids, query_value(&req, "visibility").as_deref()) => (before, 2, vec![vec!["a".into()]], vec!["a".into(), "e".into()], Some("mine"));
         }
     }
 }

@@ -11,10 +11,7 @@ import OmnigentWorkspaceUI
   import QuickLook
   import UIKit
 #endif
-struct WorktreeSeed: Hashable {
-  let folder: String
-  let branch: String
-}
+struct WorktreeSeed: Hashable { let folder, branch: String }
 struct WorktreeDefaults {
   var alwaysUse: Bool
   var base: String
@@ -24,13 +21,10 @@ enum NewSessionAdapter {
   static let newSandboxHostID = "omnigent.new-sandbox:"
   static func sandboxHostID(_ provider: String?) -> String { newSandboxHostID + (provider ?? "") }
   static func sandboxProvider(hostID: String) -> String?? {
-    guard hostID.hasPrefix(newSandboxHostID) else { return nil }
-    let provider = String(hostID.dropFirst(newSandboxHostID.count))
-    return .some(provider.isEmpty ? nil : provider)
+    hostID.strippingPrefix(newSandboxHostID).map { $0.isEmpty ? String?.none : .some($0) }
   }
   static func agents(
-    _ catalog: OmnigentCoreFFI.CreationCatalog, hostID: String,
-    hidingUnconfigured selectedID: String? = nil
+    _ catalog: CoreCatalog, hostID: String, hidingUnconfigured selectedID: String? = nil
   ) -> (choices: [OmnigentUIComponents.HarnessChoice], groups: [String: AgentPickerGroup]) {
     let rank: (AgentPickerGroup) -> Int = {
       $0 == .harness ? 0 : $0 == .otherHarness ? 1 : $0 == .agent ? 2 : 3
@@ -38,8 +32,9 @@ enum NewSessionAdapter {
     let sorted = catalog.agents.filter(\.supportsCreation).enumerated().map {
       (index: $0, agent: $1, group: group($1))
     }.sorted {
-      (rank($0.group), $0.agent.pickerRank, $0.index)
-        < (rank($1.group), $1.agent.pickerRank, $1.index)
+      (rank($0.group), $0.agent.pickerRank, $0.index) < (
+        rank($1.group), $1.agent.pickerRank, $1.index
+      )
     }
     let choices = sorted.map { entry in
       OmnigentUIComponents.HarnessChoice(
@@ -58,7 +53,7 @@ enum NewSessionAdapter {
     }
     return (shown, groups)
   }
-  static func group(_ agent: OmnigentCoreFFI.CreationAgent) -> AgentPickerGroup {
+  static func group(_ agent: CoreAgent) -> AgentPickerGroup {
     switch agent.pickerSection {
     case .harness: agent.isPrimaryHarness ? .harness : .otherHarness
     case .agent: .agent
@@ -71,15 +66,13 @@ enum NewSessionAdapter {
       id: host.hostId, name: ExecutionContext.hostDisplayName(host.name) ?? host.hostId,
       kind: host.sandboxProvider == nil ? .machine : .cloud, isOnline: isOnline)
   }
-  static func hosts(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> [ComposerHost] {
+  static func hosts(_ catalog: CoreCatalog?) -> [ComposerHost] {
     let sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
       ComposerHost(id: sandboxHostID($0.provider), name: $0.label, kind: .cloud, isOnline: true)
     }
     return sandboxes + (catalog?.hosts ?? []).map { machine($0, isOnline: $0.isAvailable) }
   }
-  static func nestedHosts(_ catalog: OmnigentCoreFFI.CreationCatalog?, choices: NestedHostChoices)
-    -> [ComposerHost]
-  {
+  static func nestedHosts(_ catalog: CoreCatalog?, choices: NestedHostChoices) -> [ComposerHost] {
     let sandboxes =
       choices.offersNewSandbox
       ? hosts(catalog).filter { sandboxProvider(hostID: $0.id) != nil } : []
@@ -88,9 +81,7 @@ enum NewSessionAdapter {
         machine($0, isOnline: $0.status == "online")
       }
   }
-  static func approvalModes(_ agent: OmnigentCoreFFI.CreationAgent?, selected: String?)
-    -> ApprovalModes?
-  {
+  static func approvalModes(_ agent: CoreAgent?, selected: String?) -> ApprovalModes? {
     guard let agent, let menu = creationApprovalModeMenu(agent: agent) else { return nil }
     var modes = ComposerAdapter.approvalModes(menu)
     modes.selectedID = selected ?? menu.selected
@@ -128,7 +119,7 @@ enum NewSessionAdapter {
       WorktreeSeed(folder: folder, branch: branch)
     )
   }
-  static func isRepository(_ worktrees: CreationLoad<[HostWorktree]>) -> Bool {
+  static func isRepository(_ worktrees: Load<[HostWorktree]>) -> Bool {
     worktrees.value?.contains(where: \.isMain) == true
   }
   nonisolated static func randomWorktreeBranch() -> String {
@@ -172,9 +163,9 @@ enum SandboxAdapter {
   static let runtime = SandboxStatusState.Operation(
     id: "sandbox-runtime", title: "Sandbox runtime…",
     help: "Check Long Running availability or keep this Sandbox awake for 24 hours.")
-  static func state(
-    _ store: ConversationStore, environment: @MainActor (String) -> SessionEnvironment?
-  ) -> SandboxStatusState? {
+  static func state(_ store: ChatStore, environment: @MainActor (String) -> SessionEnvironment?)
+    -> SandboxStatusState?
+  {
     guard let header = store.header, let settings = header.settings, settings.parentId == nil,
       settings.sideChatSourceId == nil
     else { return nil }
@@ -189,8 +180,8 @@ enum SandboxAdapter {
     return sandboxState(signals: signals).map { SandboxStatusState($0, isTurnRunning: isRunning) }
   }
   static func phase(
-    _ session: OmnigentCoreFFI.SessionSummary, environments: [String: SessionEnvironment],
-    lookup: (String) -> OmnigentCoreFFI.SessionSummary?
+    _ session: CoreSession, environments: [String: SessionEnvironment],
+    lookup: (String) -> CoreSession?
   ) -> SandboxPhase? {
     var current = session
     for _ in 0..<16 {
@@ -198,8 +189,9 @@ enum SandboxAdapter {
       guard let parent = lookup(parentID) else { return nil }
       current = parent
     }
-    guard (current.configuration?.parentId ?? "").isEmpty, let config = current.configuration
-    else { return nil }
+    guard (current.configuration?.parentId ?? "").isEmpty, let config = current.configuration else {
+      return nil
+    }
     return sandboxState(
       signals: SandboxSignals(
         launch: config.sandboxLaunch, profile: nil,
@@ -212,13 +204,12 @@ enum SandboxAdapter {
     ![.failed, .asleep, .offline, .unknown].contains(phase)
   }
   static func runtimeTarget(
-    _ store: ConversationStore, accountID: String?, expectedProvider: String,
+    _ store: ChatStore, accountID: String?, expectedProvider: String,
     environment: @MainActor (String) -> SessionEnvironment?
   ) -> SandboxRuntimeTarget? {
     guard let accountID, let header = store.header, header.permissionLevel == 4, !header.readOnly,
-      !header.archived, let settings = header.settings,
-      settings.parentId == nil, settings.sideChatSourceId == nil, let hostID = settings.hostId,
-      !hostID.isEmpty
+      !header.archived, let settings = header.settings, settings.parentId == nil,
+      settings.sideChatSourceId == nil, let hostID = settings.hostId, !hostID.isEmpty
     else { return nil }
     let provider = settings.sandboxProfile?.provider ?? header.sandboxLaunch?.provider
     guard
@@ -228,7 +219,7 @@ enum SandboxAdapter {
     else { return nil }
     return SandboxRuntimeTarget(sessionID: store.sessionID, accountID: accountID, hostID: hostID)
   }
-  static func actions(_ store: ConversationStore, manage: (@MainActor () async -> String?)? = nil)
+  static func actions(_ store: ChatStore, manage: (@MainActor () async -> String?)? = nil)
     -> SandboxStatusActions
   {
     SandboxStatusActions { id in
@@ -268,16 +259,16 @@ struct SandboxChoices: Equatable {
   var provider: String?
   var repos: [SandboxRepo] = []
   var profile: SandboxProfile?
-  func option(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> SandboxProviderOption? {
+  func option(_ catalog: CoreCatalog?) -> SandboxProviderOption? {
     guard let catalog else { return nil }
     let options = sandboxProviderOptions(catalog: catalog)
     return options.first { $0.provider == provider } ?? options.first
   }
-  func profileProvider(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> String? {
+  func profileProvider(_ catalog: CoreCatalog?) -> String? {
     guard let catalog, catalog.sandboxProfiles, catalog.managedSandboxes else { return nil }
     return option(catalog)?.provider ?? catalog.defaultSandboxProvider
   }
-  func problem(_ catalog: OmnigentCoreFFI.CreationCatalog?, sandboxes: SandboxStore?) -> String? {
+  func problem(_ catalog: CoreCatalog?, sandboxes: SandboxStore?) -> String? {
     if let problem = sandboxReposProblem(repos: repos, max: option(catalog)?.maxRepos ?? 1) {
       return problem
     }
@@ -287,13 +278,13 @@ struct SandboxChoices: Equatable {
     )
     switch sandboxes?.profiles[provider] {
     case .loaded(let page):
-      switch profileCheck(page, provider: provider, sandboxes: sandboxes) {
-      case .pending: return loading
-      case .failed: return failed
+      return switch profileCheck(page, provider: provider, sandboxes: sandboxes) {
+      case .pending: loading
+      case .failed: failed
       case .changed:
-        return "This profile changed or is unavailable. Choose a profile again before launching."
+        "This profile changed or is unavailable. Choose a profile again before launching."
       case .current:
-        return sandboxProfileProblem(
+        sandboxProfileProblem(
           page: page, provider: provider,
           selected: profile.map { Self.profile($0, provider: provider) })
       }
@@ -329,17 +320,17 @@ struct SandboxChoices: Equatable {
       }
     } ?? offered.first
   }
-  func target(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> SandboxTarget {
+  func target(_ catalog: CoreCatalog?) -> SandboxTarget {
     SandboxTarget(
       provider: option(catalog)?.provider, profile: chosenProfile(catalog),
       workspaces: composeSandboxWorkspaces(repos: repos))
   }
-  func chosenProfile(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> SandboxProfile? {
+  func chosenProfile(_ catalog: CoreCatalog?) -> SandboxProfile? {
     profileProvider(catalog).flatMap { provider in
       profile.map { Self.profile($0, provider: provider) }
     }
   }
-  func repositoriesState(_ catalog: OmnigentCoreFFI.CreationCatalog?, sandboxes: SandboxStore?)
+  func repositoriesState(_ catalog: CoreCatalog?, sandboxes: SandboxStore?)
     -> SandboxRepositoriesState
   {
     let github = catalog?.githubConnection == true ? sandboxes?.githubRepos : nil
@@ -351,9 +342,7 @@ struct SandboxChoices: Equatable {
       branches: (sandboxes?.branches ?? [:]).compactMapValues(\.value),
       problem: sandboxReposProblem(repos: repos, max: max))
   }
-  func profilesState(_ catalog: OmnigentCoreFFI.CreationCatalog?, sandboxes: SandboxStore?)
-    -> SandboxProfilesState?
-  {
+  func profilesState(_ catalog: CoreCatalog?, sandboxes: SandboxStore?) -> SandboxProfilesState? {
     guard let provider = profileProvider(catalog) else { return nil }
     let load = sandboxes?.profiles[provider]
     if let page = load?.value, !page.managedProviders.contains(provider) { return nil }
@@ -366,13 +355,11 @@ struct SandboxChoices: Equatable {
         profileCheck($0, provider: provider, sandboxes: sandboxes) == .changed
       } ?? false)
   }
-  func load(_ catalog: OmnigentCoreFFI.CreationCatalog?, sandboxes: SandboxStore) async {
+  func load(_ catalog: CoreCatalog?, sandboxes: SandboxStore) async {
     if catalog?.githubConnection == true { await sandboxes.loadGithubRepos() }
     if let provider = profileProvider(catalog) { await sandboxes.loadProfiles(provider) }
   }
-  func checkChosenProfile(_ catalog: OmnigentCoreFFI.CreationCatalog?, sandboxes: SandboxStore)
-    async
-  {
+  func checkChosenProfile(_ catalog: CoreCatalog?, sandboxes: SandboxStore) async {
     guard let provider = profileProvider(catalog), let profile,
       let page = sandboxes.profiles[provider]?.value,
       profileCheck(page, provider: provider, sandboxes: sandboxes) == .pending
@@ -397,9 +384,8 @@ struct SandboxChoices: Equatable {
     return SandboxProfilesActions(
       select: select,
       search: {
-        await sandboxes.searchProfiles(provider, text: $0).map(\.profiles).mapError {
-          FolderBrowseError(message: $0.message)
-        }
+        await sandboxes.searchProfiles(provider, text: $0).map(\.profiles).mapError(
+          FolderBrowseError.init)
       }, retry: asyncAction { await sandboxes.loadProfiles(provider) })
   }
   static func profile(_ option: SandboxProfileOption, provider: String) -> SandboxProfile {
@@ -411,14 +397,14 @@ struct SandboxChoices: Equatable {
 /// Settings › Show in agent pickers over the catalog.
 public enum PickerVisibilityAdapter {
   static func shown(
-    _ agents: [OmnigentCoreFFI.CreationAgent], selectedID: String?,
-    hidden: Set<String> = PickerVisibility.hidden()
-  ) -> [OmnigentCoreFFI.CreationAgent] {
+    _ agents: [CoreAgent], selectedID: String?, hidden: Set<String> = PickerVisibility.hidden()
+  ) -> [CoreAgent] {
     PickerVisibility.shown(agents, name: \.name, id: \.id, selectedID: selectedID, hidden: hidden)
   }
-  static func entries(_ catalog: OmnigentCoreFFI.CreationCatalog) -> [PickerVisibilityEntry] {
-    let ordered = NewSessionAdapter.agents(catalog, hostID: "").choices
-    let agents = catalog.agents.keyed(by: \.id)
+  static func entries(_ catalog: CoreCatalog) -> [PickerVisibilityEntry] {
+    let (ordered, agents) = (
+      NewSessionAdapter.agents(catalog, hostID: "").choices, catalog.agents.keyed(by: \.id)
+    )
     var seen: Set<String> = []
     return ordered.compactMap { choice in
       guard let agent = agents[choice.id], seen.insert(agent.name).inserted else { return nil }
@@ -453,11 +439,10 @@ enum WorkspaceActionsAdapter {
   static func openExternally(
     _ path: String,
     open: (URL) -> Bool = { OmnigentPlatform.ExternalURLOpener.openImmediately($0) },
-    report: @MainActor (String) -> Void
+    report: IDAction
   ) { if !open(URL(fileURLWithPath: path)) { report("Could not open \(path).") } }
   static func actions(
-    _ workspace: WorkspaceBrowserModel, mention: ((String) -> Void)?,
-    report: @escaping @MainActor (String) -> Void
+    _ workspace: WorkspaceBrowserModel, mention: ((String) -> Void)?, report: @escaping IDAction
   ) -> WorkspaceActions {
     var actions = WorkspaceActions(mention: mention)
     let source = workspace.source
@@ -534,26 +519,25 @@ struct WorkspaceFileExport {
 #if os(macOS)
   @MainActor enum WorkspaceFileSaver {
     static func save(
-      _ path: String, from source: any WorkspaceDataSource,
-      report: @escaping @MainActor (String) -> Void
+      _ path: String, from source: any WorkspaceDataSource, report: @escaping IDAction
     ) async {
       let panel = NSSavePanel()
-      (panel.nameFieldStringValue, panel.canCreateDirectories, panel.allowsOtherFileTypes) = (
-        WorkspaceFileExport.fileName(of: path), true, true
-      )
-      let response = await withCheckedContinuation { continuation in
+      panel.nameFieldStringValue = WorkspaceFileExport.fileName(of: path)
+      (panel.canCreateDirectories, panel.allowsOtherFileTypes) = (true, true)
+      let response = await withCheckedContinuation { done in
         if let window = NSApplication.shared.keyWindow {
-          panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+          panel.beginSheetModal(for: window) { done.resume(returning: $0) }
         } else {
-          panel.begin { continuation.resume(returning: $0) }
+          panel.begin { done.resume(returning: $0) }
         }
       }
-      guard response == .OK, let destination = panel.url else { return }
-      await download(path, from: source, to: destination, report: report)
+      if response == .OK, let destination = panel.url {
+        await download(path, from: source, to: destination, report: report)
+      }
     }
     static func download(
       _ path: String, from source: any WorkspaceDataSource, to destination: URL,
-      report: @escaping @MainActor (String) -> Void
+      report: @escaping IDAction
     ) async {
       let name = WorkspaceFileExport.fileName(of: path)
       let contents: WorkspaceFileContents
@@ -572,7 +556,7 @@ struct WorkspaceFileExport {
     private static var previewSource: PreviewSource?
     static func present(
       _ path: String, from source: any WorkspaceDataSource, as presentation: Presentation,
-      report: @escaping @MainActor (String) -> Void
+      report: @escaping IDAction
     ) async {
       let file: URL
       do {
@@ -605,11 +589,10 @@ struct WorkspaceFileExport {
         (previewSource, preview.dataSource) = (dataSource, dataSource)
         controller = preview
       }
-      if let popover = controller.popoverPresentationController {
+      if let pop = controller.popoverPresentationController {
         let bounds = presenter.view.bounds
-        (popover.sourceView, popover.permittedArrowDirections, popover.sourceRect) = (
-          presenter.view, [], CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
-        )
+        (pop.sourceView, pop.permittedArrowDirections) = (presenter.view, [])
+        pop.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
       }
       presenter.present(controller, animated: true)
     }

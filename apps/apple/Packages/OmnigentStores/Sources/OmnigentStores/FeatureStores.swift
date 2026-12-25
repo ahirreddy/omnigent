@@ -20,12 +20,10 @@ public import OmnigentCoreFFI
   init(core: ClientCore) { self.core = core }
   /// Reads both lists.
   public func load() async {
-    async let server: CreationLoad<[ManagedAgent]> = .fetch {
+    async let server: Load<[ManagedAgent]> = .fetch {
       try await self.core.managedAgents(mine: false)
     }
-    async let mine: CreationLoad<[ManagedAgent]> = .fetch {
-      try await self.core.managedAgents(mine: true)
-    }
+    async let mine: Load<[ManagedAgent]> = .fetch { try await self.core.managedAgents(mine: true) }
     if serverAgents.value == nil { serverAgents = .loading }
     if myAgents.value == nil { myAgents = .loading }
     (serverAgents, myAgents) = await (server, mine)
@@ -41,12 +39,12 @@ public import OmnigentCoreFFI
   /// Reads `agentID`'s configuration for editing.
   public func loadConfig(_ agentID: String) async {
     error = nil
-    await loadSlot(\.config) { try await $0.agentConfig(agentId: agentID) }
+    await load(\.config) { try await $0.agentConfig(agentId: agentID) }
   }
   /// Saves `edit` over the loaded configuration.
   @discardableResult public func save(_ edit: AgentConfigEdit) async -> Bool {
-    guard let current = config.value,
-      let saved = await write({ try await $0.updateAgentConfig(current: current, edit: edit) })
+    guard let cur = config.value,
+      let saved = await write({ try await $0.updateAgentConfig(current: cur, edit: edit) })
     else { return false }
     config = .loaded(saved)
     return true
@@ -72,7 +70,7 @@ public import OmnigentCoreFFI
   /// Clears the last failure and in-use notice.
   public func dismissMessages() { (error, inUseMessage) = (nil, nil) }
   private func write<Value>(_ body: (ClientCore) async throws -> Value) async -> Value? {
-    await performSaving(busy: \.isSaving, error: \.error, rejectIfBusy: true, body)
+    await save(busy: \.isSaving, error: \.error, reject: true, body)
   }
 }
 /// The review of what a newly connected host carries over.
@@ -104,9 +102,9 @@ public import OmnigentCoreFFI
         }
         phase = .connecting
       } catch {
-        let failure = coreError(error)
-        guard case .HttpStatus(409, _) = failure else {
-          phase = .failed(failure.message)
+        let err = coreError(error)
+        guard case .HttpStatus(409, _) = err else {
+          phase = .failed(err.message)
           return
         }
         phase = .checking
@@ -144,15 +142,15 @@ public import OmnigentCoreFFI
       (modelsGeneration, models) = (modelsGeneration + 1, .idle)
       return
     }
-    await loadSlot(\.models, generation: \.modelsGeneration) {
+    await load(\.models, gen: \.modelsGeneration) {
       try await $0.creationModels(agentId: agentID, hostId: hostID)
     }
   }
   /// Saves `settings`, keeping any other stored keys.
   public func save(_ settings: ProjectSettings, alwaysUseWorktree: Bool) async -> Bool {
     guard case .loaded = self.settings,
-      let saved = await performSaving(
-        busy: \.isSaving, error: \.saveError, rejectIfBusy: true,
+      let saved = await save(
+        busy: \.isSaving, error: \.saveError, reject: true,
         {
           try await $0.saveProjectSettings(
             project: project, settings: settings, alwaysUseWorktree: alwaysUseWorktree)
@@ -199,7 +197,7 @@ public import OmnigentCoreFFI
   init(core: ClientCore) { self.core = core }
   /// Loads `provider`'s profiles once (again after a failure).
   public func loadProfiles(_ provider: String) async {
-    await loadEntry(\.profiles, for: provider, options: .once) {
+    await load(\.profiles, provider, .once) {
       try await $0.sandboxProfiles(provider: provider, search: "", profileId: nil)
     }
   }
@@ -207,9 +205,8 @@ public import OmnigentCoreFFI
   public static func profileKey(provider: String, id: String) -> String { "\(provider)\n\(id)" }
   /// Looks `id` up by id, for its current revision.
   public func checkProfile(_ provider: String, id: String, force: Bool = false) async {
-    await loadEntry(
-      \.profileChecks, for: Self.profileKey(provider: provider, id: id),
-      options: force ? .skipIfLoading : .once
+    await load(
+      \.profileChecks, Self.profileKey(provider: provider, id: id), force ? .skipLoading : .once
     ) {
       try await $0.sandboxProfiles(provider: provider, search: "", profileId: id).profiles.first {
         $0.id == id
@@ -218,7 +215,7 @@ public import OmnigentCoreFFI
   }
   /// Reads `provider`'s profiles again, and each one looked up, after the server refused a launch.
   public func reloadProfiles(_ provider: String) async {
-    await loadEntry(\.profiles, for: provider) {
+    await load(\.profiles, provider) {
       try await $0.sandboxProfiles(provider: provider, search: "", profileId: nil)
     }
     let prefix = Self.profileKey(provider: provider, id: "")
@@ -230,23 +227,17 @@ public import OmnigentCoreFFI
   public func searchProfiles(_ provider: String, text: String) async -> Result<
     SandboxProfilePage, CoreError
   > {
-    await coreTry { try await $0.sandboxProfiles(provider: provider, search: text, profileId: nil) }
+    await tryCore { try await $0.sandboxProfiles(provider: provider, search: text, profileId: nil) }
   }
   /// Loads the caller's GitHub repositories once (again after a failure).
-  public func loadGithubRepos() async {
-    await loadSlot(\.githubRepos, options: .once) { try await $0.githubRepos() }
-  }
+  public func loadGithubRepos() async { await fetch(\.githubRepos, .once, Core.githubRepos) }
   /// Loads the branches of `fullName` (`owner/name`) once.
   public func loadBranches(_ fullName: String) async {
-    await loadEntry(\.branches, for: fullName, options: .once) {
-      try await $0.githubBranches(fullName: fullName)
-    }
+    await fetch(\.branches, fullName, .once, Core.githubBranches)
   }
   /// Loads what a fork of `sourceID` onto a new sandbox starts from.
   public func loadForkDefaults(_ sourceID: String) async {
-    await loadEntry(\.forkDefaults, for: sourceID, options: .skipIfLoaded) {
-      try await $0.forkSandboxDefaults(sourceId: sourceID)
-    }
+    await fetch(\.forkDefaults, sourceID, .skip, Core.forkSandboxDefaults)
   }
 }
 /// One session's sharing: its grants, and granting, changing and revoking access through the core.
@@ -277,12 +268,12 @@ public import OmnigentCoreFFI
   public var publicLevel: UInt8? { grants.value?.first { $0.userId == publicGrantee() }?.level }
   /// Reads the grants, the automation that keeps them.
   public func load() async {
-    await loadSlot(\.grants) {
-      let permissions = try await $0.sessionPermissions(sessionId: sessionID)
-      managedBy = permissions.managedBy
-      return permissions.grants
+    await load(\.grants) {
+      let perms = try await $0.sessionPermissions(sessionId: sessionID)
+      managedBy = perms.managedBy
+      return perms.grants
     }
-    await runCatching(error: \.workspaceFilesError) {
+    await run(error: \.workspaceFilesError) {
       workspaceFiles = try await $0.workspaceSharing(sessionId: sessionID)
     }
   }
@@ -313,7 +304,7 @@ public import OmnigentCoreFFI
     }
   }
   private func change(_ write: (ClientCore) async throws -> Void) async {
-    await performSaving(busy: \.isSaving, error: \.error) {
+    await save(busy: \.isSaving, error: \.error) {
       try await write($0)
       await load()
     }
@@ -337,27 +328,25 @@ public import OmnigentCoreFFI
   }
   /// Extension `extensionID`'s page at `route`.
   public func page(extensionID: String, route: String) -> (Extension, ExtensionPage)? {
-    guard let extensionItem = extensions.first(where: { $0.id == extensionID }),
-      let page = extensionItem.pages.first(where: { $0.route == route })
+    guard let ext = extensions.first(where: { $0.id == extensionID }),
+      let page = ext.pages.first(where: { $0.route == route })
     else { return nil }
-    return (extensionItem, page)
+    return (ext, page)
   }
   func belong(to owner: String) {
     guard owner != self.owner else { return }
-    (self.owner, generation, extensions, loadError, isLoading) = (
-      owner, generation + 1, [], nil, true
-    )
+    (self.owner, generation, extensions) = (owner, generation + 1, [])
+    (loadError, isLoading) = (nil, true)
   }
   /// Reads the catalog; the extensions last read stay until it answers.
   @discardableResult public func reload() async -> [Extension] {
-    let generation = generation
+    let gen = generation
     if extensions.isEmpty { isLoading = true }
-    defer { if generation == self.generation { isLoading = false } }
+    defer { if gen == generation { isLoading = false } }
     do {
       let read = try await core.extensions()
-      guard generation == self.generation else { return extensions }
-      (extensions, loadError) = (read, nil)
-    } catch { if generation == self.generation { loadError = coreError(error) } }
+      if gen == generation { (extensions, loadError) = (read, nil) }
+    } catch { if gen == generation { loadError = coreError(error) } }
     return extensions
   }
 }
@@ -400,8 +389,8 @@ public import OmnigentCoreFFI
   public func loadSkills(_ target: Target?, unavailable: String?) async {
     guard let target, unavailable == nil else {
       skillsTarget = nil
-      setIfChanged(on: self, \.skills, to: [])
-      setIfChanged(on: self, \.skillsNote, to: unavailable)
+      setIfChanged(self, \.skills, [])
+      setIfChanged(self, \.skillsNote, unavailable)
       return
     }
     guard target != skillsTarget else { return }
@@ -418,13 +407,12 @@ public import OmnigentCoreFFI
       let shown = catalog.skills.filter {
         offersWorkflows || !OmnigentCoreFFI.isWorkflowSkill(name: $0.name)
       }
-      (skills, skillsNote) = (
-        OmnigentCoreFFI.skillCommands(harness: target.harness, skills: shown),
-        String.skillsWarning(catalog.warnings)
-      )
+      skills = OmnigentCoreFFI.skillCommands(harness: target.harness, skills: shown)
+      skillsNote = String.skillsWarning(catalog.warnings)
     } catch {
-      guard skillsTarget == target else { return }
-      (skillsTarget, skills, skillsNote) = (nil, [], String.skillsUnavailable(error))
+      if skillsTarget == target {
+        (skillsTarget, skills, skillsNote) = (nil, [], String.skillsUnavailable(error))
+      }
     }
   }
   /// Lists the target's folder for the `@` mention being typed at the end of `draft`.
@@ -457,7 +445,7 @@ public import OmnigentCoreFFI
   /// Clears the tags after the session started.
   public func clearMentions() {
     mentionHistory.reset()
-    setIfChanged(on: self, \.mentions, to: [])
+    setIfChanged(self, \.mentions, [])
   }
   /// `text` with the tagged paths' marker lines ahead of it, worded for `harness`.
   public func message(_ text: String, harness: String?) -> String {
@@ -468,11 +456,8 @@ public import OmnigentCoreFFI
 /// A started session's `/mcp` panel.
 @Observable public final class McpPanelStore {
   struct Session: Equatable {
-    var agentID: String?
-    var harness: String?
-    var hostID: String?
+    var agentID, harness, hostID, parentID: String?
     var hostOnline = false
-    var parentID: String?
     init(_ settings: SessionSettings? = nil) {
       (agentID, harness, hostID) = (settings?.agentId, settings?.harness, settings?.hostId)
       (hostOnline, parentID) = (settings?.hostOnline == true, settings?.parentId)
@@ -536,9 +521,9 @@ public import OmnigentCoreFFI
       }
     } catch {
       guard scope == scopeID else { return }
-      let message = coreError(error).message
+      let msg = coreError(error).message
       reconnectFailure = ReconnectFailure(
-        name: name, message: message.isEmpty ? "Couldn\u{2019}t reconnect. Try again." : message)
+        name: name, message: msg.isEmpty ? "Couldn\u{2019}t reconnect. Try again." : msg)
     }
     guard scope == scopeID else { return }
     await load()
@@ -613,6 +598,7 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
   public func dismissError() { lastError = nil }
   /// Handles one request: claim, perform, post. Returns when it is finished.
   public func handle(_ request: BrowserActionRequest) async {
+    let (session, actionID) = (request.sessionId, request.actionId)
     let isDevTools = request.action.hasPrefix(Self.devToolsActionPrefix)
     guard let performer = isDevTools ? devToolsPerformer : self.performer else {
       if !isDevTools { record(request, .unhandled) }
@@ -622,40 +608,38 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
     do {
       guard
         case .claimed(let token) = try await core.claimBrowserAction(
-          sessionId: request.sessionId, actionId: request.actionId)
+          sessionId: session, actionId: actionID)
       else {
-        update(request.actionId) { $0.phase = .notClaimed }
+        update(actionID) { $0.phase = .notClaimed }
         return
       }
-      update(request.actionId) { $0.phase = .performing }
+      update(actionID) { $0.phase = .performing }
       let resultJSON: String
       if !isDevTools, let advancedToolsEnabled,
         let refusal = try await core.browserRelayRefusal(
-          sessionId: request.sessionId, action: request.action, argsJson: request.argsJson,
+          sessionId: session, action: request.action, argsJson: request.argsJson,
           advancedEnabled: advancedToolsEnabled())
       {
         resultJSON = try Self.failureJSON(FailureResult(error: refusal)).get()
       } else {
         let output: Data
         do { output = try await performer.perform(request) } catch {
-          let message = "The browser could not run \(request.action): \(error)"
-          update(request.actionId) { $0.performerError = message }
-          output = Data(try Self.failureJSON(FailureResult(error: message)).get().utf8)
+          let msg = "The browser could not run \(request.action): \(error)"
+          update(actionID) { $0.performerError = msg }
+          output = Data(try Self.failureJSON(FailureResult(error: msg)).get().utf8)
         }
-        guard let decoded = String(bytes: output, encoding: .utf8) else {
-          throw CoreError.Decode(message: "The browser action result is not UTF-8 JSON.")
-        }
+        guard let decoded = String(bytes: output, encoding: .utf8)
+        else { throw CoreError.Decode(message: "The browser action result is not UTF-8 JSON.") }
         resultJSON = decoded
       }
-      update(request.actionId) { $0.phase = .posting }
+      update(actionID) { $0.phase = .posting }
       let delivery = try await core.postBrowserActionResult(
-        sessionId: request.sessionId, actionId: request.actionId, claimToken: token,
-        resultJson: resultJSON)
-      update(request.actionId) { $0.phase = .delivered(delivery) }
+        sessionId: session, actionId: actionID, claimToken: token, resultJson: resultJSON)
+      update(actionID) { $0.phase = .delivered(delivery) }
     } catch {
-      let failure = coreError(error)
-      update(request.actionId) { $0.phase = .failed(failure) }
-      lastError = failure
+      let err = coreError(error)
+      update(actionID) { $0.phase = .failed(err) }
+      lastError = err
     }
   }
   static func failureJSON(_ failure: some Encodable) -> Result<String, CoreError> {
@@ -671,7 +655,7 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
     actions.appendCapped(BrowserActionRecord(request: request, phase: phase), limit: 50)
   }
   private func update(_ actionID: String, _ change: (inout BrowserActionRecord) -> Void) {
-    if let index = actions.lastIndex(where: { $0.id == actionID }) { change(&actions[index]) }
+    if let idx = actions.lastIndex(where: { $0.id == actionID }) { change(&actions[idx]) }
   }
 }
 extension ConnectionStore {

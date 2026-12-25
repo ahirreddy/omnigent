@@ -6,42 +6,39 @@ import OmnigentPlatform
 extension TranscriptTableRow {
   var systemNotice: Activity? {
     guard case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment,
-      !row.isStreaming, let activity = row.activity, activity.kind == .systemNotice
+      !row.isStreaming, let act = row.activity, act.kind == .systemNotice
     else { return nil }
-    return activity
+    return act
   }
 }
 #if os(iOS)
   import UIKit
 
+
   final class TranscriptCollectionTextView: TranscriptNativeCellView, TranscriptCollectionRowView {
-    let style: TranscriptCollectionTextStyle
-    private(set) var kind: TranscriptTableCellKind?
-    private(set) var message: TranscriptTableTextMessage?
-    private(set) var document: MessageTextDocument?
-    private(set) var runView: MessageTextRunView?
-    private(set) var prose: TranscriptCollectionLiveProse?
-    private(set) var figures: TranscriptCollectionFigures?
-    var messageStatus: TranscriptCollectionMessageStatus?
-    var actionFooter: TranscriptCollectionAnswerFooter?
-    var fileCards: TranscriptFileCards?
-    var promptButton: UIButton?
-    var mentionChips: TranscriptMentionChips?
-    var avatarView: TranscriptAvatarView?
-    let bubbleView = UIView()
-    var workedLabel: NativeLabel?
-    private(set) var frames: TranscriptCollectionTextFrames?
-    var sizeChanged: ((TranscriptCollectionTextView) -> Void)?
-    var drawingLanded: ((TranscriptCollectionTextView) -> Void)?
-    var cannotDraw: ((String) -> Void)?
-    var redrawPosition: ((String) -> Double?)?
+    let (style, bubbleView, linkWatcher): (TranscriptCollectionTextStyle, UIView, TranscriptLinkWatcher)
+    private(set) var (kind, message, document, runView, prose, figures, frames) = (
+      nil as TranscriptTableCellKind?, nil as TranscriptTableTextMessage?, nil as MessageTextDocument?, nil as MessageTextRunView?,
+      nil as TranscriptCollectionLiveProse?, nil as TranscriptCollectionFigures?, nil as TranscriptCollectionTextFrames?
+    )
+    var (
+      messageStatus, actionFooter, fileCards, promptButton, mentionChips, avatarView, workedLabel
+    ) = (
+      nil as TranscriptCollectionMessageStatus?, nil as TranscriptCollectionAnswerFooter?,
+      nil as TranscriptFileCards?, nil as UIButton?, nil as TranscriptMentionChips?,
+      nil as TranscriptAvatarView?, nil as NativeLabel?
+    )
+    var (sizeChanged, drawingLanded, cannotDraw, redrawPosition):
+      (
+        ((TranscriptCollectionTextView) -> Void)?, ((TranscriptCollectionTextView) -> Void)?,
+        ((String) -> Void)?, ((String) -> Double?)?
+      ) = (nil, nil, nil, nil)
     var awaitedWidth: CGFloat?
-    private var styleSerial = -1
-    private var shownRow: TranscriptTableRow?
-    private var typesetting: Task<Void, Never>?
-    let linkWatcher = TranscriptLinkWatcher()
+    private var (styleSerial, shownRow, typesetting) = (
+      -1, nil as TranscriptTableRow?, nil as Task<Void, Never>?
+    )
     init(style: TranscriptCollectionTextStyle) {
-      self.style = style
+      (self.style, bubbleView, linkWatcher) = (style, UIView(), TranscriptLinkWatcher())
       super.init(frame: .zero)
       bubbleView.isHidden = true
       bubbleView.setInteractionEnabled(false)
@@ -52,8 +49,7 @@ extension TranscriptTableRow {
     }
     required init?(coder: NSCoder) { nil }
     func detach<View: UIView>(_ slot: inout View?) {
-      guard detachView(&slot) else { return }
-      accessibilityElements = nil
+      if detachView(&slot) { accessibilityElements = nil }
     }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       figures?.prepareForMeasurement()
@@ -61,87 +57,79 @@ extension TranscriptTableRow {
       let isRestyle = next == shown && (styleSerial != style.serial || style.promptChanged(message))
       guard next != shown || isRestyle || runView?.isReleased == true else { return }
       if next == shown, !isRestyle, takeBitmapBack() { return }
-      guard let message = style.message(for: row, version: version) else {
+      guard let msg = style.message(for: row, version: version) else {
         releaseContent()
         return
       }
-      let isNewRow = next.id != shown?.id || next.version != shown?.version
-      let sameAnswer = shownRow?.id == row.id
+      let (isNewRow, sameAnswer) = (
+        next.id != shown?.id || next.version != shown?.version, shownRow?.id == row.id
+      )
       if !sameAnswer { runView?.endSelecting() }
       shownRow = row
       let keepEditor =
-        sameAnswer && prose != nil && message.supportsProseEditor
-        && (self.message?.row.isStreaming == true
-          || (prose?.textView.selectedRange.length ?? 0) > 0)
-      if message.usesProseEditor || keepEditor {
-        showProse(message, next: next, sameAnswer: sameAnswer, isRestyle: isRestyle)
+        sameAnswer && prose != nil && msg.supportsProseEditor
+        && (message?.row.isStreaming == true || (prose?.textView.selectedRange.length ?? 0) > 0)
+      if msg.usesProseEditor || keepEditor {
+        showProse(msg, next: next, sameAnswer: sameAnswer, isRestyle: isRestyle)
       } else {
-        showDrawing(message, row: row, next: next, isNewRow: isNewRow, isRestyle: isRestyle)
+        showDrawing(msg, row: row, next: next, isNewRow: isNewRow, isRestyle: isRestyle)
       }
     }
-    func adopt(_ document: MessageTextDocument, raster: MessageTextRaster) {
-      if let runView, document === self.document {
+    func adopt(_ doc: MessageTextDocument, raster: MessageTextRaster) {
+      if let runView, doc === document {
         if raster !== runView.raster { runView.show(raster) }
         return
       }
       runView?.endSelecting()
       detachView(&runView)
-      self.document = document
-      let view = MessageTextRunView(run: document.run, raster: raster)
-      view.chrome = document.chrome
+      document = doc
+      let view = MessageTextRunView(run: doc.run, raster: raster)
+      view.chrome = doc.chrome
       view.openURL = { [weak self] in self?.openLink($0) }
       view.copyFileCitation = { [weak self] in self?.style.environment.values?.copyFileCitation($0)
       }
       view.selectionActions = { [weak self] in self?.selectionMenu(for: $0, range: $1) ?? [] }
       view.accessibilityActions = { [weak self] in self?.messageAccessibilityActions() ?? [] }
-      view.makeChrome = { [weak self, weak document] block in
-        guard let self, let chrome = document?.chrome[block] else { return nil }
-        return makeChrome(chrome)
+      view.makeChrome = { [weak self, weak doc] blk in
+        guard let self, let palette = style.palette, let chrome = doc?.chrome[blk] else {
+          return nil
+        }
+        return switch chrome {
+        case .code(let code, let lang):
+          MessageTextCodeControls(
+            code: code, language: lang, palette: palette,
+            unwrap: { [style] in style.setCodeWrap(false) })
+        case .table(let tbl):
+          MessageTextTableControls(table: tbl, environment: style.environment, palette: palette)
+        }
       }
       view.refreshChrome()
       addSubview(view)
       runView = view
     }
-    private func makeChrome(_ chrome: MessageTextChrome) -> UIView? {
-      guard let palette = style.palette else { return nil }
-      return switch chrome {
-      case .code(let code, let language):
-        MessageTextCodeControls(
-          code: code, language: language, palette: palette, unwrap: style.unwrapCode)
-      case .table(let table):
-        MessageTextTableControls(table: table, environment: style.environment, palette: palette)
-      }
-    }
-    func layOut(
-      _ message: TranscriptTableTextMessage, document: MessageTextDocument,
-      raster: MessageTextRaster, width: CGFloat
-    ) {
-      let drawn = style.runSize(
-        raster.size, of: document, role: message.role, textWidth: raster.width)
-      let fit = min(1, style.textWidth(of: message, width: width) / max(1, raster.width))
-      let size = CGSize(width: drawn.width * fit, height: drawn.height * fit)
-      let figuresHeight = figures?.height ?? 0
+    func layOut(_ msg: TranscriptTableTextMessage, document doc: MessageTextDocument, raster: MessageTextRaster, width: CGFloat) {
+      let drawn = style.runSize(raster.size, of: doc, role: msg.role, textWidth: raster.width)
+      let fit = min(1, style.textWidth(of: msg, width: width) / max(1, raster.width))
+      let size = cgSize(drawn.width * fit, drawn.height * fit)
+      let figH = figures?.height ?? 0
       var frames = style.frames(
-        of: message, runSize: CGSize(width: size.width, height: size.height + figuresHeight),
-        width: width)
+        of: msg, runSize: cgSize(size.width, size.height + figH), width: width)
       frames.run.size = size
-      figures?.frame = CGRect(
-        x: frames.run.minX, y: frames.run.maxY, width: style.metrics(width: width).columnWidth,
-        height: figuresHeight)
+      figures?.frame = cgRect(
+        frames.run.minX, frames.run.maxY, style.metrics(width: width).columnWidth, figH)
       if let runView {
         let origin = frames.run.origin
         runView.transform = .identity
-        runView.frame = CGRect(
-          origin: origin, size: CGSize(width: raster.width, height: drawn.height))
+        runView.frame = CGRect(origin: origin, size: cgSize(raster.width, drawn.height))
         if fit < 1 {
           runView.transform = CGAffineTransform(scaleX: fit, y: fit)
-          runView.center = CGPoint(
-            x: origin.x + raster.width * fit / 2, y: origin.y + drawn.height * fit / 2)
+          runView.center = cgPoint(
+            origin.x + raster.width * fit / 2, origin.y + drawn.height * fit / 2)
         }
-        runView.touchWidth = message.role == .user ? drawn.width : nil
+        runView.touchWidth = msg.role == .user ? drawn.width : nil
       }
-      placeBubble(message, frames: frames)
-      placeMessageFooter(message, frames: &frames)
+      placeBubble(msg, frames: frames)
+      placeMessageFooter(msg, frames: &frames)
       self.frames = frames
       updateAccessibilityOrder()
       if flashingRowID != nil { flashView?.frame = flashFrame }
@@ -149,10 +137,10 @@ extension TranscriptTableRow {
     override func idealHeight(at width: CGFloat) -> CGFloat { frames?.height ?? 0 }
     func showAgain() {
       guard let shown, let row = shownRow else { return }
-      let previous = frames?.height ?? 0
+      let prev = frames?.height ?? 0
       self.shown = nil
       show(row, version: shown.version, width: shown.width)
-      if self.shown != nil, abs(previous - (frames?.height ?? 0)) >= 0.5 { sizeChanged?(self) }
+      if self.shown != nil, abs(prev - (frames?.height ?? 0)) >= 0.5 { sizeChanged?(self) }
     }
     func releaseContent() {
       typesetting?.cancel()
@@ -162,16 +150,15 @@ extension TranscriptTableRow {
       detachView(&runView)
       detachView(&prose)
       detach(&figures)
-      clearAvatar()
+      detach(&avatarView)
       clearMessageStrip()
-      clearPromptButton()
+      detach(&promptButton)
       clearActionFooter()
-      clearStatus()
+      detach(&messageStatus)
       (typesetting, document, awaitedWidth, message, shown, shownRow, frames) = (
         nil, nil, nil, nil, nil, nil, nil
       )
-      bubbleView.isHidden = true
-      workedLabel?.isHidden = true
+      (bubbleView.isHidden, workedLabel?.isHidden) = (true, true)
     }
     override func didLeaveScreen() {
       runView?.releaseBitmap()
@@ -184,198 +171,176 @@ extension TranscriptTableRow {
       return runView.restoreBitmap(document: document.serial)
     }
     override func attachmentChanged() {
-      if window == nil {
-        linkWatcher.stop()
-      } else {
-        linkWatcher.start(
-          attached: true, cited: message?.split.cited ?? [],
-          links: style.environment.values?.workspaceFileLinks)
-      }
+      linkWatcher.syncAttachment(
+        window != nil, cited: message?.split.cited ?? [],
+        links: style.environment.values?.workspaceFileLinks)
     }
   }
   extension TranscriptCollectionTextView {
-    private func showDrawing(
-      _ message: TranscriptTableTextMessage, row: TranscriptTableRow, next: TranscriptTableShown,
-      isNewRow: Bool, isRestyle: Bool
-    ) {
-      self.message = message
-      let (width, textWidth) = (next.width, style.textWidth(of: message, width: next.width))
-      detachView(&prose)
-      clearPromptButton()
-      let linked = linkWatcher.linkedPaths(
-        for: message.split.cited, links: style.environment.values?.workspaceFileLinks
-      ) { [weak self] recheck in
-        if recheck { self?.restartLinkCheck() }
-        self?.showAgain()
-      }
-      guard let document = style.document(for: message, linked: linked),
-        style.canDraw(document, width: textWidth),
-        let raster = drawing(
-          of: document, width: textWidth, rowID: row.id, standsIn: !isNewRow && !isRestyle),
-        raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing
-      else {
-        style.keepHosted(row.id, version: next.version)
-        releaseContent()
-        cannotDraw?(row.id)
-        return
-      }
-      let previous = frames?.height
-      (shown, kind, styleSerial) = (next, .text(row.kind), style.serial)
-      if isNewRow { restartLinkCheck() }
-      typesetting?.cancel()
-      typesetting = nil
-      if let run = message.runs.first, let ramp = style.style?.ramp {
-        let soFar = TranscriptCollectionTextStyle.typesetMath(run.inlineMath, ramp: ramp)
-        typesetting = TranscriptNativeTextStyle.typesetTask(
-          run.inlineMath.filter { soFar[$0] == nil }, ramp: ramp
-        ) { [weak self] in if self?.shown == next { self?.showAgain() } }
-      }
-      showFigures(message, shown: next, width: textWidth)
-      adopt(document, raster: raster)
-      layOut(message, document: document, raster: raster, width: width)
-      configureAccessibility(id: "message-\(message.row.id)", label: message.speaker)
-      runView?.accessibilityIdentifier =
-        message.role == .answer ? "message-text-\(message.row.id)" : nil
+    private func fallbackToHosted(_ target: TranscriptTableShown) {
+      style.keepHosted(target.id, version: target.version)
+      releaseContent()
+      cannotDraw?(target.id)
+    }
+    private func finishDisplay(_ msg: TranscriptTableTextMessage, previous: CGFloat?, isRestyle: Bool) {
+      a11y(id: "message-\(msg.row.id)", label: msg.speaker)
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
         sizeChanged?(self)
       }
+    }
+    private func showDrawing(
+      _ msg: TranscriptTableTextMessage, row: TranscriptTableRow, next: TranscriptTableShown, isNewRow: Bool, isRestyle: Bool
+    ) {
+      message = msg
+      let (width, textW) = (next.width, style.textWidth(of: msg, width: next.width))
+      detachView(&prose)
+      detach(&promptButton)
+      let linked = linkWatcher.linkedPaths(
+        for: msg.split.cited, links: style.environment.values?.workspaceFileLinks,
+        onChange: { [weak self] recheck in
+          if recheck { self?.restartLinkCheck() }
+          self?.showAgain()
+        })
+      guard let doc = style.document(for: msg, linked: linked),
+        style.canDraw(doc, width: textW),
+        let ras = drawing(
+          of: doc, width: textW, rowID: row.id, standsIn: !isNewRow && !isRestyle),
+        ras.size.height * ras.scale <= TranscriptCollectionTextStyle.tallestDrawing
+      else {
+        fallbackToHosted(next)
+        return
+      }
+      let prev = frames?.height
+      (shown, kind, styleSerial) = (next, .text(row.kind), style.serial)
+      if isNewRow { restartLinkCheck() }
+      typesetting?.cancel()
+      typesetting = nil
+      if let run = msg.runs.first, let ramp = style.style?.ramp {
+        let soFar = TranscriptCollectionTextStyle.typesetMath(run.inlineMath, ramp: ramp)
+        typesetting = TranscriptCollectionTextStyle.typesetTask(run.inlineMath.filter { soFar[$0] == nil }, ramp: ramp)
+        { [weak self] in if self?.shown == next { self?.showAgain() } }
+      }
+      if msg.hasTrailingFigures {
+        let view = mount(&figures) { TranscriptCollectionFigures(style: style) }
+        view.sizeChanged = { [weak self] in
+          guard let self, let msg = message, let shown, let doc = document,
+            let ras = runView?.raster
+          else { return }
+          let prev = frames?.height
+          layOut(msg, document: doc, raster: ras, width: shown.width)
+          if prev != frames?.height { sizeChanged?(self) }
+        }
+        view.show(msg, version: next.version, width: textW)
+      } else {
+        figures?.sizeChanged = nil
+        detach(&figures)
+      }
+      adopt(doc, raster: ras)
+      layOut(msg, document: doc, raster: ras, width: width)
+      runView?.accessibilityIdentifier = msg.role == .answer ? "message-text-\(msg.row.id)" : nil
+      finishDisplay(msg, previous: prev, isRestyle: isRestyle)
     }
     private func restartLinkCheck() {
       linkWatcher.restart(
         attached: window != nil, cited: message?.split.cited ?? [],
         links: style.environment.values?.workspaceFileLinks)
     }
-    private func showFigures(
-      _ message: TranscriptTableTextMessage, shown: TranscriptTableShown, width: CGFloat
-    ) {
-      guard message.hasTrailingFigures else {
-        detach(&figures)
-        return
-      }
-      let view = mount(&figures) {
-        let view = TranscriptCollectionFigures(style: style)
-        view.sizeChanged = { [weak self] in self?.figuresResized() }
-        return view
-      }
-      view.show(message, version: shown.version, width: width)
-    }
-    private func figuresResized() {
-      guard let message, let shown, let document, let raster = runView?.raster else { return }
-      let previous = frames?.height
-      layOut(message, document: document, raster: raster, width: shown.width)
-      if previous != frames?.height { sizeChanged?(self) }
-    }
-    private func showProse(
-      _ message: TranscriptTableTextMessage, next: TranscriptTableShown, sameAnswer: Bool,
-      isRestyle: Bool
-    ) {
-      let document = style.document(for: message)
-      guard document != nil || message.isPreparing else { return }
+    private func showProse(_ msg: TranscriptTableTextMessage, next: TranscriptTableShown, sameAnswer: Bool, isRestyle: Bool) {
+      let doc = style.document(for: msg)
+      guard doc != nil || msg.isPreparing else { return }
       let appends =
-        sameAnswer && styleSerial == style.serial && message.row.isStreaming
-        && self.message.map { $0.row.isStreaming && message.markdown.hasPrefix($0.markdown) }
-          == true
-      let previous = frames?.height
-      (self.message, shown, styleSerial, kind) = (
-        message, next, style.serial, .text(message.role == .user ? .userMessage : .answer)
+        sameAnswer && styleSerial == style.serial && msg.row.isStreaming
+        && message.map { $0.row.isStreaming && msg.markdown.hasPrefix($0.markdown) } == true
+      let prev = frames?.height
+      (message, shown, styleSerial, kind) = (
+        msg, next, style.serial, .text(msg.role == .user ? .userMessage : .answer)
       )
       linkWatcher.stop()
       runView?.endSelecting()
       detachView(&runView)
-      (awaitedWidth, bubbleView.isHidden) = (nil, true)
-      workedLabel?.isHidden = true
+      (awaitedWidth, bubbleView.isHidden, workedLabel?.isHidden) = (nil, true, true)
       detach(&figures)
-      if message.role == .answer {
-        clearAvatar()
+      if msg.role == .answer {
+        detach(&avatarView)
         clearMentions()
-        clearPromptButton()
+        detach(&promptButton)
         clearActionFooter()
       }
       let editor = mount(&prose) { TranscriptCollectionLiveProse(owner: self) }
-      self.document = document
+      document = doc
       editor.show(
-        message, document: document, width: style.textWidth(of: message, width: next.width),
+        msg, document: doc, width: style.textWidth(of: msg, width: next.width),
         sameAnswer: sameAnswer, appends: appends)
-      if message.role == .user {
-        frames = placeLongPrompt(message, editor: editor, width: next.width)
+      if msg.role == .user {
+        frames = placeLongPrompt(msg, editor: editor, width: next.width)
       } else {
         let metrics = style.metrics(width: next.width)
-        editor.frame.origin = CGPoint(x: metrics.columnX, y: 0)
+        editor.frame.origin = cgPoint(metrics.columnX, 0)
         frames = TranscriptCollectionTextFrames(
           role: .answer, runSize: editor.bounds.size, metrics: metrics, workedHeight: nil)
       }
-      configureAccessibility(id: "message-\(message.row.id)", label: message.speaker)
       if flashingRowID != nil { flashView?.frame = flashFrame }
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
-      if isRestyle, let previous, abs(previous - (frames?.height ?? 0)) >= 0.5 {
-        sizeChanged?(self)
-      }
+      finishDisplay(msg, previous: prev, isRestyle: isRestyle)
     }
-    func drawing(of document: MessageTextDocument, width: CGFloat, rowID: String, standsIn: Bool)
-      -> MessageTextRaster?
-    {
-      if let kept = style.keptRaster(for: document, width: width) {
+    func drawing(of doc: MessageTextDocument, width: CGFloat, rowID: String, standsIn: Bool) -> MessageTextRaster? {
+      if let kept = style.keptRaster(for: doc, width: width) {
         awaitedWidth = nil
         return kept
       }
-      if document === self.document, let own = standInDrawing() {
-        if abs(own.width - width) < 0.5 {
-          awaitedWidth = nil
-          return own
-        }
-        if standsIn,
-          style.redraw(
-            document, width: width, at: redrawPosition?(rowID) ?? 0,
-            landed: { [weak self, serial = document.serial] in
-              self?.redrawLanded($0, serial: serial)
-            })
-        {
-          awaitedWidth = width
-          return own
+      if doc === document, let runView {
+        let own =
+          runView.isReleased
+          ? MessageTextRasters.shared.raster(
+            for: MessageTextRasterKey(
+              document: doc.serial, width: runView.raster.width, scale: runView.raster.scale))
+          : runView.raster
+        if let own {
+          if abs(own.width - width) < 0.5 {
+            awaitedWidth = nil
+            return own
+          }
+          if standsIn,
+            style.redraw(
+              doc, width: width, at: redrawPosition?(rowID) ?? 0,
+              landed: { [weak self, serial = doc.serial] in self?.redrawLanded($0, serial: serial) }
+            )
+          {
+            awaitedWidth = width
+            return own
+          }
         }
       }
       awaitedWidth = nil
-      return style.raster(for: document, width: width)
+      return style.raster(for: doc, width: width)
     }
-    private func standInDrawing() -> MessageTextRaster? {
-      guard let runView, let document else { return nil }
-      guard runView.isReleased else { return runView.raster }
-      return MessageTextRasters.shared.raster(
-        for: MessageTextRasterKey(
-          document: document.serial, width: runView.raster.width, scale: runView.raster.scale))
-    }
-    private func redrawLanded(_ raster: MessageTextRaster, serial: UInt64) {
-      guard let awaitedWidth, abs(raster.width - awaitedWidth) < 0.5, let document,
+    private func redrawLanded(_ ras: MessageTextRaster, serial: UInt64) {
+      guard let awaitedWidth, abs(ras.width - awaitedWidth) < 0.5, let document,
         document.serial == serial, let message, let shown
       else { return }
       self.awaitedWidth = nil
-      guard raster.size.height * raster.scale <= TranscriptCollectionTextStyle.tallestDrawing else {
-        style.keepHosted(shown.id, version: shown.version)
-        releaseContent()
-        cannotDraw?(shown.id)
+      guard ras.size.height * ras.scale <= TranscriptCollectionTextStyle.tallestDrawing else {
+        fallbackToHosted(shown)
         return
       }
-      let previous = frames?.height ?? 0
-      adopt(document, raster: raster)
-      layOut(message, document: document, raster: raster, width: shown.width)
+      let prev = frames?.height ?? 0
+      adopt(document, raster: ras)
+      layOut(message, document: document, raster: ras, width: shown.width)
       if window == nil { runView?.releaseBitmap() }
-      if abs(previous - (frames?.height ?? 0)) >= 0.5 { drawingLanded?(self) }
+      if abs(prev - (frames?.height ?? 0)) >= 0.5 { drawingLanded?(self) }
     }
-    func placeBubble(_ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames)
-    {
+    func placeBubble(_ msg: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames) {
       bubbleView.isHidden = frames.bubble == nil
       if let bubble = frames.bubble {
-        let values = style.environment.values ?? NativeViewContext()
-        let tint = message.decoration.promptState?.color.resolve(in: values)
-        let dark = values.colorScheme == .dark
+        let app = msg.promptBubbleAppearance(in: style.environment.values ?? TabCtx())
         (bubbleView.frame, bubbleView.backgroundColor) = (bubble, style.bubble)
-        bubbleView.layer.borderColor = tint?.withAlphaComponent(dark ? 0.6 : 0.5).cgColor
-        bubbleView.layer.borderWidth = tint == nil ? 0 : 1.25
+        (bubbleView.layer.borderColor, bubbleView.layer.borderWidth) = (
+          app.border?.cgColor, app.borderWidth
+        )
       }
-      placeMessageStrip(message, frames: frames)
-      guard let author = message.avatar, let frame = frames.avatar else {
-        clearAvatar()
+      placeMessageStrip(msg, frames: frames)
+      guard let author = msg.avatar, let frame = frames.avatar else {
+        detach(&avatarView)
         return
       }
       let view = mount(&avatarView) { TranscriptAvatarView(frame: frame) }
@@ -383,12 +348,9 @@ extension TranscriptTableRow {
       view.show(author: author)
       view.accessibilityCustomActions = messageAccessibilityActions()
     }
-    func clearAvatar() { detach(&avatarView) }
-    func placeStatus(_ message: TranscriptTableTextMessage, in parent: UIView, column: CGRect)
-      -> CGFloat
-    {
-      guard let accessory = message.messageStatus else {
-        clearStatus()
+    func placeStatus(_ msg: TranscriptTableTextMessage, in parent: UIView, column: CGRect) -> CGFloat {
+      guard let acc = msg.messageStatus else {
+        detach(&messageStatus)
         return 0
       }
       let status = messageStatus ?? TranscriptCollectionMessageStatus()
@@ -396,106 +358,88 @@ extension TranscriptTableRow {
         (messageStatus, accessibilityElements) = (status, nil)
         parent.addSubview(status)
       }
-      status.show(accessory, message: message, style: style, column: column)
+      status.show(acc, message: msg, style: style, column: column)
       status.accessibilityCustomActions = messageAccessibilityActions()
       return status.frame.maxY - column.maxY
     }
-    func clearStatus() { detach(&messageStatus) }
     func placeLongPrompt(
-      _ message: TranscriptTableTextMessage, editor: TranscriptCollectionLiveProse, width: CGFloat
+      _ msg: TranscriptTableTextMessage, editor: TranscriptCollectionLiveProse, width: CGFloat
     ) -> TranscriptCollectionTextFrames {
-      let button = mount(&promptButton) {
-        let button = TouchPrimaryActionButton(type: .system)
-        button.titleLabel?.numberOfLines = 0
-        button.titleLabel?.lineBreakMode = .byWordWrapping
-        button.setPrimaryAction { [weak self] in
-          guard let self, let message, let fold = message.promptFold,
+      let btn = mount(&promptButton) {
+        let btn = TouchPrimaryActionButton(type: .system)
+        (btn.titleLabel?.numberOfLines, btn.titleLabel?.lineBreakMode) = (0, .byWordWrapping)
+        btn.setPrimaryAction { [weak self] in
+          guard let self, let msg = message, let fold = msg.promptFold,
             style.environment.unobservedValues?.isEnabled != false
           else { return }
-          style.disclosures.choice(message.row.id).isExpanded = fold == .collapsed
+          style.disclosures.choice(msg.row.id).isExpanded = fold == .collapsed
           style.disclosures.changed()
           showAgain()
         }
-        return button
+        return btn
       }
-      let (toggle, rtl) = (message.promptToggle, style.layoutDirection == .rightToLeft)
-      button.isEnabled = style.environment.unobservedValues?.isEnabled ?? true
-      button.identify(toggle?.collapses == false ? "user-prompt-show-more" : nil)
-      button.contentHorizontalAlignment = rtl ? .right : .left
-      button.titleLabel?.textAlignment = rtl ? .right : .left
-      button.titleLabel?.font = RoutingText.font(style)
-      button.setTitle(toggle?.title, for: .normal)
-      let textWidth = editor.bounds.width
-      let height = max(
+      let (toggle, rtl) = (msg.promptToggle, style.layoutDirection == .rightToLeft)
+      btn.isEnabled = style.environment.unobservedValues?.isEnabled ?? true
+      btn.identify(toggle?.collapses == false ? "user-prompt-show-more" : nil)
+      (btn.contentHorizontalAlignment, btn.titleLabel?.textAlignment, btn.titleLabel?.font) = (
+        rtl ? .right : .left, rtl ? .right : .left, RoutingText.font(style)
+      )
+      btn.setTitle(toggle?.title, for: .normal)
+      let textW = editor.bounds.width
+      let hgt = max(
         Theme.Control.target,
-        ceil(
-          button.titleLabel?.sizeThatFits(
-            CGSize(width: textWidth, height: .greatestFiniteMagnitude)
-          ).height ?? 0))
+        ceil(btn.titleLabel?.sizeThatFits(cgSize(textW, .greatestFiniteMagnitude)).height ?? 0))
       var frames = style.frames(
-        of: message,
-        runSize: CGSize(
-          width: textWidth, height: editor.bounds.height + Theme.Spacing.small + height),
-        width: width)
+        of: msg, runSize: cgSize(textW, editor.bounds.height + Gap.small + hgt), width: width)
       frames.run.size = editor.bounds.size
       editor.frame = frames.run
-      button.frame = CGRect(
-        x: frames.run.minX, y: frames.run.maxY + Theme.Spacing.small, width: textWidth,
-        height: height)
-      placeBubble(message, frames: frames)
-      placeMessageFooter(message, frames: &frames)
+      btn.frame = cgRect(frames.run.minX, frames.run.maxY + Gap.small, textW, hgt)
+      placeBubble(msg, frames: frames)
+      placeMessageFooter(msg, frames: &frames)
       updateAccessibilityOrder()
       return frames
     }
-    func clearPromptButton() { detach(&promptButton) }
-    func placeMessageFooter(
-      _ message: TranscriptTableTextMessage, frames: inout TranscriptCollectionTextFrames
-    ) {
-      if message.messageStatus != nil || messageStatus != nil {
-        var column = frames.content
-        if frames.bubble == nil { column.size.height = frames.strip?.maxY ?? frames.run.maxY }
-        let extra = placeStatus(message, in: self, column: column)
+    func placeMessageFooter(_ msg: TranscriptTableTextMessage, frames: inout TranscriptCollectionTextFrames) {
+      if msg.messageStatus != nil || messageStatus != nil {
+        var col = frames.content
+        if frames.bubble == nil { col.size.height = frames.strip?.maxY ?? frames.run.maxY }
+        let extra = placeStatus(msg, in: self, column: col)
         frames.worked?.origin.y += extra
         frames.content.size.height += extra
-        frames.height = ceil(frames.content.maxY + Theme.Spacing.row)
+        frames.height = ceil(frames.content.maxY + Gap.row)
       }
-      if let workedFor = message.decoration.workedFor, let frame = frames.worked {
-        let label = mount(&workedLabel) {
-          let label = NativeLabel("", secondary: true)
-          label.configureAccessibility(id: "worked-for")
-          return label
+      if let worked = msg.decoration.workedFor, let frame = frames.worked {
+        let lbl = mount(&workedLabel) {
+          let lbl = NativeLabel("", secondary: true)
+          lbl.a11y(id: "worked-for")
+          return lbl
         }
-        (label.font, label.text, label.frame, label.isHidden) = (
-          style.captionFont, TurnElapsed.worked(workedFor), frame, false
+        (lbl.font, lbl.text, lbl.frame, lbl.isHidden) = (
+          style.captionFont, TurnElapsed.worked(worked), frame, false
         )
-        label.accessibilityCustomActions = messageAccessibilityActions()
+        lbl.accessibilityCustomActions = messageAccessibilityActions()
       } else {
         workedLabel?.isHidden = true
       }
-      let awaiting = message.row.awaitingAgentSince != nil
-      let hasPromptState = message.role == .user && message.decoration.promptState != nil
-      guard
-        awaiting || hasPromptState || (message.role == .answer && message.decoration.showsActions)
+      let awaiting = msg.row.awaitingAgentSince != nil
+      let hasPromptState = msg.role == .user && msg.decoration.promptState != nil
+      guard awaiting || hasPromptState || (msg.role == .answer && msg.decoration.showsActions)
       else {
         clearActionFooter()
         return
       }
       setPromptOpacity(awaiting ? 0.9 : 1)
-      let footer = mount(&actionFooter) {
-        let footer = TranscriptCollectionAnswerFooter(style: style)
-        footer.sizeChanged = { [weak self] in self?.showAgain() }
-        return footer
-      }
-      let height = footer.show(
-        message.row, decoration: message.decoration, width: frames.content.width)
-      let gap = (awaiting || hasPromptState) ? Theme.Spacing.extraSmall : Theme.Spacing.small
-      footer.frame = CGRect(
-        x: frames.content.minX, y: frames.content.maxY + gap, width: frames.content.width,
-        height: height)
+      let footer = mount(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
+      footer.sizeChanged = { [weak self] in self?.showAgain() }
+      let hgt = footer.show(msg.row, decoration: msg.decoration, width: frames.content.width)
+      let gap = (awaiting || hasPromptState) ? Gap.extraSmall : Gap.small
+      footer.frame = cgRect(
+        frames.content.minX, frames.content.maxY + gap, frames.content.width, hgt)
       frames.content.size.height = footer.frame.maxY
-      frames.height = ceil(frames.content.maxY + Theme.Spacing.row)
+      frames.height = ceil(frames.content.maxY + Gap.row)
     }
     func clearActionFooter() {
+      actionFooter?.sizeChanged = nil
       actionFooter?.clearSubmission()
       detach(&actionFooter)
       setPromptOpacity(1)
@@ -509,51 +453,47 @@ extension TranscriptTableRow {
   extension TranscriptCollectionTextView: TranscriptFlashRow,
     UIContextMenuInteractionDelegate, TranscriptCollectionMessageActions
   {
-    var flashFrame: CGRect {
-      (frames?.content ?? .zero).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
-    }
+    var flashFrame: CGRect { (frames?.content ?? .zero).insetBy(dx: -Gap.small, dy: -Gap.small) }
     var actionRow: Row? { message?.row }
-    var selectionDocument: NSAttributedString? { document?.text }
+    var selectionDocument: AttrStr? { document?.text }
     func endMessageSelection() {
       runView?.endSelecting()
       prose?.endSelecting()
     }
     func updateAccessibilityOrder() {
-      let prompt = message?.role == .user
-      let strip = fileCards as UIView? ?? mentionChips
+      let (prompt, strip) = (message?.role == .user, fileCards as UIView? ?? mentionChips)
       guard
         strip != nil || actionFooter != nil || messageStatus != nil || promptButton != nil
           || figures != nil || avatarView != nil
       else { return }
-      let elements: [UIView?] = [
+      let elems: [UIView?] = [
         prompt ? strip : nil, runView, prose, promptButton, avatarView, figures,
         prompt ? nil : strip, messageStatus, workedLabel, actionFooter,
       ]
-      accessibilityElements = elements.compactMap { $0 }.filter { !$0.isHidden }
+      accessibilityElements = elems.compactMap { $0 }.filter { !$0.isHidden }
     }
     func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation loc: CGPoint
     ) -> UIContextMenuConfiguration? {
-      if let fileCards, let menu = fileCards.menu(at: convert(location, to: fileCards)) {
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+      func menuConfig(_ build: @escaping @MainActor () -> UIMenu?) -> UIContextMenuConfiguration {
+        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in build() }
+      }
+      if let fileCards, let menu = fileCards.menu(at: convert(loc, to: fileCards)) {
+        return menuConfig { menu }
       }
       if let runView, let copy = style.environment.values?.copyFileCitation {
-        let point = runView.textPoint(convert(location, to: runView))
-        if let path = runView.raster.fileAreas.first(where: { $0.rect.contains(point) })?.path {
-          return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            UIMenu(children: [FileCitationMenu.action { copy(path) }])
-          }
+        let pos = runView.textPoint(convert(loc, to: runView))
+        if let path = runView.raster.fileAreas.first(where: { $0.rect.contains(pos) })?.path {
+          return menuConfig { UIMenu(children: [FileCitationMenu.action { copy(path) }]) }
         }
       }
-      guard message != nil, !isOnText(location) else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-        self.map { UIMenu(children: $0.messageMenu()) }
-      }
-    }
-    func isOnText(_ point: CGPoint) -> Bool {
-      if let prose { return prose.textView.frame.contains(convert(point, to: prose)) }
-      guard let runView, let frames else { return false }
-      return CGRect(origin: runView.frame.origin, size: frames.run.size).contains(point)
+      let onText =
+        prose.map { $0.textView.frame.contains(convert(loc, to: $0)) }
+        ?? (runView.flatMap { run in
+          frames.map { CGRect(origin: run.frame.origin, size: $0.run.size).contains(loc) }
+        } ?? false)
+      guard message != nil, !onText else { return nil }
+      return menuConfig { [weak self] in self.map { UIMenu(children: $0.messageMenu()) } }
     }
   }
   @MainActor protocol TranscriptCollectionMessageActions: TranscriptCollectionRowView
@@ -570,90 +510,79 @@ extension TranscriptTableRow {
       return UIAction { [weak self] _ in self?.openLink(url) }
     }
     func selectionEditMenu(
-      for range: NSRange, in text: NSAttributedString?, suggestedActions: [UIMenuElement]
+      for range: NSRange, in text: AttrStr?, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
       guard let text, range.length > 0 else { return nil }
       return UIMenu.insertingInline(
         selectionMenu(for: text.messageCopyText(in: range), range: range), into: suggestedActions)
     }
+    private static func uiAction(
+      _ title: String, _ symbol: String, _ perform: @escaping @MainActor () -> Void
+    ) -> UIAction {
+      UIAction(title: title, image: NativeImage.symbol(symbol)) { _ in perform() }
+    }
+    private static func menuAction(_ item: MessageActionItem) -> UIAction {
+      let act = uiAction(item.menuTitle, item.systemImage, item.perform)
+      if let reason = item.unavailableReason {
+        (act.attributes, act.subtitle) = (.disabled, reason)
+      }
+      return act
+    }
     func messageMenu() -> [UIMenuElement] {
-      guard let row = actionRow, let values = style.environment.values else { return [] }
-      let (actions, copy) = (values.conversationActions, values.copyWithConfirmation)
+      guard let row = actionRow, let ctx = style.environment.values else { return [] }
+      let (actions, copy) = (ctx.conversationActions, ctx.copyWithConfirmation)
+      func inline(_ items: [UIMenuElement]) -> UIMenu {
+        UIMenu(options: .displayInline, children: items)
+      }
       var sections: [UIMenuElement] = []
       let quotes = MessageActionItem.quoteItems(for: row, actions: actions).map(Self.menuAction)
       let across = quoteAction()
       if !quotes.isEmpty || across != nil {
-        sections.append(
-          UIMenu(options: .displayInline, children: quotes + [across].compactMap { $0 }))
+        sections.append(inline(quotes + [across].compactMap { $0 }))
       }
-      var main: [UIMenuElement] = MessageActionItem.items(for: row, actions: actions, copy: copy)
-        .map(Self.menuAction)
-      let text = row.text
-      let share = UIAction(title: "Share", image: NativeImage.symbol("square.and.arrow.up")) {
-        [weak self] _ in
+      let (text, id) = (row.text, row.id)
+      let share = Self.uiAction("Share", "square.and.arrow.up") { [weak self] in
         self?.presentFromFront(
           UIActivityViewController(activityItems: [text], applicationActivities: nil))
       }
       if text.isEmpty { share.attributes = .disabled }
-      main.append(share)
-      sections.append(UIMenu(options: .displayInline, children: main))
-      let id = row.id
-      sections.append(
-        UIMenu(
-          options: .displayInline,
-          children: [
-            UIAction(title: "Copy Message ID", image: NativeImage.symbol("number")) { _ in
-              copy(id, confirmation: "Message ID copied")
-            }
-          ]))
-      return sections
-    }
-    private static func menuAction(_ item: MessageActionItem) -> UIAction {
-      let perform = item.perform
-      let action = UIAction(title: item.menuTitle, image: NativeImage.symbol(item.systemImage)) {
-        _ in perform()
+      let main: [UIMenuElement] =
+        MessageActionItem.items(for: row, actions: actions, copy: copy).map(Self.menuAction) + [share]
+      let copyID = Self.uiAction("Copy Message ID", "number") {
+        copy(id, confirmation: "Message ID copied")
       }
-      if let reason = item.unavailableReason {
-        (action.attributes, action.subtitle) = (.disabled, reason)
-      }
-      return action
+      return sections + [inline(main), inline([copyID])]
     }
     private func quoteAction(range: NSRange? = nil) -> UIAction? {
       guard let id = shown?.id, let select = style.environment.values?.selectAcrossMessages else {
         return nil
       }
-      return UIAction(
-        title: TranscriptQuotePicker.actionTitle, image: NativeImage.symbol("text.cursor")
-      ) { [weak self] _ in
-        guard let self, self.shown?.id == id else { return }
-        let selection = range.flatMap { range in
-          selectionDocument.map { TranscriptQuoteAnchor(document: $0, range: range) }
+      return Self.uiAction(TranscriptQuotePicker.actionTitle, "text.cursor") { [weak self] in
+        guard let self, shown?.id == id else { return }
+        let sel = range.flatMap { rng in
+          selectionDocument.map { TranscriptQuoteAnchor(document: $0, range: rng) }
         }
-        select(id, selection)
+        select(id, sel)
       }
     }
     func selectionMenu(for selected: String, range: NSRange) -> [UIMenuElement] {
-      guard let values = style.environment.values else { return [] }
-      let actions = values.conversationActions
-      var own: [UIMenuElement] = []
-      if let reply = actions.replyWithSelection {
-        own.append(
-          UIAction(title: "Reply", image: NativeImage.symbol("arrowshape.turn.up.left")) {
-            [weak self] _ in
+      guard let ctx = style.environment.values else { return [] }
+      let actions = ctx.conversationActions
+      func selAction(_ title: String, _ symbol: String, _ perform: (@MainActor (String) -> Void)?)
+        -> UIAction?
+      {
+        perform.map { run in
+          Self.uiAction(title, symbol) { [weak self] in
             self?.endMessageSelection()
-            reply(selected)
-          })
+            run(selected)
+          }
+        }
       }
-      if let ask = actions.askInSideChat {
-        own.append(
-          UIAction(
-            title: "Ask in Side Chat", image: NativeImage.symbol("bubble.left.and.bubble.right")
-          ) { [weak self] _ in
-            self?.endMessageSelection()
-            ask(selected)
-          })
-      }
-      if let across = quoteAction(range: range) { own.append(across) }
+      var own: [UIMenuElement] = [
+        selAction("Reply", "arrowshape.turn.up.left", actions.replyWithSelection),
+        selAction("Ask in Side Chat", "bubble.left.and.bubble.right", actions.askInSideChat),
+        quoteAction(range: range),
+      ].compactMap { $0 }
       let menu = messageMenu()
       if !menu.isEmpty {
         own.append(
@@ -662,32 +591,29 @@ extension TranscriptTableRow {
       return own
     }
     func messageAccessibilityActions() -> [UIAccessibilityCustomAction] {
-      guard let row = actionRow, let values = style.environment.values else { return [] }
-      let actions = values.conversationActions
-      let items =
-        MessageActionItem.items(for: row, actions: actions, copy: values.copyWithConfirmation)
-        .filter { $0.unavailableReason == nil }
-        + MessageActionItem.quoteItems(for: row, actions: actions)
-      var result = items.map { item in
-        let perform = item.perform
-        return UIAccessibilityCustomAction(name: item.title) { _ in
-          perform()
+      guard let row = actionRow, let ctx = style.environment.values else { return [] }
+      let actions = ctx.conversationActions
+      func custom(_ title: String, _ run: @escaping @MainActor () -> Void)
+        -> UIAccessibilityCustomAction
+      {
+        UIAccessibilityCustomAction(name: title) { _ in
+          run()
           return true
         }
       }
-      if let select = values.selectAcrossMessages, let id = shown?.id {
-        result.append(
-          UIAccessibilityCustomAction(name: TranscriptQuotePicker.actionTitle) { _ in
-            select(id, nil)
-            return true
-          })
+      let items =
+        MessageActionItem.items(for: row, actions: actions, copy: ctx.copyWithConfirmation).filter {
+          $0.unavailableReason == nil
+        } + MessageActionItem.quoteItems(for: row, actions: actions)
+      var result = items.map { custom($0.title, $0.perform) }
+      if let select = ctx.selectAcrossMessages, let id = shown?.id {
+        result.append(custom(TranscriptQuotePicker.actionTitle) { select(id, nil) })
       }
       return result
     }
   }
   final class TranscriptCollectionMessageStatus: UIView {
-    private let image = NativeIcon()
-    private let label = NativeLabel("", secondary: true)
+    private let (image, label) = (NativeIcon(), NativeLabel("", secondary: true))
     init() {
       super.init(frame: .zero)
       configureAccessibility(role: .staticText, isElement: true)
@@ -695,27 +621,24 @@ extension TranscriptTableRow {
     }
     required init?(coder: NSCoder) { nil }
     func show(
-      _ accessory: TranscriptTableAccessory, message: TranscriptTableTextMessage,
-      style: TranscriptCollectionTextStyle, column: CGRect
+      _ acc: TranscriptTableAccessory, message msg: TranscriptTableTextMessage, style: TranscriptCollectionTextStyle, column: CGRect
     ) {
-      guard
-        let info = TranscriptStatusPresentation(
-          accessory, rowID: message.row.id, locale: style.locale)
+      guard let info = TranscriptStatusPresentation(acc, rowID: msg.row.id, locale: style.locale)
       else { return }
       label.value = info.title
-      configureAccessibility(id: info.identifier, label: info.title)
-      let values = style.environment.values ?? NativeViewContext()
-      let baseFont = info.isInterrupted ? RoutingText.font(style) : style.captionFont
-      let resolvedFont: UIFont =
-        values.legibilityWeight == .bold
-        ? .systemFont(ofSize: baseFont.pointSize, weight: .semibold)
-        : (info.isEmphasized ? .systemFont(ofSize: baseFont.pointSize, weight: .medium) : baseFont)
-      let tint = info.tint?.resolve(in: values) ?? .secondaryLabel
-      (label.font, label.textColor, image.tintColor) = (resolvedFont, tint, tint)
+      a11y(id: info.identifier, label: info.title)
+      let ctx = style.environment.values ?? TabCtx()
+      let base = info.isInterrupted ? RoutingText.font(style) : style.captionFont
+      let font: UIFont =
+        ctx.legibilityWeight == .bold
+        ? .systemFont(ofSize: base.pointSize, weight: .semibold)
+        : (info.isEmphasized ? .systemFont(ofSize: base.pointSize, weight: .medium) : base)
+      let tint = info.tint?.resolve(in: ctx) ?? .secondaryLabel
+      (label.font, label.textColor, image.tintColor) = (font, tint, tint)
       image.image = UIImage(
-        systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(font: resolvedFont))
+        systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
       layout(
-        in: column, prompt: message.role == .user, interrupted: info.isInterrupted,
+        in: column, prompt: msg.role == .user, interrupted: info.isInterrupted,
         rtl: style.layoutDirection == .rightToLeft)
     }
     private func layout(in column: CGRect, prompt: Bool, interrupted: Bool, rtl: Bool) {
@@ -724,45 +647,41 @@ extension TranscriptTableRow {
         originX: 0, width: column.width, glyphWidth: glyph.width, rightToLeft: rtl)
       let reserved =
         interrupted
-        ? column.width - indent.captionWidth
-        : min(column.width, ceil(glyph.width) + Theme.Spacing.small)
-      let available = column.width - reserved
-      let measured = label.sizeThatFits(
-        CGSize(width: max(1, available), height: .greatestFiniteMagnitude))
-      let (textWidth, height) = (
-        min(available, ceil(measured.width)), ceil(max(glyph.height, measured.height))
+        ? column.width - indent.captionWidth : min(column.width, ceil(glyph.width) + Gap.small)
+      let avail = column.width - reserved
+      let measured = label.sizeThatFits(cgSize(max(1, avail), .greatestFiniteMagnitude))
+      let (textW, hgt) = (
+        min(avail, ceil(measured.width)), ceil(max(glyph.height, measured.height))
       )
-      let width = reserved + textWidth
-      let gap = prompt ? Theme.Spacing.extraSmall : Theme.Spacing.small
-      frame = CGRect(
-        x: (prompt ? rtl : !rtl) ? column.minX : column.maxX - width, y: column.maxY + gap,
-        width: width, height: height)
+      let wid = reserved + textW
+      frame = cgRect(
+        (prompt ? rtl : !rtl) ? column.minX : column.maxX - wid,
+        column.maxY + (prompt ? Gap.extraSmall : Gap.small), wid, hgt)
       image.frame = CGRect.rtl(
-        leading: 0, top: 0, width: interrupted ? indent.glyphWidth : min(glyph.width, width),
-        height: height, in: width, rtl: rtl)
+        leading: 0, top: 0, width: interrupted ? indent.glyphWidth : min(glyph.width, wid),
+        height: hgt, in: wid, rtl: rtl)
       label.align(rtl ? .right : .left)
       label.frame = CGRect.rtl(
-        leading: reserved, top: 0, width: textWidth, height: height, in: width, rtl: rtl)
+        leading: reserved, top: 0, width: textW, height: hgt, in: wid, rtl: rtl)
     }
   }
   final class TranscriptCollectionAnswerFooter: UIView {
-    private typealias Inputs = (values: NativeViewContext?, submission: PendingSubmission?)
-    private let style: TranscriptCollectionTextStyle
-    private let caption = NativeLabel("", secondary: true)
-    private let timestamp = NativeLabel("", secondary: true)
-    private var buttons: [MessageActionItem.Kind: AnswerActionButton] = [:]
-    private var row: Row?
-    private var decoration = MessageDecoration()
-    private var columnWidth: CGFloat = 0
-    private let changes = NativeObservation()
-    private var submitButton: TouchPrimaryActionButton?
+    private let (style, caption, timestamp, changes):
+      (TranscriptCollectionTextStyle, NativeLabel, NativeLabel, NativeObservation)
+    private var (buttons, row, decoration, columnWidth, submitButton) = (
+      [:] as [MessageActionItem.Kind: AnswerActionButton], nil as Row?, MessageDecoration(), CGFloat(0),
+      nil as TouchPrimaryActionButton?
+    )
     var sizeChanged: (() -> Void)?
     init(style: TranscriptCollectionTextStyle) {
-      self.style = style
+      (self.style, caption, timestamp, changes) = (
+        style, NativeLabel("", secondary: true), NativeLabel("", secondary: true),
+        NativeObservation()
+      )
       super.init(frame: .zero)
-      for label in [caption, timestamp] {
-        label.numberOfLines = 0
-        addSubview(label)
+      for lbl in [caption, timestamp] {
+        lbl.numberOfLines = 0
+        addSubview(lbl)
       }
     }
     required init?(coder: NSCoder) { nil }
@@ -778,45 +697,41 @@ extension TranscriptTableRow {
     fileprivate func clearSubmission() { detachView(&submitButton) }
     private func refresh() -> CGFloat {
       guard let row else { return 0 }
-      let read: @MainActor () -> Inputs = { [style] in
-        let values = style.environment.values
-        let submission =
-          row.awaitingAgentSince == nil
-          ? nil : values?.conversationActions.pendingSubmission?(row.id)
-        return (values, submission)
+      let read: @MainActor () -> (values: TabCtx?, submission: PendingSubmission?) = { [style] in
+        let ctx = style.environment.values
+        return (
+          ctx,
+          row.awaitingAgentSince == nil ? nil : ctx?.conversationActions.pendingSubmission?(row.id)
+        )
       }
       guard window != nil else { return render(row, read()) }
-      var initialHeight: CGFloat?
+      var initH: CGFloat?
       changes.start(read) { [weak self] state in
         guard let self else { return }
-        let height = render(row, state)
-        if initialHeight == nil {
-          initialHeight = height
-        } else if height != bounds.height {
-          sizeChanged?()
-        }
+        let hgt = render(row, state)
+        if initH == nil { initH = hgt } else if hgt != bounds.height { sizeChanged?() }
       }
-      return initialHeight ?? 0
+      return initH ?? 0
     }
-    private func render(_ row: Row, _ state: Inputs) -> CGFloat {
+    private func render(_ row: Row, _ state: (values: TabCtx?, submission: PendingSubmission?)) -> CGFloat {
       configureSubmission(state.submission, id: row.id, enabled: state.values?.isEnabled == true)
-      guard let values = state.values else { return 0 }
+      guard let ctx = state.values else { return 0 }
       let showsActions = decoration.showsActions || row.awaitingAgentSince != nil
       let items =
         showsActions
         ? MessageActionItem.items(
-          for: row, actions: values.conversationActions, copy: values.copyWithConfirmation) : []
+          for: row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation) : []
       for kind in buttons.keys where !items.contains(where: { $0.kind == kind }) {
         buttons.removeValue(forKey: kind)?.removeFromSuperview()
       }
       var controls: [UIView] = items.map { item in
-        let button = buttons[item.kind] ?? AnswerActionButton(type: .system)
-        if button.superview == nil {
-          buttons[item.kind] = button
-          addSubview(button)
+        let btn = buttons[item.kind] ?? AnswerActionButton(type: .system)
+        if btn.superview == nil {
+          buttons[item.kind] = btn
+          addSubview(btn)
         }
-        button.show(item, font: style.captionFont, enabled: values.isEnabled)
-        return button
+        btn.show(item, font: style.captionFont, enabled: ctx.isEnabled)
+        return btn
       }
       let stamp = (decoration.timestamp ?? row.awaitingAgentSince).map {
         MessageTimestamp.format($0, now: Date())
@@ -824,143 +739,133 @@ extension TranscriptTableRow {
       (timestamp.font, timestamp.text) = (style.captionFont, showsActions ? stamp : nil)
       timestamp.isHidden = timestamp.text == nil
       if !timestamp.isHidden { controls.append(timestamp) }
-      let rtl = values.layoutDirection == .rightToLeft
+      let rtl = ctx.layoutDirection == .rightToLeft
       configureCaption(
         for: row, stamp: stamp, rtl: rtl, reason: state.submission?.unavailableReason)
       setAccessibleElements(
         ([caption.isHidden ? nil : caption, submitButton] as [NativeView?]).compactMap { $0 }
           + controls)
-      let isPromptStatus =
+      let pending =
         row.awaitingAgentSince != nil || (row.role == .user && decoration.promptState != nil)
-      return place(controls, rtl: rtl, pending: isPromptStatus)
+      return place(controls, rtl: rtl, pending: pending)
     }
     private func configureSubmission(_ offer: PendingSubmission?, id: String, enabled: Bool) {
       guard let offer else {
         clearSubmission()
         return
       }
-      let button = mount(&submitButton) {
-        let button = TouchPrimaryActionButton(type: .system)
-        button.titleLabel?.numberOfLines = 0
-        button.titleLabel?.lineBreakMode = .byWordWrapping
-        button.titleLabel?.textAlignment = .center
-        button.isPointerInteractionEnabled = true
-        button.setPrimaryAction { [weak self, weak button] in if let button { self?.submit(button) }
-        }
-        return button
+      let btn = mount(&submitButton) {
+        let btn = TouchPrimaryActionButton(type: .system)
+        (btn.titleLabel?.numberOfLines, btn.titleLabel?.lineBreakMode) = (0, .byWordWrapping)
+        (btn.titleLabel?.textAlignment, btn.isPointerInteractionEnabled) = (.center, true)
+        btn.setPrimaryAction { [weak self, weak btn] in if let btn { self?.submit(btn) } }
+        return btn
       }
-      let identifier = "message-submit-now-\(id)"
-      if button.accessibilityIdentifier != identifier { button.cancelTracking(with: nil) }
+      let ident = "message-submit-now-\(id)"
+      if btn.accessibilityIdentifier != ident { btn.cancelTracking(with: nil) }
       let title = offer.title(locale: style.locale)
-      button.configureAccessibility(id: identifier, label: title, help: offer.unavailableReason)
-      button.titleLabel?.font = .systemFont(ofSize: style.captionFont.pointSize, weight: .semibold)
-      button.setTitle(title, for: .normal)
-      button.isEnabled = enabled && offer.isEnabled
+      btn.a11y(id: ident, label: title, help: offer.unavailableReason)
+      btn.titleLabel?.font = .systemFont(ofSize: style.captionFont.pointSize, weight: .semibold)
+      btn.setTitle(title, for: .normal)
+      btn.isEnabled = enabled && offer.isEnabled
     }
     private func submit(_ sender: UIButton) {
       guard sender === submitButton, sender.isEnabled, let row, row.awaitingAgentSince != nil,
-        let values = style.environment.unobservedValues, values.isEnabled,
-        let offer = values.conversationActions.pendingSubmission?(row.id), offer.isEnabled
+        let ctx = style.environment.unobservedValues, ctx.isEnabled,
+        let offer = ctx.conversationActions.pendingSubmission?(row.id), offer.isEnabled
       else { return }
       offer.submit()
     }
     private func configureCaption(for row: Row, stamp: String?, rtl: Bool, reason: String?) {
       caption.font = style.captionFont
       if row.awaitingAgentSince != nil || (row.role == .user && decoration.promptState != nil) {
-        let values = style.environment.values ?? NativeViewContext()
+        let ctx = style.environment.values ?? TabCtx()
         let state = decoration.promptState ?? (row.isQueuedPending ? .queued : .submitted)
         caption.attributedText = MessageActionRow.awaitingAttributed(
           state: state, reason: row.awaitingAgentSince != nil ? reason : nil,
-          font: style.captionFont,
-          locale: style.locale, in: values)
+          font: style.captionFont, locale: style.locale, in: ctx)
         caption.align(rtl ? .left : .right)
-        caption.configureAccessibility(
+        caption.a11y(
           id: row.awaitingAgentSince != nil ? "awaiting-agent-\(row.id)" : "prompt-state-\(row.id)")
         caption.setToolTip(nil)
       } else {
         (caption.text, caption.textColor, caption.textAlignment) = (
           decoration.workedFor.map(TurnElapsed.worked), .secondaryLabel, .natural
         )
-        caption.configureAccessibility(id: "worked-for")
+        caption.a11y(id: "worked-for")
         caption.setToolTip(stamp.map { "Finished \($0)" })
       }
       caption.isHidden = caption.text == nil && caption.attributedText == nil
     }
-    private func placeSubmission(_ button: UIButton, captionSize: CGSize, rtl: Bool) -> CGFloat {
-      let gap = Theme.Spacing.small
+    private func placeSubmission(_ btn: UIButton, captionSize: CGSize, rtl: Bool) -> CGFloat {
       let title =
-        button.titleLabel?.sizeThatFits(
-          CGSize(width: columnWidth, height: .greatestFiniteMagnitude)) ?? .zero
-      let width = min(columnWidth, max(Theme.Control.target, ceil(title.width)))
-      let height = max(Theme.Control.target, ceil(title.height))
-      let wraps = captionSize.width + gap + width > columnWidth
-      let lineHeight = max(captionSize.height, height)
-      let inset = wraps ? 0 : width + gap
-      caption.frame = CGRect(
-        x: rtl ? inset : columnWidth - inset - captionSize.width,
-        y: wraps ? 0 : (lineHeight - captionSize.height) / 2, width: captionSize.width,
-        height: captionSize.height)
-      button.frame = CGRect(
-        x: rtl ? 0 : columnWidth - width,
-        y: wraps ? captionSize.height + Theme.Spacing.tiny : (lineHeight - height) / 2,
-        width: width, height: height)
-      return wraps ? button.frame.maxY : lineHeight
+        btn.titleLabel?.sizeThatFits(cgSize(columnWidth, .greatestFiniteMagnitude)) ?? .zero
+      let (wid, hgt) = (
+        min(columnWidth, max(Theme.Control.target, ceil(title.width))),
+        max(Theme.Control.target, ceil(title.height))
+      )
+      let (wraps, lineH) = (
+        captionSize.width + Gap.small + wid > columnWidth, max(captionSize.height, hgt)
+      )
+      let inset = wraps ? 0 : wid + Gap.small
+      caption.frame = cgRect(
+        rtl ? inset : columnWidth - inset - captionSize.width,
+        wraps ? 0 : (lineH - captionSize.height) / 2, captionSize.width, captionSize.height)
+      btn.frame = cgRect(
+        rtl ? 0 : columnWidth - wid, wraps ? captionSize.height + Gap.tiny : (lineH - hgt) / 2, wid,
+        hgt)
+      return wraps ? btn.frame.maxY : lineH
     }
     private func controlSize(_ view: UIView) -> CGSize {
       let target = max(Theme.Control.target, style.captionHeight)
       let size =
         view is UIButton
-        ? CGSize(width: target, height: target)
-        : view.sizeThatFits(CGSize(width: columnWidth, height: .greatestFiniteMagnitude))
-      return CGSize(width: min(columnWidth, ceil(size.width)), height: ceil(size.height))
+        ? cgSize(target, target)
+        : view.sizeThatFits(cgSize(columnWidth, .greatestFiniteMagnitude))
+      return cgSize(min(columnWidth, ceil(size.width)), ceil(size.height))
     }
     private func place(_ controls: [UIView], rtl: Bool, pending: Bool) -> CGFloat {
-      let gap = Theme.Spacing.medium
-      func position(_ view: UIView, _ size: CGSize, leading: CGFloat, top: CGFloat) {
+      let gap = Gap.medium
+      func pos(_ view: UIView, _ size: CGSize, lead: CGFloat, top: CGFloat) {
         view.frame = CGRect.rtl(
-          leading: leading, top: top, width: size.width, height: size.height, in: columnWidth,
-          rtl: rtl)
+          leading: lead, top: top, width: size.width, height: size.height, in: columnWidth, rtl: rtl
+        )
       }
-      let captionSize = caption.isHidden ? .zero : controlSize(caption)
+      let capSize = caption.isHidden ? .zero : controlSize(caption)
       guard !controls.isEmpty else {
-        position(
-          caption, captionSize, leading: pending ? columnWidth - captionSize.width : 0, top: 0)
-        return captionSize.height
+        pos(caption, capSize, lead: pending ? columnWidth - capSize.width : 0, top: 0)
+        return capSize.height
       }
       let sizes = controls.map(controlSize)
-      let controlsWidth =
-        sizes.reduce(CGFloat.zero) { $0 + $1.width } + CGFloat(controls.count - 1) * gap
-      let shareLine =
-        !pending && !caption.isHidden && captionSize.width + gap + controlsWidth <= columnWidth
-      let lineHeight = max(shareLine ? captionSize.height : 0, sizes.map(\.height).max() ?? 0)
+      let totalW = sizes.reduce(CGFloat.zero) { $0 + $1.width } + CGFloat(controls.count - 1) * gap
+      let share = !pending && !caption.isHidden && capSize.width + gap + totalW <= columnWidth
+      let lineH = max(share ? capSize.height : 0, sizes.map(\.height).max() ?? 0)
       var top: CGFloat = 0
       if let submitButton {
-        top = placeSubmission(submitButton, captionSize: captionSize, rtl: rtl) + Theme.Spacing.tiny
+        top = placeSubmission(submitButton, captionSize: capSize, rtl: rtl) + Gap.tiny
       } else if !caption.isHidden {
-        position(
-          caption, captionSize, leading: pending ? columnWidth - captionSize.width : 0,
-          top: shareLine ? (lineHeight - captionSize.height) / 2 : 0)
-        if !shareLine { top = captionSize.height + Theme.Spacing.tiny }
+        pos(
+          caption, capSize, lead: pending ? columnWidth - capSize.width : 0,
+          top: share ? (lineH - capSize.height) / 2 : 0)
+        if !share { top = capSize.height + Gap.tiny }
       }
       var start = 0
       while start < controls.count {
-        var end = start + 1
-        var width = sizes[start].width
-        while end < controls.count && width + gap + sizes[end].width <= columnWidth {
-          width += gap + sizes[end].width
+        var (end, wid) = (start + 1, sizes[start].width)
+        while end < controls.count && wid + gap + sizes[end].width <= columnWidth {
+          wid += gap + sizes[end].width
           end += 1
         }
-        var leading = pending || shareLine ? columnWidth - width : 0
-        for index in start..<end {
-          let size = sizes[index]
-          position(
-            controls[index], size, leading: leading, top: top + (lineHeight - size.height) / 2)
-          leading += size.width + gap
+        var lead = pending || share ? columnWidth - wid : 0
+        for idx in start..<end {
+          let size = sizes[idx]
+          pos(controls[idx], size, lead: lead, top: top + (lineH - size.height) / 2)
+          lead += size.width + gap
         }
-        if end < controls.count { top += lineHeight + Theme.Spacing.tiny }
+        if end < controls.count { top += lineH + Gap.tiny }
         start = end
       }
-      return top + lineHeight
+      return top + lineH
     }
   }
   private final class AnswerActionButton: UIButton {
@@ -976,7 +881,7 @@ extension TranscriptTableRow {
       let changed = item?.identifier != next.identifier
       if changed { copyReset.cancel() }
       item = next
-      configureAccessibility(id: next.identifier, help: next.unavailableReason)
+      a11y(id: next.identifier, help: next.unavailableReason)
       isEnabled = enabled && next.unavailableReason == nil
       setToolTip(next.unavailableReason ?? next.title)
       setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(font: font), forImageIn: .normal)
@@ -992,7 +897,7 @@ extension TranscriptTableRow {
     private func setCopied(_ copied: Bool) {
       guard let item else { return }
       setImage(UIImage(systemName: copied ? "checkmark" : item.systemImage), for: .normal)
-      configureAccessibility(label: copied ? String(localized: "Copied") : item.title)
+      a11y(label: copied ? sloc("Copied") : item.title)
     }
   }
 #endif

@@ -1,13 +1,9 @@
 //! Elicitation (decision request) wire models.
-
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
-
 use crate::error::{DecodeError, FromWire, decode_as};
-use crate::wire_enum::{eq_structs, pub_structs, wire_enum, wire_structs};
-
+use crate::wire_enum::{de_from_wire, eq_structs, impl_fns, pub_structs, wire_enum, wire_structs};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 wire_enum! {
     pub enum ElicitationMode { Form = "form", Url = "url" }
     pub enum ElicitationAction { Accept = "accept", Decline = "decline", Cancel = "cancel" }
@@ -15,11 +11,9 @@ wire_enum! {
     pub enum ElicitationLookupStatus { Pending = "pending", Resolved = "resolved" }
     pub enum NativeResolution { Unanswered = "unanswered", Confirmed = "confirmed" }
 }
-
 const fn default_mode() -> ElicitationMode {
     ElicitationMode::Form
 }
-
 eq_structs! {
     pub struct ElicitationParams {
         #[serde(default = "default_mode")] mode: ElicitationMode,
@@ -37,14 +31,12 @@ eq_structs! {
         #[serde(flatten)] extra: Map<String, Value>,
     }
 }
-
 wire_structs! {
     pub struct ElicitationResult {
         req action: ElicitationAction, opt content: BTreeMap<String, ElicitationValue>,
         #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")] meta: Option<Map<String, Value>>,
     }
 }
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
     pub struct ElicitationRequest {
@@ -53,7 +45,6 @@ pub_structs! {
         params: ElicitationParams,
     }
 }
-
 impl ElicitationRequest {
     #[must_use]
     pub fn target_session<'a>(&'a self, carrying_session: &'a str) -> &'a str {
@@ -64,7 +55,6 @@ impl ElicitationRequest {
             .unwrap_or(carrying_session)
     }
 }
-
 #[derive(Deserialize)]
 struct RawRequest {
     elicitation_id: String,
@@ -72,7 +62,6 @@ struct RawRequest {
     method: Option<String>,
     params: Value,
 }
-
 impl FromWire for ElicitationRequest {
     fn from_value(value: Value) -> Result<Self, DecodeError> {
         const CONTEXT: &str = "elicitation request";
@@ -97,13 +86,7 @@ impl FromWire for ElicitationRequest {
         })
     }
 }
-
-impl<'de> Deserialize<'de> for ElicitationRequest {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
+de_from_wire!(ElicitationRequest);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ElicitationResolution {
     Answered(ElicitationAction),
@@ -111,21 +94,16 @@ pub enum ElicitationResolution {
     AnsweredElsewhere,
     Other { reason: String },
 }
-
-impl ElicitationResolved {
-    #[must_use]
-    pub fn resolution(&self) -> ElicitationResolution {
-        match (&self.action, &self.reason) {
+impl_fns! {
+    ElicitationResolved {
+        #[must_use] pub fn resolution(&self) -> ElicitationResolution => match (&self.action, &self.reason) {
             (Some(action), _) => ElicitationResolution::Answered(action.clone()),
             (None, Some(ResolvedReason::Unanswered)) => ElicitationResolution::Unanswered,
-            (None, Some(ResolvedReason::Unknown { value })) => ElicitationResolution::Other {
-                reason: value.clone(),
-            },
+            (None, Some(ResolvedReason::Unknown { value })) => ElicitationResolution::Other { reason: value.clone() },
             (None, None) => ElicitationResolution::AnsweredElsewhere,
-        }
+        };
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(untagged)]
@@ -137,13 +115,11 @@ pub enum ElicitationValue {
     Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
     TextList(#[cfg_attr(feature = "uniffi", uniffi(name = "values"))] Vec<String>),
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::all_fixtures;
+    use crate::test_support::{all_fixtures, for_cases};
     use serde_json::json;
-
     #[test]
     fn fixtures_and_resolution_round_trip() {
         let mut count = 0;
@@ -178,30 +154,11 @@ mod tests {
         ] {
             assert!(ElicitationRequest::from_value(bad).is_err());
         }
-        for (s, want) in [
-            (
-                r#"{"elicitation_id":"e","action":"cancel"}"#,
-                ElicitationResolution::Answered(ElicitationAction::Cancel),
-            ),
-            (
-                r#"{"elicitation_id":"e","reason":"unanswered"}"#,
-                ElicitationResolution::Unanswered,
-            ),
-            (
-                r#"{"elicitation_id":"e","reason":"x"}"#,
-                ElicitationResolution::Other { reason: "x".into() },
-            ),
-            (
-                r#"{"elicitation_id":"e"}"#,
-                ElicitationResolution::AnsweredElsewhere,
-            ),
-        ] {
-            assert_eq!(
-                serde_json::from_str::<ElicitationResolved>(s)
-                    .unwrap()
-                    .resolution(),
-                want
-            );
-        }
+        for_cases! { (s, want) in {
+            (r#"{"elicitation_id":"e","action":"cancel"}"#, ElicitationResolution::Answered(ElicitationAction::Cancel));
+            (r#"{"elicitation_id":"e","reason":"unanswered"}"#, ElicitationResolution::Unanswered);
+            (r#"{"elicitation_id":"e","reason":"x"}"#, ElicitationResolution::Other { reason: "x".into() });
+            (r#"{"elicitation_id":"e"}"#, ElicitationResolution::AnsweredElsewhere);
+        } { assert_eq!(serde_json::from_str::<ElicitationResolved>(s).unwrap().resolution(), want); }}
     }
 }

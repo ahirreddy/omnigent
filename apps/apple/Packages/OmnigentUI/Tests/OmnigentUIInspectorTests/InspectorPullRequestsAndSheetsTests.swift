@@ -4,8 +4,6 @@ import Testing
 @testable import OmnigentUIComponents
 @testable import OmnigentUITestSupport
 
-private typealias SessionSummary = OmnigentUIComponents.SessionSummary
-
 #if os(macOS)
   import AppKit
   import OmnigentCoreFFI
@@ -14,53 +12,13 @@ private typealias SessionSummary = OmnigentUIComponents.SessionSummary
   import OmnigentViewTextReading
   import OmnigentWorkspaceUI
   import Vision
-
-  typealias Win = OffscreenWindow<NSView>
-
-  extension UIStep {
-    static func showA(_ view: NSView) -> Self { Self { await $0.showAsync(view) } }
-    static func run(_ body: @escaping @MainActor () throws -> Void) -> Self {
-      Self { _ in try body() }
-    }
-    static func vis(_ ids: String...) -> Self {
-      Self { for id in ids { try $0.clickButton(id: id, visibleOnly: true) } }
-    }
-    static func popID(_ txt: String, _ id: String) -> Self {
-      Self { try $0.choose(txt, inPopUp: try $0.tabButton(id)) }
-    }
-    static func fldIn(_ txt: String) -> Self { Self { try $0.typeIntoField(txt) } }
-    static func til(
-      _ cond: @autoclosure @escaping @MainActor () throws -> Bool,
-      loc: SourceLocation = #_sourceLocation
-    ) -> Self {
-      Self {
-        let ok = try await $0.eventually(cond)
-        #expect(ok, sourceLocation: loc)
-      }
-    }
-  }
-  extension ActionLog {
-    func got(_ want: [String], loc: SourceLocation = #_sourceLocation) -> UIStep {
-      .exp(self.take() == want, loc: loc)
-    }
-  }
-  extension PullRequestSpy {
-    fileprivate func got(_ want: [String], loc: SourceLocation = #_sourceLocation) -> UIStep {
-      .exp(self.take() == want, loc: loc)
-    }
-  }
 #endif
-
-@MainActor @Suite("Pull request rules")
-struct PullRequestParityLogicTests {
+@MainActor @Suite("Pull request rules") struct PullRequestParityLogicTests {
   @Test func crossPlatformRules() {
-    let (body, quoted) = (
-      "Try this:\n```suggestion\nlet x = 1\n\n```\nThanks",
-      "````markdown\n```suggestion\nx\n```\n````"
-    )
+    let body = "Try this:\n```suggestion\nlet x = 1\n\n```\nThanks"
+    let quoted = "````markdown\n```suggestion\nx\n```\n````"
     var draft = PullRequestDescriptionDraft(original: "", body: "Beforeafter")
-    draft.insertion = 6..<6
-    draft.insert("![a](x)")
+    (draft.insertion, _) = (6..<6, draft.insert("![a](x)"))
     let row = PullRequestCommitRow(
       sha: "fabcdef01", title: "", author: "Author 15", date: nil as String?, headOf: [])
     var (opened, sel, since) = ([] as [String], [] as [String?], PullRequestChangesSinceState())
@@ -72,15 +30,13 @@ struct PullRequestParityLogicTests {
     let opts = PullRequestSinceOptions(since)
     for idx in 0..<opts.count { opts[idx].choose { sel.append($0) } }
     let (split, rev) = (PullRequestReviewBodyPart.split, PullRequestReviewerPicker.typedReviewer)
-    #expect(
-      split(body) == [.markdown("Try this:"), .suggestion("let x = 1\n"), .markdown("Thanks")]
-        && split(quoted) == [.markdown(quoted)] && rev("@Ann-1")?.id == "user:ann-1"
-        && rev(" org/core.team ")?.id == "team:core.team" && rev("a/b/c") == nil
-        && draft.body == "Before\n![a](x)\nafter" && opened == [row.sha] && opts.count == 4
-        && opts[0].isCurrent(nil) && opts[3] == .loading && sel == [nil])
+    chk(split(body) == [.markdown("Try this:"), .suggestion("let x = 1\n"), .markdown("Thanks")])
+    chk(split(quoted) == [.markdown(quoted)], rev("@Ann-1")?.id == "user:ann-1")
+    chk(rev(" org/core.team ")?.id == "team:core.team", rev("a/b/c") == nil)
+    chk(draft.body == "Before\n![a](x)\nafter", opened == [row.sha])
+    chk(opts.count == 4 && opts[0].isCurrent(nil) && opts[3] == .loading, sel == [nil])
   }
 }
-
 #if os(macOS)
   private typealias Fix = PullRequestFixture
   private typealias Ext = PullRequestPanelExtras
@@ -95,9 +51,7 @@ struct PullRequestParityLogicTests {
   private typealias ForkSt = ForkViewState
   private typealias ForkOpt = ForkOptions
   private typealias SbxNote = SandboxLaunchNote
-
-  @MainActor @Suite("Inspector pull requests", .serialized)
-  struct InspectorPullRequestTests {
+  @MainActor @Suite("Inspector pull requests", .serialized) struct InspectorPullRequestTests {
     private static let commitRow = PullRequestCommitRow(
       sha: "aaaa1111bbbb", title: "Add parser", author: "Ann", date: nil as String?, headOf: [])
     private let spy = PullRequestSpy()
@@ -105,30 +59,25 @@ struct PullRequestParityLogicTests {
       -> NSView
     {
       let spy = self.spy
-      let refresh: (@MainActor () -> Void)? = ref ? { @MainActor in spy.calls.append("refresh") } : nil
+      let refresh: (@MainActor () -> Void)? =
+        ref ? { @MainActor in spy.calls.append("refresh") } : nil
       return PullRequestsPanel(
         state: state, extras: ext ?? spy.extras, open: spy.open, refresh: refresh
-      ).makeView(in: NativeViewContext())
+      ).makeView(in: Ctx())
     }
     private func sum(_ edit: (inout PRDetail) -> Void, ext editExt: (inout Ext) -> Void = { _ in })
       -> NSView
     {
       var (det, ext) = (Fix.detail, spy.extras)
-      edit(&det)
-      editExt(&ext)
-      return PullRequestSummaryView(state: det, extras: ext, open: spy.open).makeView(in: .init())
+      _ = (edit(&det), editExt(&ext))
+      return PullRequestSummaryView(state: det, extras: ext, open: spy.open).makeView(in: Ctx())
     }
     private func pad(_ view: NSView) -> NSView { NativeStack(insets: .init(16), views: [view]) }
     private func popBoxes(_ win: Win) throws -> [NSView] {
-      let boxes = win.popoverViews.filter {
-        $0 is NSButton && $0.accessibilityIdentifier().hasPrefix("pr-choice-")
-      }
+      let boxes = win.popoverViews.filter { $0 is NSButton && $0.axID.hasPrefix("pr-choice-") }
       try #require(!boxes.isEmpty)
-      return boxes.sorted {
-        $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
-      }
+      return boxes.sorted { $0.frameIn().midY > $1.frameIn().midY }
     }
-
     @Test func listLinkAndWatcher() async throws {
       let loaded2 = PullRequestsPanelState.loaded(Fix.two, synced: true)
       var errExt = spy.extras
@@ -138,7 +87,7 @@ struct PullRequestParityLogicTests {
         try await win.drive(
           .has("Couldn't Load Pull Requests", "boom"), .ctl(1), spy.got(["refresh"]),
           .show(panel(loaded2)),
-          .act { try $0.click(try #require($0.controlFrames.last { $0.width > 80 }).center) },
+          .act { try $0.click(try req($0.controlFrames.last { $0.width > 80 }).center) },
           spy.got(["select \(Fix.otherURL)"]),
           .showA(panel(.loaded([Fix.summary()], synced: true))),
           .exp(spy.take().contains("select \(Fix.url)")),
@@ -147,7 +96,7 @@ struct PullRequestParityLogicTests {
               .makeView()),
           .act {
             for item in ["Open in GitHub", "Copy PR Link", "Unlink PR"] {
-              try $0.choose(item, in: try $0.rowMenu(0))
+              try $0.choose(item, in: $0.rowMenu(0))
             }
           }, .exp(spy.opened == [URL(string: Fix.url)] && copiedText() == Fix.url),
           spy.got(["unlink \(Fix.url)"]), .show(panel(loaded2, ref: false)),
@@ -160,28 +109,22 @@ struct PullRequestParityLogicTests {
           .has("Couldn't link"), .ctl(1), .exp(spy.calls.last == "dismiss error"))
       }
       var (started, stopped) = ([] as [Bool], 0)
-      let (center, ctx) = (NotificationCenter(), NativeViewContext())
+      let (center, env) = (NotificationCenter(), Ctx())
       let act = VisibleActivity(notifications: center)
       @MainActor func watch(_ resumed: Bool) async {
-        started.append(resumed)
-        try? await Task.sleep(for: .seconds(30))
+        _ = (started.append(resumed), try? await Task.sleep(for: .seconds(30)))
         stopped += 1
       }
-      let steps: [@MainActor () -> Void] = [
-        { act.update(watch, attached: true, in: ctx) },
+      for step in [
+        { act.update(watch, attached: true, in: env) },
         { center.post(name: NSApplication.didHideNotification, object: nil) },
         { center.post(name: NSApplication.didUnhideNotification, object: nil) },
-        { act.update(watch, attached: true, in: ctx.setting(\.isTabContentHidden, true)) },
-        { act.update(watch, attached: true, in: ctx) },
-        { act.update(nil, attached: true, in: ctx) },
-      ]
-      for step in steps {
-        step()
-        await MainLoop.settleTasks()
-      }
-      #expect(started == [false, true, true] && stopped == 3)
+        { act.update(watch, attached: true, in: env.setting(\.isTabContentHidden, true)) },
+        { act.update(watch, attached: true, in: env) },
+        { act.update(nil, attached: true, in: env) },
+      ] as [@MainActor () -> Void] { _ = (step(), await MainLoop.settleTasks()) }
+      chk(started == [false, true, true], stopped == 3)
     }
-
     @Test func detailToolbarOfflineAndSummary() async throws {
       let stored = PullRequestStoredViewState(
         url: Fix.url, title: "Add the sidebar", numberLabel: "#7", repository: "acme/app",
@@ -189,14 +132,12 @@ struct PullRequestParityLogicTests {
         hint: "To load the PR details, please reconnect the session\u{2019}s host.")
       var (readyExt, offExt) = (spy.extras, spy.extras)
       readyExt.detail = .ready(Fix.detail)
-      readyExt.changes = { _, _ in NSTextField(labelWithString: "the stacked diff") }
+      readyExt.changes = { _, _ in lbl("the stacked diff") }
       offExt.detail = .stored(stored)
-      let (runURL, methods) = (
-        URL(string: "https://example.test/run"),
-        PullRequestChoices.loaded([
-          Chip(id: "squash", title: "Squash"), Chip(id: "merge", title: "Merge commit"),
-        ])
-      )
+      let runURL = URL(string: "https://example.test/run")
+      let methods = PullRequestChoices.loaded([
+        Chip(id: "squash", title: "Squash"), Chip(id: "merge", title: "Merge commit"),
+      ])
       func detView(_ content: PullRequestDetailContent, _ ext: Ext) -> NSView {
         PullRequestDetailView(content: content, extras: ext, listCount: 2, open: spy.open)
           .makeView()
@@ -218,7 +159,7 @@ struct PullRequestParityLogicTests {
             for (idx, txt) in [
               (1, "No comments yet."), (2, "the stacked diff"), (0, "No description provided."),
             ] {
-              try $0.click(CGPoint(x: seg.minX + seg.width / 3 * (CGFloat(idx) + 0.5), y: seg.midY))
+              try $0.click(pos(seg.minX + seg.width / 3 * (CGFloat(idx) + 0.5), seg.midY))
               try $0.expectShows(txt)
             }
             spy.opened = []
@@ -228,76 +169,64 @@ struct PullRequestParityLogicTests {
           .act {
             let out = try $0.first(PullRequestOutlineView.self)
             try $0.click(out.convert(out.frameOfOutlineCell(atRow: 0).center, to: $0.host))
-            let lint = try #require(
+            let lint = try req(
               out.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CheckOutlineCell)
-            try $0.click(lint.convert(CGPoint(x: 4, y: lint.bounds.midY), to: $0.host))
+            try $0.click(lint.convert(pos(4, lint.bounds.midY), to: $0.host))
           }, .exp(spy.opened == [runURL]), .show(sum { $0.merge = .autoMerge }), .ctl(0),
           spy.got(["disable auto-merge"]), .show(sum { $0.merge = .blocked("Needs a review") }),
           .has("Needs a review"), .exp(win.controlFrames.isEmpty),
-          .show(sum({ $0.merge = .ready(nil) }, ext: { $0.mergeMethods = methods })),
-          .alr(.alertSecondButtonReturn), .ctl(0), .slp(0.1),
-          spy.got(["load methods", "merge merge"]))
+          .show(sum({ $0.merge = .ready(nil) }, ext: { $0.mergeMethods = methods })), .alr2,
+          .ctl(0), .slp(0.1), spy.got(["load methods", "merge merge"]))
       }
     }
-
     @Test func reviewersAndLabelsSections() async throws {
-      let (typed, kim, sam, bug) = (
-        ActionLog(), Chip(id: "kim", title: "kim"),
-        Chip(id: "sam", title: "sam", detail: "Approved"),
-        Chip(id: "bug", title: "bug", color: 0xD7_3A_4A)
-      )
+      let (typed, kim) = (ActionLog(), Chip(id: "kim", title: "kim"))
+      let sam = Chip(id: "sam", title: "sam", detail: "Approved")
+      let bug = Chip(id: "bug", title: "bug", color: 0xD7_3A_4A)
       var ext = spy.extras
-      (ext.reviewerChoices, ext.labelChoices) = (
-        .loaded([kim, sam]), .loaded([bug, Chip(id: "docs", title: "docs")])
-      )
+      ext.reviewerChoices = .loaded([kim, sam])
+      ext.labelChoices = .loaded([bug, Chip(id: "docs", title: "docs")])
       try await withSlot(width: 400, height: 350) { win in
         let cases: [(NSView, Bool, String, CGFloat, [String])] = [
           (
             PullRequestReviewersSection(
               reviewers: [sam], requested: ["sam"], editable: true, extras: ext
-            ).makeView(in: .init()), false, "Withdraw Review Request", 30,
+            ).makeView(in: Ctx()), false, "Withdraw Review Request", 30,
             ["load reviewers", "reviewer kim true", "reviewer sam false", "reviewer sam false"]
           ),
           (
             PullRequestLabelsSection(labels: [bug], editable: true, extras: ext).makeView(
-              in: .init()), true, "Remove Label", 20,
+              in: Ctx()), true, "Remove Label", 20,
             ["load labels", "label docs true", "label bug false", "label bug false"]
           ),
         ]
         for (view, rev, menu, xPos, want) in cases {
           try await win.drive(.show(view), .ctl(0))
-          let (pop, boxes) = (
-            MainLoop.settle(until: { (try? self.popBoxes(win))?.count == 2 }), try popBoxes(win)
-          )
+          let (pop, boxes) = (settled { (try? self.popBoxes(win))?.count == 2 }, try popBoxes(win))
           for box in rev ? boxes.reversed() : boxes { try win.clickInPopover(box) }
           try win.choose(
-            menu,
-            in: try #require(try win.contextMenu(at: CGPoint(x: xPos, y: win.host.frame.midY + 10)))
-          )
-          #expect(pop && spy.take() == want)
+            menu, in: try req(win.contextMenu(at: pos(xPos, win.host.frame.midY + 10))))
+          chk(pop, spy.take() == want)
         }
         try await win.drive(
           .showA(
             PullRequestReviewerPicker(
               choices: .loaded([]), requested: [], author: nil, truncated: false,
-              toggle: { typed.record("\($0) \($1)") }
-            ).makeView(in: .init())), .fldIn("org/new-team"), .wait, .btnID("pr-reviewer-typed"),
+              toggle: { typed.add("\($0) \($1)") }
+            ).makeView(in: Ctx())), .fldIn("org/new-team"), .wait, .btnID("pr-reviewer-typed"),
           typed.got(["team:new-team true"]))
       }
     }
-
     @Test func commentsAndDetailEditing() async throws {
       var (cState, editable, valExt, editExt) = (Fix.detail, Fix.detail, Ext(), Ext())
       var (titles, bodies) = ([] as [String?], [] as [String?])
       (cState.canComment, editable.canEditDetails) = (true, true)
-      (valExt.actions.comment, valExt.actions.commentProblem) = (
-        { _, done in done(true) }, { $0.count > 5 ? "Too long" : nil }
-      )
+      valExt.actions.comment = { _, done in done(true) }
+      valExt.actions.commentProblem = { $0.count > 5 ? "Too long" : nil }
       cState.timeline = [
         .init(
-          id: "c", kind: .commit, author: "ann", date: Date(timeIntervalSince1970: 0),
-          sha: "1234567890", message: "Add the sidebar rows",
-          url: URL(string: "https://example.test/c")),
+          id: "c", kind: .commit, author: "ann", date: epoch(0), sha: "1234567890",
+          message: "Add the sidebar rows", url: URL(string: "https://example.test/c")),
         .init(
           id: "f", kind: .forcePush(previousSHA: "abcdef0123"), author: "bob", date: nil, sha: nil,
           message: nil, url: nil),
@@ -309,7 +238,7 @@ struct PullRequestParityLogicTests {
       }
       try await withSlot(
         PullRequestCommentsView(state: cState, extras: spy.extras, open: spy.open).makeView(
-          in: .init()), width: 600, height: 480
+          in: Ctx()), width: 600, height: 480
       ) { win in
         try await win.drive(
           .has("Add the sidebar rows", "force-pushed"), .fldIn("Ship it"), .ctl(2),
@@ -328,32 +257,29 @@ struct PullRequestParityLogicTests {
           .exp(titles == ["Add the sidebar rows"]),
           .show(
             PullRequestDescriptionSection(state: editable, extras: editExt, draft: .local(nil))
-              .makeView(in: .init())), .hit("pr-edit-description"), .wait,
+              .makeView(in: Ctx())), .hit("pr-edit-description"), .wait,
           .act {
-            try $0.click(
-              try #require($0.allViews.first { $0 is NSTextView && $0.frame.height > 40 }))
+            try $0.click(try req($0.allViews.first { $0 is NSTextView && $0.frame.height > 40 }))
           }, .type("Ships the rows"), .hit("pr-save-description"), .wait,
           .exp(bodies == ["Ships the rows"]))
       }
     }
-
     @Test func changesFindCommitsAndOutline() async throws {
       let (log, main) = (ActionLog(), WorkspaceSamples.mainDiff)
       let files = [StackedDiffFile(diff: main), StackedDiffFile(diff: WorkspaceSamples.libDiff)]
       var (acts, chg, openFind, commits) = (
         PRChgActs(), PRChg(), PRFind(), PullRequestCommitsState()
       )
-      (acts.setFindOpen, acts.setFindQuery, acts.stepFind, acts.jumpToFile, acts.openCommit) = (
-        log.tap("find"), log.tap("query"), log.tap("step"), log.tap("jump"), log.tap("open")
+      (acts.setFindOpen, acts.setFindQuery, acts.stepFind) = (
+        log.tap("find"), log.tap("query"), log.tap("step")
       )
-      (chg.showsFileControls, chg.find, chg.offersCommits, chg.body) = (
-        true, PRFind(), true, .diff(StackedDiffContent(files: files))
-      )
-      (openFind.isOpen, openFind.query, openFind.status, openFind.total, commits.commits) = (
-        true, "fn", "2 of 5", 5, [Self.commitRow]
-      )
+      (acts.jumpToFile, acts.openCommit) = (log.tap("jump"), log.tap("open"))
+      (chg.showsFileControls, chg.find, chg.offersCommits) = (true, PRFind(), true)
+      chg.body = .diff(StackedDiffContent(files: files))
+      (openFind.isOpen, openFind.query, openFind.status, openFind.total) = (true, "fn", "2 of 5", 5)
+      commits.commits = [Self.commitRow]
       chg.treeFiles = files.map {
-        PullRequestTreeFile(path: $0.path, kind: $0.kind, added: $0.added, removed: $0.removed)
+        .init(path: $0.path, kind: $0.kind, added: $0.added, removed: $0.removed)
       }
       let slot = LiveSlot(chg) { PullRequestChangesView(state: $0, actions: acts).makeView(in: $1) }
       try await withWindow(slot, width: 900, height: 600) { win in
@@ -369,51 +295,43 @@ struct PullRequestParityLogicTests {
           .act {
             (chg.find, chg.body) = (nil, .commits(commits))
             slot.show(chg, on: $0)
-          },
-          .exp(
-            try win.view(MacCommitHistoryCell.self, id: "pr-commit-aaaa111")
-              .accessibilityPerformPress()), .exp(log.entries.last == "open aaaa1111bbbb"))
+          }, .exp(try win.view(MacCommitHistoryCell.self, id: "pr-commit-aaaa111").axPress()),
+          .exp(log.last == "open aaaa1111bbbb"))
       }
       let (ctrl, jumpLog) = (PullRequestFileOutlineController(), ActionLog())
       let (sorted, out) = (chg.treeFiles.sorted { $0.path < $1.path }, ctrl.outline)
       _ = ctrl.scrollView
       var collapsed: Set<String> = []
-      let first = try #require(sorted.first)
+      let first = try req(sorted.first)
       func update(_ items: [PullRequestTreeFile]) {
         ctrl.update(
           PullRequestFileOutline(
             files: items, activePath: first.path, viewedPaths: [first.path],
             collapsed: NativeValue(get: { collapsed }, set: { collapsed = $0 }),
-            jump: { jumpLog.record($0) }))
+            jump: { jumpLog.add($0) }))
       }
-      update(sorted)
-      out.collapseItem(out.item(atRow: 0))
+      _ = (update(sorted), out.collapseItem(out.item(atRow: 0)))
       let collapsedOK = collapsed == ["src"]
       update([first])
       let oneRow = out.numberOfRows == 1
-      out.expandItem(out.item(atRow: 0))
-      out.activate?(1)
-      #expect(
-        collapsedOK && oneRow && collapsed.isEmpty && out.numberOfRows == 2
-          && jumpLog.entries == [first.path])
+      _ = (out.expandItem(out.item(atRow: 0)), out.activate?(1))
+      chk(collapsedOK, oneRow, collapsed.isEmpty, out.numberOfRows == 2)
+      chk(jumpLog.entries == [first.path])
     }
-
     @Test func sincePickerFileActionsAndThreads() async throws {
-      var (loads, revs, sinceSt, sinceActs, localActs, tActs) = (
-        0, [] as [String?], PRSince(), PRChgActs(), PullRequestLocalCommentActions(),
-        PullRequestReviewActions()
-      )
+      var (loads, revs, sinceSt, sinceActs) = (0, [] as [String?], PRSince(), PRChgActs())
+      var (localActs, tActs) = (PullRequestLocalCommentActions(), PullRequestReviewActions())
       var fileSt = PullRequestFileActionsState(
         path: "src/new.rs", previousPath: "src/old.rs", openLabel: "Open in GitHub", openURL: nil,
         openUnavailable: "Revision unknown")
       let (deleted, tLog) = (ActionLog(), ActionLog())
-      (
-        sinceSt.commits, sinceActs.openSince, sinceActs.setSince, fileSt.offersViewed,
-        fileSt.hasEarlierComments
-      ) = ([Self.commitRow], { loads += 1 }, { revs.append($0) }, true, true)
-      (localActs.edit, localActs.delete, tActs.reply, tActs.postNew, tActs.cancelNew) = (
-        { _, _, done in done(true) }, { deleted.record($0) }, tLog.tap("reply"),
-        tLog.tap("post new"), tLog.tap("cancel new")
+      (sinceSt.commits, sinceActs.openSince, sinceActs.setSince) = (
+        [Self.commitRow], { loads += 1 }, { revs.append($0) }
+      )
+      (fileSt.offersViewed, fileSt.hasEarlierComments) = (true, true)
+      (localActs.edit, localActs.delete) = ({ _, _, done in done(true) }, { deleted.add($0) })
+      (tActs.reply, tActs.postNew, tActs.cancelNew) = (
+        tLog.tap("reply"), tLog.tap("post new"), tLog.tap("cancel new")
       )
       let local = PullRequestLocalCommentState(
         id: "c1", lineLabel: PullRequestLocalCommentState.lineLabel(old: false, start: 3, end: 5),
@@ -431,16 +349,16 @@ struct PullRequestParityLogicTests {
           PullRequestReviewThreadsView(threads: list, newThread: draft, actions: tActs).makeView())
       }
       try await withSlot(
-        PullRequestChangesSincePicker(state: sinceSt, actions: sinceActs).makeView(in: .init()),
+        PullRequestChangesSincePicker(state: sinceSt, actions: sinceActs).makeView(in: Ctx()),
         width: 500, height: 500
       ) { win in
         try await win.drive(
           .ctl(0), .wait,
           .act {
-            let tbl = try #require($0.popoverViews.compactMap { $0 as? NSTableView }.first)
-            try $0.clickInPopover(
-              try #require(
-                tbl.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacPullRequestSinceCell))
+            let tbl = try req($0.popoverViews.compactMap { $0 as? NSTableView }.first)
+            let cell = try req(
+              tbl.view(atColumn: 0, row: 1, makeIfNecessary: false) as? MacPullRequestSinceCell)
+            try $0.clickInPopover(cell)
           }, .wait, .exp(loads == 1 && revs == [Self.commitRow.sha] && win.popoverWindow == nil),
           .show(
             pad(
@@ -448,14 +366,13 @@ struct PullRequestParityLogicTests {
                 .makeView())),
           .act {
             let menu = try $0.menu(at: 0)
-            #expect(
-              menu.items.contains { $0.title == "Show earlier comments" }
-                && menu.items.first { $0.title == "Open in GitHub" }?.isEnabled == false)
+            chk(menu.items.contains { $0.title == "Show earlier comments" })
+            chk(menu.items.first { $0.title == "Open in GitHub" }?.isEnabled == false)
           },
           .show(
             pad(
               PullRequestLocalCommentsView(comments: [local], actions: localActs).makeView(
-                in: .init()))), .has("Rename this"), .ctl(1), .show(threads([resolved], newThread)),
+                in: Ctx()))), .has("Rename this"), .ctl(1), .show(threads([resolved], newThread)),
           .see(["Resolved"], hidden: ["Why this?"]), .ctl(0),
           .see(["Why this?", "Comment hidden on GitHub."], hidden: ["secret"]),
           .run { resolved.resolved = false }, .show(threads([resolved], nil)), .lastCtl,
@@ -464,14 +381,13 @@ struct PullRequestParityLogicTests {
       }
     }
   }
-
   @MainActor @Suite("Inspector fork, share & sandbox", .serialized)
   struct InspectorForkShareAndSandboxTests {
     private let log = ActionLog()
-    private let picked = EditedValue<ForkChoices?>(nil)
+    private let picked = Val<ForkChoices?>(nil)
     private let agents = [
       CreationAgent(id: "a", name: "Agent A", harness: "claude"),
-      CreationAgent(id: "b", name: "Agent B", harness: "codex"),
+      .init(id: "b", name: "Agent B", harness: "codex"),
     ]
     private func forkState(
       _ kind: ForkSt.Kind = .session, opts: ForkOpt = ForkOpt(), recent: [String] = [],
@@ -503,7 +419,6 @@ struct PullRequestParityLogicTests {
     private func forkView(_ state: ForkSt, _ acts: ForkActions? = nil) -> NSView {
       ForkSheet(state: state, actions: acts ?? forkActs()).makeView()
     }
-
     @Test func forkDestinationsAndSandbox() async throws {
       try await withWindow(
         ComposerSheetHost(size: ForkSheet.preferredSize) {
@@ -517,27 +432,24 @@ struct PullRequestParityLogicTests {
               && picked.value?.directory == "/repo"), .esc, .exp(log.take().last == "cancel"))
       }
       var late = forkState { ($0.options, $0.isLoadingCatalog) = (ForkOpt(), true) }
-      var (hostOpts, sbxOpts, probOpts) = (
-        ForkOpt(hosts: [
-          .init(id: "down", name: "Down box", unavailableReason: "It's asleep."),
-          .init(id: "up", name: "Up box"),
-        ]), ForkOpt(hosts: [.init(id: "h", name: "Box")], offersSandbox: true),
-        ForkOpt(offersSandbox: true)
-      )
+      var hostOpts = ForkOpt(hosts: [
+        .init(id: "down", name: "Down box", unavailableReason: "It's asleep."),
+        .init(id: "up", name: "Up box"),
+      ])
+      var sbxOpts = ForkOpt(hosts: [.init(id: "h", name: "Box")], offersSandbox: true)
+      var probOpts = ForkOpt(offersSandbox: true)
       (hostOpts.sourceHostID, probOpts.sandboxProblem) = ("down", "Not a git repo")
-      sbxOpts.profiles = SandboxProfilesState(profiles: [
+      sbxOpts.profiles = .init(profiles: [
         .init(id: "small", name: "Small", description: "", revision: "1"),
         .init(id: "large", name: "Large", description: "", revision: "1"),
       ])
-      let (lateActs, sbxActs) = (
-        forkActs(),
-        forkActs {
-          $0.profiles = SandboxProfilesActions(select: { log.add("profile \($0.id)") })
-          $0.repositories = SandboxRepositoriesActions(
-            setRepos: { log.add("repos \($0.map(\.url))") }, urlProblem: { _, _ in nil },
-            branchProblem: { _, _ in nil }, repoName: { $0 }, isSameRepo: { $0 == $1 })
-        }
-      )
+      let lateActs = forkActs()
+      let sbxActs = forkActs {
+        $0.profiles = .init(select: { log.add("profile \($0.id)") })
+        $0.repositories = .init(
+          setRepos: { log.add("repos \($0.map(\.url))") }, urlProblem: { _, _ in nil },
+          branchProblem: { _, _ in nil }, repoName: { $0 }, isSameRepo: { $0 == $1 })
+      }
       let lateView = forkView(late, lateActs)
       try await withSlot(
         forkView(forkState { $0.needsDestination = false }), width: 700, height: 800
@@ -547,29 +459,25 @@ struct PullRequestParityLogicTests {
           .exp(picked.value?.start == false), .run { _ = log.take() },
           .show(forkView(forkState(opts: hostOpts))), log.got(["selection a up"]),
           .exp(
-            try win.openMenu(try win.firstPopUp()).item(named: "Down box (unavailable)")?.isEnabled
+            try win.openMenu(win.firstPopUp()).item(named: "Down box (unavailable)")?.isEnabled
               == false), .show(lateView),
           .run {
-            (late.isLoadingCatalog, late.options) = (
-              false, ForkOpt(hosts: [.init(id: "h", name: "Box")])
-            )
-            ForkSheet(state: late, actions: lateActs).update(lateView, in: .init())
+            late.isLoadingCatalog = false
+            late.options = ForkOpt(hosts: [.init(id: "h", name: "Box")])
+            ForkSheet(state: late, actions: lateActs).update(lateView, in: Ctx())
           }, .wait, .exp(log.take().last == "selection a h"),
           .show(forkView(forkState(opts: sbxOpts), sbxActs)), .popID("New sandbox", "fork-host"),
           .wait, .exp(log.take().contains("sandbox -")), .not("Directory"), .hit("sandbox-profile"),
-          .exp(win.window.attachedSheet != nil),
-          .act {
-            try $0.click(
-              try #require($0.views(NSButton.self).first { $0.accessibilityLabel() == "Large" }))
-          }, .exp(log.take().last == "profile large" && win.window.attachedSheet == nil),
-          .act { try $0.click(try $0.view(NSTextField.self, id: "sandbox-repository-url")) },
+          .exp(win.sheet != nil),
+          .act { try $0.click(try req($0.views(NSButton.self).first { $0.axLbl == "Large" })) },
+          .exp(log.take().last == "profile large" && win.sheet == nil),
+          .act { try $0.click($0.view(NSTextField.self, id: "sandbox-repository-url")) },
           .type(" https://example.test/acme/app "), .ret,
           .exp(log.take().last == #"repos ["https://example.test/acme/app"]"#),
           .show(forkView(forkState(opts: probOpts))), .popID("New sandbox", "fork-host"), .wait,
           .exp(try !win.tabButton("fork-clone").isEnabled))
       }
     }
-
     @Test func forkConfigOverridesAdvancedBrowseAndCancel() async throws {
       var cfgOpts = ForkOpt(
         models: [
@@ -587,22 +495,21 @@ struct PullRequestParityLogicTests {
       )
       let advActs = forkActs {
         $0.browse = { host, path in
-          log.add("browse \(host ?? "-") \(path ?? "-")")
-          return .success(
-            FolderListing(path: path, parent: "/", folders: [.init(path: "/repo/sub", name: "sub")])
-          )
+          also(
+            { log.add("browse \(host ?? "-") \(path ?? "-")") },
+            .success(
+              FolderListing(
+                path: path, parent: "/", folders: [.init(path: "/repo/sub", name: "sub")])))
         }
       }
-      let (recView, retryView) = (
-        forkView(
-          forkState(.anotherDirectory) {
-            ($0.options.hosts, $0.directory) = ([.init(id: "host_a", name: "Online")], "")
-          }),
-        forkView(
-          forkState {
-            ($0.errorMessage, $0.rejectedDirectory) = ("The host did not answer.", $0.directory)
-          })
-      )
+      let recView = forkView(
+        forkState(.anotherDirectory) {
+          ($0.options.hosts, $0.directory) = ([.init(id: "host_a", name: "Online")], "")
+        })
+      let retryView = forkView(
+        forkState {
+          ($0.errorMessage, $0.rejectedDirectory) = ("The host did not answer.", $0.directory)
+        })
       try await withSlot(forkView(forkState(opts: cfgOpts)), width: 700, height: 800) { win in
         try await win.drive(
           .hit("fork-clone"), .wait,
@@ -625,15 +532,10 @@ struct PullRequestParityLogicTests {
               && picked.value?.directory == "/two"), .hit("fork-browse-folders"),
           .act { _ in try await Task.sleep(for: .milliseconds(30)) }, .slp(0.05),
           .act {
-            let list = try #require($0.list)
-            let row = try #require(
-              try (0..<list.numberOfRows).first { idx in
-                try list.rowView(atRow: idx, makeIfNecessary: false).map {
-                  try win.shownText(under: $0).contains("sub")
-                } ?? false
-              })
-            let frm = list.convert(list.rect(ofRow: row), to: $0.activeWindow.contentView)
-            try $0.click(CGPoint(x: frm.minX + 40, y: frm.midY))
+            let tbl = try req($0.list)
+            let frm = tbl.convert(
+              tbl.rect(ofRow: try $0.rowIndex(containing: "sub")), to: $0.activeWindow.contentView)
+            try $0.click(pos(frm.minX + 40, frm.midY))
           }, .wait, .lastCtl, .wait,
           .exp(try win.view(NSTextField.self, id: "fork-directory").stringValue == "/repo/sub"),
           .run { picked.value = nil }, .showA(retryView),
@@ -657,25 +559,22 @@ struct PullRequestParityLogicTests {
       picks.selectAgent("b")
       let cleared = picks.approvalMode == nil
       picks.selectHost("h")
-      #expect(loadingOK && cleared && dest.startProblem(picks) == "Choose a working directory.")
+      chk(loadingOK, cleared, dest.startProblem(picks) == "Choose a working directory.")
     }
-
     @Test func shareSheetAndQRCodes() async throws {
       func shareActs(_ log: ActionLog) -> ShareActions {
-        ShareActions(
+        .init(
           setGeneralAccess: log.tap("access"), setWorkspaceFiles: log.tap("files"),
-          addGrant: { log.record("add \($0) \($1.rawValue)") },
-          setRole: { log.record("role \($0.id) \($1.rawValue)") },
-          removeGrant: { log.record("remove \($0.id)") })
+          addGrant: { log.add("add \($0) \($1.rawValue)") },
+          setRole: { log.add("role \($0.id) \($1.rawValue)") },
+          removeGrant: { log.add("remove \($0.id)") })
       }
-      let (actLog, link, ada) = (
-        ActionLog(), try reqURL("https://example.test/s"),
-        ShareGrant(id: "ada", principal: "ada@example.com", role: .read)
-      )
+      let (actLog, link) = (ActionLog(), try reqURL("https://example.test/s"))
+      let ada = ShareGrant(id: "ada", principal: "ada@example.com", role: .read)
       try await withWindow(
-        ComposerSheetHost(size: CGSize(width: 520, height: 520)) {
-          ShareSheet(state: ShareViewState(grants: [ada], link: link), actions: shareActs(actLog)) {
-            actLog.record("done")
+        ComposerSheetHost(size: dim(520, 520)) {
+          ShareSheet(state: .init(grants: [ada], link: link), actions: shareActs(actLog)) {
+            actLog.add("done")
           }.makeView(in: $0)
         }, width: 700, height: 700
       ) { win in
@@ -684,8 +583,7 @@ struct PullRequestParityLogicTests {
           .act { try $0.tabButton("share-workspace-files").performClick(nil) },
           .popID("Edit", "share-role-ada"), .hit("share-remove-ada"), .fldIn("  bob@example.com "),
           .wait, .popID("Edit", "share-add-role"), .hit("share-add"), .wait,
-          .hit("share-copy-link"), .wait, .act { _ = $0.activeWindow.makeFirstResponder(nil) },
-          .ret,
+          .hit("share-copy-link"), .wait, .blur, .ret,
           .exp(
             win.firstTextField?.stringValue.isEmpty == true
               && copiedText() == "https://example.test/s"),
@@ -694,55 +592,45 @@ struct PullRequestParityLogicTests {
             "add bob@example.com edit", "done",
           ]))
       }
-      let (sessURL, fileURL) = (
-        try reqURL("omnigent://example.com/c/conv_a"),
-        try reqURL("omnigent://example.com/c/conv_a?file=work%2Bnotes.md&fullscreen=1")
-      )
+      let sessURL = try reqURL("omnigent://example.com/c/conv_a")
+      let fileURL = try reqURL("omnigent://example.com/c/conv_a?file=work%2Bnotes.md&fullscreen=1")
       try await withSlot(width: 700, height: 700) { win in
         for confirmed in [false, true] {
           var (state, acts) = (ShareViewState(), shareActs(actLog))
           (state.mobileLink, acts.mobileFile) = (sessURL, { ("work+notes.md", fileURL) })
-          acts.prepareMobileFile = {
-            actLog.record("prepare")
-            return confirmed
-          }
+          acts.prepareMobileFile = { also({ actLog.add("prepare") }, confirmed) }
           try await win.drive(
             .show(ShareSheet(state: state, actions: acts) {}.makeView()), .hit("share-mobile-file"),
             .wait, actLog.got(["prepare"]))
           if confirmed {
-            let sheet = try #require(win.window.attachedSheet?.contentView)
-            let bmp = try #require(sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds))
+            let sheet = try req(win.sheet?.contentView)
+            let bmp = try req(sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds))
             sheet.cacheDisplay(in: sheet.bounds, to: bmp)
             let scan = VNDetectBarcodesRequest()
             scan.symbologies = [.qr]
-            try VNImageRequestHandler(cgImage: try #require(bmp.cgImage)).perform([scan])
-            #expect(scan.results?.first?.payloadStringValue == fileURL.absoluteString)
+            try VNImageRequestHandler(cgImage: req(bmp.cgImage)).perform([scan])
+            chk(scan.results?.first?.payloadStringValue == fileURL.absoluteString)
           } else {
             try await win.drive(
-              .exp(win.window.attachedSheet == nil),
-              .has("Workspace file access could not be confirmed"))
+              .exp(win.sheet == nil), .has("Workspace file access could not be confirmed"))
           }
         }
       }
     }
-
     @Test func sandboxLivenessAndPanel() async throws {
-      let (cloning, waiting, failed) = (
-        SbxNote(stage: .cloning, provider: nil, details: nil, error: nil),
-        SbxNote(
-          stage: .actionRequired, provider: nil, details: "Sign in on your laptop.", error: nil),
-        SbxNote(stage: .failed, provider: nil, details: nil, error: "No capacity")
-      )
+      let cloning = SbxNote(stage: .cloning, provider: nil, details: nil, error: nil)
+      let waiting = SbxNote(
+        stage: .actionRequired, provider: nil, details: "Sign in on your laptop.", error: nil)
+      let failed = SbxNote(stage: .failed, provider: nil, details: nil, error: "No capacity")
       func derive(_ launch: SbxNote?, hostID: String? = nil) -> SessionLiveness {
         var sig = SessionLiveness.Signals(
           runnerOnline: false, hostOnline: hostID == nil ? nil : false, hostID: hostID)
         sig.launch = launch
         return SessionLiveness.derive(sig)
       }
-      #expect(
-        derive(nil) == .stranded && derive(cloning) == .launching(cloning)
-          && !SessionLiveness.launching(cloning).isUnreachable && derive(failed) == .stranded
-          && derive(failed, hostID: "sbx") == .hostOffline(isOwner: true))
+      chk(derive(nil) == .stranded, derive(cloning) == .launching(cloning))
+      chk(!SessionLiveness.launching(cloning).isUnreachable, derive(failed) == .stranded)
+      chk(derive(failed, hostID: "sbx") == .hostOffline(isOwner: true))
       let sheets = SessionLivenessSheets()
       var liveActs = SessionLivenessActions()
       liveActs.sheets = sheets
@@ -751,7 +639,7 @@ struct PullRequestParityLogicTests {
           liveness: liveness, sessionID: "conv_1", serverURL: "http://127.0.0.1:6767", wrapper: nil,
           harness: "codex-native")
         val.failedLaunch = failedLaunch
-        return SessionLivenessRow(notice: val, actions: liveActs).makeView(in: .init())
+        return SessionLivenessRow(notice: val, actions: liveActs).makeView(in: Ctx())
       }
       func panel(
         _ state: SandboxStatusState, _ log: HostLog, refusal: String? = nil,
@@ -759,7 +647,7 @@ struct PullRequestParityLogicTests {
       ) -> NSView {
         SandboxStatusPanel(
           state: state, actions: SandboxFixture.actions(log, refusal: refusal), model: model
-        ).makeView(in: .init())
+        ).makeView(in: Ctx())
       }
       var runSt = SandboxFixture.running
       runSt.isTurnRunning = true
@@ -775,34 +663,27 @@ struct PullRequestParityLogicTests {
         for (id, want) in [
           ("sandbox-operation-stop", "stop" as String?), ("sandbox-operation-stop-cancel", nil),
           ("sandbox-operation-stop", "stop"),
-        ] {
-          try await win.drive(
-            .hit(id), .til(pMod.confirmingID == want), .exp(hostLog.entries.isEmpty))
-        }
+        ] { try await win.drive(.hit(id), .til(pMod.confirmingID == want), hostLog.none()) }
         try await win.drive(
           .hit("sandbox-operation-stop-confirm"), .til(hostLog.entries == ["stop"]),
           .show(
             panel(
               SandboxFixture.state(.resting, "Asleep"), HostLog(),
               refusal: "No runner is available.")), .hit("sandbox-operation-wake"),
-          .evn { try $0.shows("Wake failed: No runner is available.") })
+          .sees("Wake failed: No runner is available."))
       }
       let model = SandboxPanelModel(openDelay: .milliseconds(1), closeDelay: .milliseconds(1))
-      model.toggle()
-      model.pointerChanged(overControl: false)
+      _ = (model.toggle(), model.pointerChanged(overControl: false))
       let pinned = model.isPresented && model.isPinned && model.pending == nil
-      model.toggle()
-      model.pointerChanged(overControl: true)
+      _ = (model.toggle(), model.pointerChanged(overControl: true))
       await model.pending?.value
       let hovered = model.isPresented && !model.isPinned
-      model.pointerChanged(overControl: false)
-      model.pointerChanged(overPanel: true)
+      _ = (model.pointerChanged(overControl: false), model.pointerChanged(overPanel: true))
       let held = model.pending == nil && model.isPresented
       model.pointerChanged(overPanel: false)
       await model.pending?.value
-      #expect(pinned && hovered && held && !model.isPresented)
+      chk(pinned, hovered, held, !model.isPresented)
     }
-
     @Test func conversationToolbarChips() async throws {
       func readChips(_ win: Win) async throws -> (String?, NSView?) {
         try #require(
@@ -824,36 +705,31 @@ struct PullRequestParityLogicTests {
       }
       func makeShell(_ state: ConversationViewState, _ ext: ConversationExtras) -> NSView {
         let convo = ConversationScreen(
-          state: state, composer: ComposerViewState(), draft: ComposerDraft(.local("")),
-          showsInspector: .local(false), mode: .local(.chat), actions: ConversationActions(),
-          composerActions: ComposerActions(send: {}), extras: ext
+          state: state, composer: .init(), draft: .init(.local("")), showsInspector: .local(false),
+          mode: .local(.chat), actions: .init(), composerActions: .init(send: {}), extras: ext
         ) { _ in NSView() }
         return AppShell(
-          sidebar: SidebarViewState(list: SessionListViewState(sessions: [])),
-          selection: .local(.session(state.header.id)), searchText: .local(""),
-          actions: SidebarActions(sessions: SessionListActions())
-        ) { _, ctx in convo.makeView(in: ctx) }.makeView()
+          sidebar: .init(list: .init(sessions: [])), selection: .local(.session(state.header.id)),
+          searchText: .local(""), actions: .init(sessions: .init())
+        ) { _, env in convo.makeView(in: env) }.makeView()
       }
       let wakeLog = HostLog()
-      var (state, sbx, ext) = (
-        ConversationViewState(
-          header: TranscriptFixture.header, rows: [TranscriptFixture.answer("a")]),
-        SandboxFixture.state(.resting, "Asleep"),
-        ConversationExtras(sandbox: SandboxFixture.actions(wakeLog))
-      )
+      var state = ConversationViewState(header: TFix.header, rows: [TFix.answer("a")])
+      var sbx = SandboxFixture.state(.resting, "Asleep")
+      var ext = ConversationExtras(sandbox: SandboxFixture.actions(wakeLog))
       (sbx.hint, ext.chooseBrowserTarget) = ("The next message wakes it.", { _ in })
       (state.summary, state.browserTarget, state.sandbox) = (
-        SessionSummary(id: "session-1", title: "A session"), .init(choice: .remote), sbx
+        .init(id: "session-1", title: "A session"), .init(choice: .remote), sbx
       )
       try await withSlot(
         makeShell(state, ext), width: 1_100, height: 700,
         styleMask: [.titled, .resizable, .fullSizeContentView]
       ) { win in
         let (browser, sbxView) = try await readChips(win)
-        try win.click(try #require(sbxView))
+        try win.click(try req(sbxView))
         let popOpen = await win.waitUntil { win.popoverWindow != nil }
-        let popText = try win.shownText(under: try #require(win.popoverWindow?.contentView))
-        try #require(win.popoverViews.compactMap { $0 as? NSButton }.first { $0.title == "Wake" })
+        let popText = try win.shownText(under: req(win.popoverWindow?.contentView))
+        try req(win.popoverViews.compactMap { $0 as? NSButton }.first { $0.title == "Wake" })
           .performClick(nil)
         state.browserTarget = .init(choice: .local)
         win.show(makeShell(state, ext))
@@ -861,10 +737,9 @@ struct PullRequestParityLogicTests {
         (state.browserTarget, state.sandbox) = (nil, nil)
         win.show(makeShell(state, ConversationExtras()))
         let (noBrowser, noSbx) = try await readChips(win)
-        #expect(
-          browser?.contains("Agent\u{2019}s machine") == true && popOpen
-            && popText.contains { $0.contains("Modal Sandbox") } && wakeLog.entries.contains("wake")
-            && localBrowser?.contains("This Mac") == true && noBrowser == nil && noSbx == nil)
+        chk(browser?.contains("Agent\u{2019}s machine") == true, popOpen)
+        chk(popText.contains { $0.contains("Modal Sandbox") }, wakeLog.entries.contains("wake"))
+        chk(localBrowser?.contains("This Mac") == true, noBrowser == nil, noSbx == nil)
       }
     }
   }

@@ -1,19 +1,14 @@
 //! Replies to Codex async questions.
-
+use crate::wire_enum::pub_structs;
 use serde_json::{Map, Value};
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct QuestionReply {
-    pub question: Option<String>,
-    pub answer: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct QuestionReply { question: Option<String>, answer: String }
 }
-
 const OPEN: &str = "<send_user_message_question_reply>";
 const CLOSE: &str = "</send_user_message_question_reply>";
 const ASYNC_QUESTION_TOOL: &str = "request_user_input_async";
 const QUOTE_PREFIX: &str = "\u{21AA} Re: ";
-
 const fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -29,7 +24,6 @@ const fn is_js_whitespace(c: char) -> bool {
             | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
     )
 }
-
 #[must_use]
 pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
     let inner = text
@@ -49,7 +43,6 @@ pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
     }
     (!replies.is_empty()).then_some(replies)
 }
-
 fn entry_reply(entry: &Map<String, Value>) -> Option<QuestionReply> {
     if !entry
         .get("questionItemId")
@@ -65,7 +58,6 @@ fn entry_reply(entry: &Map<String, Value>) -> Option<QuestionReply> {
     };
     Some(QuestionReply { question, answer })
 }
-
 fn is_async_question_item_id(id: &Value) -> bool {
     let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(id.as_str().unwrap_or_default())
     else {
@@ -77,14 +69,12 @@ fn is_async_question_item_id(id: &Value) -> bool {
             if tool == ASYNC_QUESTION_TOOL && !call_id.is_empty() && is_integer(idx)
     )
 }
-
 fn is_integer(n: &serde_json::Number) -> bool {
     n.is_i64()
         || n.is_u64()
         || n.as_f64()
             .is_some_and(|v| v.is_finite() && v.fract() == 0.0)
 }
-
 #[must_use]
 pub fn question_reply_text(replies: &[QuestionReply]) -> String {
     replies
@@ -98,7 +88,6 @@ pub fn question_reply_text(replies: &[QuestionReply]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
-
 #[cfg(test)]
 #[path = "question_reply_tests.rs"]
 mod tests;

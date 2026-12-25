@@ -10,43 +10,44 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  private typealias SessionSummary = OmnigentUIComponents.SessionSummary
-
+  private typealias SrvSt = ServerSettingsViewState
+  private typealias SrvPane = ServerSettingsPane
+  private typealias SrvActs = ServerSettingsActions
+  private typealias HFix = HarnessFixSheetState
+  private typealias HStep = HarnessSetupStepState
+  private typealias AgentSt = CustomAgentsSettingsState
   extension OffscreenWindow {
     fileprivate var archiveButtonFrames: [CGRect] {
       buttonFrames { view in unsafe view is NSButton && view.superview is MacArchiveSessionCell }
     }
   }
-
   @MainActor @Suite("Server settings window and admin panes", .serialized)
   struct SettingsServerAdminTests {
     private let log = ActionLog()
     private let store: UserDefaults
-    init() throws { store = try makeScratchDefaults("settings-server") }
-    private func serverState(
-      panes: [ServerSettingsPane] = ServerSettingsPane.allCases,
-      _ edit: (inout ServerSettingsViewState) -> Void = { _ in }
-    ) -> ServerSettingsViewState {
-      var state = ServerSettingsViewState(
+    init() throws { store = try makeDefs("settings-server") }
+    private func srvState(
+      panes: [SrvPane] = SrvPane.allCases, _ edit: (inout SrvSt) -> Void = { _ in }
+    ) -> SrvSt {
+      var cur = SrvSt(
         servers: [
           .init(id: "one", name: "One", url: "https://one.test"),
           .init(id: "two", name: "Two", url: "https://two.test"),
         ], panes: panes)
-      state.harnesses = [
+      cur.harnesses = [
         .init(id: "codex", name: "Codex", harness: "codex", isEnabled: true, note: "Set up")
       ]
-      edit(&state)
-      return state
+      edit(&cur)
+      return cur
     }
-    private func serverView(
-      _ state: ServerSettingsViewState, server: EditedValue<String?>,
-      pane: EditedValue<ServerSettingsPane?>? = nil, actions: ServerSettingsActions,
-      hosted: @escaping @MainActor (ServerSettingsPane) -> NSView? = { _ in nil }
+    private func srvView(
+      _ state: SrvSt, server: Val<String?>, pane: Val<SrvPane?>? = nil, actions: SrvActs,
+      hosted: @escaping @MainActor (SrvPane) -> NSView? = { _ in nil }
     ) -> NSView {
       pane.map {
         ServerSettingsView(
-          state: state, selectedServer: server.binding, selectedPane: $0.binding,
-          actions: actions, hostedPane: hosted
+          state: state, selectedServer: server.binding, selectedPane: $0.binding, actions: actions,
+          hostedPane: hosted
         ).makeView()
       }
         ?? ServerSettingsView(state: state, selectedServer: server.binding, actions: actions)
@@ -55,171 +56,142 @@
     private func formRoot<Pane: SettingsContent>(_ pane: Pane) -> NSView {
       settingsFormRoot(store: store, pane)
     }
-
     @Test func serverSettingsWindowAndPanes() async throws {
       let log = log
-      var actions = ServerSettingsActions()
-      actions.load = { log.record("load \($0.rawValue)") }
-      actions.setHarnessEnabled = { log.record("harness \($0.id) \($1)") }
-      actions.saveTitleInstructions = { _ in true }
-      let (server, pane) = (EditedValue<String?>("one"), EditedValue<ServerSettingsPane?>(nil))
+      var acts = SrvActs()
+      (acts.load, acts.setHarnessEnabled, acts.saveTitleInstructions) = (
+        { log.add("load \($0.rawValue)") }, { log.add("harness \($0.id) \($1)") }, { _ in true }
+      )
+      let (server, pane) = (Val<String?>("one"), Val<SrvPane?>(nil))
       try await withSlot(
-        serverView(serverState(), server: server, actions: actions), width: 900, height: 700
-      ) { screen in
+        srvView(srvState(), server: server, actions: acts), width: 900, height: 700
+      ) { scr in
         @MainActor func show(
-          _ state: ServerSettingsViewState, to next: ServerSettingsPane? = nil,
-          hosted: @escaping @MainActor (ServerSettingsPane) -> NSView? = { _ in nil }
+          _ state: SrvSt, to next: SrvPane? = nil,
+          hosted: @escaping @MainActor (SrvPane) -> NSView? = { _ in nil }
         ) -> UIStep {
-          .act { scr in
+          .act {
             if let next { pane.value = next }
-            scr.show(
-              serverView(state, server: server, pane: pane, actions: actions, hosted: hosted))
-            try await scr.letTasksRun()
+            $0.show(srvView(state, server: server, pane: pane, actions: acts, hosted: hosted))
+            try await $0.letTasksRun()
           }
         }
-        try await screen.drive(
+        try await scr.drive(
           .tasks,
-          .act { scr in
-            let shown = try scr.shownText()
-            #expect(
-              shown.contains("Admin") && shown.contains("Customize")
-                && log.entries == ["load account"]
-                && ServerSettingsPane.allCases.allSatisfy { shown.contains($0.title) })
-            let list = try #require(scr.list)
-            let mcpRow = try (0..<list.numberOfRows).first { row in
-              try list.rowView(atRow: row, makeIfNecessary: false).map {
-                try scr.shownText(under: $0).contains(ServerSettingsPane.mcp.title)
-              } ?? false
-            }
-            try scr.click(try scr.center(ofRow: try #require(mcpRow)))
-            for _ in 0..<40 where log.entries.count < 2 { try await scr.letTasksRun() }
+          .act { win in
+            let shown = try win.shownText()
+            chk(
+              shown.contains("Admin"), shown.contains("Customize"), log.entries == ["load account"],
+              SrvPane.allCases.allSatisfy { shown.contains($0.title) })
+            try win.click(win.center(ofRow: win.rowIndex(containing: SrvPane.mcp.title)))
+            for _ in 0..<40 where log.entries.count < 2 { try await win.letTasksRun() }
           }, .has("No MCP services."), .exp(log.entries == ["load account", "load mcp"]),
-          show(serverState(panes: [.git, .mcp]), to: .members),
-          .exp(log.entries.last == "load git"), .not("Admin"), show(serverState(), to: .git),
+          show(srvState(panes: [.git, .mcp]), to: .members), .exp(log.last == "load git"),
+          .not("Admin"), show(srvState(), to: .git),
           .act {
-            try $0.choose(
-              "Two", inPopUp: try $0.view(NSPopUpButton.self, id: "server-settings-picker"))
+            try $0.choose("Two", inPopUp: $0.view(NSPopUpButton.self, id: "server-settings-picker"))
           }, .tasks,
           .exp(server.value == "two" && log.entries.suffix(2) == ["load git", "load git"]),
-          show(serverState(panes: [])), .has("Sign in to a server to see its settings."))
-        for (instructions, expected): (TitleInstructionsState, [String]) in [
+          show(srvState(panes: [])), .has("Sign in to a server to see its settings."))
+        for (instr, want): (TitleInstructionsState, [String]) in [
           (.ready(saved: "Use French.", maxChars: 4000), ["11 / 4000 characters", "Clear"]),
           (.ready(saved: "Too long", maxChars: 3), ["8 / 3 characters \u{2014} shorten to save"]),
           (.failed, ["Couldn't load your title instructions.", "Retry"]),
         ] {
-          try await screen.drive(
-            show(
-              serverState(panes: [.sessions]) { $0.titleInstructions = instructions }, to: .sessions
-            ), .see(expected, hidden: []))
+          try await scr.drive(
+            show(srvState(panes: [.sessions]) { $0.titleInstructions = instr }, to: .sessions),
+            .see(want, hidden: []))
         }
-        try await screen.drive(
-          show(serverState(), to: .harnesses), .has("Set up"), .swi(0),
+        try await scr.drive(
+          show(srvState(), to: .harnesses), .has("Set up"), .swi(0),
           .exp(log.entries.contains("harness codex false")),
-          show(serverState(panes: [.harnesses]) { $0.isSaving = true }), .swi(0),
+          show(srvState(panes: [.harnesses]) { $0.isSaving = true }), .swi(0),
           .exp(log.entries.count { $0.hasPrefix("harness") } == 1),
-          show(
-            serverState(panes: [.git]) { $0.errorMessage = "The server is unreachable" }, to: .git),
+          show(srvState(panes: [.git]) { $0.errorMessage = "The server is unreachable" }, to: .git),
           .has("The server is unreachable", "Worktrees"),
-          show(serverState()) { $0 == .git ? NSTextField(labelWithString: "Host's own Git") : nil },
+          show(srvState()) { $0 == .git ? lbl("Host's own Git") : nil },
           .see(["Host's own Git"], hidden: ["Worktrees"]))
       }
     }
-
     @Test func membersAccountAndPasswordFlow() async throws {
       let (gate, log) = (AsyncGate(), log)
-      var actions = ServerSettingsActions()
-      actions.resetPassword = {
-        log.record("reset \($0.id)")
-        return "new-secret"
-      }
-      actions.removeMember = { log.record("remove \($0.id)") }
-      actions.invite = {
-        log.record("invite admin=\($0)")
-        return .init(url: "https://x.dev/register/abc", expiresAt: nil, isAdmin: false)
-      }
-      actions.signOut = log.tap("out")
-      actions.changePassword = { old, new in
-        log.record("change \(old) \(new)")
-        await gate.wait()
+      var (acts, refused) = (SrvActs(), SrvActs())
+      (acts.resetPassword, acts.removeMember, acts.invite, acts.signOut, refused.changePassword) = (
+        { val in also({ log.add("reset \(val.id)") }, "new-secret") }, { log.add("remove \($0.id)") },
+        { admin in
+          also(
+            { log.add("invite admin=\(admin)") },
+            .init(url: "https://x.dev/register/abc", expiresAt: nil, isAdmin: false))
+        }, log.tap("out"), { _, _ in false }
+      )
+      acts.changePassword = { old, new in
+        _ = (log.add("change \(old) \(new)"), await gate.wait())
         return true
       }
-      let now = Date(timeIntervalSince1970: 1_700_000_000)
+      let now = epoch(1_700_000_000)
       let member = ServerMemberRecord(
         id: "ada", isAdmin: true, createdAt: nil, lastLoginAt: Int64(now.timeIntervalSince1970),
         hasPassword: true)
-      var refused = ServerSettingsActions()
-      refused.changePassword = { _, _ in false }
       try await withSlot(
-        formRoot(MembersPane(members: [member], now: now, actions: actions)), width: 800,
-        height: 800
-      ) { screen in
+        formRoot(MembersPane(members: [member], now: now, actions: acts)), width: 800, height: 800
+      ) { scr in
         @MainActor func form<Pane: SettingsContent>(_ pane: Pane) -> UIStep {
-          .act {
-            SystemSideEffects.reset()
-            $0.show(formRoot(pane))
-          }
+          .act { _ = (Side.reset(), $0.show(formRoot(pane))) }
         }
         @MainActor func fill(_ vals: [String]) -> UIStep {
-          .act { scr in
-            try #require(scr.secureFields.count == 3)
-            for (field, val) in zip(scr.secureFields, vals) {
-              try scr.replaceText(in: field, with: val)
+          .act { win in
+            try #require(win.secureFields.count == 3)
+            for (fld, val) in zip(win.secureFields, vals) {
+              try win.replaceText(in: fld, with: val)
             }
           }
         }
-        let menu = try screen.button("settings.member-actions")
-        try await screen.drive(
-          .alr(.alertFirstButtonReturn), .act { try $0.choose("Remove\u{2026}", inPopUp: menu) },
-          .exp(SystemSideEffects.record.alertMessages == ["Remove ada?"] && log.entries.isEmpty),
-          .alr(.alertSecondButtonReturn),
+        let menu = try scr.button("settings.member-actions")
+        try await scr.drive(
+          .alr1, .act { try $0.choose("Remove\u{2026}", inPopUp: menu) },
+          .exp(Side.record.alertMessages == ["Remove ada?"] && log.entries.isEmpty), .alr2,
           .act {
             for item in ["Remove\u{2026}", "Reset Password\u{2026}"] {
               try $0.choose(item, inPopUp: menu)
             }
           }, .tasks,
           .exp(log.take() == ["remove ada", "reset ada"] && copiedText() == "new-secret"),
-          form(MembersPane(members: [], actions: actions)), .ctl(0), .sht(), .btn(0, 2), .tasks,
-          .exp(log.take() == ["invite admin=true"]), .has("https://x.dev/register/abc"), .btn(0),
+          form(MembersPane(members: [], actions: acts)), .ctl(0), .sht(), .btn(0, 2), .tasks,
+          log.got(["invite admin=true"]), .has("https://x.dev/register/abc"), .btn(0),
           .exp(copiedText() == "https://x.dev/register/abc"), .btn(1), .sht(false),
           form(
             AccountSettingsPane(
-              account: .init(userID: "ada@example.com", isAdmin: true), actions: actions)),
-          .has("Administrator"), .exp(screen.secureFields.isEmpty),
-          .alr(.alertFirstButtonReturn), .ctl(0), .exp(log.entries.last != "out"),
-          .alr(.alertSecondButtonReturn), .ctl(0), .exp(log.entries.last == "out"),
-          form(ChangePasswordPane(actions: actions)), fill(["old", "new", "other"]),
-          .has("The new passwords don't match."), .exp(screen.controlFrames.isEmpty),
+              account: .init(userID: "ada@example.com", isAdmin: true), actions: acts)),
+          .has("Administrator"), .exp(scr.secureFields.isEmpty), .alr1, .ctl(0),
+          .exp(log.last != "out"), .alr2, .ctl(0), .exp(log.last == "out"),
+          form(ChangePasswordPane(actions: acts)), fill(["old", "new", "other"]),
+          .has("The new passwords don't match."), .exp(scr.controlFrames.isEmpty),
           fill(["old", "new", "new"]),
-          .act { scr in
-            let btn = try #require(scr.controlFrames.first)
-            for _ in 0..<2 {
-              try scr.click(btn.center)
-              try await scr.letTasksRun()
-            }
-          }, .exp(log.entries.count { $0 == "change old new" } == 1), .act { _ in gate.open() },
-          .tasks, .exp(screen.secureFields.allSatisfy { $0.stringValue.isEmpty }),
-          .has("Password changed"), form(ChangePasswordPane(actions: refused)),
-          fill(["old", "new", "new"]), .ctl(0), .tasks,
-          .exp(screen.secureFields[0].stringValue == "old"), .not("Password changed"))
+          .act { win in
+            let btn = try req(win.controlFrames.first)
+            for _ in 0..<2 { _ = (try win.click(btn.center), try await win.letTasksRun()) }
+          }, .exp(log.entries.count { $0 == "change old new" } == 1), .run { gate.open() }, .tasks,
+          .exp(scr.secureFields.allSatisfy { $0.stringValue.isEmpty }), .has("Password changed"),
+          form(ChangePasswordPane(actions: refused)), fill(["old", "new", "new"]), .ctl(0), .tasks,
+          .exp(scr.secureFields[0].stringValue == "old"), .not("Password changed"))
       }
     }
-
     @Test func policiesListAndTemplates() async throws {
       let log = log
-      var actions = ServerSettingsActions()
-      actions.setPolicyEnabled = { log.record("enabled \($0.stableID) \($1)") }
-      actions.deletePolicy = { log.record("delete \($0.stableID)") }
-      actions.addPolicy = { tmpl, name, vals in
-        log.record(
-          "add \(tmpl.id) [\(name)] \(vals.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })"
-        )
-        return true
-      }
+      var acts = SrvActs()
+      (acts.setPolicyEnabled, acts.deletePolicy, acts.addPolicy) = (
+        { log.add("enabled \($0.stableID) \($1)") }, { log.add("delete \($0.stableID)") },
+        { tmpl, name, vals in
+          let pairs = vals.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+          log.add("add \(tmpl.id) [\(name)] \(pairs)")
+          return true
+        }
+      )
       let rows = [
         ServerSettingRow(id: "p1", name: "One", detail: "First"),
         .init(id: "p2", name: "Managed", isReadOnly: true),
       ]
-      let template = PolicyTemplate(
+      let tmpl = PolicyTemplate(
         id: "kinds", name: "Budget", detail: "Limits spend", suggestedName: "budget-1",
         params: [
           .init(id: "flag", kind: .boolean, detail: "A switch", defaultValue: "false"),
@@ -228,49 +200,40 @@
           .init(id: "list", kind: .list), .init(id: "object", kind: .object),
         ])
       try await withSlot(
-        PoliciesPane(policies: rows, actions: actions).makeView(in: .init()), width: 800,
-        height: 800
-      ) { screen in
-        let del = try #require(
-          screen.views(NSButton.self).first { $0.accessibilityLabel() == "Delete One" })
-        try await screen.drive(
-          .act { scr in
-            for label in ["One", "Managed"] {
-              try scr.click(try #require(scr.switches.first { $0.accessibilityLabel() == label }))
+        PoliciesPane(policies: rows, actions: acts).makeView(in: Ctx()), width: 800, height: 800
+      ) { scr in
+        let del = try req(scr.views(NSButton.self).first { $0.axLbl == "Delete One" })
+        try await scr.drive(
+          .act { win in
+            for lbl in ["One", "Managed"] {
+              try win.click(req(win.switches.first { $0.axLbl == lbl }))
             }
-          }, .exp(log.take() == ["enabled p1 false"]),
-          .alr(.alertFirstButtonReturn), .act { try $0.click(del) }, .exp(log.take().isEmpty),
-          .alr(.alertSecondButtonReturn), .act { try $0.click(del) },
-          .exp(log.take() == ["delete p1"]),
-          .show(formRoot(PoliciesPane(policies: [], templates: [template], actions: actions))),
-          .ctl(0), .sht(), .btn(0), .slp(0.2), .fld("   "), .exp(screen.buttonFrames.count == 2),
-          .fld(" kept "),
-          .act { for idx in [0, 1] { try $0.set($0.switches[idx], isOn: true) } }, .pick("y"),
-          .fill("JSON object", #"{"k":1}"#), .fill("Comma-separated", "a, b"), .btn(2), .tasks,
-          .sht(false),
+          }, log.got(["enabled p1 false"]), .alr1, .clk(del), log.got([]), .alr2, .clk(del),
+          log.got(["delete p1"]),
+          .show(formRoot(PoliciesPane(policies: [], templates: [tmpl], actions: acts))), .ctl(0),
+          .sht(), .btn(0), .slp(0.2), .fld("   "), .exp(scr.buttonFrames.count == 2),
+          .fld(" kept "), .act { for idx in [0, 1] { try $0.set($0.switches[idx], isOn: true) } },
+          .pick("y"), .fill("JSON object", #"{"k":1}"#), .fill("Comma-separated", "a, b"), .btn(2),
+          .tasks, .sht(false),
           .exp(
             ["[kept]", "flag=true", "pick=y", "many=m", #""list=a, b""#].allSatisfy(
-              (try #require(log.entries.last)).contains)))
+              (try req(log.last)).contains)))
       }
     }
-
     @Test func mcpIntegrationsAndSharing() async throws {
-      let (connects, log) = (EditedValue(false), log)
-      var actions = ServerSettingsActions()
-      actions.connectMCP = {
-        log.record("connect \($0.id) [\($1)]")
-        return connects.value
-      }
-      actions.disconnectMCP = { log.record("disconnect \($0.id)") }
-      actions.testMCP = {
-        log.record("test \($0.id)")
-        return "3 tools OK"
-      }
-      actions.openInBrowser = { log.record("browser \($0.rawValue)") }
-      actions.disconnectProvider = { log.record("provider-off \($0.id)") }
-      actions.changeSharing = { log.record("\($0)") }
-      func sharingView(mode: String = "on", isPublic: Bool = true, editable: Bool = true) -> NSView
-      {
+      let (connects, log) = (Val(false), log)
+      var acts = SrvActs()
+      (
+        acts.connectMCP, acts.disconnectMCP, acts.testMCP, acts.openInBrowser,
+        acts.disconnectProvider, acts.changeSharing
+      ) = (
+        { val, arg in also({ log.add("connect \(val.id) [\(arg)]") }, connects.value) },
+        { log.add("disconnect \($0.id)") },
+        { val in also({ log.add("test \(val.id)") }, "3 tools OK") },
+        { log.add("browser \($0.rawValue)") }, { log.add("provider-off \($0.id)") },
+        { log.add("\($0)") }
+      )
+      func sharing(mode: String = "on", isPublic: Bool = true, editable: Bool = true) -> NSView {
         SharingPane(
           sharing: .init(
             SharingSettingsRecord(
@@ -279,20 +242,20 @@
               publicSharing: isPublic, publicSharingEditable: editable, publicMaxLevel: "read",
               publicMaxLevelEditable: editable, publicMaxLevelOptions: ["read", "edit"],
               defaultPublicSessions: "off", defaultPublicSessionsEditable: editable,
-              defaultPublicSessionsOptions: ["off", "all"])), actions: actions
-        ).makeView(in: .init())
+              defaultPublicSessionsOptions: ["off", "all"])), actions: acts
+        ).makeView(in: Ctx())
       }
       try await withSlot(
         formRoot(
           MCPPane(
             services: [.init(id: "docs", name: "Docs", isConnected: false, acceptsToken: true)],
-            actions: actions, errorMessage: "Bad token")), width: 800, height: 800
-      ) { screen in
-        try await screen.drive(
-          .ctl(0), .sht(), .exp(screen.buttonFrames.count == 1), .sec(" bad "), .btn(1), .tasks,
-          .exp(screen.window.attachedSheet != nil), .has("Bad token"),
-          .act { _ in connects.value = true }, .sec(" secret "), .not("Bad token"), .btn(1), .tasks,
-          .sht(false), .exp(log.take() == ["connect docs [bad]", "connect docs [secret]"]),
+            actions: acts, errorMessage: "Bad token")), width: 800, height: 800
+      ) { scr in
+        try await scr.drive(
+          .ctl(0), .sht(), .exp(scr.buttonFrames.count == 1), .sec(" bad "), .btn(1), .tasks,
+          .exp(scr.sheet != nil), .has("Bad token"), .run { connects.value = true },
+          .sec(" secret "), .not("Bad token"), .btn(1), .tasks, .sht(false),
+          log.got(["connect docs [bad]", "connect docs [secret]"]),
           .show(
             formRoot(
               MCPPane(
@@ -300,7 +263,7 @@
                   .init(
                     id: "docs", name: "Docs", detail: "The docs", isConnected: true, tools: ["a"],
                     canDisconnect: true)
-                ], actions: actions))), .ctl(0), .tasks, .has("3 tools OK"), .ctl(1),
+                ], actions: acts))), .ctl(0), .tasks, .has("3 tools OK"), .ctl(1),
           .not("3 tools OK"),
           .show(
             formRoot(
@@ -308,39 +271,36 @@
                 connections: [
                   .init(id: "gh", name: "GitHub", isConnected: true, account: "ada"),
                   .init(id: "cloud", name: "Acme Cloud", isConnected: false),
-                ], actions: actions))), .ctl(0, 1),
-          .exp(
-            log.take() == [
-              "test docs", "disconnect docs", "provider-off gh", "browser integrations",
-            ]),
-          .show(sharingView()), .pop("Off", "Anyone can share"), .swi(0), .pop("Edit", "Read"),
+                ], actions: acts))), .ctl(0, 1),
+          log.got(["test docs", "disconnect docs", "provider-off gh", "browser integrations"]),
+          .show(sharing()), .pop("Off", "Anyone can share"), .swi(0), .pop("Edit", "Read"),
           .pop("All sessions", "Off"),
+          log.got([
+            "\(SharingChange.mode("off"))", "\(SharingChange.publicSharing(false))",
+            "\(SharingChange.publicLevel("edit"))", "\(SharingChange.defaultPublic("all"))",
+          ]), .show(sharing(mode: "off")),
           .exp(
-            log.take() == [
-              "\(SharingChange.mode("off"))", "\(SharingChange.publicSharing(false))",
-              "\(SharingChange.publicLevel("edit"))", "\(SharingChange.defaultPublic("all"))",
-            ]), .show(sharingView(mode: "off")),
-          .exp(
-            !(try screen.firstSwitch()).isEnabled
-              && (try screen.firstSwitch() as? NSSwitch)?.state == .off),
-          .show(sharingView(isPublic: false)),
-          .exp(screen.popUps.first { $0.title == "Off" }?.isEnabled == false),
-          .show(sharingView(editable: false)), .has("Managed by this deployment"),
-          .exp(screen.popUps.allSatisfy { !$0.isEnabled }))
+            !(try scr.firstSwitch()).isEnabled
+              && (try scr.firstSwitch() as? NSSwitch)?.state == .off),
+          .show(sharing(isPublic: false)),
+          .exp(scr.popUps.first { $0.title == "Off" }?.isEnabled == false),
+          .show(sharing(editable: false)), .has("Managed by this deployment"),
+          .exp(scr.popUps.allSatisfy { !$0.isEnabled }))
       }
     }
-
     @Test func archivedSessionsPane() async throws {
       let log = log
-      var actions = ServerSettingsActions()
-      actions.unarchive = { log.record("unarchive \($0.sorted())") }
-      actions.delete = { log.record("delete \($0.sorted())") }
-      (actions.openSession, actions.loadMoreArchived, actions.selectArchiveProject) = (
-        log.tap("open"), log.tap("more"), { log.record("project \($0?.title ?? "All")") }
+      var acts = SrvActs()
+      (
+        acts.unarchive, acts.delete, acts.openSession, acts.loadMoreArchived,
+        acts.selectArchiveProject
+      ) = (
+        { log.add("unarchive \($0.sorted())") }, { log.add("delete \($0.sorted())") },
+        log.tap("open"), log.tap("more"), { log.add("project \($0?.title ?? "All")") }
       )
       let now = Int64(Date.now.timeIntervalSince1970)
       let old = now - 40 * 86_400
-      let defaultSessions = [
+      let base = [
         SessionSummary(
           id: "mine", title: "My session", updatedAt: now, workspace: "repo", agentName: "Codex"),
         SessionSummary(id: "theirs", title: "Their session", updatedAt: now),
@@ -349,63 +309,53 @@
         "mine": ArchivedSessionInfo(projectID: "p1", archivedAt: old, canDelete: true),
         "theirs": ArchivedSessionInfo(projectID: "p2", archivedAt: old, canDelete: false),
       ]
-      func pane(
-        sessions: [SessionSummary] = defaultSessions, hasMore: Bool = false,
-        projects: [SettingChoice] = []
-      ) -> NSView {
+      func pane(_ list: [OmnigentUIComponents.SessionSummary] = base, more: Bool = false, projs: [SettingChoice] = [])
+        -> NSView
+      {
         formRoot(
           ArchivedSessionsPane(
-            sessions: sessions, info: info, projects: projects, hasMore: hasMore, actions: actions))
+            sessions: list, info: info, projects: projs, hasMore: more, actions: acts))
       }
-      @MainActor func arc(_ idx: Int, alert: NSApplication.ModalResponse? = nil) -> UIStep {
-        .act { scr in
-          if let alert { SystemSideEffects.answer(alert: alert) }
-          let frames = scr.archiveButtonFrames
-          try #require(frames.indices.contains(idx))
-          try scr.click(frames[idx].center)
+      @MainActor func arc(_ idx: Int, alert: ModalResp? = nil) -> UIStep {
+        .act { win in
+          if let alert { Side.answer(alert: alert) }
+          let frms = win.archiveButtonFrames
+          try #require(frms.indices.contains(idx))
+          try win.click(frms[idx].center)
         }
       }
-      try await withSlot(pane(), width: 800, height: 800) { screen in
-        try await screen.drive(
-          .exp(screen.archiveButtonFrames.count == 6), arc(2),
-          .exp(log.take() == ["unarchive [\"mine\"]", "open mine"]),
-          arc(3, alert: .alertFirstButtonReturn),
-          .exp(
-            SystemSideEffects.record.alertMessages == ["Delete 1 session?"] && log.entries.isEmpty),
-          arc(3, alert: .alertSecondButtonReturn), .exp(log.take() == ["delete [\"mine\"]"]),
-          arc(0),
+      try await withSlot(pane(), width: 800, height: 800) { scr in
+        try await scr.drive(
+          .exp(scr.archiveButtonFrames.count == 6), arc(2),
+          log.got(["unarchive [\"mine\"]", "open mine"]), arc(3, alert: .alertFirstButtonReturn),
+          .exp(Side.record.alertMessages == ["Delete 1 session?"] && log.entries.isEmpty),
+          arc(3, alert: .alertSecondButtonReturn), log.got(["delete [\"mine\"]"]), arc(0),
           .has("2 selected"), arc(2, alert: .alertSecondButtonReturn),
-          .exp(log.take() == ["delete [\"mine\"]"]), .has("1 selected"), arc(1),
-          .exp(log.take() == ["unarchive [\"theirs\"]"]), .has("Select all"),
-          .act { _ in SystemSideEffects.reset() },
+          log.got(["delete [\"mine\"]"]), .has("1 selected"), arc(1),
+          log.got(["unarchive [\"theirs\"]"]), .has("Select all"), .run { Side.reset() },
           .show(
-            pane(
-              hasMore: true,
-              projects: [.init(id: "p1", title: "One"), .init(id: "p2", title: "Two")])),
+            pane(more: true, projs: [.init(id: "p1", title: "One"), .init(id: "p2", title: "Two")])),
           .pick("After 30 days"), .exp(store.string(forKey: ArchivedRetention.key) == "30"),
           .has("1 session on loaded pages past the 30-day retention"),
-          arc(0, alert: .alertSecondButtonReturn), .exp(log.take() == ["delete [\"mine\"]"]),
-          .pick("Never"), .exp(store.string(forKey: ArchivedRetention.key) == nil), arc(0),
-          .popLast("Two"), .exp(log.take() == ["project Two"]),
-          .see(["Their session", "1 selected"], hidden: ["My session"]), arc(1),
-          .exp(log.take() == ["unarchive [\"theirs\"]"]), .show(pane(sessions: [], hasMore: true)),
-          .has("No archived sessions on this page."), arc(0), .exp(log.take() == ["more"]))
+          arc(0, alert: .alertSecondButtonReturn), log.got(["delete [\"mine\"]"]), .pick("Never"),
+          .exp(store.string(forKey: ArchivedRetention.key) == nil), arc(0), .popLast("Two"),
+          log.got(["project Two"]), .see(["Their session", "1 selected"], hidden: ["My session"]),
+          arc(1), log.got(["unarchive [\"theirs\"]"]), .show(pane([], more: true)),
+          .has("No archived sessions on this page."), arc(0), log.got(["more"]))
       }
     }
   }
-
   @MainActor @Suite("Harnesses and custom agents settings", .serialized)
   struct SettingsHarnessesAndAgentsTests {
     private let log = ActionLog()
     private let store: UserDefaults
-    init() throws { store = try makeScratchDefaults("settings-harnesses") }
-
+    init() throws { store = try makeDefs("settings-harnesses") }
     @Test func harnessListDetailFixAndSetupSheets() async throws {
       let log = log
-      let listActions = HarnessesSettingsActions(
-        selectHost: log.tap("host"), setUp: { log.record("setup \($0.id)") },
-        refresh: log.tap("refresh"), open: { log.record("open \($0.id)") })
-      let listState = HarnessesSettingsState(
+      let listActs = HarnessesSettingsActions(
+        selectHost: log.tap("host"), setUp: { log.add("setup \($0.id)") },
+        refresh: log.tap("refresh"), open: { log.add("open \($0.id)") })
+      let listSt = HarnessesSettingsState(
         hosts: [
           .init(id: "mac", name: "Mac", isOnline: true),
           .init(id: "old", name: "Old", isOnline: false),
@@ -418,10 +368,10 @@
             id: "claude", name: "Claude Code", description: "From Anthropic",
             status: "Needs sign-in", isReady: false, needsSetup: true),
         ])
-      var detailActions = HarnessDetailActions(
+      var detActs = HarnessDetailActions(
         back: log.tap("back"), fixWarning: log.tap("warning"), fixCredential: log.tap("credential"))
-      detailActions.closeSkill = log.tap("close skill")
-      let detailState = HarnessDetailState(
+      detActs.closeSkill = log.tap("close skill")
+      let detSt = HarnessDetailState(
         harness: "codex", name: "Codex", hostName: "Mac", status: "Needs sign-in",
         warning: .init(message: "Out of date", action: "Update"), credentialLabel: "ChatGPT",
         credentialDescription: "Signed out", credentialWarning: true,
@@ -431,126 +381,111 @@
             command: "/bin/codex", found: false, source: "From the host.", listsEnvironment: true,
             environment: [.init(name: "TOKEN", value: "abc")], environmentNote: "Inherited",
             arguments: ["--flag"], argumentsNote: "")))
-      var withCatalog = detailState
-      var catalog = HarnessCatalogState()
-      catalog.servers = [.init(id: "s", title: "GitHub", detail: "api.example.com", isOff: true)]
-      catalog.skills = [.init(name: "review", title: "review", description: "Review a diff")]
-      withCatalog.catalog = catalog
-      var withSkill = withCatalog
+      var (withCat, cat) = (detSt, HarnessCatalogState())
+      cat.servers = [.init(id: "s", title: "GitHub", detail: "api.example.com", isOff: true)]
+      cat.skills = [.init(name: "review", title: "review", description: "Review a diff")]
+      withCat.catalog = cat
+      var withSkill = withCat
       withSkill.skillPage = .init(
         name: "toolkit:lint", backTitle: "toolkit", description: "Lint", content: "Run linter.",
         truncated: true)
-      func detView(_ st: HarnessDetailState) -> NSView {
-        HarnessDetailView(state: st, actions: detailActions).makeView()
+      func detView(_ state: HarnessDetailState) -> NSView {
+        HarnessDetailView(state: state, actions: detActs).makeView()
       }
       try await withSlot(
-        settingsFormRoot(
-          store: store, HarnessesSettingsSection(state: listState, actions: listActions)),
+        settingsFormRoot(store: store, HarnessesSettingsSection(state: listSt, actions: listActs)),
         width: 800, height: 800
-      ) { screen in
-        try await screen.drive(
-          .exp(try screen.titles(inPopUp: try screen.firstPopUp()) == ["Mac", "Old (offline)"]),
+      ) { scr in
+        try await scr.drive(
+          .exp(try scr.titles(inPopUp: scr.firstPopUp()) == ["Mac", "Old (offline)"]),
           .pick("Old (offline)"), .allBtns,
-          .exp(log.take() == ["host old", "refresh", "open codex", "setup claude", "open claude"]),
-          .seg(1), .see(["Codex"], hidden: ["Claude Code"]), .seg(0), .fld("anthropic"),
+          log.got(["host old", "refresh", "open codex", "setup claude", "open claude"]), .seg(1),
+          .see(["Codex"], hidden: ["Claude Code"]), .seg(0), .fld("anthropic"),
           .see(["Claude Code"], hidden: ["Codex"]), .fld("zzz"),
-          .has("No harnesses match \u{201C}zzz\u{201D}."), .show(detView(detailState)), .allBtns,
-          .exp(log.take() == ["back", "warning", "credential"]),
-          .has("/bin/codex", "Executable not found."), .show(detView(withCatalog)),
-          .see(["GitHub"], hidden: ["Signed out"]), .show(detView(withSkill)),
-          .has("toolkit:lint", "Contents truncated (256 KiB limit)."), .btn(0),
-          .exp(log.take() == ["close skill"]))
+          .has("No harnesses match \u{201C}zzz\u{201D}."), .show(detView(detSt)), .allBtns,
+          log.got(["back", "warning", "credential"]), .has("/bin/codex", "Executable not found."),
+          .show(detView(withCat)), .see(["GitHub"], hidden: ["Signed out"]),
+          .show(detView(withSkill)), .has("toolkit:lint", "Contents truncated (256 KiB limit)."),
+          .btn(0), log.got(["close skill"]))
       }
     }
-
     @Test func harnessFixAndSetupSheets() async throws {
       let log = log
-      let fixActions = HarnessFixActions(
-        confirmSwitch: { log.record("switch \($0 ?? "nil")") }, checkAgain: log.tap("check"),
+      let fixActs = HarnessFixActions(
+        confirmSwitch: { log.add("switch \($0 ?? "nil")") }, checkAgain: log.tap("check"),
         retry: log.tap("retry"), continueSetup: log.tap("continue"), close: log.tap("close"))
-      let setupActions = HarnessSetupActions(
+      let setupActs = HarnessSetupActions(
         install: log.tap("install"), saveCredential: log.tap("save"),
         credentialFormOpened: log.tap("opened"), close: log.tap("close"))
-      func step(_ id: String, _ ctrl: HarnessSetupStepState.Control, login: String? = nil)
-        -> HarnessSetupStepState
-      {
+      func step(_ id: String, _ ctrl: HStep.Control, login: String? = nil) -> HStep {
         .init(
           id: id, title: "Step \(id)", detail: "Detail \(id)", status: .todo, control: ctrl,
           loginCommand: login)
       }
-      let (link, slot) = (try reqURL("https://example.com/device"), ViewSlot(NSView()))
-      try await withWindow(NSView(), width: 800, height: 700) { screen in
-        NativeViewContext(view: screen.host).presentSheet("Settings", showsDone: false) { _ in slot
-        }
-        screen.settle(0.3)
-        @MainActor func fix(_ phase: HarnessFixSheetState.Phase) -> UIStep {
+      let (link, slot) = (try exURL("device"), ViewSlot(NSView()))
+      try await withWindow(NSView(), width: 800, height: 700) { scr in
+        Ctx(view: scr.host).presentSheet("Settings", showsDone: false) { _ in slot }
+        scr.settle(0.3)
+        @MainActor func fix(_ phase: HFix.Phase) -> UIStep {
           .act {
             slot.show(
               HarnessFixSheet(
                 state: .init(title: "Switch Account", hostName: "Mac", phase: phase),
-                actions: fixActions
+                actions: fixActs
               ).makeView(), on: $0)
           }
         }
-        @MainActor func setup(_ steps: [HarnessSetupStepState], adoptable: String? = nil) -> UIStep
-        {
+        @MainActor func setup(_ steps: [HStep], adopt: String? = nil) -> UIStep {
           .act {
             slot.show(
               HarnessSetupSheet(
-                state: .init(
-                  name: "Codex", hostName: "Mac", steps: steps, adoptableSource: adoptable),
-                actions: setupActions
+                state: .init(name: "Codex", hostName: "Mac", steps: steps, adoptableSource: adopt),
+                actions: setupActs
               ).makeView(), on: $0)
           }
         }
-        for (phase, email, copied, tail): (HarnessFixSheetState.Phase, String?, String?, [String])
-          in [
-            (
-              .confirmSwitch(account: "ada@example.com", asksForEmail: true), " bob@example.com ",
-              nil, ["close", "switch bob@example.com"]
-            ),
-            (
-              .runCommand(command: "codex login", hint: "Hint", stillNotReady: true), nil,
-              "codex login", ["close", "check"]
-            ),
-            (.failed("The host refused"), nil, nil, ["close", "retry"]),
-          ]
-        {
-          try await screen.drive(
+        for (phase, email, copied, tail): (HFix.Phase, String?, String?, [String]) in [
+          (
+            .confirmSwitch(account: "ada@example.com", asksForEmail: true), " bob@example.com ",
+            nil, ["close", "switch bob@example.com"]
+          ),
+          (
+            .runCommand(command: "codex login", hint: "Hint", stillNotReady: true), nil,
+            "codex login", ["close", "check"]
+          ), (.failed("The host refused"), nil, nil, ["close", "retry"]),
+        ] {
+          try await scr.drive(
             fix(phase), .act { if let email { try $0.fillField(email) } }, .allBtns,
             .exp((copied == nil || copiedText() == copied) && log.take().suffix(2) == tail))
         }
-        try await screen.drive(
+        try await scr.drive(
           fix(.deviceCode(link: link, code: "ABCD-1234", expiresAt: .now.addingTimeInterval(90))),
-          .btn(0, 2),
-          .exp(SystemSideEffects.record.openedURLs == [link] && copiedText() == "ABCD-1234"),
+          .btn(0, 2), .exp(Side.record.openedURLs == [link] && copiedText() == "ABCD-1234"),
           setup([step("i", .install), step("c", .command("codex trust ."))]), .btn(0, 1),
           .exp(log.take() == ["install"] && copiedText() == "codex trust ."),
           setup(
             [step("k", .credential(enabled: true), login: "codex login")],
-            adoptable: "~/.codex/auth.json"),
-          .btn(0), .slp(0.1), .btn(1),
+            adopt: "~/.codex/auth.json"), .btn(0), .slp(0.1), .btn(1),
           .exp(log.take().suffix(2) == ["opened", "save \(HarnessCredentialChoice.adopt)"]),
           setup([step("k", .credential(enabled: true))]), .btn(0), .slp(0.1), .sec(" sk-1 "), .ret,
-          .exp(log.entries.last == "save \(HarnessCredentialChoice.apiKey("sk-1"))"),
+          .exp(log.last == "save \(HarnessCredentialChoice.apiKey("sk-1"))"),
           .fld(" https://proxy.test "),
-          .act { try $0.replaceText(in: try #require($0.secureFields.last), with: " gk ") }, .ret,
+          .act { try $0.replaceText(in: req($0.secureFields.last), with: " gk ") }, .ret,
           .exp(
-            log.entries.last
+            log.last
               == "save \(HarnessCredentialChoice.gateway(baseURL: "https://proxy.test", apiKey: "gk"))"
           ))
       }
     }
-
-    private var customAgentActions: CustomAgentsSettingsActions {
+    private var customAgentActs: CustomAgentsSettingsActions {
       let log = log
       return .init(
-        create: log.tap("create"), edit: { log.record("edit \($0.id)") },
-        save: { form in
-          log.record(
-            "save \(form.description) \(form.model) \(form.harness) \(form.instructions) removed=\(form.removedMCPServers.sorted()) edits=\(form.mcpEdits.keys.sorted())"
+        create: log.tap("create"), edit: { log.add("edit \($0.id)") },
+        save: { frm in
+          log.add(
+            "save \(frm.description) \(frm.model) \(frm.harness) \(frm.instructions) removed=\(frm.removedMCPServers.sorted()) edits=\(frm.mcpEdits.keys.sorted())"
           )
-        }, remove: { log.record("remove \($0) \($1)") }, closeEditor: log.tap("close"))
+        }, remove: { log.add("remove \($0) \($1)") }, closeEditor: log.tap("close"))
     }
     private var customAgentForm: CustomAgentConfigForm {
       .init(
@@ -563,74 +498,67 @@
           .init(id: "managed", summary: "stdio", isEditable: false),
         ])
     }
-
     @Test func customAgentsListEditorAndMCPSheets() async throws {
       func row(_ id: String, desc: String? = nil) -> CustomAgentRow {
         .init(
-          id: id, name: "Agent \(id)", description: desc, harness: "codex",
-          created: Date(timeIntervalSince1970: 0), edited: Date(timeIntervalSince1970: 86_400))
+          id: id, name: "Agent \(id)", description: desc, harness: "codex", created: epoch(0),
+          edited: epoch(86_400))
       }
-      var (state, empty) = (
-        CustomAgentsSettingsState(
+      var (cur, empty) = (
+        AgentSt(
           editing: customAgentForm,
           harnesses: [.init(id: "codex", label: "Codex"), .init(id: "claude", label: "Claude")]),
         customAgentForm
       )
-      (state.inUseMessage, empty.mcpServers) = ("2 sessions use it", [])
-      let saved = EditedValue<[MCPServerEdit]>([])
-      func section(_ st: CustomAgentsSettingsState) -> NSView {
+      (cur.inUseMessage, empty.mcpServers) = ("2 sessions use it", [])
+      let saved = Val<[MCPServerEdit]>([])
+      func section(_ state: AgentSt) -> NSView {
         settingsFormRoot(
-          store: store, CustomAgentsSettingsSection(state: st, actions: customAgentActions))
+          store: store, CustomAgentsSettingsSection(state: state, actions: customAgentActs))
       }
       func editor(_ srv: MCPServerEdit) -> NSView {
         MCPServerEditorSheet(server: srv, taken: [], save: { saved.value.append($0) }, cancel: {})
-          .makeView(in: .init())
+          .makeView(in: Ctx())
       }
       try await withSlot(
         section(.init(serverAgents: [row("server", desc: "Finds bugs")], myAgents: [row("mine")])),
         width: 800, height: 1_000
-      ) { screen in
-        try await screen.drive(
-          .btn(0, 1), .exp(log.take() == ["create", "edit mine"]),
-          .act { try $0.replaceText(in: try $0.firstSearch(), with: "bugs") },
-          .see(["Agent server"], hidden: ["Agent mine"]),
-          .act { scr in
-            try scr.replaceText(in: try scr.firstSearch(), with: "")
-            let btn = try #require(scr.buttonFrames.last)
-            let menu = try #require(try scr.contextMenu(at: CGPoint(x: 60, y: btn.midY - 6)))
-            SystemSideEffects.answer(alert: .alertSecondButtonReturn)
-            try scr.choose("Delete\u{2026}", in: menu)
-          }, .exp(log.take() == ["remove mine false"]), .show(section(state)),
-          .act { scr in
-            let view = try #require(scr.views(NSTextView.self).first { $0.isEditable })
-            try scr.click(view)
-            view.selectAll(nil)
+      ) { scr in
+        try await scr.drive(
+          .btn(0, 1), log.got(["create", "edit mine"]), .srch("bugs"),
+          .see(["Agent server"], hidden: ["Agent mine"]), .srch(""),
+          .act { win in
+            let btn = try req(win.buttonFrames.last)
+            let menu = try req(win.contextMenu(at: pos(60, btn.midY - 6)))
+            Side.answer(alert: .alertSecondButtonReturn)
+            try win.choose("Delete\u{2026}", in: menu)
+          }, log.got(["remove mine false"]), .show(section(cur)),
+          .act { win in
+            let view = try req(win.views(NSTextView.self).first { $0.isEditable })
+            _ = (try win.click(view), view.selectAll(nil))
           }, .type("Review"), .fld("New"),
-          .act { try $0.replaceText(in: try #require($0.textFields.last), with: "m2") },
-          .pick("Claude"), .btn(3), .has("Keep"), .lastBtn,
-          .exp(log.take() == [#"save New m2 claude Review removed=["docs"] edits=[]"#]),
-          .alr(.alertSecondButtonReturn), .btn(3), .exp(log.take() == ["remove mine false"]),
-          .has("2 sessions use it"), .btn(1), .exp(log.take() == ["remove mine true"]),
-          .show(section(.init(editing: empty))), .btn(1),
-          .exp(try MainLoop.settle(until: { try screen.shows("Add MCP Server") })), .fld("wiki"),
+          .act { try $0.replaceText(in: req($0.textFields.last), with: "m2") }, .pick("Claude"),
+          .btn(3), .has("Keep"), .lastBtn,
+          log.got([#"save New m2 claude Review removed=["docs"] edits=[]"#]), .alr2, .btn(3),
+          log.got(["remove mine false"]), .has("2 sessions use it"), .btn(1),
+          log.got(["remove mine true"]), .show(section(.init(editing: empty))), .btn(1),
+          .exp(try settled { try scr.shows("Add MCP Server") }), .fld("wiki"),
           .act {
-            try $0.replaceText(
-              in: try #require($0.textFields.dropFirst().first), with: "https://w.test")
+            try $0.replaceText(in: req($0.textFields.dropFirst().first), with: "https://w.test")
           }, .lastBtn, .sht(false), .has("wiki"), .btn(2), .sht(), .fld("docs2"), .lastBtn,
           .sht(false), .see(["docs2"], hidden: ["wiki"]), .lastBtn,
-          .exp(log.entries.last?.contains(#"edits=["docs2"]"#) == true),
+          .exp(log.last?.contains(#"edits=["docs2"]"#) == true),
           .show(editor(.init(name: "tool", isNew: true))), .pick("Command"), .fill("npx", "uvx"),
           .fill("-y @scope/server", "-q docs-mcp"),
-          .act { scr in
-            try scr.clickButton(at: scr.buttonFrames.count - 3)
-            let val = try scr.firstSecure()
-            let rowY = val.convert(val.bounds, to: scr.activeWindow.contentView).midY
-            let name = try #require(
-              scr.textFields.first {
-                abs($0.convert($0.bounds, to: scr.activeWindow.contentView).midY - rowY) < 8
-              })
-            try scr.replaceText(in: name, with: "API_TOKEN")
-            try scr.replaceText(in: val, with: "secret")
+          .act { win in
+            try win.clickButton(at: win.buttonFrames.count - 3)
+            let val = try win.firstSecure()
+            let rowY = val.frameIn(win.activeWindow.contentView).midY
+            let name = try req(
+              win.textFields.first { abs($0.frameIn(win.activeWindow.contentView).midY - rowY) < 8 }
+            )
+            try win.replaceText(in: name, with: "API_TOKEN")
+            try win.replaceText(in: val, with: "secret")
           }, .lastBtn,
           .exp(
             saved.value.first?.transport == "stdio" && saved.value.first?.command == "uvx"
@@ -642,9 +570,8 @@
               .init(
                 name: "docs", originalName: "docs", isNew: false, url: "https://docs.test",
                 credentials: [.init(name: "AUTH", existing: true)]))),
-          .exp(
-            screen.textFields.first?.isEnabled == false && screen.popUps.first?.isEnabled == false),
-          .popLast("Replace"), .exp(screen.secureFields.count == 1), .popLast("Remove"),
+          .exp(scr.textFields.first?.isEnabled == false && scr.popUps.first?.isEnabled == false),
+          .popLast("Replace"), .exp(scr.secureFields.count == 1), .popLast("Remove"),
           .has("Removed"), .popLast("Keep"), .has("Stored"))
       }
     }

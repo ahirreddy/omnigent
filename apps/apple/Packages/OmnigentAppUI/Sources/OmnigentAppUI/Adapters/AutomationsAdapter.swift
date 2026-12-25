@@ -7,9 +7,9 @@ import OmnigentUIComponents
 
 struct AutomationsAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: @MainActor (String) -> Void
+  let open: IDAction
   var defaults = UserDefaults.standard
-  var openWorkflow: (@MainActor (String) -> Void)?
+  var openWorkflow: IDAction?
   var local = Fields()
   var identity: AnyHashable { ObjectIdentifier(connection) }
   @Observable final class Fields {
@@ -41,18 +41,15 @@ struct AutomationsAdapter: PageAdapter {
       if pages.offered?.automationTriggers == true { await pages.loadLongMessageHosts() }
     }
     if page.isVisible {
-      if let source = pages.takePendingAutomationSource() {
-        local.detailID = nil
+      if let src = pages.takePendingAutomationSource() {
         var next = AutomationsMapping.newDraft(catalog: pages.automationCatalog.value)
-        (next.name, next.continuesSession, next.sourceSessionID, next.sourceSessionTitle) = (
-          source.title, false, source.sessionID, source.title
-        )
-        if let agent = source.agentID { next.agentID = agent }
-        if let host = source.hostID { next.hostID = host }
-        (next.workspace, next.model, next.effort) = (
-          source.workspace ?? "", source.model ?? "", source.effort ?? ""
-        )
-        local.draft = next
+        (next.name, next.continuesSession) = (src.title, false)
+        (next.sourceSessionID, next.sourceSessionTitle) = (src.sessionID, src.title)
+        if let agent = src.agentID { next.agentID = agent }
+        if let host = src.hostID { next.hostID = host }
+        (next.workspace, next.model) = (src.workspace ?? "", src.model ?? "")
+        next.effort = src.effort ?? ""
+        (local.detailID, local.draft) = (nil, next)
         present(id: "")
       }
       if let workflow = connection.workflows?.pendingAutomation {
@@ -64,17 +61,17 @@ struct AutomationsAdapter: PageAdapter {
       }
       if let requested = pages.requestedAutomationID {
         (pages.requestedAutomationID, local.detailID) = (nil, requested)
-        if pages.requestedAutomationShare, let automation = automation(pages, id: requested) {
-          shareAction(pages, automation: automation)?()
+        if pages.requestedAutomationShare, let item = automation(pages, id: requested) {
+          shareAction(pages, automation: item)?()
         }
         pages.requestedAutomationShare = false
       }
     }
-    if let id = local.detailID, let automation = automation(pages, id: id) {
+    if let id = local.detailID, let item = automation(pages, id: id) {
       page.show(
         AutomationDetailAdapter(
-          pages: pages, automation: automation, open: open, back: { local.detailID = nil },
-          edit: { edit(pages, id: id) }, share: shareAction(pages, automation: automation),
+          pages: pages, automation: item, open: open, back: { local.detailID = nil },
+          edit: { edit(pages, id: id) }, share: shareAction(pages, automation: item),
           notify: { local.banner.value = TransientBanner(message: $0) }, connection: connection,
           openWorkflow: openWorkflow), id: id)
     } else {
@@ -93,22 +90,19 @@ struct AutomationsAdapter: PageAdapter {
         size: CGSize(width: 600, height: 720)
       ) { if local.editingID == targetID { local.editingID = nil } }
     } else if let target = local.sharing {
+      let closeShare: VoidAction = {
+        pages.dismissAutomationGrantError()
+        if local.sharing?.id == target.id { local.sharing = nil }
+      }
       page.load("grants", key: target.id) { await pages.loadAutomationGrants(target.id) }
       page.present(
         AutomationShareSheet.make(
           grants: pages.automationGrants[target.id], continuesSession: target.continuesSession,
           isSaving: pages.isSavingAutomationGrant, error: pages.automationGrantError,
           add: { await pages.grantAutomationAccess(target.id, to: $0) },
-          remove: { await pages.revokeAutomationAccess(target.id, from: $0) },
-          done: {
-            pages.dismissAutomationGrantError()
-            local.sharing = nil
-          }), id: "share-\(target.id)", title: "Share this automation",
-        size: CGSize(width: 480, height: 460)
-      ) {
-        pages.dismissAutomationGrantError()
-        if local.sharing?.id == target.id { local.sharing = nil }
-      }
+          remove: { await pages.revokeAutomationAccess(target.id, from: $0) }, done: closeShare),
+        id: "share-\(target.id)", title: "Share this automation",
+        size: CGSize(width: 480, height: 460), onDismiss: closeShare)
     } else if local.detailID == nil && (local.showGuide || guide.shouldPresent) {
       page.present(
         guide.guide { [weak page] in page?.dismissSheet() }, id: "intro", title: "Automations",
@@ -125,8 +119,7 @@ struct AutomationsAdapter: PageAdapter {
     pages.automations.value?.first { $0.id == id }
       ?? pages.sharedAutomations.value?.first { $0.id == id }
   }
-  private func shareAction(_ pages: PagesStore, automation: Automation) -> (@MainActor () -> Void)?
-  {
+  private func shareAction(_ pages: PagesStore, automation: Automation) -> VoidAction? {
     guard pages.offered?.automationSharing == true, !automation.sharedWithMe,
       ShareAdapter.unavailableReason(pages.offered, automation: automation) == nil
     else { return nil }
@@ -138,20 +131,19 @@ struct AutomationsAdapter: PageAdapter {
       .absoluteString ?? ""
   }
   func actions(_ pages: PagesStore) -> AutomationsActions {
-    var actions = AutomationsActions()
-    (actions.filter, actions.sort, actions.edit, actions.showIntro, actions.openSession) = (
-      { (local.filter, local.search) = ($0, $1) }, { local.sort = $0 }, { edit(pages, id: $0) },
-      { local.showGuide = true }, open
-    )
-    (actions.setPaused, actions.delete, actions.retry, actions.dismissError) = (
-      asyncAction(pages.setAutomationPaused), asyncAction(pages.deleteAutomation),
-      asyncAction(pages.loadAutomations), pages.dismissAutomationError
-    )
-    actions.create = {
+    var acts = AutomationsActions()
+    (acts.filter, acts.sort) = ({ (local.filter, local.search) = ($0, $1) }, { local.sort = $0 })
+    acts.edit = { edit(pages, id: $0) }
+    (acts.showIntro, acts.openSession) = ({ local.showGuide = true }, open)
+    acts.dismissError = pages.dismissAutomationError
+    acts.setPaused = asyncAction(pages.setAutomationPaused)
+    acts.delete = asyncAction(pages.deleteAutomation)
+    acts.retry = asyncAction(pages.loadAutomations)
+    acts.create = {
       local.draft = AutomationsMapping.newDraft(catalog: pages.automationCatalog.value)
       present(id: "")
     }
-    actions.createTrigger = { id in
+    acts.createTrigger = { id in
       guard let source = TriggerSource(id: id) else { return }
       let base = AutomationsMapping.newDraft(catalog: pages.automationCatalog.value)
       local.draft = AutomationTriggerMapping.newDraft(
@@ -163,40 +155,39 @@ struct AutomationsAdapter: PageAdapter {
         Task { await pages.loadAutomationMcpServices() }
       }
     }
-    actions.runNow = asyncAction {
+    acts.runNow = asyncAction {
       await Self.runNow(
         pages, id: $0,
         started:
           "Run triggered, it will start shortly. Open automation details to check run history.",
         notify: { local.banner.value = TransientBanner(message: $0) })
     }
-    if pages.offered?.automationsV2 == true { actions.openDetail = { local.detailID = $0 } }
+    if pages.offered?.automationsV2 == true { acts.openDetail = { local.detailID = $0 } }
     if pages.offered?.automationClone == true {
-      actions.clone = asyncAction { id in
-        guard let automation = pages.automations.value?.first(where: { $0.id == id }),
-          let copy = await pages.cloneAutomation(automation)
+      acts.clone = asyncAction { id in
+        guard let item = pages.automations.value?.first(where: { $0.id == id }),
+          let copy = await pages.cloneAutomation(item)
         else { return }
         local.banner.value = TransientBanner(message: automationCloneMessage(clone: copy))
         if pages.offered?.automationsV2 == true { local.detailID = copy.id }
       }
     }
     if pages.offered?.automationSharing == true {
-      actions.share = { id in
-        if let automation = pages.automations.value?.first(where: { $0.id == id }) {
-          local.sharing = (id, automation.continuesSession)
+      acts.share = { id in
+        if let item = pages.automations.value?.first(where: { $0.id == id }) {
+          local.sharing = (id, item.continuesSession)
         }
       }
     }
     if pages.offered?.automationSharedWithMe == true {
-      (actions.loadShared, actions.loadMoreShared) = (
-        asyncAction(pages.loadSharedAutomations), asyncAction(pages.loadMoreSharedAutomations)
-      )
+      acts.loadShared = asyncAction(pages.loadSharedAutomations)
+      acts.loadMoreShared = asyncAction(pages.loadMoreSharedAutomations)
     }
-    return actions
+    return acts
   }
   private func edit(_ pages: PagesStore, id: String) {
-    guard let automation = pages.automations.value?.first(where: { $0.id == id }) else { return }
-    local.draft = AutomationsMapping.draft(automation, workflows: pages.offered?.workflows == true)
+    guard let item = pages.automations.value?.first(where: { $0.id == id }) else { return }
+    local.draft = AutomationsMapping.draft(item, workflows: pages.offered?.workflows == true)
     present(id: id)
   }
   private func present(id: String) {
@@ -210,14 +201,15 @@ struct AutomationsAdapter: PageAdapter {
   func save(_ pages: PagesStore, saved: Automation?) {
     guard !local.isSaving else { return }
     local.isSaving = true
+    let offered = pages.offered
     let sendsOverrides = AutomationEditorMapping.sendsOverrides(pages: pages, draft: local.draft)
     if saved == nil, local.draft.trigger != nil,
       AutomationsMapping.scheduleProblem(
-        local.draft.schedule, saved: nil, anchored: pages.offered?.automationsV2 == true, now: .now,
-        limits: AutomationsMapping.limits(local.draft, offered: pages.offered)) != nil
+        local.draft.schedule, saved: nil, anchored: offered?.automationsV2 == true, now: .now,
+        limits: AutomationsMapping.limits(local.draft, offered: offered)) != nil
     {
       local.draft.schedule = AutomationsMapping.triggerSchedule(
-        pages.offered, continuesSession: local.draft.continuesSession,
+        offered, continuesSession: local.draft.continuesSession,
         inSandbox: local.draft.runsInSandbox)
     }
     let saving = AutomationEditorMapping.withWorkflowSessions(local.draft)
@@ -229,13 +221,12 @@ struct AutomationsAdapter: PageAdapter {
     let prompt = AutomationsMapping.prompt(
       saving, triggerPrompt: triggerPrompt,
       skillPrefix: AutomationEditorMapping.skillPrefix(pages, agentID: saving.agentID),
-      workerWorkflowIDs: pages.offered?.workflows == true
-        && pages.offered?.sessionCreateWorkflowId == true)
+      workerWorkflowIDs: offered?.workflows == true && offered?.sessionCreateWorkflowId == true)
     let request = AutomationsMapping.request(
-      saving, prompt: prompt, saved: saved,
-      sessionModes: pages.offered?.automationSessionModes == true, sendsOverrides: sendsOverrides,
-      sendsMcpServices: AutomationEditorMapping.showsMcpServices(pages.offered, draft: saving),
-      storesWorkflow: pages.offered?.scheduledTaskWorkflowId == true)
+      saving, prompt: prompt, saved: saved, sessionModes: offered?.automationSessionModes == true,
+      sendsOverrides: sendsOverrides,
+      sendsMcpServices: AutomationEditorMapping.showsMcpServices(offered, draft: saving),
+      storesWorkflow: offered?.scheduledTaskWorkflowId == true)
     let fromSession = saved == nil && local.draft.sourceSessionID != nil
     Task {
       guard
@@ -252,7 +243,7 @@ struct AutomationsAdapter: PageAdapter {
       if didSave {
         local.editingID = nil
         if saved == nil { local.banner.value = TransientBanner(message: "Automation created") }
-        if fromSession, pages.offered?.automationsV2 == true,
+        if fromSession, offered?.automationsV2 == true,
           let created = pages.automations.value?.first(where: {
             $0.sourceSessionId != nil && $0.name == filed.name.trimmingCharacters(in: .whitespaces)
           })
@@ -270,10 +261,10 @@ struct AutomationsAdapter: PageAdapter {
     var inputs = AutomationEditorMapping.Inputs(
       draft: local.draft, saved: saved, sessionLink: sessionLink, isSaving: local.isSaving,
       saveError: local.saveError)
-    (inputs.worktreeCheck, inputs.replaceSchedule, inputs.workflows, inputs.browseFolders) = (
-      local.worktreeCheck, { local.draft.schedule = $0 }, connection.workflows?.owned.value ?? [],
-      AutomationsMapping.folderBrowser(connection.creation())
-    )
+    inputs.worktreeCheck = local.worktreeCheck
+    inputs.replaceSchedule = { local.draft.schedule = $0 }
+    inputs.workflows = connection.workflows?.owned.value ?? []
+    inputs.browseFolders = AutomationsMapping.folderBrowser(connection.creation())
     inputs.switchTriggerEvent = {
       if let trigger = local.draft.trigger { local.draft.trigger = trigger.switched(toEvent: $0) }
     }
@@ -290,26 +281,21 @@ struct AutomationsAdapter: PageAdapter {
       context: AutomationEditorMapping.context(pages: pages, inputs: inputs),
       save: { save(pages, saved: saved) }, cancel: { local.editingID = nil })
   }
-  @MainActor @discardableResult
-  static func runNow(
-    _ pages: PagesStore, id: String, started: String, notify: @escaping @MainActor (String) -> Void
+  @MainActor @discardableResult static func runNow(
+    _ pages: PagesStore, id: String, started: String, notify: @escaping IDAction
   ) async -> Bool {
     if await pages.runAutomation(id) {
       notify(started)
       return true
     }
-    if case .HttpStatus(409, _) = pages.automationError {
-      notify("This run is already in progress")
-    } else {
-      notify("Couldn\u{2019}t start the run")
-    }
+    let conflict = if case .HttpStatus(409, _) = pages.automationError { true } else { false }
+    notify(conflict ? "This run is already in progress" : "Couldn\u{2019}t start the run")
     pages.dismissAutomationError()
     return false
   }
   @MainActor static func createFromSession(
-    _ connection: ConnectionStore, matches: PaletteSessionMatches? = nil,
-    show: @escaping @MainActor () -> Void
-  ) -> (@MainActor (OmnigentUIComponents.SessionSummary) -> Void)? {
+    _ connection: ConnectionStore, matches: PaletteSessionMatches? = nil, show: @escaping VoidAction
+  ) -> (@MainActor (UISession) -> Void)? {
     guard let pages = connection.pages, let offered = pages.offered, offered.automations,
       offered.automationSourceSessions
     else { return nil }
@@ -326,7 +312,7 @@ struct AutomationsAdapter: PageAdapter {
       show()
     }
   }
-  static func offersAutomation(from session: OmnigentCoreFFI.SessionSummary?) -> Bool {
+  static func offersAutomation(from session: CoreSession?) -> Bool {
     session?.automationSourceId == nil && session?.configuration?.agentId?.isEmpty == false
   }
 }
@@ -360,7 +346,7 @@ private struct AutomationEditorAdapter: PageAdapter {
     let query = AutomationsMapping.worktreeQuery(draft, pages: pages)
     page.load("worktree", key: query) {
       parent.local.worktreeCheck = .checking
-      do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+      guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
       let check = await AutomationsMapping.worktreeCheck(
         query, creation: parent.connection.creation())
       if !Task.isCancelled { parent.local.worktreeCheck = check }
@@ -377,18 +363,16 @@ struct AutomationsIntroPresenter {
   let connection: ConnectionStore
   let defaults: UserDefaults
   static func seenKey(baseURL: String?, userID: String?) -> String? {
-    guard let baseURL, let userID else { return nil }
-    return "omnigent.automationsIntro.v1.\(baseURL).\(userID)"
+    baseURL.flatMap { base in userID.map { "omnigent.automationsIntro.v1.\(base).\($0)" } }
   }
   private var key: String? {
     Self.seenKey(
       baseURL: connection.connectedServer?.baseUrl, userID: connection.connectedServer?.userId)
   }
   var shouldPresent: Bool {
-    guard connection.pages?.automations.value != nil, let key else { return false }
-    return !defaults.bool(forKey: key)
+    connection.pages?.automations.value != nil && key.map { !defaults.bool(forKey: $0) } == true
   }
-  func guide(dismiss: @escaping @MainActor () -> Void) -> AutomationsIntro {
+  func guide(dismiss: @escaping VoidAction) -> AutomationsIntro {
     AutomationsIntro(
       steps: AutomationsIntro.steps(
         sessionModes: connection.pages?.offered?.automationSessionModes == true,
@@ -407,20 +391,19 @@ extension PageAdapterContent {
 struct AutomationDetailAdapter: PageAdapter {
   let pages: PagesStore
   let automation: Automation
-  let open: @MainActor (String) -> Void
-  let back: @MainActor () -> Void
-  let edit: @MainActor () -> Void
-  var share: (@MainActor () -> Void)?
-  var notify: @MainActor (String) -> Void = { _ in }
+  let open: IDAction
+  let back, edit: VoidAction
+  var share: VoidAction?
+  var notify: IDAction = { _ in }
   var connection: ConnectionStore?
-  var openWorkflow: (@MainActor (String) -> Void)?
+  var openWorkflow: IDAction?
   var readsRunsEvery: Duration = .seconds(30)
   var local = Fields()
   var identity: AnyHashable { automation.id }
   @Observable final class Fields {
     var highlighted: String?
     let time = NativeValue<Date>.local(.now)
-    @ObservationIgnored var openURL = NativeViewContext().openURL
+    @ObservationIgnored var openURL = ViewContext().openURL
   }
   func render(in page: PageAdapterContent<Self>) {
     local.openURL = page.context.openURL
@@ -431,21 +414,19 @@ struct AutomationDetailAdapter: PageAdapter {
         guard let runID = pages.startedRuns[automation.id] else { return }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(120))
-        do {
-          while clock.now < deadline {
-            await reloadRuns()
-            guard !Task.isCancelled, pages.startedRuns[automation.id] == runID else { return }
-            if (pages.automationRuns[automation.id]?.value ?? []).contains(where: {
-              $0.id == runID
-            }) {
-              (pages.startedRuns[automation.id], local.highlighted) = (nil, runID)
-              try await Task.sleep(for: .seconds(3))
-              if local.highlighted == runID { local.highlighted = nil }
-              return
+        while clock.now < deadline {
+          await reloadRuns()
+          guard !Task.isCancelled, pages.startedRuns[automation.id] == runID else { return }
+          if (pages.automationRuns[automation.id]?.value ?? []).contains(where: { $0.id == runID })
+          {
+            (pages.startedRuns[automation.id], local.highlighted) = (nil, runID)
+            if (try? await Task.sleep(for: .seconds(3))) != nil, local.highlighted == runID {
+              local.highlighted = nil
             }
-            try await Task.sleep(for: .seconds(4))
+            return
           }
-        } catch { return }
+          guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+        }
         pages.startedRuns[automation.id] = nil
       }
     }
@@ -454,13 +435,12 @@ struct AutomationDetailAdapter: PageAdapter {
   func stop() { local.highlighted = nil }
   private var showsRunSteps: Bool { pages.offered?.workflows == true && !automation.sharedWithMe }
   private var actions: AutomationDetailActions {
-    var actions = AutomationDetailActions()
+    var acts = AutomationDetailActions()
     let id = automation.id
-    (actions.back, actions.edit, actions.share, actions.openSession, actions.dismissError) = (
-      back, edit, share, open, pages.dismissAutomationError
-    )
-    actions.delete = asyncAction { if await pages.deleteAutomation(id) { back() } }
-    actions.setPaused = asyncAction { await pages.setAutomationPaused(id, $0) }
+    (acts.back, acts.edit, acts.share, acts.openSession) = (back, edit, share, open)
+    acts.dismissError = pages.dismissAutomationError
+    acts.delete = asyncAction { if await pages.deleteAutomation(id) { back() } }
+    acts.setPaused = asyncAction { await pages.setAutomationPaused(id, $0) }
     var runTasks = WorkflowDetailActions()
     runTasks.openSession = open
     if let connection {
@@ -484,26 +464,26 @@ struct AutomationDetailAdapter: PageAdapter {
         }
       }
     }
-    (actions.openPullRequest, actions.runTasks, actions.retry) = (
-      { local.openURL($0) }, runTasks, asyncAction { await pages.loadAutomationRuns(id) }
-    )
-    actions.runNow = asyncAction {
+    (acts.openPullRequest, acts.runTasks) = ({ local.openURL($0) }, runTasks)
+    acts.retry = asyncAction { await pages.loadAutomationRuns(id) }
+    acts.runNow = asyncAction {
       if await AutomationsAdapter.runNow(
         pages, id: id, started: "Run triggered, it will start shortly", notify: notify)
       {
         await pages.loadAutomationRuns(id)
       }
     }
-    return actions
+    return acts
   }
   private func plan(_ planID: String) -> (AutomationRunSteps, WorkflowRun)? {
     guard connection != nil else { return nil }
     let runs = pages.automationRuns[automation.id]?.value ?? []
     for (runID, steps) in pages.automationRunSteps[automation.id] ?? [:] {
-      guard let run = runs.first(where: { $0.id == runID }),
+      if let run = runs.first(where: { $0.id == runID }),
         let workflowRun = workflowRun(steps, of: run), workflowRun.id == planID
-      else { continue }
-      return (steps, workflowRun)
+      {
+        return (steps, workflowRun)
+      }
     }
     return nil
   }
@@ -524,16 +504,14 @@ struct AutomationDetailAdapter: PageAdapter {
     }
     let shown = triggerPromptDisplay(prompt: automation.prompt, isTrigger: automation.isTrigger)
     let hostLabel: String =
-      if automation.runsInSandbox {
-        "New Sandbox"
-      } else if let id = automation.hostId {
+      if automation.runsInSandbox { "New Sandbox" } else if let id = automation.hostId {
         catalog?.hosts.first { $0.hostId == id }?.name
           ?? (automation.sharedWithMe ? "The owner\u{2019}s host" : id)
       } else { "Most recently active host" }
+    let agent = catalog?.agents.first { $0.id == automation.agentId }
     var state = AutomationDetailState(
       id: automation.id, name: automation.name, isPaused: automation.state == .paused,
-      scheduleText: schedule, prompt: shown.text,
-      agent: catalog?.agents.first { $0.id == automation.agentId }?.name ?? automation.agentId,
+      scheduleText: schedule, prompt: shown.text, agent: agent?.name ?? automation.agentId,
       host: hostLabel)
     state.isTrigger = automation.isTrigger
     state.promptTitle =
@@ -547,22 +525,18 @@ struct AutomationDetailAdapter: PageAdapter {
         pages.offered, automation: automation)
     }
     if let source = automation.sourceSessionId {
-      if automation.sharedWithMe {
-        state.startsFrom = "Each run starts with a copy of a session the owner chose."
-      } else {
-        (state.startsFrom, state.startsFromSessionID) = ("Source session", source)
-      }
+      (state.startsFrom, state.startsFromSessionID) =
+        automation.sharedWithMe
+        ? ("Each run starts with a copy of a session the owner chose.", nil)
+        : ("Source session", source)
     }
-    let agent = catalog?.agents.first { $0.id == automation.agentId }
-    let model = automation.modelOverride.flatMap { modelID in
-      modelID.isEmpty
-        ? nil : (AutomationEditorMapping.claudeModels.first { $0.id == modelID }?.name ?? modelID)
+    let model = automation.modelOverride.flatMap { id in
+      id.isEmpty ? nil : (AutomationEditorMapping.claudeModels.first { $0.id == id }?.name ?? id)
     }
-    let effort = automation.reasoningEffort.flatMap { effortID in
-      effortID.isEmpty
+    let effort = automation.reasoningEffort.flatMap { id in
+      id.isEmpty
         ? nil
-        : (AutomationEditorMapping.claudeEfforts.first { $0.id == effortID }?.name
-          ?? effortID.capitalized)
+        : (AutomationEditorMapping.claudeEfforts.first { $0.id == id }?.name ?? id.capitalized)
     }
     let permission: String = {
       guard let mode = automation.permissionMode, !mode.isEmpty,
@@ -571,44 +545,40 @@ struct AutomationDetailAdapter: PageAdapter {
       let options = agent.flatMap { creationApprovalModeMenu(agent: $0)?.options } ?? []
       return options.first { $0.value == mode }?.title ?? mode
     }()
-    var fields = [
-      AutomationConfigField(label: "Agent", value: agent?.name ?? automation.agentId),
-      AutomationConfigField(label: "Host", value: hostLabel),
-      AutomationConfigField(label: "Model", value: model ?? "Agent default"),
-      AutomationConfigField(label: "Effort", value: effort ?? "Agent default"),
-      AutomationConfigField(label: "Permission mode", value: permission),
-      AutomationConfigField(
-        label: "Session",
-        value: automation.continuesSession ? "Continue in the same session" : "New session each run"
+    var rows: [(String, String)] = [
+      ("Agent", agent?.name ?? automation.agentId), ("Host", hostLabel),
+      ("Model", model ?? "Agent default"), ("Effort", effort ?? "Agent default"),
+      ("Permission mode", permission),
+      (
+        "Session",
+        automation.continuesSession ? "Continue in the same session" : "New session each run"
       ),
-      AutomationConfigField(
-        label: "Workspace",
-        value: automation.workspace
-          ?? (automation.runsInSandbox ? "Sandbox default" : "Host home directory")),
+      (
+        "Workspace",
+        automation.workspace
+          ?? (automation.runsInSandbox ? "Sandbox default" : "Host home directory")
+      ),
     ]
     if !automation.sharedWithMe,
       automation.projectId != nil || pages.offered?.automationProjects == true
     {
       let name = (pages.automationProjects.value ?? []).first { $0.id == automation.projectId }?
         .name
-      fields.append(
-        AutomationConfigField(label: "Project", value: name ?? automation.projectId ?? "No project")
-      )
+      rows.append(("Project", name ?? automation.projectId ?? "No project"))
     }
-    fields.append(AutomationConfigField(label: "Timezone", value: automation.timezone))
-    fields.append(
-      AutomationConfigField(
-        label: "Cost limit per run", value: describeCostLimit(maxCostUsd: automation.maxCostUsd)))
-    state.configuration = fields
+    rows += [
+      ("Timezone", automation.timezone),
+      ("Cost limit per run", describeCostLimit(maxCostUsd: automation.maxCostUsd)),
+    ]
+    state.configuration = rows.map(AutomationConfigField.init)
     if automation.continuesSession, automation.sessionId != nil {
       state.configurationNote =
         "Model, effort, and permission mode are the saved launch settings. The continued session may have changed settings since it started."
     }
     let runsLoad = pages.automationRuns[automation.id]
-    (state.isBusy, state.actionError, state.isLoadingRuns, state.runsError) = (
-      pages.busyAutomationIDs.contains(automation.id), pages.automationError?.message,
-      runsLoad?.isLoading == true, runsLoad?.errorMessage
-    )
+    state.isBusy = pages.busyAutomationIDs.contains(automation.id)
+    state.actionError = pages.automationError?.message
+    (state.isLoadingRuns, state.runsError) = (runsLoad?.isLoading == true, runsLoad?.errorMessage)
     let runs = runsLoad?.value ?? []
     let pullRequests = pages.automationRunPullRequests[automation.id] ?? [:]
     let plans = showsRunSteps ? pages.automationRunSteps[automation.id] : nil
@@ -636,21 +606,18 @@ struct AutomationDetailAdapter: PageAdapter {
       shown.duration = run.duration
       shown.statusLabel =
         run.inFlightLabel ?? (showsActivity && run.sessionRunning ? "Session running" : nil)
-      (shown.failureStage, shown.failureReason, shown.errorDetail, shown.sessionCost) = (
-        run.failureStage, run.failureReason, run.errorDetail, run.sessionCost
-      )
-      (shown.needsApproval, shown.sessionID, shown.isHighlighted) = (
-        showsActivity && run.needsApproval, run.sessionId, local.highlighted == run.id
-      )
+      (shown.failureStage, shown.failureReason) = (run.failureStage, run.failureReason)
+      (shown.errorDetail, shown.sessionCost) = (run.errorDetail, run.sessionCost)
+      (shown.needsApproval, shown.sessionID) = (showsActivity && run.needsApproval, run.sessionId)
+      shown.isHighlighted = local.highlighted == run.id
       if let prs = pullRequests[run.id], !prs.pullRequests.isEmpty {
         shown.pullRequestSummary = prs.summary
-        shown.pullRequests = prs.pullRequests.compactMap { pullRequest in
-          URL(string: pullRequest.url).map {
+        shown.pullRequests = prs.pullRequests.compactMap { item in
+          URL(string: item.url).map {
             AutomationRunPullRequest(
-              url: $0, number: pullRequest.number,
-              title: pullRequest.title ?? pullRequest.repository, status: pullRequest.statusLabel,
-              repository: pullRequest.repository,
-              origin: pullRequest.createdByRun ? "Opened by this run" : "Worked on by this run")
+              url: $0, number: item.number, title: item.title ?? item.repository,
+              status: item.statusLabel, repository: item.repository,
+              origin: item.createdByRun ? "Opened by this run" : "Worked on by this run")
           }
         }
       }
@@ -695,8 +662,8 @@ struct AutomationDetailAdapter: PageAdapter {
   private static func timestamp(_ date: Date, now: Date, calendar: Calendar) -> String {
     let time = date.formatted(date: .omitted, time: .shortened)
     if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
-    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-      calendar.isDate(date, inSameDayAs: yesterday)
+    if let prev = calendar.date(byAdding: .day, value: -1, to: now),
+      calendar.isDate(date, inSameDayAs: prev)
     {
       return "Yesterday, \(time)"
     }

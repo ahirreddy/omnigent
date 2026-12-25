@@ -35,15 +35,15 @@ enum TestHost {
     init(suite: String, root: URL, bundleIdentifier: String? = Bundle.main.bundleIdentifier)
       throws(IsolationError)
     {
-      guard suite != bundleIdentifier, let defaults = UserDefaults(suiteName: suite) else {
+      guard suite != bundleIdentifier, let def = UserDefaults(suiteName: suite) else {
         throw .defaultsUnavailable(suite: suite)
       }
-      defaults.removePersistentDomain(forName: suite)
+      def.removePersistentDomain(forName: suite)
       do {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       } catch { throw .directoryUnavailable(path: root.path, reason: error.localizedDescription) }
-      (self.defaults, self.root) = (defaults, root)
-      defaults.set(root.appending(path: "Tabs").path, forKey: AppServices.tabsDirectoryKey)
+      (defaults, self.root) = (def, root)
+      def.set(root.appending(path: "Tabs").path, forKey: AppServices.tabsDirectoryKey)
     }
     static func forHostProcess() throws(IsolationError) -> Self {
       try Self(
@@ -52,15 +52,15 @@ enum TestHost {
           path: "omnigent-test-host-\(ProcessInfo.processInfo.processIdentifier)",
           directoryHint: .isDirectory))
     }
-    func replaceStandardDefaults(
-      selector: Selector = #selector(getter: UserDefaults.standard)
-    ) throws(IsolationError) {
+    func replaceStandardDefaults(selector: Selector = #selector(getter: UserDefaults.standard))
+      throws(IsolationError)
+    {
       guard let method = unsafe class_getClassMethod(UserDefaults.self, selector) else {
         throw .standardDefaultsNotReplaced
       }
-      nonisolated(unsafe) let defaults = defaults
-      let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in unsafe defaults }
-      unsafe method_setImplementation(method, imp_implementationWithBlock(standard))
+      nonisolated(unsafe) let def = defaults
+      let std: @convention(block) (AnyObject) -> UserDefaults = { _ in unsafe def }
+      unsafe method_setImplementation(method, imp_implementationWithBlock(std))
     }
     func makeDesktop(
       managedDomains: [String] = [],
@@ -100,7 +100,9 @@ enum TestHost {
     // swiftlint:enable async_without_await
   }
   struct LaunchWork {
-    let (startLocalServer, startChaos, startUpdater): (() -> Void, () -> Void, () -> Void)
+    let startLocalServer: () -> Void
+    let startChaos: () -> Void
+    let startUpdater: () -> Void
     func run(isTestHost: Bool, isDemo: Bool) {
       guard !isTestHost else { return }
       if !isDemo { startLocalServer() }
@@ -114,6 +116,7 @@ enum TestHost {
 enum TestHostNotifications {
   private typealias Center = UNUserNotificationCenter
   private typealias ErrDone = (@convention(block) (NSError?) -> Void)?
+  private typealias AuthDone = (@convention(block) (Bool, NSError?) -> Void)?
   private static let suppressed = OSAllocatedUnfairLock(initialState: 0)
   static var suppressedCount: Int { suppressed.withLock { $0 } }
   static func install() throws(TestHost.IsolationError) {
@@ -122,9 +125,9 @@ enum TestHostNotifications {
       Self.suppressed.withLock { $0 += 1 }
       done?(nil)
     }
-    let auth:
-      @convention(c) (Center, Selector, UInt, (@convention(block) (Bool, NSError?) -> Void)?) ->
-        Void = { _, _, _, done in done?(false, nil) }
+    let auth: @convention(c) (Center, Selector, UInt, AuthDone) -> Void = { _, _, _, done in
+      done?(false, nil)
+    }
     let badge: @convention(c) (Center, Selector, Int, ErrDone) -> Void = { _, _, _, done in
       done?(nil)
     }
@@ -141,8 +144,8 @@ enum TestHostNotifications {
       try replace(name, with: drop)
     }
   }
-  static func replace<Function>(_ name: String, with function: Function)
-    throws(TestHost.IsolationError)
+  static func replace<Function>(_ name: String, with function: Function) throws(TestHost
+    .IsolationError)
   {
     guard let method = unsafe class_getInstanceMethod(Center.self, NSSelectorFromString(name))
     else { throw .notificationsNotReplaced(method: name) }

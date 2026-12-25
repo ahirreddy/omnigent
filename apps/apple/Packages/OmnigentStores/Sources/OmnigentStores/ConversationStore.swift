@@ -3,7 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// One open conversation, updated in place from the core’s transcript events.
-@Observable public final class ConversationStore: CoreBackedStore {
+@Observable public final class ConversationStore: SessionCoreStore {
   /// The session.
   public let sessionID: String
   /// Every row, in order: transcript and activity rows.
@@ -94,17 +94,16 @@ public import OmnigentCoreFFI
   }
   private var composerFacts: ConversationFacts {
     let usage = sections.first { $0.id == "usage" }
-    func number(_ id: String) -> UInt64? {
+    let num: (String) -> UInt64? = { id in
       usage?.details.first { $0.id == id }.flatMap { UInt64($0.text) }
     }
     return ConversationFacts(
-      tokensUsed: number("context_tokens"), contextWindow: number("context_window"),
+      tokensUsed: num("context_tokens"), contextWindow: num("context_window"),
       items: transcriptRows.count, isRunning: isRunning,
       hostOnline: header?.settings?.hostOnline ?? false, permissionLevel: header?.permissionLevel)
   }
   /// Observes the row `rowID` on its own, for a view that shows only that row (see ``RowWatch``).
   public func watchRow(_ rowID: String) -> RowWatch {
-    // `_rows` is the untracked storage: a body calling this must not depend on every row.
     if let watch = rowWatches[rowID] { return watch }
     let watch = RowWatch(rowID: rowID, row: _rows.first { $0.id == rowID })
     rowWatches[rowID] = watch
@@ -132,12 +131,12 @@ public import OmnigentCoreFFI
   }
   /// The session's metadata and full history as JSON Lines, in the web's export format.
   public func exportTranscript() async throws(CoreError) -> String {
-    try await coreCall { try await $0.exportTranscript(sessionId: sessionID) }
+    try await sCall(Core.exportTranscript)
   }
   /// The bytes of one of the session's uploaded files, for an inline preview.
   public func attachmentPreview(reference: String) async throws(CoreError) -> Data {
-    try await coreCall {
-      try await $0.attachmentPreview(sessionId: sessionID, reference: reference).data
+    try await sessionCall {
+      try await $0.attachmentPreview(sessionId: $1, reference: reference).data
     }
   }
   /// Recovers the failed turn as `recovery` says (the error card's Retry).
@@ -153,10 +152,8 @@ public import OmnigentCoreFFI
   }
   /// Reads the Agent info of this session's agent `agentID`. A failure is kept in ``errors``.
   public func loadAgentInfo(agentID: String) async {
-    do {
-      setIfChanged(
-        on: self, \.agentInfo, to: try await core.agentInfo(sessionId: sessionID, agentId: agentID))
-    } catch { record(coreError(error)) }
+    do { set(\.agentInfo, try await core.agentInfo(sessionId: sessionID, agentId: agentID)) } catch
+    { record(coreError(error)) }
   }
   /// Reads the page of history above ``rows``; it arrives as rows inserted at the top.
   public func loadOlderHistory() {
@@ -169,8 +166,8 @@ public import OmnigentCoreFFI
     decisions cards: [DecisionCard]
   ) {
     (self.revision, self.rows) = (revision, rows)
-    setIfChanged(on: self, \.header, to: Self.known(header))
-    setIfChanged(on: self, \.sections, to: sections)
+    set(\.header, Self.known(header))
+    set(\.sections, sections)
     relayReportedMode()
     decisions.replace(cards)
     retireEchoedMessages()
@@ -181,7 +178,7 @@ public import OmnigentCoreFFI
   }
   func apply(revision: UInt64, change: TranscriptChange) {
     let refreshDigest = TranscriptDigest.isAffected(by: change.rows, in: rows)
-    let pendingGeneration = pendingMessages.generation
+    let pendingGen = pendingMessages.generation
     do throws(RowOpMismatch) {
       if !change.rows.isEmpty { try applyRowOps(change.rows, to: &rows) }
     } catch {
@@ -190,7 +187,7 @@ public import OmnigentCoreFFI
       core.openSession(sessionId: sessionID)
       return
     }
-    if let header = Self.known(change.header) { setIfChanged(on: self, \.header, to: header) }
+    if let header = Self.known(change.header) { set(\.header, header) }
     if let sections = change.sections, sections != self.sections {
       self.sections = sections
       relayReportedMode()
@@ -209,7 +206,7 @@ public import OmnigentCoreFFI
       for id in touched { rowWatches[id]?.refresh(from: rows) }
     }
     timeTurn(observed: true)
-    if refreshDigest || pendingGeneration != pendingMessages.generation { digestRows() }
+    if refreshDigest || pendingGen != pendingMessages.generation { digestRows() }
   }
   private func retireEchoedMessages() {
     composer.settleConfirmedSend()
@@ -218,9 +215,7 @@ public import OmnigentCoreFFI
   private static func known(_ header: SessionHeader?) -> SessionHeader? {
     header?.isPlaceholder == true ? nil : header
   }
-  private func digestRows() {
-    setIfChanged(on: self, \.transcriptDigest, to: TranscriptDigest(rows: displayRows))
-  }
+  private func digestRows() { set(\.transcriptDigest, TranscriptDigest(rows: displayRows)) }
   private func timeTurn(observed: Bool) {
     var timer = turnTimer
     timer.update(
@@ -230,10 +225,10 @@ public import OmnigentCoreFFI
         var seen = Set<String>()
         return rows[start...].compactMap(\.responseId).filter { seen.insert($0).inserted }
       }())
-    setIfChanged(on: self, \.turnTimer, to: timer)
+    set(\.turnTimer, timer)
   }
   func linkChanged(_ state: LinkState) {
-    setIfChanged(on: self, \.link, to: state)
+    set(\.link, state)
     if state != .live, isHydrated { isHydrated = false }
     switch state {
     case .live: connectionRecovered()
@@ -245,23 +240,23 @@ public import OmnigentCoreFFI
     }
   }
   func hydrated() {
-    setIfChanged(on: self, \.isHydrated, to: true)
-    setIfChanged(on: self, \.answeredNotFoundBeforeLoading, to: false)
+    set(\.isHydrated, true)
+    set(\.answeredNotFoundBeforeLoading, false)
     hasLoaded = true
     composer.streamReady()
   }
   func historyPagingChanged(hasOlder: Bool, isLoading: Bool) {
-    setIfChanged(on: self, \.hasOlderHistory, to: hasOlder)
+    set(\.hasOlderHistory, hasOlder)
     guard isLoading != isLoadingOlderHistory else { return }
     isLoadingOlderHistory = isLoading
     if !isLoading { olderHistoryReads += 1 }
   }
-  func failure(_ message: String) { setIfChanged(on: self, \.lastFailure, to: message) }
+  func failure(_ message: String) { set(\.lastFailure, message) }
   func closed() {
-    setIfChanged(on: self, \.isClosed, to: true)
-    setIfChanged(on: self, \.isHydrated, to: false)
+    set(\.isClosed, true)
+    set(\.isHydrated, false)
   }
-  func superseded(by target: String) { setIfChanged(on: self, \.supersededBy, to: target) }
+  func superseded(by target: String) { set(\.supersededBy, target) }
   func recordStreamFailure(_ error: CoreError) {
     if error.isSessionNotFound {
       if !hasLoaded { answeredNotFoundBeforeLoading = true }
@@ -271,10 +266,10 @@ public import OmnigentCoreFFI
   }
   func record(_ error: CoreError) {
     if error.isRunnerUnavailable {
-      setIfChanged(on: self, \.runnerUnavailable, to: error)
-      return
+      set(\.runnerUnavailable, error)
+    } else {
+      errors.appendCapped(error, limit: 50)
     }
-    errors.appendCapped(error, limit: 50)
   }
   /// The store holds readers weakly. Only a transcript that has actually read rows tracks changes.
   public func observeRowChanges() -> ConversationRowChanges {
@@ -289,12 +284,12 @@ public import OmnigentCoreFFI
   public var latestRequest: LatestRequest? {
     LatestRequest.of(rows: rows, pending: pendingMessages.rows)
   }
-  func offlineChanged(_ offline: Bool) { setIfChanged(on: self, \.isOffline, to: offline) }
+  func offlineChanged(_ offline: Bool) { set(\.isOffline, offline) }
   func connectionRecovered() {
     if errors.contains(where: \.isConnectivityProblem) {
       errors.removeAll { $0.isConnectivityProblem }
     }
-    if let error = composer.lastError, error.isConnectivityProblem, !composer.isBlocked {
+    if let err = composer.lastError, err.isConnectivityProblem, !composer.isBlocked {
       composer.lastError = nil
     }
   }
@@ -344,17 +339,15 @@ public import OmnigentCoreFFI
   // swiftlint:disable discouraged_optional_collection
   /// The cost tags of this session and every agent under it, by session id.
   public func agentCostTags() async throws(CoreError) -> [String: String]? {
-    try await coreCall {
-      try await $0.agentCostTags(sessionId: sessionID)?.keyedFirst { ($0.id, $0.label) }
+    try await sessionCall {
+      try await $0.agentCostTags(sessionId: $1)?.keyedFirst { ($0.id, $0.label) }
     }
   }
   // swiftlint:enable discouraged_optional_collection
   /// A page of `sessionID`'s items as raw JSON, oldest first, after `cursor`.
   public func executionLogPage(of sessionID: String, after cursor: String?) async throws(CoreError)
     -> RawSessionItemsPage
-  {
-    try await coreCall { try await $0.rawSessionItems(sessionId: sessionID, after: cursor) }
-  }
+  { try await call { try await $0.rawSessionItems(sessionId: sessionID, after: cursor) } }
   /// The events kept from `sessionID`'s open stream, those after the `after` index only.
   public func streamLog(of sessionID: String, after: UInt64?) -> [StreamLogEvent] {
     core.sessionStreamLog(sessionId: sessionID, after: after)
@@ -362,56 +355,48 @@ public import OmnigentCoreFFI
   /// Asks the server to wake the session's sandbox and start its agent, or to stop the agent.
   @discardableResult public func performSandboxOperation(_ operation: SandboxOperation)
     async throws(CoreError) -> SandboxOperationOutcome
-  {
-    try await coreCall { try await $0.sandboxOperation(sessionId: sessionID, operation: operation) }
-  }
+  { try await sessionCall { try await $0.sandboxOperation(sessionId: $1, operation: operation) } }
   /// The server's hosts, for Switch Host and Resume on a Machine.
-  public func hosts() async throws(CoreError) -> [CreationHost] {
-    try await coreCall { try await $0.hosts() }
-  }
+  public func hosts() async throws(CoreError) -> [CreationHost] { try await invoke(Core.hosts) }
   /// A folder on `hostID` (its home when `path` is `nil`).
   public func hostDirectory(hostID: String, path: String?) async throws(CoreError)
     -> HostDirectoryListing
-  {
-    try await coreCall { try await $0.hostDirectory(hostId: hostID, path: path) }
-  }
+  { try await call { try await $0.hostDirectory(hostId: hostID, path: path) } }
   /// Stops the session where it runs now, as a switch away from an online host does first.
-  public func stopForHostSwitch() async throws(CoreError) {
-    try await coreCall { try await $0.stopSession(sessionId: sessionID) }
-  }
+  public func stopForHostSwitch() async throws(CoreError) { try await sCall(Core.stopSession) }
   /// Moves the session to `hostID`, starting its runner in `workspace` there.
   public func switchHost(to hostID: String, workspace: String) async throws(CoreError)
     -> RunnerLaunch
   {
-    try await coreCall {
-      try await $0.switchSessionHost(sessionId: sessionID, hostId: hostID, workspace: workspace)
+    try await sessionCall {
+      try await $0.switchSessionHost(sessionId: $1, hostId: hostID, workspace: workspace)
     }
   }
   /// The new sandboxes Switch Host offers: providers that take a moved session.
   public func sandboxMoveOptions() async throws(CoreError) -> [SandboxProviderOption] {
-    try await coreCall { try await $0.sandboxMoveOptions() }
+    try await invoke(Core.sandboxMoveOptions)
   }
   /// Moves the session into a new sandbox of `provider`, cloning `repository` at `branch`.
   public func moveToSandbox(provider: String, repository: String, branch: String)
     async throws(CoreError) -> SandboxMoveOutcome
   {
-    try await coreCall {
+    try await sessionCall {
       try await $0.moveSessionToSandbox(
-        sessionId: sessionID, provider: provider, repository: repository, branch: branch)
+        sessionId: $1, provider: provider, repository: repository, branch: branch)
     }
   }
   /// Starts the session, bound to no host, on `hostID` in `workspace`.
   public func resume(onHost hostID: String, workspace: String, git: CreationGit?)
     async throws(CoreError)
   {
-    try await coreCall {
+    try await sessionCall {
       _ = try await $0.resumeSessionOnHost(
-        sessionId: sessionID, hostId: hostID, workspace: workspace, git: git)
+        sessionId: $1, hostId: hostID, workspace: workspace, git: git)
     }
   }
   /// The sign-in the session's terminal waits on now.
   public func signInLink() async throws(CoreError) -> SessionSignInLink {
-    try await coreCall { try await $0.sessionSignInLink(sessionId: sessionID) }
+    try await sCall(Core.sessionSignInLink)
   }
 }
 /// The transcript facts the session status line reads.
@@ -428,12 +413,12 @@ public struct TranscriptDigest: Equatable, Sendable {
     ops.contains { operation in
       guard case .update(let index, let updated) = operation, rows.indices.contains(Int(index))
       else { return true }
-      let previous = rows[Int(index)]
-      if previous.role == .user || updated.role == .user { return previous != updated }
-      return previous.isActivityOnly != updated.isActivityOnly
-        || previous.interrupted != updated.interrupted
-        || previous.activity?.status != updated.activity?.status
-        || previous.activity?.title != updated.activity?.title
+      let prev = rows[Int(index)]
+      if prev.role == .user || updated.role == .user { return prev != updated }
+      return prev.isActivityOnly != updated.isActivityOnly
+        || prev.interrupted != updated.interrupted
+        || prev.activity?.status != updated.activity?.status
+        || prev.activity?.title != updated.activity?.title
     }
   }
   /// The digest of `rows`.
@@ -462,12 +447,11 @@ public struct TranscriptDigest: Equatable, Sendable {
   fileprivate func record(_ batch: Batch) {
     generation &+= 1
     guard !needsReset else { return }
-    guard case .patch(let operations) = batch, pending.count + operations.count <= 512 else {
-      needsReset = true
-      pending.removeAll()
+    guard case .patch(let ops) = batch, pending.count + ops.count <= 512 else {
+      (needsReset, pending) = (true, [])
       return
     }
-    pending.append(contentsOf: operations)
+    pending.append(contentsOf: ops)
   }
   /// Consumes a batch. A reset asks the reader to use the authoritative rows.
   public func takeChanges() -> Batch {
@@ -482,9 +466,7 @@ public struct TranscriptDigest: Equatable, Sendable {
   /// The row, or `nil` while the transcript does not have it.
   public private(set) var row: Row?
   init(rowID: String, row: Row?) { (self.rowID, self.row) = (rowID, row) }
-  func refresh(from rows: [Row]) {
-    setIfChanged(on: self, \.row, to: rows.first { $0.id == rowID })
-  }
+  func refresh(from rows: [Row]) { setIfChanged(self, \.row, rows.first { $0.id == rowID }) }
 }
 /// Why a row operation did not fit the rows it was applied to.
 public struct RowOpMismatch: Error, Equatable, Sendable {
@@ -508,23 +490,23 @@ public func applyRowOps<Value>(
   for operation in ops.dropFirst(prefix.count) {
     switch operation {
     case .insert(let index, let row):
-      let position = Int(index)
-      guard position <= rows.count
+      let pos = Int(index)
+      guard pos <= rows.count
       else { throw RowOpMismatch(detail: "insert at \(index) is past \(rows.count) rows") }
-      rows.insert(project(row), at: position)
+      rows.insert(project(row), at: pos)
     case .update(let index, let row):
-      let position = Int(index)
-      guard position < rows.count
+      let pos = Int(index)
+      guard pos < rows.count
       else { throw RowOpMismatch(detail: "update at \(index) is past \(rows.count) rows") }
-      guard rows[position][keyPath: id] == row.id else {
+      guard rows[pos][keyPath: id] == row.id else {
         throw RowOpMismatch(
-          detail: "update at \(index) targets \(rows[position][keyPath: id]), not \(row.id)")
+          detail: "update at \(index) targets \(rows[pos][keyPath: id]), not \(row.id)")
       }
-      rows[position] = project(row)
+      rows[pos] = project(row)
     case .remove(let removed):
-      guard let position = rows.firstIndex(where: { $0[keyPath: id] == removed })
+      guard let pos = rows.firstIndex(where: { $0[keyPath: id] == removed })
       else { throw RowOpMismatch(detail: "no row \(removed) to remove") }
-      rows.remove(at: position)
+      rows.remove(at: pos)
     }
   }
 }
@@ -566,7 +548,6 @@ struct PlanStopSettlement {
       if !followed, let latest, latest.isStop { messageIDs.insert(latest.id) }
       return false
     }
-    // Only an echoed stop message stands in: one still on its way may yet fail.
     guard let latest, latest.isStop, !latest.isPending, !messageIDs.contains(latest.id)
     else { return false }
     if working { return true }

@@ -1,11 +1,8 @@
 //! Runner ⇄ host connection messages.
-
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use super::messages::{AttachMode, CreatedBy, Owner};
 use crate::wire_enum::{eq_structs, pub_structs};
-
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Preamble {
@@ -16,7 +13,6 @@ pub enum Preamble {
     },
     Control,
 }
-
 eq_structs! {
     pub struct ControlResponse {
         #[serde(rename = "type")] message_type: String,
@@ -24,12 +20,9 @@ eq_structs! {
         opt { result: Value, error: ControlError },
     }
 }
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ControlRequest {
-        #[serde(rename = "type")] message_type: String, id: String, op: String, args: Value,
-    }
+    pub struct ControlRequest { #[serde(rename = "type")] message_type: String, id: String, op: String, args: Value }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct ControlError { code: String, message: String }
     #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire record, mirrored one to one")]

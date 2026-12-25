@@ -1,7 +1,6 @@
 use super::events::ChangedFilesUpdate;
 use super::sessions::{DEFAULT_PAGE_LIMIT, OLDER_HISTORY_PAGE_LIMIT};
-use super::{ClientCore, SessionError, lock};
-use crate::http::HttpTransport;
+use super::{SessionError, lock};
 use crate::reconcile::{ConversationSync, HydrationRequest, OlderHistoryRequest, SyncUpdate};
 use crate::reducer::{ChangedFile, ChangedFiles};
 
@@ -11,9 +10,9 @@ impl From<ChangedFilesUpdate> for ChangedFiles {
             ChangedFilesUpdate::Loaded(files) => Self::Loaded {
                 entries: files
                     .into_iter()
-                    .map(|file| ChangedFile {
-                        path: file.path,
-                        status: file.status,
+                    .map(|f| ChangedFile {
+                        path: f.path,
+                        status: f.status,
                     })
                     .collect(),
             },
@@ -21,84 +20,39 @@ impl From<ChangedFilesUpdate> for ChangedFiles {
         }
     }
 }
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// Reads `request`'s session (`include_items=false`) and newest history page, and folds them into `sync`.
-    pub async fn hydrate(
-        &self,
-        sync: &mut ConversationSync,
-        request: &HydrationRequest,
-    ) -> Result<SyncUpdate, SessionError> {
+client_methods! {
+    pub async fn hydrate(&self, sync: &mut ConversationSync, request: &HydrationRequest) -> SyncUpdate => {
         let result = self.read_history(sync, request).await;
         if result.is_err() {
             sync.hydration_failed(request);
             lock(&self.state).live_sessions.remove(&request.session_id);
         }
         dispatch!(self, result)
-    }
-
-    async fn read_history(
-        &self,
-        sync: &mut ConversationSync,
-        request: &HydrationRequest,
-    ) -> Result<SyncUpdate, SessionError> {
-        let page = self
-            .conversation(&request.session_id, DEFAULT_PAGE_LIMIT)
-            .await?;
-        let update = sync.finish_hydration_page(
-            request,
-            &page.snapshot,
-            &page.items,
-            page.next_cursor.as_deref(),
-        )?;
-        lock(&self.state)
-            .live_sessions
-            .insert(request.session_id.clone());
+    };
+    async fn read_history(&self, sync: &mut ConversationSync, request: &HydrationRequest) -> SyncUpdate => {
+        let page = self.conversation(&request.session_id, DEFAULT_PAGE_LIMIT).await?;
+        let update = sync.finish_hydration_page(request, &page.snapshot, &page.items, page.next_cursor.as_deref())?;
+        lock(&self.state).live_sessions.insert(request.session_id.clone());
         Ok(update)
-    }
-
-    /// Reads the page of history above what `sync` holds and prepends it.
-    pub async fn load_older_history(
-        &self,
-        sync: &mut ConversationSync,
-        request: &OlderHistoryRequest,
-    ) -> Result<SyncUpdate, SessionError> {
-        let result = match self
-            .history_page(
-                &request.session_id,
-                Some(&request.cursor),
-                OLDER_HISTORY_PAGE_LIMIT,
-            )
-            .await
-        {
-            Ok(page) => sync
-                .finish_older_history(request, &page.items, page.next_cursor.as_deref())
-                .map_err(SessionError::from),
+    };
+    pub async fn load_older_history(&self, sync: &mut ConversationSync, request: &OlderHistoryRequest) -> SyncUpdate => {
+        let result = match self.history_page(&request.session_id, Some(&request.cursor), OLDER_HISTORY_PAGE_LIMIT).await {
+            Ok(page) => sync.finish_older_history(request, &page.items, page.next_cursor.as_deref()).map_err(SessionError::from),
             Err(error) => Err(error),
         };
-        if result.is_err() {
-            sync.older_history_failed(request);
-        }
+        if result.is_err() { sync.older_history_failed(request); }
         result
-    }
-
-    /// [`ClientCore::invalidate_changed_files`] for the watched session, folded into `sync`.
-    pub async fn refresh_changed_files(
-        &self,
-        sync: &mut ConversationSync,
-        environment_id: &str,
-    ) -> Option<SyncUpdate> {
+    };
+    pub async fn refresh_changed_files(&self, sync: &mut ConversationSync, environment_id: &str) -> raw Option<SyncUpdate> => {
         let session_id = sync.session_id().to_owned();
-        let update = dispatch!(
-            self,
-            self.load_changed_files(&session_id, environment_id).await
-        );
-        update.map(|update| sync.set_changed_files(environment_id, update.into()))
-    }
+        dispatch!(self, self.load_changed_files(&session_id, environment_id).await)
+            .map(|update| sync.set_changed_files(environment_id, update.into()))
+    };
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ClientCore;
     use super::*;
     use crate::client::test_support::prelude::*;
     use crate::http::TransportError;
@@ -155,7 +109,6 @@ mod tests {
             message: "lost".into(),
         })
     }
-
     #[test]
     fn hydration_parallel_read_and_failures() {
         let t = transport();
@@ -186,12 +139,8 @@ mod tests {
             run(c2.hydrate(&mut s2, &r2)) => Err(SessionError::Transport(_));
         }
         asserts! { core.is_live_session("conv_a"); rev > 0; !c1.is_live_session("conv_a"); !s2.hydration_failed(&r2); }
-        eqs! {
-            &sent[sent.len() - 2..] => [format!("GET {SESS}"), format!("GET {ITEMS}")];
-            items_len => 1;
-        }
+        eqs! { &sent[sent.len() - 2..] => [format!("GET {SESS}"), format!("GET {ITEMS}")]; items_len => 1; }
     }
-
     #[test]
     fn hydration_older_paging_and_side_chat_cutoff() {
         let pt = transport();

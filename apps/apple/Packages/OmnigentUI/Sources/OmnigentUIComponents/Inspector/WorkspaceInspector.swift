@@ -9,10 +9,33 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
+typealias Space = Theme.Spacing
 extension NativeView {
   func addSubviews(_ views: [NativeView]) { for view in views { addSubview(view) } }
+  func addPassive(_ views: [NativeView], interactive: Bool = true) {
+    for view in views {
+      view.configureAccessibility(isElement: false)
+      if !interactive { view.setInteractionEnabled(false) }
+      addSubview(view)
+    }
+  }
+  func ensure<View: NativeView>(_ slot: inout View?, _ make: () -> View) -> View {
+    if let existing = slot { return existing }
+    let created = make()
+    addSubview(created)
+    slot = created
+    return created
+  }
   func placeDirected(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) {
     place(in: directedFrame(rect, in: width, inset: inset, rtl: rtl))
+  }
+  func placeDirected(
+    _ originX: CGFloat, _ originY: CGFloat, _ span: CGFloat, _ height: CGFloat, in width: CGFloat,
+    inset: CGFloat = 0, rtl: Bool
+  ) {
+    placeDirected(
+      CGRect(x: originX, y: originY, width: span, height: height), in: width, inset: inset, rtl: rtl
+    )
   }
 }
 extension NativeButton {
@@ -28,16 +51,6 @@ extension NativeListView {
     (selectionMode, highlightStyle, showsSeparators) = (.none, .none, separators)
   }
 }
-extension CGContext {
-  func fillRoundedRect(_ rect: CGRect, radius: CGFloat, color: CGColor) {
-    let path = unsafe CGPath(
-      roundedRect: rect, cornerWidth: min(radius, rect.width / 2),
-      cornerHeight: min(radius, rect.height / 2), transform: nil)
-    addPath(path)
-    setFillColor(color)
-    fillPath()
-  }
-}
 func directedFrame(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) -> CGRect {
   let span = max(0, rect.width)
   return CGRect(
@@ -46,9 +59,7 @@ func directedFrame(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: B
 }
 func copyPathListAction(_ path: String) -> [NativeListAction] {
   [
-    NativeListAction(title: String(localized: "Copy Path"), symbol: "doc.on.doc") {
-      Pasteboard.copy(path)
-    }
+    NativeListAction(title: sloc("Copy Path"), symbol: "doc.on.doc") { Pasteboard.copy(path) }
   ]
 }
 func makeMainTimer(
@@ -83,21 +94,63 @@ class InspectorAutoRow: InspectorMeasuredRow {
     if rect.width > 1 { setMeasuredHeight(layoutRow(in: rect)) }
   }
 }
-extension NativeViewContext {
-  var showsInspectorSheetClose: Bool {
-    get { self[ShowsInspectorSheetCloseOption.self] }
-    set { self[ShowsInspectorSheetCloseOption.self] = newValue }
+class InspectorStackRow: InspectorAutoRow {
+  let stack: NativeStack
+  init(_ stack: NativeStack) {
+    self.stack = stack
+    super.init(frame: .zero)
+    addSubview(stack)
   }
-  private enum ShowsInspectorSheetCloseOption: NativeContextKey { static let defaultValue = false }
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    ceil(stack.preferredSize(in: .init(width: width)).height)
+  }
+  override func layoutRow(in rect: CGRect) -> CGFloat {
+    let height = rowHeight(for: rect.width)
+    stack.place(x: 0, y: 0, width: rect.width, height: height)
+    return height
+  }
 }
-/// The right panel, with workspace tools and open documents above the selected content.
+extension ContentInsets {
+  static var small: Self { .init(Space.small) }
+  static var medium: Self { .init(Space.medium) }
+  static var large: Self { .init(Space.large) }
+  static var toolbar: Self { .init(horizontal: Space.medium, vertical: Space.small) }
+  static var compactBar: Self { .init(horizontal: Space.small, vertical: Space.extraSmall) }
+  static var sheetBar: Self { .init(horizontal: Space.large, vertical: Space.medium) }
+}
+extension NativeStack {
+  static func columnFilling(_ leading: [NativeView], fill: NativeView, trailing: [NativeView] = [])
+    -> NativeStack
+  {
+    let stack = NativeStack(views: leading)
+    stack.append(fill, share: 1)
+    for view in trailing { stack.append(view) }
+    return stack
+  }
+}
+struct InspectorRenderKey: Equatable {
+  let (theme, scheme, contrast, size):
+    (OmnigentTheme, InterfaceScheme, InterfaceContrast, InterfaceTextSize)
+  let (weight, direction, scale, locale):
+    (InterfaceTextWeight?, InterfaceDirection, CGFloat, Locale)
+  init(_ env: NativeViewContext) {
+    (theme, scheme) = (env.omnigentTheme, env.colorScheme)
+    (contrast, size) = (env.colorSchemeContrast, env.dynamicTypeSize)
+    (weight, direction) = (env.legibilityWeight, env.layoutDirection)
+    (scale, locale) = (env.displayScale, env.locale)
+  }
+}
+extension NativeViewContext {
+  private enum SheetCloseTag {}
+  var showsInspectorSheetClose: Bool {
+    get { self[FalseContextKey<SheetCloseTag>.self] }
+    set { self[FalseContextKey<SheetCloseTag>.self] = newValue }
+  }
+}
 public struct WorkspaceInspector {
-  fileprivate let state: ConversationViewState
-  fileprivate let actions: ConversationActions
-  fileprivate let slots: WorkspaceSlots
-  fileprivate let tab: NativeValue<InspectorTab>
-  fileprivate let maximized: NativeValue<Bool>?
-  /// Creates the workspace inspector panel.
+  let (state, actions, slots): (ConversationViewState, ConversationActions, WorkspaceSlots)
+  let tab: NativeValue<InspectorTab>
+  public var maximized: NativeValue<Bool>?
   public init(
     state: ConversationViewState, actions: ConversationActions, slots: WorkspaceSlots,
     tab: NativeValue<InspectorTab>, maximized: NativeValue<Bool>? = nil
@@ -105,27 +158,20 @@ public struct WorkspaceInspector {
     (self.state, self.actions, self.slots) = (state, actions, slots)
     (self.tab, self.maximized) = (tab, maximized)
   }
-  /// Builds the workspace inspector with the selected panel.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = InspectorPanelView(frame: .zero)
+    let view = InspectorPanelView()
     update(view, in: context)
     return view
   }
-  /// Refreshes the inspector controls and the contents of the selected panel.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? InspectorPanelView)?.show(self, in: context)
   }
 }
 struct InspectorHeader {
-  let selection: InspectorTab?
+  let (selection, documents, maximized): (InspectorTab?, InspectorDocuments?, NativeValue<Bool>?)
+  let (panels, sections, heading): ([InspectorTab], [InspectorMenuSection], String?)
   let openNewSections: (@MainActor () -> [InspectorMenuSection])?
-  let panels: [InspectorTab]
-  let documents: InspectorDocuments?
-  let maximized: NativeValue<Bool>?
-  let sections: [InspectorMenuSection]
-  let heading: String?
-  let label: (InspectorTab) -> String
-  let select: (InspectorTab) -> Void
+  let (label, select): ((InspectorTab) -> String, (InspectorTab) -> Void)
   var isMaximized: Bool { maximized?.value == true }
 }
 private protocol InspectorDestination {
@@ -133,20 +179,19 @@ private protocol InspectorDestination {
   func update(_ view: NativeView, in context: NativeViewContext)
 }
 extension SessionInspectorView: InspectorDestination {}
-extension ChangedFilesFallback: InspectorDestination {}
 extension AgentsPanel: InspectorDestination {}
 extension TasksPanel: InspectorDestination {}
 extension PullRequestsPanel: InspectorDestination {}
 extension PullRequestList: InspectorDestination {}
 private final class InspectorPanelView: NativeLayoutView {
-  private let header = WorkspaceInspectorHeader(frame: .zero)
-  private let surface = ThemeBackdrop(.card(tint: .surface), in: .init())
-  private let observation = NativeObservation()
+  private let (header, body, surface, observation) = (
+    WorkspaceInspectorHeader(), NativeSlot(),
+    ThemeBackdrop(.card(tint: .surface), in: .init()), NativeObservation()
+  )
   private var (session, destination): (String?, ObjectIdentifier?) = (nil, nil)
-  private var active: NativeView?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubviews([surface, header])
+    addSubviews([surface, header, body])
   }
   func suspend() { observation.cancel() }
   func show(_ source: WorkspaceInspector, in context: NativeViewContext) {
@@ -167,9 +212,9 @@ private final class InspectorPanelView: NativeLayoutView {
     let selected: InspectorTab? = documents?.selected == nil ? tab : nil
     header.show(
       InspectorHeader(
-        selection: selected, openNewSections: slots.openNew, panels: tabs, documents: documents,
-        maximized: source.maximized, sections: slots.openNew?() ?? [],
-        heading: selected.map(labels.label(for:)), label: labels.label(for:),
+        selection: selected, documents: documents, maximized: source.maximized, panels: tabs,
+        sections: slots.openNew?() ?? [], heading: selected.map(labels.label(for:)),
+        openNewSections: slots.openNew, label: labels.label(for:),
         select: {
           documents?.showPanel()
           source.tab.value = $0
@@ -188,18 +233,32 @@ private final class InspectorPanelView: NativeLayoutView {
     case .files:
       display(
         slots.files
-          ?? inspectorCentered(
-            contentIcon("folder", size: 34), contentLabel("Files", font: context.font(.headline)),
-            contentLabel(
-              "The session's files appear here when its host is connected.",
-              font: context.font(.body), color: .secondaryText)))
+          ?? inspectorEmpty(
+            "Files", symbol: "folder",
+            message: "The session's files appear here when its host is connected.", in: context))
     case .changes:
       if let changes = slots.changes {
         display(changes)
       } else {
-        display(ChangedFilesFallback(state: state), in: context)
+        let files = state.sections.filter { $0.id.hasPrefix("files-") }.flatMap(
+          SectionReading.changedFiles)
+        if files.isEmpty {
+          display(inspectorEmpty("No changes", symbol: "plus.forwardslash.minus", in: context))
+        } else {
+          destination = nil
+          body.reuse { SessionChangedFilesView(scrolls: true) }.show(files)
+        }
       }
-    case .search: showSearch(slots, in: context)
+    case .search:
+      #if os(macOS)
+        if let search = slots.contentSearch {
+          let panel = body.content as? MacContentSearchView ?? MacContentSearchView(frame: .zero)
+          search.update(panel, context: context)
+          display(panel)
+          return
+        }
+      #endif
+      display(slots.search)
     case .pullRequests:
       if let linked = slots.pullRequests {
         display(
@@ -221,45 +280,28 @@ private final class InspectorPanelView: NativeLayoutView {
     case .info: display(SessionInspectorView(state: state, actions: actions), in: context)
     }
   }
-  private func showSearch(_ slots: WorkspaceSlots, in context: NativeViewContext) {
-    #if os(macOS)
-      if let search = slots.contentSearch {
-        let panel = active as? MacContentSearchView ?? MacContentSearchView(frame: .zero)
-        search.update(panel, context: context)
-        display(panel)
-        return
-      }
-    #endif
-    display(slots.search)
-  }
   private func display<Panel: InspectorDestination>(_ panel: Panel, in context: NativeViewContext) {
     let kind = ObjectIdentifier(Panel.self)
-    if let active, destination == kind {
-      panel.update(active, in: context)
+    if let current = body.content, destination == kind {
+      panel.update(current, in: context)
     } else {
       display(panel.makeView(in: context))
       destination = kind
     }
   }
   private func display(_ next: NativeView?) {
-    guard active !== next else { return }
-    active?.removeFromSuperview()
-    (destination, active) = (nil, next)
-    if let next { addSubview(next) }
+    if body.content !== next { (destination, body.content) = (nil, next) }
   }
   override func arrange(in rect: CGRect) {
     surface.place(in: rect)
     let height = min(rect.height, header.contentSizeThatFits(width: rect.width).height)
     header.place(x: 0, y: 0, width: rect.width, height: height)
-    active?.place(x: 0, y: height, width: rect.width, height: rect.height - height)
+    body.place(x: 0, y: height, width: rect.width, height: rect.height - height)
   }
 }
 struct WorkspaceInspectorPresentation {
-  let state: ConversationViewState
-  let actions: ConversationActions
-  let slots: WorkspaceSlots
-  let isPresented: NativeValue<Bool>
-  let tab: NativeValue<InspectorTab>
+  let (state, actions, slots): (ConversationViewState, ConversationActions, WorkspaceSlots)
+  let (isPresented, tab): (NativeValue<Bool>, NativeValue<InspectorTab>)
   var hasSession = true
   var holdsTabSize = true
   var preferredWidth: NativeValue<CGFloat?>?
@@ -282,11 +324,9 @@ struct WorkspaceInspectorPresentation {
 }
 final class InspectorChrome: NativeLayoutView {
   private let observation = NativeObservation()
-  private(set) var model: WorkspaceInspectorPresentation
-  private(set) var context: NativeViewContext
-  private var maximized = false
+  private(set) var (model, context): (WorkspaceInspectorPresentation, NativeViewContext)
   private(set) var panel: NativeView?
-  private var session: String?
+  private var (maximized, session): (Bool, String?) = (false, nil)
   var handlesShortcuts: Bool {
     context.isActiveTabPane && !context.isTabContentHidden && model.hasSession
   }
@@ -368,15 +408,14 @@ final class InspectorChrome: NativeLayoutView {
       if maximized { panel?.place(in: rect) }
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if handlesShortcuts {
-        let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if let target = model.shortcuts.first(where: {
-          $0.1.modifiers == flags && $0.1.key.input == key
-        }) {
-          model.select(target.0)
-          return true
-        }
+      if handlesShortcuts,
+        let target = model.shortcuts.first(where: {
+          $0.1.modifiers == event.modifierFlags.intersection([.command, .option, .shift, .control])
+            && $0.1.key.input == event.charactersIgnoringModifiers?.lowercased()
+        })
+      {
+        model.select(target.0)
+        return true
       }
       return super.performKeyEquivalent(with: event)
     }
@@ -397,12 +436,12 @@ final class InspectorChrome: NativeLayoutView {
         didDismiss?()
       }
     }
-    let conversation: UIView
-    let divider = contentDivider(vertical: true)
+    let (conversation, divider): (UIView, NativeView)
     var sheet: InspectorSheet?
     init(content: NativeView, model: WorkspaceInspectorPresentation, in context: NativeViewContext)
     {
-      (self.model, self.context, conversation) = (model, context, content)
+      (self.model, self.context) = (model, context)
+      (conversation, divider) = (content, contentDivider(vertical: true))
       super.init(frame: .zero)
       addSubviews([conversation, divider])
       registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in view.refresh()
@@ -435,12 +474,13 @@ final class InspectorChrome: NativeLayoutView {
       return model.shortcuts.map { $1.command($0.title, action: #selector(showPanel(_:))) }
     }
     @objc private func showPanel(_ command: UIKeyCommand) {
-      guard handlesShortcuts,
+      if handlesShortcuts,
         let target = model.shortcuts.first(where: {
           $0.1.key.input == command.input && $0.1.modifiers == command.modifierFlags
         })
-      else { return }
-      model.select(target.0)
+      {
+        model.select(target.0)
+      }
     }
     func updatePresentation(presented: Bool, compact: Bool) {
       guard presented, isAttachedToWindow else {
@@ -495,8 +535,7 @@ final class InspectorChrome: NativeLayoutView {
     (handed, handedValue) = (binding, value)
     if isShowingLeftover, restore == nil {
       restore = Task { @MainActor [weak self] in
-        guard let self else { return }
-        (self.isShowingLeftover, self.restore) = (false, nil)
+        if let self { (self.isShowingLeftover, self.restore) = (false, nil) }
       }
     }
   }
@@ -527,15 +566,14 @@ struct InspectorTabLabels {
         if $1.id.hasPrefix("files-") { $0 += $1.details.count }
       }
     case .pullRequests:
-      if case .loaded(let pullRequests, _) = slots.pullRequests {
-        count = pullRequests.count
-      } else {
-        count = slots.pullRequests == nil ? state.pullRequests.count : 0
-      }
+      count =
+        if case .loaded(let pullRequests, _) = slots.pullRequests { pullRequests.count } else {
+          slots.pullRequests == nil ? state.pullRequests.count : 0
+        }
     case .agents:
       guard let group = SubagentGroup(state: state) else { return tab.title }
-      let working = group.children.count { $0.status == .working }
-      return "\(tab.title) (\(working)/\(group.children.count))"
+      return
+        "\(tab.title) (\(group.children.count { $0.status == .working })/\(group.children.count))"
     default: return tab.title
     }
     return count > 0 ? "\(tab.title) (\(count))" : tab.title
@@ -545,49 +583,45 @@ func inspectorSpinner(compact: Bool = false) -> NativeView {
   let edge: CGFloat = compact ? 14 : 20
   return SizedContent(NativeSpinner(size: compact ? .mini : .small), width: edge, height: edge)
 }
-func inspectorCentered(_ views: NativeView...) -> NativeView {
-  let stack = NativeStack(
-    .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium), alignment: .center
-  )
+func inspectorCentered(_ views: NativeView?...) -> NativeView {
+  let stack = NativeStack(.vertical, spacing: Space.small, insets: .medium, alignment: .center)
   stack.appendSpace()
-  for view in views { stack.append(view) }
+  for view in views.compactMap(\.self) { stack.append(view) }
   stack.appendSpace()
   return stack
 }
-func inspectorEmpty(_ title: String, symbol: String, in context: NativeViewContext) -> NativeView {
+func inspectorEmpty(
+  _ title: String, symbol: String, message: String? = nil, in context: NativeViewContext
+) -> NativeView {
   inspectorCentered(
-    contentIcon(symbol, size: 34), contentLabel(title, font: context.font(.headline)))
+    contentIcon(symbol, size: 34), contentLabel(title, font: context.font(.headline)),
+    message.map { contentLabel($0, font: context.font(.body), color: .secondaryText) })
 }
 func inspectorBadge(
   _ title: String, symbol: String? = nil, tint: ThemeColor = .secondary,
   in context: NativeViewContext
 ) -> NativeView {
-  let ink = tint.resolve(in: context)
-  let row = NativeStack(
-    .horizontal, spacing: Theme.Spacing.extraSmall, insets: .init(horizontal: 7, vertical: 3),
-    views: symbol.map { [contentIcon($0, size: 12, color: ink)] } ?? [])
+  let ink = context.tint(tint)
+  let row = hRow(
+    Space.extraSmall, insets: .init(horizontal: 7, vertical: 3),
+    symbol.map { [contentIcon($0, size: 12, color: ink)] } ?? [])
   row.backdrop = ThemeBackdrop(.card(tint: tint.opacity(0.12)), in: context, radius: 12)
   row.append(contentLabel(title, font: context.font(.caption1), color: ink, lines: 1), share: 1)
   row.describeContent(title)
   row.explain(title)
   return row
 }
-/// Session inspector showing configuration, usage, plan, viewers, files, subagents, and lifecycle.
-public struct SessionInspectorView {
-  private let sections: SessionInspectorSections
-  private let actions: ConversationActions
-  /// Creates the session inspector for `state` and `actions`.
-  public init(state: ConversationViewState, actions: ConversationActions = ConversationActions()) {
+struct SessionInspectorView {
+  private let (sections, actions): (SessionInspectorSections, ConversationActions)
+  init(state: ConversationViewState, actions: ConversationActions = ConversationActions()) {
     (sections, self.actions) = (SessionInspectorSections(state), actions)
   }
-  /// Builds the session information panel from its sections.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = SessionInspectorListView(frame: .zero)
+  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let view = SessionInspectorListView()
     update(view, in: context)
     return view
   }
-  /// Refreshes the displayed session details and their available actions.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: NativeViewContext) {
     var environment = context
     environment.conversationActions = actions
     (view as? SessionInspectorListView)?.update(sections, environment: environment)
@@ -595,42 +629,45 @@ public struct SessionInspectorView {
 }
 struct SessionInspectorFact: Identifiable, Equatable {
   enum Face: Equatable {
-    case text, active
+    case text, active, failure, sessionID
     case status(StatusPresentation)
     case harness(String?)
     case dot(ThemeColor)
-    case failure, sessionID
   }
-  let id: String
-  let title: String
-  let value: String
+  let (id, title, value): (String, String, String)
   var face = Face.text
   static func rows(_ state: ConversationViewState) -> [Self] {
-    let header = state.header
-    let status = StatusPresentation.turn(header, pending: state.pendingDecisions.count)
-    var rows: [Self] = []
+    let (header, status) = (
+      state.header, StatusPresentation.turn(state.header, pending: state.pendingDecisions.count)
+    )
+    var rows: [Self] = [
+      Self(
+        id: "status", title: sloc("Status"), value: status.label, face: .status(status))
+    ]
     func add(_ id: String, _ title: String, _ value: String, _ face: Face = .text) {
       rows.append(Self(id: id, title: title, value: value, face: face))
     }
-    add("status", String(localized: "Status"), status.label, .status(status))
     if let settings = header.settings {
       add(
-        "harness", String(localized: "Harness"), HarnessAppearance(harness: settings.harness).label,
+        "harness", sloc("Harness"), HarnessAppearance(harness: settings.harness).label,
         .harness(settings.harness))
-      add("model", String(localized: "Model"), settings.modelLabel)
-      add(
-        "reasoning", String(localized: "Reasoning"),
-        state.effortTitle ?? reported(settings.reasoningEffort))
+      add("model", sloc("Model"), settings.modelLabel)
+      let effort: String =
+        switch settings.reasoningEffort {
+        case .notReported: "Not reported"
+        case .harnessDefault: "Harness default"
+        case .value(let text): text.capitalized
+        }
+      add("reasoning", sloc("Reasoning"), state.effortTitle ?? effort)
       if let routing = settings.routingMode {
-        add("routing", String(localized: "Routing"), routing.capitalized)
+        add("routing", sloc("Routing"), routing.capitalized)
       }
+      let (hostText, hostColor) = statusDot(settings.hostOnline)
+      let (runnerText, runnerColor) = statusDot(settings.runnerOnline)
+      add("host", sloc("Host"), hostText, .dot(hostColor))
       add(
-        "host", String(localized: "Host"), connectivity(settings.hostOnline),
-        .dot(dotColor(settings.hostOnline)))
-      add(
-        "runner", String(localized: "Runner"),
-        settings.runnerBound == false ? "Not bound" : connectivity(settings.runnerOnline),
-        .dot(dotColor(settings.runnerOnline)))
+        "runner", sloc("Runner"),
+        settings.runnerBound == false ? "Not bound" : runnerText, .dot(runnerColor))
     }
     for id in ["permission", "approval", "collaboration"] {
       if let section = state.section(id) {
@@ -640,25 +677,16 @@ struct SessionInspectorFact: Identifiable, Equatable {
       }
     }
     if let failure = header.failureMessage {
-      add("failure", String(localized: "Last failure"), failure, .failure)
+      add("failure", sloc("Last failure"), failure, .failure)
     }
-    add("id", String(localized: "Session ID"), header.id, .sessionID)
+    add("id", sloc("Session ID"), header.id, .sessionID)
     return rows
   }
-  private static func reported(_ value: ReportedValue) -> String {
-    switch value {
-    case .notReported: "Not reported"
-    case .harnessDefault: "Harness default"
-    case .value(let text): text.capitalized
-    }
-  }
   // swiftlint:disable:next discouraged_optional_boolean
-  private static func connectivity(_ online: Bool?) -> String {
-    online == true ? "Online" : (online == false ? "Offline" : "Unknown")
-  }
-  // swiftlint:disable:next discouraged_optional_boolean
-  private static func dotColor(_ online: Bool?) -> ThemeColor {
-    online == true ? Theme.running : (online == false ? Theme.failure : Theme.secondary)
+  private static func statusDot(_ online: Bool?) -> (String, ThemeColor) {
+    online == true
+      ? ("Online", Theme.running)
+      : (online == false ? ("Offline", Theme.failure) : ("Unknown", Theme.secondary))
   }
 }
 struct SessionInspectorSections: Equatable {
@@ -668,14 +696,11 @@ struct SessionInspectorSections: Equatable {
   private(set) var usage: SectionReading.Usage?
   private(set) var todos: [SectionReading.Todo] = []
   private(set) var viewers: [SectionReading.Viewer] = []
-  private(set) var files: [EventSection] = []
-  private(set) var children: [EventSection] = []
-  private(set) var environment: [EventSection] = []
-  private(set) var others: [EventSection] = []
+  private(set) var (files, children, environment, others):
+    ([EventSection], [EventSection], [EventSection], [EventSection]) = ([], [], [], [])
   init(_ state: ConversationViewState) {
     sessionID = state.header.id
-    facts = SessionInspectorFact.rows(state)
-    lifecycle = state.lifecycleRows
+    (facts, lifecycle) = (SessionInspectorFact.rows(state), state.lifecycleRows)
     for section in state.sections {
       switch section.id {
       case "status", "collaboration", "permission", "approval", "superseded", "startup": continue
@@ -705,16 +730,16 @@ struct SessionInspectorResource: Equatable {
     let activity = row.activity ?? Activity(kind: .unknown, title: "", summary: row.text)
     var lines = [activity.summary]
     if activity.isFailure {
-      lines.append(String(localized: "Failed"))
+      lines.append(sloc("Failed"))
     } else if let status = activity.status, !status.isEmpty {
       lines.append(status.replacingOccurrences(of: "_", with: " ").capitalized)
     } else if row.isStreaming {
-      lines.append(String(localized: "Running"))
+      lines.append(sloc("Running"))
     }
     var summary = lines.filter { !$0.isEmpty }.joined(separator: " · ")
     if expanded, !activity.details.isEmpty, [.browser, .clientTask].contains(activity.kind) {
       if !summary.isEmpty { summary += "\n" }
-      summary += String(localized: "Recorded activity only. Nothing runs on this device.")
+      summary += sloc("Recorded activity only. Nothing runs on this device.")
     }
     section = EventSection(
       id: row.id, title: activity.title.isEmpty ? activity.kind.displayName : activity.title,
@@ -723,11 +748,10 @@ struct SessionInspectorResource: Equatable {
   }
 }
 nonisolated enum SectionReading {
-  enum TodoState: Hashable { case pending, inProgress, completed }
+  enum TodoState: Hashable, CaseIterable { case pending, inProgress, completed }
   struct Todo: Hashable, Identifiable {
-    let id: String
+    let (id, text): (String, String)
     let state: TodoState
-    let text: String
   }
   struct Usage: Hashable {
     var contextTokens: Int?
@@ -740,8 +764,7 @@ nonisolated enum SectionReading {
     }
   }
   struct ChangedFile: Hashable, Identifiable {
-    let path: String
-    let status: String
+    let (path, status): (String, String)
     var id: String { path }
     var letter: String {
       switch status.lowercased() {
@@ -754,8 +777,7 @@ nonisolated enum SectionReading {
     }
   }
   struct Viewer: Hashable, Identifiable {
-    let id: String
-    let name: String
+    let (id, name): (String, String)
     let isIdle: Bool
     var initials: String {
       let local = name.split(separator: "@").first.map(String.init) ?? name
@@ -768,7 +790,7 @@ nonisolated enum SectionReading {
       let prefix = detail.title.split(separator: ":", maxSplits: 1).first?.lowercased() ?? ""
       let state: TodoState =
         prefix == "completed" ? .completed : (prefix == "in progress" ? .inProgress : .pending)
-      return Todo(id: detail.id, state: state, text: detail.text)
+      return Todo(id: detail.id, text: detail.text, state: state)
     }
   }
   static func usage(_ section: EventSection) -> Usage {
@@ -786,192 +808,14 @@ nonisolated enum SectionReading {
     section.details.map { Viewer(id: $0.id, name: $0.title, isIdle: $0.text == "Idle") }
   }
 }
-/// Session title, status and metadata share one row when space allows.
-public struct SessionHeaderView {
-  private let state: ConversationViewState
-  private let showsTitle: Bool
-  /// Configures a session header and whether it includes the title.
-  public init(state: ConversationViewState, showsTitle: Bool = true) {
-    (self.state, self.showsTitle) = (state, showsTitle)
-  }
-  /// Builds a header for the session title, status and metadata.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = SessionHeaderContent(frame: .zero)
-    update(view, in: context)
-    return view
-  }
-  /// Updates the header as session status or available space changes.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? SessionHeaderContent)?.show(
-      primary: primary(context), secondary: secondary(context), in: context)
-  }
-  private func primary(_ context: NativeViewContext) -> NativeStack {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    if showsTitle {
-      let title = contentLabel(state.header.title, font: context.font(.headline), lines: 1)
-      title.configureAccessibility(role: .header)
-      let text = NativeStack.column(
-        spacing: Theme.Spacing.tiny,
-        [
-          title,
-          state.projectName.map {
-            contentLabel($0, font: Theme.Typography.section, color: .secondaryText, lines: 1)
-          },
-        ])
-      row.append(text, share: 1)
-    }
-    let status = SessionStatusLine(state)
-    row.append(
-      inspectorBadge(status.text, symbol: status.systemImage, tint: status.tint, in: context).named(
-        "session-status-line"), share: showsTitle ? 0 : 1)
-    if state.header.readOnly { row.append(inspectorBadge("Read only", symbol: "eye", in: context)) }
-    if state.header.archived {
-      row.append(inspectorBadge("Archived", symbol: "archivebox", in: context))
-    }
-    return row
-  }
-  private func secondary(_ context: NativeViewContext) -> NativeStack? {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    if let settings = state.header.settings {
-      let model = NativeStack.iconRow(
-        HarnessGlyph(harness: settings.harness, size: 16).makeView(in: context),
-        contentLabel(
-          settings.modelLabel, font: context.font(.caption1), color: .secondaryText, lines: 1),
-        spacing: Theme.Spacing.extraSmall, alignment: .center)
-      model.describeContent(
-        "\(HarnessAppearance(harness: settings.harness).label), \(settings.modelLabel)")
-      row.append(model, share: 1)
-    }
-    if let usage = state.section("usage").map(SectionReading.usage), let fraction = usage.fraction {
-      row.append(gauge(usage, fraction: fraction, in: context))
-    }
-    if let presence = state.section("presence") {
-      let viewers = SectionReading.viewers(presence)
-      if !viewers.isEmpty { row.append(avatars(viewers, in: context)) }
-    }
-    return row.subviews.isEmpty ? nil : row
-  }
-  private func gauge(_ usage: SectionReading.Usage, fraction: Double, in context: NativeViewContext)
-    -> NativeView
-  {
-    let help = usage.contextLabel
-    let gauge = NativeStack.row(
-      spacing: Theme.Spacing.extraSmall,
-      [
-        ProgressRing(fraction: fraction, size: 14, warnsNearFull: true).makeView(in: context),
-        contentLabel(
-          fraction.formatted(.percent.precision(.fractionLength(0))),
-          font: .monospacedDigit(size: context.font(.caption1).pointSize), color: .secondaryText),
-      ])
-    gauge.explain(help)
-    gauge.configureAccessibility(label: "Context used", value: help, isElement: true)
-    #if os(macOS)
-      gauge.setAccessibilityRole(.levelIndicator)
-    #endif
-    return gauge
-  }
-  private func avatars(_ viewers: [SectionReading.Viewer], in context: NativeViewContext)
-    -> NativeView
-  {
-    let stack = NativeStack(.horizontal, spacing: -6)
-    for viewer in viewers.prefix(4) {
-      let avatar = AuthorAvatar(
-        name: viewer.name, initials: viewer.initials, size: 24, isIdle: viewer.isIdle
-      ).makeView(in: context)
-      avatar.setSurface(
-        border: .windowBackground, borderWidth: 1.5, cornerRadius: 12, continuous: false)
-      stack.append(avatar)
-    }
-    if viewers.count > 4 {
-      stack.append(
-        NativeStack(
-          insets: .init(leading: Theme.Spacing.medium),
-          views: [
-            contentLabel(
-              "+\(viewers.count - 4)", font: context.font(.caption2, weight: .semibold),
-              color: .secondaryText)
-          ]))
-    }
-    let names = viewers.map(\.name).joined(separator: ", ")
-    stack.explain(names)
-    stack.describeContent("\(viewers.count) viewers: \(names)")
-    return stack
-  }
-}
-private final class SessionHeaderContent: NativeLayoutView {
-  private let (primary, secondary) = (NativeSlot(), NativeSlot())
-  private var margin: CGFloat = 18
-  private var rtl = false
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubviews([primary, secondary])
-    identify("session-header")
-  }
-  func show(primary: NativeView, secondary: NativeView?, in context: NativeViewContext) {
-    (margin, rtl) = (context.layoutWidth == .compact ? 14 : 18, context.isRightToLeft)
-    (self.primary.content, self.secondary.content) = (primary, secondary)
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(width: limit.width, placing: false)
-  }
-  override func arrange(in rect: CGRect) { _ = measure(width: rect.width, placing: true) }
-  private func measure(width: CGFloat?, placing: Bool) -> CGSize {
-    let inset = Theme.Spacing.small
-    let (first, second) = (primary.preferredSize(in: .init()), secondary.preferredSize(in: .init()))
-    let ideal = first.width + (second.width > 0 ? second.width + Theme.Spacing.medium : 0)
-    let available = max(0, width.map { $0 - 2 * margin } ?? ideal)
-    let stacked = second.width > 0 && ideal > available
-    let height = stacked ? first.height + inset + second.height : max(first.height, second.height)
-    if placing {
-      let (leading, trailing) = (min(available, first.width), min(available, second.width))
-      primary.place(
-        x: margin + (rtl ? available - leading : 0),
-        y: inset + (stacked ? 0 : (height - first.height) / 2), width: leading, height: first.height
-      )
-      secondary.place(
-        x: margin + (rtl == stacked ? available - trailing : 0),
-        y: inset + (stacked ? first.height + inset : (height - second.height) / 2), width: trailing,
-        height: second.height)
-    }
-    return CGSize(width: available + 2 * margin, height: height + 2 * inset)
-  }
-}
 /// One-line conversation status summary in precedence order.
 nonisolated public struct SessionStatusLine: Hashable, Sendable {
   /// Precedence-ordered session status categories.
-  public enum Kind: Hashable, Sendable {
-    /// Pending decisions or reported needs-response state.
-    case waiting
-    /// The last turn failed.
-    case failed
-    /// A turn is in progress.
-    case running
-    /// The last turn finished.
-    case finished
-    /// Nothing has run yet.
-    case ready
-  }
+  public enum Kind: Hashable, Sendable { case waiting, failed, running, finished, ready }
   /// Current status category.
   public var kind: Kind
   /// Formatted one-line status text.
   public var text: String
-  var systemImage: String {
-    switch kind {
-    case .waiting: "hand.raised.fill"
-    case .failed: "exclamationmark.triangle.fill"
-    case .running: "circle.dotted.circle"
-    case .finished: "checkmark.circle"
-    case .ready: "circle"
-    }
-  }
-  @MainActor var tint: ThemeColor {
-    switch kind {
-    case .waiting: Theme.attention
-    case .failed: Theme.failure
-    case .running: Theme.running
-    case .finished, .ready: Theme.secondary
-    }
-  }
   /// Summarizes the current conversation status into one line.
   public init(_ state: ConversationViewState) {
     let header = state.header
@@ -980,49 +824,39 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
       if case .answered = state.phase(of: $0) { false } else { true }
     }
     let waitingLabel = header.readOnly ? "Waiting for a response" : "Waiting for you"
+    func count(_ value: Int, _ noun: String) -> String {
+      value == 1 ? "1 \(noun)" : "\(value) \(noun)s"
+    }
     if pending > 0 {
-      (kind, text) = (.waiting, "\(waitingLabel) \u{00B7} \(Self.count(pending, "request"))")
+      (kind, text) = (.waiting, "\(waitingLabel) \u{00B7} \(count(pending, "request"))")
     } else if header.status == .needsResponse {
       (kind, text) = (.waiting, waitingLabel)
     } else if let failure = header.failureMessage {
       (kind, text) = (.failed, "Failed \u{00B7} \(failure)")
     } else if header.status == .running {
-      let active = Self.activity(state, transcript)
+      let active =
+        state.section("todos").flatMap {
+          SectionReading.todos($0).first { $0.state == .inProgress && !$0.text.isEmpty }?.text
+        }
+        ?? transcript.activityTitle
       (kind, text) = (.running, active.map { "Running \u{00B7} \($0)" } ?? "Running")
     } else if transcript.isEmpty {
       (kind, text) = (.ready, "Ready")
     } else if transcript.lastInterrupted {
       (kind, text) = (.finished, "Stopped")
     } else {
-      let changed = Self.changedFiles(state).map {
-        "Finished \u{00B7} \(Self.count($0, "file")) changed"
+      let counts = state.sections.filter { $0.id.hasPrefix("files-") }.compactMap {
+        section -> Int? in
+        guard
+          let num = section.summary.split(separator: " ", maxSplits: 2).first.flatMap({ Int($0) }),
+          ["files in ", "file in "].contains(where: { section.summary.hasPrefix("\(num) \($0)") })
+        else { return nil }
+        return num
       }
+      let changed =
+        counts.isEmpty ? nil : "Finished \u{00B7} \(count(counts.reduce(0, +), "file")) changed"
       (kind, text) = (.finished, changed ?? "Finished")
     }
-  }
-  private static func activity(_ state: ConversationViewState, _ transcript: TranscriptStatus)
-    -> String?
-  {
-    if let todos = state.section("todos"),
-      let task = SectionReading.todos(todos).first(where: { $0.state == .inProgress }),
-      !task.text.isEmpty
-    {
-      return task.text
-    }
-    return transcript.activityTitle
-  }
-  private static func changedFiles(_ state: ConversationViewState) -> Int? {
-    let counts = state.sections.filter { $0.id.hasPrefix("files-") }.compactMap { section -> Int? in
-      guard
-        let count = section.summary.split(separator: " ", maxSplits: 2).first.flatMap({ Int($0) }),
-        ["files in ", "file in "].contains(where: { section.summary.hasPrefix("\(count) \($0)") })
-      else { return nil }
-      return count
-    }
-    return counts.isEmpty ? nil : counts.reduce(0, +)
-  }
-  private static func count(_ value: Int, _ noun: String) -> String {
-    value == 1 ? "1 \(noun)" : "\(value) \(noun)s"
   }
 }
 final class SessionChangedFilesView: NativeLayoutView {
@@ -1041,13 +875,13 @@ final class SessionChangedFilesView: NativeLayoutView {
     list.reuseID = { _ in "session-file" }
     list.makeRow = { _ in SessionFileRowView() }
     list.configureRow = { [weak self] view, index, state in
-      guard let self, self.files.indices.contains(index), let cell = view as? SessionFileRowView
-      else { return }
-      cell.show(self.files[index], width: state.width)
+      if let self, files.indices.contains(index), let cell = view as? SessionFileRowView {
+        cell.show(files[index], width: state.width)
+      }
     }
     list.contextMenu = { [weak self] index in
-      guard let self, self.files.indices.contains(index) else { return [] }
-      return copyPathListAction(self.files[index].path)
+      guard let self, files.indices.contains(index) else { return [] }
+      return copyPathListAction(files[index].path)
     }
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {

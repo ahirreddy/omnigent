@@ -13,46 +13,36 @@ struct ConfigurationMenu {
   var isCompact = false
   var showsModel = true
   var showsAgent = false
-  func makeView(in context: NativeViewContext) -> NativeView {
-    if context.composerLayoutStyle == .card, showsAgent {
-      return StartConfigurationMenus(menu: self).makeView(in: context)
-    }
-    return combined(in: context)
+  func makeView(in ctx: NativeViewContext) -> NativeView {
+    ctx.composerLayoutStyle == .card && showsAgent ? startMenus(in: ctx) : combined(in: ctx)
   }
-  func statusLineView(in context: NativeViewContext) -> NativeView {
-    let values = context.setting(\.isEnabled, context.isEnabled && !configuration.isApplying)
-    let title = [configuration.modelTitle, configuration.effortTitle?.lowercased()].compactMap(
-      \.self
-    ).joined(separator: " ")
+  func statusLineView(in ctx: NativeViewContext) -> NativeView {
+    let values = ctx.setting(\.isEnabled, ctx.isEnabled && !configuration.isApplying)
+    let title = [configuration.modelTitle, configuration.effortTitle?.lowercased()]
+      .compactMap(\.self).joined(separator: " ")
     let text = contentLabel(
       title, font: values.cliFont(), color: values.cliPalette.strong.color, lines: 1)
-    let button = contentMenu(
-      "Agent, model and effort, \(configuration.title)", symbol: nil, in: values
-    ) { menuContent }
-    button.explain("Agent, model and effort: \(configuration.title)")
-    return ComposerMenuFace(text, trigger: button.named("composer-configuration"))
+    let name = "Agent, model and effort, \(configuration.title)"
+    let help = "Agent, model and effort: \(configuration.title)"
+    let button = contentMenu(name, symbol: nil, in: values) { menuContent }
+      .composerMeta(id: "composer-configuration", help: help)
+    return ComposerMenuFace(text, trigger: button)
   }
-  private func combined(in context: NativeViewContext) -> NativeView {
-    let portrait = context.usesPhonePortraitComposer
-    let touch = context.composerLayoutStyle == .touch
-    let line = NativeStack(
-      .horizontal, spacing: touch ? Theme.Spacing.extraSmall : 6,
-      insets: .init(
-        horizontal: portrait ? Theme.Spacing.small : Theme.Spacing.extraSmall, vertical: 0))
+  private func combined(in ctx: NativeViewContext) -> NativeView {
+    let (portrait, touch) = (ctx.usesPhonePortraitComposer, ctx.composerLayoutStyle == .touch)
+    let pad: ContentInsets = .edges(portrait ? Gap.small : Gap.extraSmall, 0)
+    let line = hRow(touch ? Gap.extraSmall : 6, insets: pad)
     if touch && !portrait {
-      line.append(
-        HarnessGlyph(
-          harness: configuration.harness ?? configuration.selectedAgent?.harness, size: 15
-        ).makeView(in: context), fixed: 15)
+      let harness = configuration.harness ?? configuration.selectedAgent?.harness
+      line.append(HarnessGlyph(harness: harness, size: 15).makeView(in: ctx), fixed: 15)
       if !isCompact {
         line.append(contentLabel(configuration.agentTitle, font: Theme.Typography.label, lines: 1))
-        line.append(context.formDetail("·"))
+        line.append(ctx.formDetail("·"))
       }
     }
     if showsModel || portrait || !touch {
       let font =
-        portrait
-        ? context.font(.subheadline) : (touch ? Theme.Typography.label : context.font(.callout))
+        portrait ? ctx.font(.subheadline) : (touch ? Theme.Typography.label : ctx.font(.callout))
       let color: NativeColor =
         touch && configuration.isModelInherited && !portrait ? .secondaryText : .primaryText
       let title = contentLabel(configuration.modelTitle, font: font, color: color, lines: 1)
@@ -60,42 +50,80 @@ struct ConfigurationMenu {
       line.append(title, share: 1, hugs: true)
     }
     if let effort = configuration.effortTitle, !isCompact || portrait || !touch {
-      line.append(
-        contentLabel(effort, font: context.font(.callout), color: .secondaryText, lines: 1))
+      line.append(ctx.muted(effort, lines: 1))
     }
-    if let status = statusIndicator(in: context) { line.append(status) }
-    if touch && !portrait {
-      line.append(contentIcon("chevron.down", size: 10, color: .secondaryText))
-    }
+    if let status = statusIndicator(in: ctx) { line.append(status) }
+    if touch && !portrait { line.append(contentIcon("chevron.down", size: 10)) }
+    let values = ctx.setting(\.isEnabled, ctx.isEnabled && !configuration.isApplying)
     let name = "Agent, model and effort, \(configuration.title)"
-    let values = context.setting(\.isEnabled, context.isEnabled && !configuration.isApplying)
+    let help = "Agent, model and effort: \(configuration.title) (Control-Shift-M)"
     let trigger = contentMenu(name, symbol: nil, in: values) { menuContent }
-    trigger.explain("Agent, model and effort: \(configuration.title) (Control-Shift-M)")
-    trigger.identify("composer-configuration")
+      .composerMeta(id: "composer-configuration", help: help)
     return ComposerMenuFace(line, trigger: trigger)
   }
-  func statusIndicator(in context: NativeViewContext) -> NativeView? {
+  private func startMenus(in ctx: NativeViewContext) -> NativeView {
+    let raw = ctx.settingsDefaults.string(forKey: InterfacePreferences.harnessIconKey)
+    let style = raw.flatMap(HarnessIconStyle.init(rawValue:)) ?? .default
+    let harness = configuration.harness ?? configuration.selectedAgent?.harness
+    let icon =
+      style == .hidden
+      ? nil
+      : HarnessIcon(harness: harness, style: style.resolved(isActive: true), size: 14)
+        .makeView(in: ctx)
+    var chips = [
+      startChip(
+        "Agent", value: configuration.agentTitle, id: "composer-configuration", icon: icon, in: ctx
+      ) { agentChoices }
+    ]
+    if actions.selectModel != nil,
+      !configuration.visibleModels.isEmpty || configuration.smartRouting != .unavailable
+    {
+      chips.append(
+        startChip("Model", value: configuration.modelTitle, id: "composer-model-menu", in: ctx) {
+          modelChoices
+        })
+    }
+    if actions.selectEffort != nil, !configuration.efforts.isEmpty {
+      let effCtx = ctx.setting(\.isEnabled, ctx.isEnabled && !configuration.isSmartRoutingOn)
+      let val = configuration.effortTitle ?? "Effort"
+      chips.append(
+        startChip("Effort", value: val, id: "composer-effort-menu", in: effCtx) { effortChoices })
+    }
+    if let status = statusIndicator(in: ctx) { chips.append(status) }
+    return FlowLayout(spacing: Gap.small, views: chips)
+  }
+  private func startChip(
+    _ title: String, value: String, id: String, icon: NativeView? = nil, in ctx: NativeViewContext,
+    entries: @escaping @MainActor () -> [TabMenuEntry]
+  ) -> NativeView {
+    let face = hRow(Gap.extraSmall)
+    if let icon { face.append(icon, fixed: 14) }
+    let label = ctx.text(value, style: .callout, lines: 1)
+    label.lineBreakMode = .byTruncatingMiddle
+    let cap = isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
+    face.append(label, fixed: min(cap, label.contentSizeThatFits().width))
+    face.append(contentIcon("chevron.down", size: 10))
+    let trigger = contentMenu("\(title), \(value)", symbol: nil, in: ctx) {
+      availableChoices(entries())
+    }.composerMeta(id: id, help: "\(title): \(value)")
+    trigger.isEnabled = ctx.isEnabled && !configuration.isApplying
+    return ComposerMenuFace(face, trigger: trigger)
+  }
+  func statusIndicator(in ctx: NativeViewContext) -> NativeView? {
     if configuration.isApplying { return inspectorSpinner(compact: true) }
     guard let error = configuration.errorMessage else { return nil }
-    let warning = contentIcon(
-      "exclamationmark.triangle.fill", size: 12, color: Theme.warning.resolve(in: context))
-    warning.describeContent("Model list unavailable")
-    warning.explain(error)
-    return warning
+    return contentIcon("exclamationmark.triangle.fill", size: 12, color: ctx.tint(Theme.warning))
+      .composerMeta(label: "Model list unavailable", help: error)
   }
   var menuContent: [TabMenuEntry] {
-    availableChoices(
-      [agentChoices, modelChoices, effortChoices].filter { !$0.isEmpty }.joined(separator: [
-        .divider
-      ]).map { $0 })
+    let groups = [agentChoices, modelChoices, effortChoices].filter { !$0.isEmpty }
+    return availableChoices(Array(groups.joined(separator: [.divider])))
   }
   func availableChoices(_ choices: [TabMenuEntry]) -> [TabMenuEntry] {
     (configuration.busyReason.map { [note($0), .divider] } ?? []) + choices
       + (configuration.errorMessage.map { [.divider, note($0)] } ?? [])
   }
-  private func note(_ title: String) -> TabMenuEntry {
-    .action(.init(title: title, enabled: false) {})
-  }
+  private func note(_ title: String) -> TabMenuEntry { .item(title, enabled: false) {} }
   var agentChoices: [TabMenuEntry] {
     guard let select = actions.selectAgent, !configuration.harnessChoices.isEmpty else { return [] }
     if configuration.agentGroups.isEmpty {
@@ -104,39 +132,32 @@ struct ConfigurationMenu {
     func group(_ kind: AgentPickerGroup) -> [HarnessChoice] {
       configuration.harnessChoices.filter { configuration.agentGroups[$0.id] == kind }
     }
-    let (primary, others, agents, custom) = (
-      group(.harness), group(.otherHarness), group(.agent), group(.custom)
-    )
+    let (primary, others) = (group(.harness), group(.otherHarness))
+    let (agents, custom) = (group(.agent), group(.custom))
     var entries: [TabMenuEntry] = []
     if !primary.isEmpty || !others.isEmpty {
       entries += [note("Harnesses")] + agentRows(primary, select)
       if !others.isEmpty {
+        let rows = agentRows(others, select)
         entries.append(
-          .submenu(
-            otherTitle(others), agentRows(others, select),
-            identifier: "composer-agent-other-harnesses"))
+          .submenu(otherTitle(others), rows, identifier: "composer-agent-other-harnesses"))
       }
     }
     var extra = agentRows(custom, select)
-    if !extra.isEmpty
-      && (actions.extras.createAgent != nil || actions.extras.importAgentBundle != nil)
-    {
-      extra.append(.divider)
-    }
+    let hasManage = actions.extras.createAgent != nil || actions.extras.importAgentBundle != nil
+    if !extra.isEmpty && hasManage { extra.append(.divider) }
+    let ok = configuration.acceptsChanges
     if let create = actions.extras.createAgent {
-      extra.append(
-        .action(
-          .init(
-            title: "Create Custom Agent\u{2026}", symbol: "plus",
-            identifier: "composer-agent-create", enabled: configuration.acceptsChanges, run: create)
-        ))
+      let item = TabMenuEntry.item(
+        "Create Custom Agent\u{2026}", symbol: "plus", id: "composer-agent-create", enabled: ok,
+        run: create)
+      extra.append(item)
     }
     if let load = actions.extras.importAgentBundle {
-      extra.append(
-        .action(
-          .init(
-            title: "Import Bundle\u{2026}", symbol: "square.and.arrow.down",
-            identifier: "composer-agent-import", enabled: configuration.acceptsChanges, run: load)))
+      let item = TabMenuEntry.item(
+        "Import Bundle\u{2026}", symbol: "square.and.arrow.down", id: "composer-agent-import",
+        enabled: ok, run: load)
+      extra.append(item)
     }
     if !agents.isEmpty || !extra.isEmpty {
       if !entries.isEmpty { entries.append(.divider) }
@@ -157,37 +178,32 @@ struct ConfigurationMenu {
   {
     rows.map { choice in
       let current = choice.id == configuration.selectedAgentId
-      return .action(
-        .init(
-          title: choice.name, symbol: current ? "checkmark" : nil,
-          identifier: "composer-agent-\(choice.id)", help: choice.unavailableReason,
-          enabled: configuration.acceptsChanges && (current || choice.unavailableReason == nil)
-        ) { select(choice.id) })
+      let ok = configuration.acceptsChanges && (current || choice.unavailableReason == nil)
+      return .item(
+        choice.name, symbol: current ? "checkmark" : nil, id: "composer-agent-\(choice.id)",
+        help: choice.unavailableReason, enabled: ok
+      ) { select(choice.id) }
     }
   }
   var modelChoices: [TabMenuEntry] {
     var entries: [TabMenuEntry] = []
     if configuration.smartRouting != .unavailable, let set = actions.extras.setSmartRouting {
-      let enabled = configuration.isSmartRoutingOn
+      let active = configuration.isSmartRoutingOn
+      let sym = active ? "checkmark" : "wand.and.sparkles"
       entries.append(
-        .action(
-          .init(
-            title: ComposerConfiguration.smartRoutingTitle,
-            symbol: enabled ? "checkmark" : "wand.and.sparkles",
-            identifier: "composer-smart-routing", help: "Picks the model and effort for each turn",
-            enabled: configuration.acceptsChanges
-          ) { set(!enabled) }))
+        .item(
+          ComposerConfiguration.smartRoutingTitle, symbol: sym, id: "composer-smart-routing",
+          help: "Picks the model and effort for each turn", enabled: configuration.acceptsChanges
+        ) { set(!active) })
     }
     let models = configuration.visibleModels
     guard let select = actions.selectModel, !models.isEmpty else { return entries }
     let selected = configuration.pickedModelId
     func item(_ id: String?, _ title: String) -> TabMenuEntry {
-      .action(
-        .init(
-          title: title, symbol: selected == id ? "checkmark" : nil,
-          identifier: "composer-model-picker-\(id ?? "default")",
-          enabled: configuration.acceptsChanges
-        ) { select(id) })
+      .item(
+        title, symbol: selected == id ? "checkmark" : nil,
+        id: "composer-model-picker-\(id ?? "default")", enabled: configuration.acceptsChanges
+      ) { select(id) }
     }
     if !entries.isEmpty { entries.append(.divider) }
     entries += [note("Model"), item(nil, configuration.defaultModelTitle)]
@@ -196,11 +212,11 @@ struct ConfigurationMenu {
       entries += models.map { item($0.id, $0.label) }
     } else {
       for group in groups {
-        let current = group.models.contains { $0.id == selected }
+        let active = group.models.contains { $0.id == selected }
         entries.append(
           .submenu(
             group.creator.label, group.models.map { item($0.id, $0.label) },
-            symbol: current ? "checkmark" : nil,
+            symbol: active ? "checkmark" : nil,
             identifier: "composer-model-creator-\(group.creator.id)"))
       }
     }
@@ -208,16 +224,15 @@ struct ConfigurationMenu {
   }
   var effortChoices: [TabMenuEntry] {
     guard let select = actions.selectEffort, !configuration.efforts.isEmpty else { return [] }
-    let enabled = configuration.acceptsChanges && !configuration.isSmartRoutingOn
-    func item(_ id: String?, title: String) -> TabMenuEntry {
-      .action(
-        .init(
-          title: title, symbol: configuration.pickedEffort == id ? "checkmark" : nil,
-          identifier: "composer-effort-\(id ?? "default")", enabled: enabled
-        ) { select(id) })
+    let ok = configuration.acceptsChanges && !configuration.isSmartRoutingOn
+    func item(_ id: String?, _ title: String) -> TabMenuEntry {
+      .item(
+        title, symbol: configuration.pickedEffort == id ? "checkmark" : nil,
+        id: "composer-effort-\(id ?? "default")", enabled: ok
+      ) { select(id) }
     }
-    return [note("Effort"), item(nil, title: configuration.defaultEffortTitle)]
-      + configuration.efforts.map { item($0, title: ComposerConfiguration.effortLabel($0)) }
+    return [note("Effort"), item(nil, configuration.defaultEffortTitle)]
+      + configuration.efforts.map { item($0, ComposerConfiguration.effortLabel($0)) }
   }
 }
 final class ComposerMenuFace: NativeSlot {
@@ -239,63 +254,8 @@ final class ComposerMenuFace: NativeSlot {
     return CGSize(width: size.width, height: max(minHeight, size.height))
   }
 }
-private struct StartConfigurationMenus {
-  let menu: ConfigurationMenu
-  private var configuration: ComposerConfiguration { menu.configuration }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    var chips: [NativeView] = []
-    let style =
-      context.settingsDefaults.string(forKey: InterfacePreferences.harnessIconKey).flatMap(
-        HarnessIconStyle.init(rawValue:)) ?? .default
-    let icon = HarnessIcon(
-      harness: configuration.harness ?? configuration.selectedAgent?.harness,
-      style: style.resolved(isActive: true), size: 14)
-    chips.append(
-      chip(
-        "Agent", value: configuration.agentTitle, identifier: "composer-configuration",
-        icon: style == .hidden ? nil : icon.makeView(in: context), in: context
-      ) { menu.agentChoices })
-    if menu.actions.selectModel != nil,
-      !configuration.visibleModels.isEmpty || configuration.smartRouting != .unavailable
-    {
-      chips.append(
-        chip(
-          "Model", value: configuration.modelTitle, identifier: "composer-model-menu", in: context
-        ) { menu.modelChoices })
-    }
-    if menu.actions.selectEffort != nil, !configuration.efforts.isEmpty {
-      let enabled = context.isEnabled && !configuration.isSmartRoutingOn
-      chips.append(
-        chip(
-          "Effort", value: configuration.effortTitle ?? "Effort",
-          identifier: "composer-effort-menu", in: context.setting(\.isEnabled, enabled)
-        ) { menu.effortChoices })
-    }
-    if let status = menu.statusIndicator(in: context) { chips.append(status) }
-    return FlowLayout(spacing: Theme.Spacing.small, views: chips)
-  }
-  private func chip(
-    _ title: String, value: String, identifier: String, icon: NativeView? = nil,
-    in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]
-  ) -> NativeView {
-    let face = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
-    if let icon { face.append(icon, fixed: 14) }
-    let label = contentLabel(value, font: context.font(.callout), lines: 1)
-    label.lineBreakMode = .byTruncatingMiddle
-    let width = menu.isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
-    face.append(label, fixed: min(width, label.contentSizeThatFits().width))
-    face.append(contentIcon("chevron.down", size: 10, color: .secondaryText))
-    let trigger = contentMenu("\(title), \(value)", symbol: nil, in: context) {
-      menu.availableChoices(entries())
-    }
-    trigger.isEnabled = context.isEnabled && !configuration.isApplying
-    trigger.explain("\(title): \(value)")
-    return ComposerMenuFace(face, trigger: trigger.named(identifier))
-  }
-}
 nonisolated struct ModelCreator: Hashable, Sendable {
-  let id: String
-  let label: String
+  let id, label: String
   static let other = Self(id: "other", label: "Other models")
   static let browseMinimum = 10
   private struct Rule {
@@ -335,29 +295,32 @@ nonisolated struct ModelCreator: Hashable, Sendable {
     rule("perplexity", "Perplexity", ["perplexity"], #"^sonar"#),
     rule("ibm", "IBM", ["ibm", "ibm-granite"], #"^granite"#),
   ]
-  private static func rule(_ id: String, _ label: String, _ namespaces: [String], _ models: String)
+  private static func rule(_ id: String, _ label: String, _ spaces: [String], _ models: String)
     -> Rule
-  { Rule(creator: Self(id: id, label: label), namespaces: namespaces, models: models) }
+  { Rule(creator: Self(id: id, label: label), namespaces: spaces, models: models) }
   private static let pathSegments: Set<String> = ["accounts", "models"]
   static func of(id: String, model: String?, displayName: String?) -> Self {
-    var references = [model, id].compactMap(\.self)
-    if !references.contains(where: { $0.split(separator: "/").count > 2 }) {
-      references += [displayName].compactMap(\.self)
+    var refs = [model, id].compactMap(\.self)
+    if !refs.contains(where: { $0.split(separator: "/").count > 2 }) {
+      refs += [displayName].compactMap(\.self)
     }
-    return references.lazy.compactMap(rule(for:)).first?.creator ?? .other
+    return refs.lazy.compactMap(rule(for:)).first?.creator ?? .other
   }
   var rank: Int { Self.rules.firstIndex { $0.creator == self } ?? Self.rules.count }
   private static func rule(for reference: String) -> Rule? {
-    var segments = reference.trimmedSpaces.lowercased().replacingOccurrences(
-      of: #"\s+"#, with: "-", options: .regularExpression
-    ).split(separator: "/").map { segment in
-      String(segment.hasPrefix("~") || segment.hasPrefix("@") ? segment.dropFirst() : segment)
-    }.filter { !$0.isEmpty && !pathSegments.contains($0) }
+    var segments = reference.trimmedSpaces.lowercased()
+      .replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
+      .split(separator: "/").map { seg in
+        String(seg.hasPrefix("~") || seg.hasPrefix("@") ? seg.dropFirst() : seg)
+      }.filter { !$0.isEmpty && !pathSegments.contains($0) }
     guard let name = segments.popLast() else { return nil }
-    let local = name.replacingOccurrences(
-      of: #"^(?:databricks-|system\.ai\.)"#, with: "", options: .regularExpression
-    ).replacingOccurrences(
-      of: #"^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\."#, with: "", options: .regularExpression)
+    let local =
+      name
+      .replacingOccurrences(
+        of: #"^(?:databricks-|system\.ai\.)"#, with: "", options: .regularExpression
+      )
+      .replacingOccurrences(
+        of: #"^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\."#, with: "", options: .regularExpression)
     if let dot = local.firstIndex(of: "."), let vendor = namespace(String(local[..<dot])) {
       return vendor
     }
@@ -370,8 +333,7 @@ nonisolated struct ModelCreator: Hashable, Sendable {
   }
   static func groups(_ models: [ModelOption]) -> [(creator: ModelCreator, models: [ModelOption])] {
     guard models.count >= browseMinimum else { return [(.other, models)] }
-    var order: [ModelCreator] = []
-    var grouped: [ModelCreator: [ModelOption]] = [:]
+    var (order, grouped) = ([ModelCreator](), [ModelCreator: [ModelOption]]())
     for model in models {
       let creator = of(id: model.id, model: model.model, displayName: model.displayName)
       if grouped[creator] == nil { order.append(creator) }

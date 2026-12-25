@@ -294,13 +294,18 @@ private final class MarkdownTableCell: WorkspaceSurface {
     let input = WorkspaceInput("", label: button.currentAccessibilityLabel())
     input.setBorderless()
     (input.value, label.isHidden, button.isHidden) = (value, true, true)
-    installChild(&field, input)
+    let old = field
+    field = input
+    old?.removeFromSuperview()
+    addSubview(input)
     requestLayout()
     return input
   }
   func end() {
-    field?.ended = nil
-    installChild(&field, nil)
+    let old = field
+    old?.ended = nil
+    field = nil
+    old?.removeFromSuperview()
     (label.isHidden, button.isHidden) = (false, false)
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {

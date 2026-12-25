@@ -86,9 +86,9 @@ import OmnigentWorkspaceUI
     if Self.leavesSettings(route) { settings.close() }
     apply(route, in: session, openSettingsAt: .settingsPage(settings))
   }
-  func serverSwitching(
-    _ session: ServerSession, openSettingsAt: OpenSettingsDestinationAction
-  ) -> ServerSwitching {
+  func serverSwitching(_ session: ServerSession, openSettingsAt: OpenSettingsDestinationAction)
+    -> ServerSwitching
+  {
     ServerSwitching(
       servers: services.knownServers(), organizationServers: services.organizationServers(),
       switchTo: { if !Self.sameServer(id.serverURL, $0) { rebind(session, to: $0) } },
@@ -98,8 +98,8 @@ import OmnigentWorkspaceUI
       })
   }
   static func title(_ session: ServerSession, boundTo serverURL: URL?) -> String {
-    if let server = session.connection.connectedServer {
-      return ExecutionContext.serverDisplayName(name: server.serverName, baseURL: server.baseUrl)
+    if let srv = session.connection.connectedServer {
+      return ExecutionContext.serverDisplayName(name: srv.serverName, baseURL: srv.baseUrl)
     }
     return serverURL.map {
       ExecutionContext.serverDisplayName(name: nil, baseURL: $0.absoluteString)
@@ -108,28 +108,28 @@ import OmnigentWorkspaceUI
   func run(_ session: ServerSession) async {
     guard !Task.isCancelled else { return }
     async let monitor: Void = reconnectOnSystemTriggers(session)
-    var connection: Task<Void, Never>?
-    for await server in Observations({ id.serverURL }) {
+    var conn: Task<Void, Never>?
+    for await srv in Observations({ id.serverURL }) {
       guard !Task.isCancelled else { break }
-      connection?.cancel()
-      connection = Task {
-        if !Task.isCancelled, id.serverURL == server {
+      conn?.cancel()
+      conn = Task {
+        if !Task.isCancelled, id.serverURL == srv {
           await connectBoundServer(session, force: false)
         }
       }
     }
-    connection?.cancel()
+    conn?.cancel()
     await monitor
   }
   func start(configuringExisting: Bool = true) -> ServerSession {
     defer { services.restoreTabs(in: id.instance) }
-    if let session = workspace.session {
-      if configuringExisting { configure(session) }
-      return session
+    if let ses = workspace.session {
+      if configuringExisting { configure(ses) }
+      return ses
     }
-    let session = services.makeServerSession()
-    configure(session)
-    workspace.session = session
+    let ses = services.makeServerSession()
+    configure(ses)
+    workspace.session = ses
     let local = desktop.localServer
     if local.capability.isAvailable,
       Self.resumesLocalServer(
@@ -144,18 +144,17 @@ import OmnigentWorkspaceUI
           }
         })
     {
-      session.signIn.resumeLocalServer()
+      ses.signIn.resumeLocalServer()
     }
-    return session
+    return ses
   }
   func configure(_ session: ServerSession) {
     let signIn = session.signIn
     signIn.directory = services.serverDirectory()
     signIn.localSetup = LocalServerSetup(
       manager: desktop.localServer, showLogs: desktop.showServerLogs)
-    session.connection.sessionList.thisMachineHostID = { [services, server = desktop.localServer] in
-      do { return try server.cliConfigText().flatMap { hostIdFromCliConfig(configYaml: $0) } } catch
-      {
+    session.connection.sessionList.thisMachineHostID = { [services, srv = desktop.localServer] in
+      do { return try srv.cliConfigText().flatMap { hostIdFromCliConfig(configYaml: $0) } } catch {
         services.logger.error(
           "This Mac's host id is unreadable: \(error.localizedDescription, privacy: .public)")
         return nil
@@ -173,10 +172,10 @@ import OmnigentWorkspaceUI
         binding.wrappedValue = cur.rebound(to: url)
       }
     }
-    signIn.onSignedIn = { [services] server in
-      guard let url = URL(string: server.baseUrl) else {
+    signIn.onSignedIn = { [services] srv in
+      guard let url = URL(string: srv.baseUrl) else {
         services.logger.error(
-          "Signed in to an unparseable server URL: \(server.baseUrl, privacy: .public)")
+          "Signed in to an unparseable server URL: \(srv.baseUrl, privacy: .public)")
         return
       }
       Task { await services.didConnect(to: url) }
@@ -194,12 +193,11 @@ import OmnigentWorkspaceUI
         services.browserTabs.page(pageID)
       } else { nil }
     let signIn = session.signIn.actions
-    let canSignOut =
-      session.isSignedIn && session.connection.connectedServer?.mode != .localSingleUser
+    let canOut = session.isSignedIn && session.connection.connectedServer?.mode != .localSingleUser
     return ServerWindowActions(
       newSession: act(session.isSignedIn) { selection = .newSession },
       changeServer: act(bound) { rebind(session, to: nil) },
-      signOut: act(canSignOut) { signIn.signOut() },
+      signOut: act(canOut) { signIn.signOut() },
       reconnect: act(bound) { Task { await connectBoundServer(session, force: true) } },
       find: page.map { tab in
         ServerWindowActions.Find(
@@ -213,9 +211,9 @@ import OmnigentWorkspaceUI
           reset: { tab.resetZoom() }, zoomIn: { tab.zoomIn() }, zoomOut: { tab.zoomOut() })
       })
   }
-  static func find(_ table: DataTableFindActions) -> ServerWindowActions.Find {
+  static func find(_ tbl: DataTableFindActions) -> ServerWindowActions.Find {
     ServerWindowActions.Find(
-      show: { table.show() }, next: { table.next() }, previous: { table.previous() })
+      show: { tbl.show() }, next: { tbl.next() }, previous: { tbl.previous() })
   }
   func apply(
     _ route: OmnigentDesktop.DeepLinkRoute, in session: ServerSession,
@@ -223,16 +221,12 @@ import OmnigentWorkspaceUI
   ) {
     switch route {
     case .home: selection = nil
-    case .conversation(let sessionID):
-      Task { selection = await session.showLinkedSession(sessionID) }
-    case .file(let sessionID, let path, let commentID):
-      Task {
-        selection =
-          await session.showLinkedFile(path, commentID: commentID, in: sessionID) ?? selection
-      }
-    case .message(let sessionID, let messageID):
-      session.transcriptFocus.focus(messageID, in: sessionID)
-      Task { selection = await session.showLinkedSession(sessionID) }
+    case .conversation(let sid): Task { selection = await session.showLinkedSession(sid) }
+    case .file(let sid, let pth, let cid):
+      Task { selection = await session.showLinkedFile(pth, commentID: cid, in: sid) ?? selection }
+    case .message(let sid, let mid):
+      session.transcriptFocus.focus(mid, in: sid)
+      Task { selection = await session.showLinkedSession(sid) }
     case .page(let page): selection = DeepLinkDestinations.selection(for: page)
     case .automation(let id):
       session.connection.pages?.requestedAutomationID = id
@@ -240,50 +234,42 @@ import OmnigentWorkspaceUI
     case .workflow(let id):
       session.connection.workflows?.requestedWorkflowID = id
       selection = .workflows
-    case .canvas(let board, let sessionID):
-      session.connection.canvas?.requestedLink = CanvasLinkRequest(
-        board: board, sessionID: sessionID)
+    case .canvas(let brd, let sid):
+      session.connection.canvas?.requestedLink = CanvasLinkRequest(board: brd, sessionID: sid)
       selection = .canvas
-    case .extensionPage(let extensionID, let route):
-      selection = .extensionPage(extensionID: extensionID, route: route)
-    case .settings(let section):
+    case .extensionPage(let eid, let rte): selection = .extensionPage(extensionID: eid, route: rte)
+    case .settings(let sec):
       openSettingsAt(
-        DeepLinkDestinations.settings(
-          section: section, server: session.connection.supervisedServerURL))
-    case .register(let invite):
-      if let server = id.serverURL,
-        let link = SceneLinkPlan.inviteLink(server: server, invite: invite)
-      {
-        session.signIn.openInvite(link)
+        DeepLinkDestinations.settings(section: sec, server: session.connection.supervisedServerURL))
+    case .register(let inv):
+      if let srv = id.serverURL, let lnk = SceneLinkPlan.inviteLink(server: srv, invite: inv) {
+        session.signIn.openInvite(lnk)
       }
     case .approval: session.approvalLink = ApprovalLinkRequest(route)
     }
   }
   func connectBoundServer(_ session: ServerSession, force: Bool) async {
-    guard let serverURL = id.serverURL, force || !Self.isConnecting(session, to: serverURL) else {
-      return
-    }
-    await session.signIn.connectNow(serverURL.absoluteString)
-    let failure: String? =
-      if case .failed(_, let error) = session.connection.phase { error.message } else {
+    guard let url = id.serverURL, force || !Self.isConnecting(session, to: url) else { return }
+    await session.signIn.connectNow(url.absoluteString)
+    let fail: String? =
+      if case .failed(_, let err) = session.connection.phase { err.message } else {
         session.isSignedIn ? nil : session.signIn.flowError?.message
       }
-    guard !Task.isCancelled, id.serverURL == serverURL, let failure else { return }
+    guard !Task.isCancelled, id.serverURL == url, let fail else { return }
     services.logger.notice(
-      "Could not connect to \(serverURL.absoluteString, privacy: .public): \(failure, privacy: .public)"
-    )
+      "Could not connect to \(url.absoluteString, privacy: .public): \(fail, privacy: .public)")
   }
   func reconnectOnSystemTriggers(_ session: ServerSession) async {
-    let monitor = desktop.makeReconnectMonitor()
-    for await trigger in monitor.triggers where id.serverURL != nil {
-      services.logger.info("Reconnecting after \(String(describing: trigger), privacy: .public)")
+    let mon = desktop.makeReconnectMonitor()
+    for await trg in mon.triggers where id.serverURL != nil {
+      services.logger.info("Reconnecting after \(String(describing: trg), privacy: .public)")
       if session.isSignedIn {
         session.connection.foreground()
       } else {
         await connectBoundServer(session, force: true)
       }
     }
-    monitor.stop()
+    mon.stop()
   }
   func openNewWindow(on sessionID: String) {
     if let url = id.serverURL { services.openSessionInNewWindow(on: url, session: sessionID) }
@@ -316,40 +302,35 @@ import OmnigentWorkspaceUI
 
 @MainActor final class ServerWorkspaceView: NativeLayoutView {
   let session: ServerSession
-  private let (root, reporter, settings, composer, edits):
-    (
-      ServerWindowRoot, ServerWindowContent, SettingsPageHost, MacWorkspaceComposerHost,
-      UnsavedEditsWindowGuard
-    )
+  private let (root, reporter): (ServerWindowRoot, ServerWindowContent)
+  private let settings: SettingsPageHost
+  private let (composer, edits): (MacWorkspaceComposerHost, UnsavedEditsWindowGuard)
   private let (state, floating, debug) = (
     NativeObservation(), NativeObservation(), NativeObservation()
   )
-  private var (context, commands, pane, previousServer, applyingAppearance):
-    (
-      NativeViewContext, NativeViewContext?, NSView?, URL?, Bool
-    )
-  private var (lifetime, attention, menuBar, inspector):
-    (
-      Task<Void, Never>?, DesktopAttentionMonitor?, MenuBarSessionRegistration?, NativeSheet?
-    ) = (nil, nil, nil, nil)
+  private var (context, commands): (NativeViewContext, NativeViewContext?)
+  private var pane: NSView?
+  private var (previousServer, applyingAppearance): (URL?, Bool)
+  private var (lifetime, attention): (Task<Void, Never>?, DesktopAttentionMonitor?) = (nil, nil)
+  private var (menuBar, inspector): (MenuBarSessionRegistration?, NativeSheet?) = (nil, nil)
   private weak var mounted: NSWindow?
-
   init(_ root: ServerWindowRoot, context: NativeViewContext) {
-    let session = root.start()
-    (self.root, self.session) = (root, session)
-    (self.context, commands, pane, previousServer, applyingAppearance) = (
-      context, nil, nil, root.id.serverURL, false
-    )
+    let ses = root.start()
+    (self.root, session) = (root, ses)
+    (self.context, commands, pane) = (context, nil, nil)
+    (previousServer, applyingAppearance) = (root.id.serverURL, false)
     reporter = ServerWindowContent(
       id: root.$id, desktop: root.services.desktop, owner: root.owner,
-      status: { root.status(session, showing: root.workspace.selection) },
-      onRoute: { root.follow($0, in: session, settings: root.settings) })
+      status: { root.status(ses, showing: root.workspace.selection) },
+      onRoute: { root.follow($0, in: ses, settings: root.settings) })
     let page = root.settingsPage(root.settings)
     settings = SettingsPageHost(
-      navigator: root.settings, page: { page.makeView(in: $0) },
-      update: { page.update($0, in: $1) })
-    edits = UnsavedEditsWindowGuard { [weak session] in session }
-    composer = MacWorkspaceComposerHost(root.workspace.composerFocus)
+      navigator: root.settings, page: { page.makeView(in: $0) }, update: { page.update($0, in: $1) }
+    )
+    (edits, composer) = (
+      UnsavedEditsWindowGuard { [weak ses] in ses },
+      MacWorkspaceComposerHost(root.workspace.composerFocus)
+    )
     super.init(frame: .zero)
     addSubview(reporter)
     reporter.addSubview(settings)
@@ -359,15 +340,15 @@ import OmnigentWorkspaceUI
   deinit { lifetime?.cancel() }
   var commandValues: NativeViewContext? {
     guard mounted != nil else { return nil }
-    var values = root.settings.isPresented ? context : commands ?? context
-    values.serverWindow = reporter.focusedServerWindow
-    values.coreDebug = CoreDebugToggle { [weak space = root.workspace] in
+    var vals = root.settings.isPresented ? context : commands ?? context
+    vals.serverWindow = reporter.focusedServerWindow
+    vals.coreDebug = CoreDebugToggle { [weak space = root.workspace] in
       space?.showsCoreDebug.toggle()
     }
     if let url = root.id.serverURL, ServerWindowRoot.isReady(session, boundTo: url) {
-      values.showHostManager = HostManagerAction(server: url, in: context)
+      vals.showHostManager = HostManagerAction(server: url, in: context)
     }
-    return values
+    return vals
   }
   override func viewWillMove(toWindow newWindow: NSWindow?) {
     if mounted !== newWindow { detach() }
@@ -388,28 +369,25 @@ import OmnigentWorkspaceUI
       (NSWindow.didChangeBackingPropertiesNotification, #selector(refresh)),
       (NSWindow.willCloseNotification, #selector(detach)),
     ] { NotificationCenter.default.addObserver(self, selector: sel, name: name, object: win) }
-    let (services, instance) = (root.services, root.id.instance)
+    let (srv, inst) = (root.services, root.id.instance)
     if root.owner == .scene {
       edits.install(on: win)
-      services.desktop.registry.setSettingsPage(
-        for: instance, ServerWindowRoot.windowPage(root.settings))
+      srv.desktop.registry.setSettingsPage(for: inst, ServerWindowRoot.windowPage(root.settings))
       lifetime = Task { [root, session] in await root.run(session) }
     }
     attention = DesktopAttentionMonitor(
-      session.connection, serverURL: { [root] in root.id.serverURL }, desktop: services.desktop)
+      session.connection, serverURL: { [root] in root.id.serverURL }, desktop: srv.desktop)
     menuBar = MenuBarSessionRegistration(
       session.connection,
       serverURL: { [root, session] in
         ServerWindowRoot.isReady(session, boundTo: root.id.serverURL) ? root.id.serverURL : nil
-      }, instance: instance, in: services.menuBar)
+      }, instance: inst, in: srv.menuBar)
     floating.bind(
       { [session] in session.connection.pages?.offered?.floatingComposer == true },
       update: { [root, session] offered in
-        services.floatingNewAgent.announce(
-          window: instance, connection: offered ? session.connection : nil, settings: root.settings)
-        if offered && services.desktop.registry.keyWindow == instance {
-          services.floatingNewAgent.focused(instance)
-        }
+        srv.floatingNewAgent.announce(
+          window: inst, connection: offered ? session.connection : nil, settings: root.settings)
+        if offered && srv.desktop.registry.keyWindow == inst { srv.floatingNewAgent.focused(inst) }
       })
     state.bind(
       { [root, session] in State(root, session) }, update: { [weak self] _ in self?.refresh() })
@@ -423,9 +401,9 @@ import OmnigentWorkspaceUI
         }
         inspector = context.presentSheet(
           "Core Inspector", size: ServerWindowMetrics.minimumSize,
-          onDismiss: { [weak self, weak workspace = root.workspace] in
+          onDismiss: { [weak self, weak space = root.workspace] in
             self?.inspector = nil
-            workspace?.showsCoreDebug = false
+            space?.showsCoreDebug = false
           }, content: { _ in CoreDebugView(connection: session.connection) })
         if inspector == nil { root.workspace.showsCoreDebug = false }
       })
@@ -436,7 +414,7 @@ import OmnigentWorkspaceUI
     NotificationCenter.default.removeObserver(self, name: nil, object: win)
     lifetime?.cancel()
     edits.uninstall()
-    for observer in [state, debug, floating] { observer.cancel() }
+    for obs in [state, debug, floating] { obs.cancel() }
     inspector?.dismiss()
     attention?.stop()
     menuBar?.stop()
@@ -444,23 +422,22 @@ import OmnigentWorkspaceUI
     root.services.floatingNewAgent.closed(root.id.instance)
   }
   private struct State: Equatable {
-    let (id, title, server, recent, selectedTab, settings):
-      (
-        ServerWindowID, String, URL?, [URL], String?, Bool
-      )
-    let (mode, theme, systemAccent, transcript):
-      (
-        AppearancePreference, OmnigentTheme, Bool, TranscriptAppearance
-      )
+    let (id, title): (ServerWindowID, String)
+    let (server, recent): (URL?, [URL])
+    let (selectedTab, settings): (String?, Bool)
+    let (mode, theme): (AppearancePreference, OmnigentTheme)
+    let (systemAccent, transcript): (Bool, TranscriptAppearance)
     init(_ root: ServerWindowRoot, _ session: ServerSession) {
       let prefs = root.services.theme
-      (id, title, server, recent, selectedTab, settings) = (
+      (id, title, server, recent) = (
         root.id, ServerWindowRoot.title(session, boundTo: root.id.serverURL),
-        root.services.desktop.preferences.defaultServerURL, root.services.recentServers.urls,
-        session.tabs.current?.selectedID, root.settings.isPresented
+        root.services.desktop.preferences.defaultServerURL, root.services.recentServers.urls
       )
-      (mode, theme, systemAccent, transcript) = (
-        prefs.mode, prefs.theme, prefs.usesSystemAccent,
+      (selectedTab, settings, mode, theme) = (
+        session.tabs.current?.selectedID, root.settings.isPresented, prefs.mode, prefs.theme
+      )
+      (systemAccent, transcript) = (
+        prefs.usesSystemAccent,
         prefs.transcript.appearance(
           style: TranscriptStyle(rawValue: root.workspace.transcriptStyle))
       )
@@ -472,11 +449,11 @@ import OmnigentWorkspaceUI
       (commands, previousServer) = (nil, root.id.serverURL)
       if previousServer == nil { session.signIn.directory = root.services.serverDirectory() }
     }
-    let (services, workspace, navigator) = (root.services, root.workspace, root.settings)
-    if win.isKeyWindow { services.floatingNewAgent.focused(root.id.instance) }
+    let (srv, space, nav) = (root.services, root.workspace, root.settings)
+    if win.isKeyWindow { srv.floatingNewAgent.focused(root.id.instance) }
     let title = ServerWindowRoot.title(session, boundTo: root.id.serverURL)
     if win.title != title { win.title = title }
-    let name: NSAppearance.Name? = services.theme.mode.colorScheme.map {
+    let name: NSAppearance.Name? = srv.theme.mode.colorScheme.map {
       $0 == .dark ? .darkAqua : .aqua
     }
     if win.appearance?.name != name {
@@ -486,41 +463,38 @@ import OmnigentWorkspaceUI
     }
     var ctx = context
     ctx.resolveAppearance(of: self)
-    ctx.appearanceSettings(services.theme)
-    ctx.apply(services.theme)
+    ctx.appearanceSettings(srv.theme)
+    ctx.apply(srv.theme)
     let canvas =
-      (ctx.omnigentTheme.palette(for: ctx.colorScheme).canvas
-      ?? NSColor.windowBackgroundColor).resolved(in: ctx)
+      (ctx.omnigentTheme.palette(for: ctx.colorScheme).canvas ?? NSColor.windowBackgroundColor)
+      .resolved(in: ctx)
     if win.backgroundColor != canvas { win.backgroundColor = canvas }
     (ctx.presentationAnchor, ctx.appearsActive, ctx.windowRestoresTabs) = (self, true, true)
     (ctx.windowTranscriptStyle, ctx.windowSidebarVisibility, ctx.useThisMachine) = (
-      NativeValue.constant(workspace).transcriptStyle, workspace.sidebarVisibility,
-      root.useThisMachine
+      NativeValue.constant(space).transcriptStyle, space.sidebarVisibility, root.useThisMachine
     )
-    let localAvailable = services.desktop.localServer.capability.isAvailable
+    let localAvail = srv.desktop.localServer.capability.isAvailable
     ctx.manageSandbox =
-      localAvailable
+      localAvail
       ? MacSandboxCLI.executable.map { exe in
         let runtime = SandboxRuntime(executable: exe)
         return (
           runtime.provider,
-          { [weak self] target in
-            await self?.manageSandbox(target, runtime: runtime) ?? "The workspace closed."
+          { [weak self] in
+            await self?.manageSandbox($0, runtime: runtime) ?? "The workspace closed."
           }
         )
       } : nil
-    ctx.remoteHostLaunching(available: localAvailable, browser: services.browser)
-    workspace.generalSettings.bind(to: root.id, in: &ctx)
-    composer.update(
-      &ctx, selectedTab: navigator.isPresented ? nil : session.tabs.current?.selectedID)
+    ctx.remoteHostLaunching(available: localAvail, browser: srv.browser)
+    space.generalSettings.bind(to: root.id, in: &ctx)
+    composer.update(&ctx, selectedTab: nav.isPresented ? nil : session.tabs.current?.selectedID)
     settings.configure(&ctx)
     context = ctx
     let server = ServerRootView(
-      session: session, selection: NativeValue.constant(workspace).selection,
-      isWindowFocused: ctx.windowIsActive && !navigator.isPresented,
-      openInNewWindow: root.openNewWindow,
-      tabContext: services.tabContext(for: root.id.instance, settings: navigator),
-      serverSwitching: root.serverSwitching(session, openSettingsAt: .settingsPage(navigator)))
+      session: session, selection: NativeValue.constant(space).selection,
+      isWindowFocused: ctx.windowIsActive && !nav.isPresented, openInNewWindow: root.openNewWindow,
+      tabContext: srv.tabContext(for: root.id.instance, settings: nav),
+      serverSwitching: root.serverSwitching(session, openSettingsAt: .settingsPage(nav)))
     let target = pane ?? server.makeView(in: ctx)
     if pane != nil { server.update(target, in: ctx) } else { pane = target }
     settings.show(target, in: ctx)

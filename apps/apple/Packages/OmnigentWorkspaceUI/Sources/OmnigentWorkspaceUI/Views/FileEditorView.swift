@@ -53,9 +53,9 @@ final class FileEditorPane: WorkspaceSurface {
     display(toolbar, when: markdown)
     if markdown { toolbar.show(controller, formatting: true, context: context) }
     if rich, !source, let renderer {
-      reuseChild(&content) { WorkspaceRichMarkdownEditor(frame: .zero) }.show(next, renderer: renderer, context: context) { [weak self] in self?.select($0) }
+      reuseChild(\.content) { WorkspaceRichMarkdownEditor(frame: .zero) }.show(next, renderer: renderer, context: context) { [weak self] in self?.select($0) }
     } else {
-      let view = reuseChild(&content) { CodeEditorPane(frame: .zero) }
+      let view = reuseChild(\.content) { CodeEditorPane(frame: .zero) }
       CodeEditorTextView(editor: editor, language: next.language, controller: controller, copiesMarkdown: next.isMarkdown,
         citedLine: next.focusedComment?.line ?? next.citedLine) { [weak self] in self?.select($0) }.update(view, context: context)
     }

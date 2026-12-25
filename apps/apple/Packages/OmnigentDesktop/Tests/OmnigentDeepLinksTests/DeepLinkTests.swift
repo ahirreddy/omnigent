@@ -32,9 +32,8 @@ import Testing
       ("/usage", .page(.usage)), ("/new/", .page(.newSession)),
       ("/tasks/t%3A7?share=1", .automation(id: "t:7")),
       ("/settings/custom-agents", sett("custom-agents")),
-      ("/settings/harnesses/codex", sett("harnesses")),
-      ("/canvas?canvas=p%3Aa", canv("p:a", nil)), ("/canvas/c/c1?canvas=p", canv("p", "c1")),
-      ("/approve/c1/e%3A1", appr("c1", "e:1")),
+      ("/settings/harnesses/codex", sett("harnesses")), ("/canvas?canvas=p%3Aa", canv("p:a", nil)),
+      ("/canvas/c/c1?canvas=p", canv("p", "c1")), ("/approve/c1/e%3A1", appr("c1", "e:1")),
       ("/register?invite=a%2Bb_1&x=y", .register(invite: "a+b_1")),
     ] {
       let got = try parse("omnigent://127.0.0.1:6767" + path)
@@ -44,12 +43,6 @@ import Testing
     let ack = try parse("\(loc)/?desktop_ack=1234:\(tok)").acknowledgment
     let enc = try parse("\(loc)/?desktop_ack=1234%3A\(tok)").acknowledgment
     let trim = try parse("  OMNIGENT://Example.COM:443/c/x\n")
-    #expect(trim.origin.serialized == "https://example.com" && conv("c1").path == "/c/c1")
-    #expect(msg("c1", "m1").sessionID == "c1" && canv("p", "c1").sessionID == nil)
-    #expect(!appr("a", "e").appliesBeforeSignIn)
-    #expect(Route.register(invite: "a+b_1").appliesBeforeSignIn)
-    #expect(ack == .init(port: 1234, nonce: tok) && enc?.port == 1234)
-    #expect(ack?.callbackPath == "/desktop-open/\(tok)")
     for bad in [
       "?desktop_ack=", "?desktop_ack=0:\(tok)", "?desktop_ack=65536:\(tok)", "?desktop_ack=123:bad",
       "?desktop_ack=1234:\(tok.uppercased())", "/members", "/tasks/%2F", "/settings/..", "/c/a%2Fb",
@@ -72,12 +65,18 @@ import Testing
     }
     let orig = try org("https://example.com:8443/")
     let rtOrig = try JSONDecoder().decode([ServerOrigin].self, from: JSONEncoder().encode([orig]))
-    #expect(rtOrig == [orig] && ServerOrigin.inferredScheme(forHost: "localhost") == .http)
-    #expect(ServerOrigin.inferredScheme(forHost: "127.0.0.2") == .https)
+    #expect(
+      trim.origin.serialized == "https://example.com" && conv("c1").path == "/c/c1"
+        && msg("c1", "m1").sessionID == "c1" && canv("p", "c1").sessionID == nil
+        && !appr("a", "e").appliesBeforeSignIn
+        && Route.register(invite: "a+b_1").appliesBeforeSignIn
+        && ack == .init(port: 1234, nonce: tok) && enc?.port == 1234
+        && ack?.callbackPath == "/desktop-open/\(tok)" && rtOrig == [orig]
+        && ServerOrigin.inferredScheme(forHost: "localhost") == .http
+        && ServerOrigin.inferredScheme(forHost: "127.0.0.2") == .https)
   }
   @Test func routingAndWebLinks() throws {
-    let orig = try org("https://ws.example.com")
-    let alt = try org("https://other.example.com")
+    let (orig, alt) = (try org("https://ws.example.com"), try org("https://other.example.com"))
     let spell = try org("HTTPS://Ws.Example.com:443")
     typealias Win = WindowRoutingSnapshot<Int>
     func win(_ id: Int, _ rdy: Bool = true, _ org: ServerOrigin = orig) -> Win {
@@ -90,12 +89,11 @@ import Testing
       ([win(0, true, spell)], [], nil, .navigate(0)),
       ([win(0, true, alt)], [orig, alt], nil, .openKnownServer), ([], [alt], nil, .requireConsent),
     ] {
-      let strat = DeepLinkRouting.strategy(
-        target: orig, windows: wins, knownOrigins: known, focused: foc)
-      #expect(strat == exp)
+      #expect(
+        DeepLinkRouting.strategy(target: orig, windows: wins, knownOrigins: known, focused: foc)
+          == exp)
     }
-    let (loc, conv) = ("http://127.0.0.1:6767", Route.conversation)
-    let dbc = "https://dbc.example.com"
+    let (loc, conv, dbc) = ("http://127.0.0.1:6767", Route.conversation, "https://dbc.example.com")
     for (path, exp): (String, Route?) in [
       ("/c/c1", conv("c1")), ("/settings/mcp", .settings(section: "mcp")),
       ("/c/c1?message=m1#top", .message(sessionID: "c1", messageID: "m1")),
@@ -108,25 +106,26 @@ import Testing
       ("/omnigent/c/c1", conv("c1")), ("/omnigent", .home), ("/c/c1", nil),
       ("/omnigentx/c/c1", nil),
     ] { #expect(web(dbc + tail, dbc + "/omnigent/") == exp) }
-    for bad in ["http://127.0.0.1:6768/c/a", "https://127.0.0.1:6767/c/a", "mailto:x@example.com"] {
-      #expect(web(bad, loc) == nil)
-    }
     let (srv, path) = ("https://example.com/tools/?o=7", "Guide + Notes/café & ?.md")
     let page = try #require(URL(string: "https://example.com/tools/c/c1?o=7"))
     let cmt = try #require(Route.fileCommentURL(session: page, path: path, commentID: "c+1"))
     let expFile = Route.file(sessionID: "c1", path: path, commentID: "c+1")
-    #expect(cmt.absoluteString.contains("%2B") && web(cmt.absoluteString, srv) == expFile)
-    for bad in [
-      "https://o.example/tools/?o=7", "https://example.com/app/?o=7",
-      "https://example.com/tools/?o=8",
-    ] { #expect(web(cmt.absoluteString, bad) == nil) }
     let sharePage = try #require(URL(string: "https://example.com:8443/a%20b/c/c1?o=7#priv"))
     let share = try #require(Route.mobileShareURL(session: sharePage))
     let fShare = try #require(Route.mobileShareURL(session: sharePage, file: path))
-    #expect(Route.fileCommentURL(session: page, path: "/outside", commentID: "1") == nil)
-    #expect(share.absoluteString == "omnigent://example.com:8443/c/c1")
-    #expect(Route.mobileShareURL(session: sharePage, file: "../other") == nil)
     #expect(
-      try parse(fShare.absoluteString).route == .file(sessionID: "c1", path: path, commentID: nil))
+      ["http://127.0.0.1:6768/c/a", "https://127.0.0.1:6767/c/a", "mailto:x@example.com"].allSatisfy
+      { web($0, loc) == nil } && cmt.absoluteString.contains("%2B")
+        && web(cmt.absoluteString, srv) == expFile
+        && [
+          "https://o.example/tools/?o=7", "https://example.com/app/?o=7",
+          "https://example.com/tools/?o=8",
+        ].allSatisfy { web(cmt.absoluteString, $0) == nil }
+        && Route.fileCommentURL(session: page, path: "/outside", commentID: "1") == nil
+        && share.absoluteString == "omnigent://example.com:8443/c/c1"
+        && Route.mobileShareURL(session: sharePage, file: "../other") == nil
+        && (try parse(fShare.absoluteString).route
+          == .file(sessionID: "c1", path: path, commentID: nil))
+    )
   }
 }

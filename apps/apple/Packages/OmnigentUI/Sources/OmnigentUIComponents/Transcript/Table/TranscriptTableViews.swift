@@ -8,10 +8,19 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   typealias TranscriptNativeRowProtocol = TranscriptTableCell
+  private typealias TblCtrl = TranscriptTableController
+  private typealias RowView = TranscriptTableRowView
+  private typealias LoopEdge = TranscriptTableKeyLoopEdge
 #else
   import UIKit
   typealias TranscriptNativeRowProtocol = TranscriptCollectionRowView
 #endif
+
+private typealias Env = TranscriptTableEnvironment
+private typealias CellKind = TranscriptTableCellKind
+private typealias Header = TranscriptTableHeader
+private typealias Footer = TranscriptTableFooter
+
 extension MainRunLoop {
   nonisolated static func onMain(
     after seconds: TimeInterval, _ work: @escaping @MainActor @Sendable () -> Void
@@ -26,9 +35,9 @@ extension CATransaction {
   }
 }
 @MainActor @Observable final class TranscriptTableEnvironment {
-  @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
+  @ObservationIgnored private(set) var unobservedValues: TabCtx?
   @ObservationIgnored private(set) var version: UInt64 = 0
-  var values: NativeViewContext? {
+  var values: TabCtx? {
     get {
       access(keyPath: \.values)
       return unobservedValues
@@ -40,14 +49,10 @@ extension CATransaction {
       }
     }
   }
-  func openLink(_ url: URL) {
-    guard let values else { return }
-    Self.openURLAction(in: values)(url)
-  }
-  static func openURLAction(in values: NativeViewContext) -> @MainActor (URL) -> Void {
-    let action =
-      values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
-    return { action($0) }
+  func openLink(_ url: URL) { if let values { Self.openURLAction(in: values)(url) } }
+  static func openURLAction(in ctx: TabCtx) -> @MainActor (URL) -> Void {
+    let act = ctx.workspaceFileLinks?.openURLAction(fallback: ctx.openURL) ?? ctx.openURL
+    return { act($0) }
   }
   #if os(macOS)
     var toolCodeWraps = true
@@ -62,62 +67,53 @@ extension CATransaction {
           self.saveToolCodeWrap($0)
         })
     }
-    func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {
-      _ = withObservationTracking {
-        toolCodeWraps
-      } onChange: {
-        Task { @MainActor in action() }
-      }
+    func onNextCodeWrapChange(_ act: @escaping @MainActor @Sendable () -> Void) {
+      _ = withObservationTracking({ toolCodeWraps }, onChange: { Task { @MainActor in act() } })
     }
   #else
     var toolCodeWraps: Bool { true }
-    func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {}
+    func onNextCodeWrapChange(_ act: @escaping @MainActor @Sendable () -> Void) {}
   #endif
 }
 @MainActor final class TranscriptCodeWrapWatcher {
   private var observing = false
-  func watch(
-    in environment: TranscriptTableEnvironment, onChange: @escaping @MainActor @Sendable () -> Void
-  ) {
+  func watch(in env: TranscriptTableEnvironment, onChange: @escaping @MainActor @Sendable () -> Void) {
     guard !observing else { return }
     observing = true
-    environment.onNextCodeWrapChange { [weak self] in
-      guard let self else { return }
-      self.observing = false
-      onChange()
+    env.onNextCodeWrapChange { [weak self] in
+      self?.observing = false
+      if self != nil { onChange() }
     }
   }
   func watch(
-    details: [DetailSection], in environment: TranscriptTableEnvironment,
+    details: [DetailSection], in env: TranscriptTableEnvironment,
     onChange: @escaping @MainActor @Sendable () -> Void
-  ) { if details.contains(where: \.isCode) { watch(in: environment, onChange: onChange) } }
+  ) { if details.contains(where: \.isCode) { watch(in: env, onChange: onChange) } }
 }
 @MainActor final class TranscriptObservation {
   private(set) var isActive = false
   private var generation = 0
-  func reset() {
-    isActive = false
-    generation &+= 1
-  }
+  func reset() { (isActive, generation) = (false, generation &+ 1) }
   func track<Value>(
     when shouldTrack: Bool = true, _ read: () -> Value,
     onChange: @escaping @MainActor @Sendable () -> Void
   ) -> Value {
     guard shouldTrack, !isActive else { return read() }
-    isActive = true
-    generation &+= 1
-    let token = generation
-    return withObservationTracking(read) { [weak self] in
-      MainRunLoop.onMain {
-        guard let self, self.generation == token else { return }
-        self.isActive = false
-        onChange()
-      }
-    }
+    (isActive, generation) = (true, generation &+ 1)
+    let tok = generation
+    return withObservationTracking(
+      read,
+      onChange: { [weak self] in
+        MainRunLoop.onMain {
+          guard let self, self.generation == tok else { return }
+          self.isActive = false
+          onChange()
+        }
+      })
   }
-  func retrack<Value>(
-    _ read: () -> Value, onChange: @escaping @MainActor @Sendable () -> Void
-  ) -> Value {
+  func retrack<Value>(_ read: () -> Value, onChange: @escaping @MainActor @Sendable () -> Void)
+    -> Value
+  {
     reset()
     return track(read, onChange: onChange)
   }
@@ -131,12 +127,13 @@ extension CATransaction {
   ) -> [URL?] {
     guard let links, !cited.isEmpty else { return [] }
     let scope = links.scope
-    let linked = observer.retrack {
-      cited.map { links.link(for: $0) }
-    } onChange: { [weak links] in
-      onChange(links?.scope != scope)
-    }
+    let linked = observer.retrack(
+      { cited.map { links.link(for: $0) } },
+      onChange: { [weak links] in onChange(links?.scope != scope) })
     return linked.contains { $0 != nil } ? linked : []
+  }
+  func syncAttachment(_ attached: Bool, cited: [CitedPath], links: WorkspaceFileLinks?) {
+    if attached { start(attached: true, cited: cited, links: links) } else { stop() }
   }
   func restart(attached: Bool, cited: [CitedPath], links: WorkspaceFileLinks?) {
     stop()
@@ -152,28 +149,25 @@ extension CATransaction {
   }
 }
 struct TranscriptStatusPresentation {
-  let title: String
-  let symbol: String
-  let identifier: String
-  let isInterrupted: Bool
+  let (title, symbol, identifier): (String, String, String)
+  let (isInterrupted, isEmphasized): (Bool, Bool)
   let tint: ThemeColor?
-  let isEmphasized: Bool
-  init?(_ accessory: TranscriptTableAccessory, rowID: String, locale: Locale) {
-    switch accessory {
+  init?(_ acc: TranscriptTableAccessory, rowID: String, locale: Locale) {
+    func loc(_ res: LocalizedStringResource) -> String {
+      var copy = res
+      copy.locale = locale
+      return String(localized: copy)
+    }
+    switch acc {
     case .interrupted:
-      var resource = InterruptedLabel.title
-      resource.locale = locale
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
-        String(localized: resource), InterruptedLabel.symbol,
+        loc(InterruptedLabel.title), InterruptedLabel.symbol,
         InterruptedLabel(rowID: rowID).identifier, true, nil, false
       )
     case .startupDelivery(let outcome):
-      let delivery = StartupDeliveryLabel(outcome: outcome, rowID: rowID)
-      var resource = delivery.title
-      resource.locale = locale
+      let del = StartupDeliveryLabel(outcome: outcome, rowID: rowID)
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
-        String(localized: resource), StartupDeliveryLabel.symbol, delivery.identifier, false, nil,
-        false
+        loc(del.title), StartupDeliveryLabel.symbol, del.identifier, false, nil, false
       )
     case .promptState(let state):
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
@@ -183,13 +177,26 @@ struct TranscriptStatusPresentation {
     }
   }
 }
-class TranscriptFlippedView: NativeView { @objc dynamic func attachmentChanged() {} }
+class TranscriptFlippedView: NativeView {
+  @objc dynamic func attachmentChanged() {}
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      attachmentChanged()
+    }
+  #else
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      attachmentChanged()
+    }
+  #endif
+}
 class TranscriptNativeCellView: TranscriptFlippedView {
-  var shown: TranscriptTableShown?
-  var idealHeight: CGFloat = 0
-  var flashView: NativeView?
-  var flashingRowID: String?
-  var flashFading: Task<Void, Never>?
+  var (shown, idealHeight, flashView, flashingRowID, flashFading) = (
+    nil as TranscriptTableShown?, CGFloat(0), nil as NativeView?, nil as String?,
+    nil as Task<Void, Never>?
+  )
   #if os(macOS)
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     @objc dynamic func settle() {}
@@ -225,37 +232,33 @@ extension TranscriptFlashRow {
     }
     guard flashingRowID != id else { return }
     flashingRowID = id
-    let view = flashView ?? makeFlashView()
-    let warning = style.environment.values.map { values in
-      ThemeColor.warning.resolve(in: values).withAlphaComponent(
-        values.colorScheme == .dark ? 0.24 : 0.16)
+    let view =
+      flashView
+      ?? {
+        let backdrop = TranscriptFlashBackdropView(frame: .zero)
+        backdrop.setSurface(cornerRadius: Theme.Radius.medium)
+        insertAtBack(backdrop)
+        flashView = backdrop
+        return backdrop
+      }()
+    let warn = style.environment.values.map {
+      ThemeColor.warning.resolve(in: $0).withAlphaComponent($0.colorScheme == .dark ? 0.24 : 0.16)
     }
-    view.setSurface(background: warning, cornerRadius: Theme.Radius.medium)
-    view.frame = flashFrame
+    view.setSurface(background: warn, cornerRadius: Theme.Radius.medium)
+    (view.frame, view.isHidden) = (flashFrame, false)
     view.setOpacity(1)
-    view.isHidden = false
     flashFading?.cancel()
     flashFading = Task { [weak self] in
-      do { try await Task.sleep(for: Theme.Timing.pause(Self.flashHold)) } catch { return }
-      self?.fadeFlash()
+      guard await pauseFor(Self.flashHold), let self, let view = flashView else { return }
+      view.fadeOpacity(
+        to: 0, duration: Self.flashFade,
+        animated: !(style.environment.values?.accessibilityReduceMotion ?? false))
     }
   }
   func endFlash() {
     flashFading?.cancel()
     (flashFading, flashingRowID) = (nil, nil)
     flashView?.isHidden = true
-  }
-  func fadeFlash() {
-    guard let view = flashView else { return }
-    let reduceMotion = style.environment.values?.accessibilityReduceMotion ?? false
-    view.fadeOpacity(to: 0, duration: Self.flashFade, animated: !reduceMotion)
-  }
-  func makeFlashView() -> NativeView {
-    let view = TranscriptFlashBackdropView(frame: .zero)
-    view.setSurface(cornerRadius: Theme.Radius.medium)
-    insertAtBack(view)
-    flashView = view
-    return view
   }
 }
 final class TranscriptFlashBackdropView: NativeView {
@@ -265,6 +268,9 @@ final class TranscriptFlashBackdropView: NativeView {
     configureAccessibility(isElement: false)
   }
   required init?(coder: NSCoder) { nil }
+  #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  #endif
 }
 @MainActor final class TranscriptSecondClock {
   private var task: Task<Void, Never>?
@@ -295,10 +301,24 @@ final class TranscriptFlashBackdropView: NativeView {
   }
   func schedule(_ reset: @escaping @MainActor () -> Void) {
     task?.cancel()
-    task = Task {
-      do { try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5))) } catch { return }
-      reset()
-    }
+    task = Task { if await pauseFor(.seconds(1.5)) { reset() } }
+  }
+}
+extension TranscriptTableTextMessage {
+  func promptBubbleAppearance(in ctx: TabCtx) -> (
+    tintFill: NativeColor?, border: NativeColor?, borderWidth: CGFloat
+  ) {
+    let (tint, dark) = (decoration.promptState?.color.resolve(in: ctx), ctx.colorScheme == .dark)
+    return (
+      tint?.withAlphaComponent(dark ? 0.14 : 0.08), tint?.withAlphaComponent(dark ? 0.6 : 0.5),
+      tint == nil ? 0 : 1.25
+    )
+  }
+  func submitPendingIfEnabled(in ctx: TabCtx?) {
+    guard row.awaitingAgentSince != nil, let ctx, ctx.isEnabled,
+      let cur = ctx.conversationActions.pendingSubmission?(row.id), cur.isEnabled
+    else { return }
+    cur.submit()
   }
 }
 nonisolated enum TranscriptChevron {
@@ -310,10 +330,7 @@ nonisolated extension CGRect {
   static func rtl(
     leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat, in containerWidth: CGFloat,
     rtl: Bool
-  ) -> CGRect {
-    CGRect(
-      x: rtl ? containerWidth - leading - width : leading, y: top, width: width, height: height)
-  }
+  ) -> CGRect { cgRect(rtl ? containerWidth - leading - width : leading, top, width, height) }
 }
 extension NativeSlot {
   func apply(update: (NativeView) -> Void, make: () -> NativeView) {
@@ -322,13 +339,13 @@ extension NativeSlot {
 }
 extension NativeView {
   func applyCardSurface(
-    in values: NativeViewContext, radius: CGFloat = Theme.Radius.medium, border: NativeColor? = nil,
+    in ctx: TabCtx, radius: CGFloat = Theme.Radius.medium, border: NativeColor? = nil,
     continuous: Bool = true
   ) {
     setSurface(
-      background: ThemeColor.surface.resolve(in: values),
-      border: border ?? ThemeColor.border.resolve(in: values),
-      borderWidth: values.colorSchemeContrast == .increased ? 1.5 : 0.5, cornerRadius: radius,
+      background: ThemeColor.surface.resolve(in: ctx),
+      border: border ?? ThemeColor.border.resolve(in: ctx),
+      borderWidth: ctx.colorSchemeContrast == .increased ? 1.5 : 0.5, cornerRadius: radius,
       continuous: continuous)
   }
   func fadeOpacity(
@@ -340,7 +357,17 @@ extension NativeView {
       completion?()
       return
     }
-    animateOpacity(to: value, duration: duration, completion: completion)
+    #if os(macOS)
+      NSAnimationContext.runAnimationGroup(
+        {
+          ($0.duration, $0.timingFunction) = (duration, CAMediaTimingFunction(name: .easeOut))
+          animator().alphaValue = value
+        }, completionHandler: { MainActor.assumeIsolated { completion?() } })
+    #else
+      UIView.animate(
+        withDuration: duration, delay: 0, options: .curveEaseOut,
+        animations: { self.alpha = value }, completion: { _ in completion?() })
+    #endif
   }
   func mount<View: NativeView>(_ slot: inout View?, make: () -> View) -> View {
     if let existing = slot {
@@ -365,26 +392,29 @@ extension NativeIcon {
     tint: NativeColor? = nil
   ) {
     image = NativeImage.symbol(name, pointSize: pointSize, weight: weight)
-    if let tint { applyIconTint(tint) }
+    if let tint {
+      #if os(macOS)
+        contentTintColor = tint
+      #else
+        tintColor = tint
+      #endif
+    }
   }
   var symbolSize: CGSize { image?.size ?? .zero }
 }
 final class TranscriptRowColumn: NativeSlot {
-  var context = NativeViewContext()
-  var bottom: CGFloat = 0
-  var alwaysInset = false
+  var (context, bottom, alwaysInset) = (TabCtx(), CGFloat(0), false)
   private var flash: ThemeBackdrop?
   func setFlash(_ active: Bool) {
     guard active != (flash != nil) else { return }
     detachView(&flash)
-    if active {
-      let highlight = ThemeBackdrop(.card(tint: .warning), in: context, radius: 8)
-      highlight.setOpacity(0.22)
-      addSubview(highlight)
-      flash = highlight
-    }
+    guard active else { return }
+    let highlight = ThemeBackdrop(.card(tint: .warning), in: context, radius: 8)
+    highlight.setOpacity(0.22)
+    addSubview(highlight)
+    flash = highlight
   }
-  private func column(_ width: CGFloat) -> (x: CGFloat, width: CGFloat) {
+  private func column(_ width: CGFloat) -> (posX: CGFloat, width: CGFloat) {
     if context.transcriptAppearance.isCLI && !alwaysInset { return (0, width) }
     let metrics = TranscriptTableTextMetrics(
       width: width, layoutWidth: context.layoutWidth,
@@ -393,140 +423,130 @@ final class TranscriptRowColumn: NativeSlot {
     return (metrics.columnX, metrics.columnWidth)
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
-    let height = content?.contentSizeThatFits(width: column(width).width).height ?? 0
-    return CGSize(width: width, height: height + bottom)
+    let wid = limit.width ?? bounds.width
+    return cgSize(
+      wid, (content?.contentSizeThatFits(width: column(wid).width).height ?? 0) + bottom)
   }
   override func arrange(in rect: CGRect) {
-    let metrics = column(rect.width)
-    let area = CGRect(
-      x: rect.minX + metrics.x, y: rect.minY, width: metrics.width,
-      height: max(0, rect.height - bottom))
+    let col = column(rect.width)
+    let area = cgRect(rect.minX + col.posX, rect.minY, col.width, max(0, rect.height - bottom))
     content?.place(in: area)
     flash?.place(in: area)
   }
 }
-@MainActor private func banner(_ view: NativeView, in context: NativeViewContext) -> NativeView {
-  guard context.transcriptAppearance.isCLI else { return view }
-  let column = TranscriptRowColumn(content: view)
-  (column.context, column.alwaysInset) = (context, true)
-  return column
+@MainActor private func appendBanner(_ view: NativeView, to stack: NativeStack, in ctx: TabCtx) {
+  guard ctx.transcriptAppearance.isCLI else {
+    stack.append(view)
+    return
+  }
+  let col = TranscriptRowColumn(content: view)
+  (col.context, col.alwaysInset) = (ctx, true)
+  stack.append(col)
 }
 @MainActor struct TranscriptTableHeaderView {
   let header: TranscriptTableHeader
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let isCLI = context.transcriptAppearance.isCLI
-    let spacing = Self.rowGap(isCLI: isCLI)
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let (cli, gap) = (
+      ctx.transcriptAppearance.isCLI, Self.rowGap(isCLI: ctx.transcriptAppearance.isCLI)
+    )
     let stack = NativeStack(
-      .vertical, spacing: spacing,
+      .vertical, spacing: gap,
       insets: .init(
-        top: Self.topPadding(isCLI: isCLI, hasHinge: context.hasDeviceHinge),
-        bottom: hasContent ? spacing : 0))
+        top: Self.topPadding(isCLI: cli, hasHinge: ctx.hasDeviceHinge), bottom: hasContent ? gap : 0
+      ))
     if header.history != .none {
-      let centered = NativeStack(.horizontal)
-      centered.appendSpace()
-      switch header.history {
-      case .loading:
-        centered.append(
-          LoadingCaptionView(title: TranscriptTableHeader.History.loadingTitle).named(
-            TranscriptTableHeader.History.loadingIdentifier))
-      case .offersOlder:
-        centered.append(
-          ContentAction(
-            TranscriptTableHeader.History.loadTitle,
-            symbol: TranscriptTableHeader.History.loadSymbol, in: context
-          ) { context.conversationActions.loadOlder?() }.named(
-            TranscriptTableHeader.History.loadIdentifier))
-      case .none: break
-      }
-      centered.appendSpace()
-      stack.append(centered)
+      let row = NativeStack(.horizontal)
+      row.appendSpace()
+      row.append(
+        header.history == .loading
+          ? LoadingCaptionView(title: Header.History.loadingTitle).named(
+            Header.History.loadingIdentifier)
+          : ContentAction(Header.History.loadTitle, symbol: Header.History.loadSymbol, in: ctx) {
+            ctx.conversationActions.loadOlder?()
+          }.named(Header.History.loadIdentifier))
+      row.appendSpace()
+      stack.append(row)
     }
     if let plan = header.plan {
-      stack.append(banner(PlanCard(section: plan).makeView(in: context), in: context))
+      appendBanner(PlanCard(section: plan).makeView(in: ctx), to: stack, in: ctx)
     }
-    if let superseded = header.superseded, let target = superseded.sessionId {
+    if let sup = header.superseded, let target = sup.sessionId {
       let open =
-        context.conversationActions.openSession.map { open in
-          [ContentAction("Open", in: context) { open(target) }.named("session-open-successor")]
+        ctx.conversationActions.openSession.map { open in
+          [ContentAction("Open", in: ctx) { open(target) }.named("session-open-successor")]
         } ?? []
-      stack.append(
-        banner(
-          StatusBanner(
-            kind: .notice, title: superseded.title, detail: superseded.summary,
-            identifier: "session-superseded", actions: open
-          ).makeView(in: context), in: context))
+      appendBanner(
+        StatusBanner(
+          kind: .notice, title: sup.title, detail: sup.summary, identifier: "session-superseded",
+          actions: open
+        ).makeView(in: ctx), to: stack, in: ctx)
     }
     if let empty = header.empty {
-      stack.append(banner(EmptyTranscriptView(state: empty).makeView(in: context), in: context))
+      appendBanner(EmptyTranscriptView(state: empty).makeView(in: ctx), to: stack, in: ctx)
     }
     return stack
   }
   static func topPadding(isCLI: Bool, hasHinge: Bool = false) -> CGFloat {
-    hasHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge + 1 + rowGap(isCLI: isCLI)
+    hasHinge ? Gap.small : Gap.extraLarge + 1 + rowGap(isCLI: isCLI)
   }
-  static func rowGap(isCLI: Bool) -> CGFloat { isCLI ? CLIMetrics.blockGap : Theme.Spacing.row }
+  static func rowGap(isCLI: Bool) -> CGFloat { isCLI ? CLIMetrics.blockGap : Gap.row }
   private var hasContent: Bool {
     header.history != .none || header.plan != nil || header.superseded != nil || header.empty != nil
   }
 }
 @MainActor struct TranscriptTableFooterView {
   let footer: TranscriptTableFooter
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let actions = context.conversationActions
+  func makeView(in ctx: TabCtx) -> NativeView {
+    let actions = ctx.conversationActions
     let stack = NativeStack(
       .vertical, spacing: TranscriptTableHeaderView.rowGap(isCLI: footer.isCLI),
       insets: .init(
         bottom: Self.bottomPadding(
-          isCLI: footer.isCLI, hasContent: hasContent, hasHinge: context.hasDeviceHinge)))
-    if let decisions = footer.decisions {
-      stack.append(
-        banner(
-          InlineDecisions(state: decisions, actions: actions).makeView(in: context), in: context))
+          isCLI: footer.isCLI, hasContent: hasContent, hasHinge: ctx.hasDeviceHinge)))
+    if let decs = footer.decisions {
+      appendBanner(
+        InlineDecisions(state: decs, actions: actions).makeView(in: ctx), to: stack, in: ctx)
     }
-    if let startup = footer.startup {
-      if startup.details.first?.text == "failed" {
-        let error = startup.details.first { $0.id == "error" }?.text ?? ""
+    if let start = footer.startup {
+      if start.details.first?.text == "failed" {
+        let err = start.details.first { $0.id == "error" }?.text ?? ""
         stack.append(
           StatusBanner(
-            kind: .failure, title: startup.summary, detail: error, copyText: error,
+            kind: .failure, title: start.summary, detail: err, copyText: err,
             identifier: "sandbox-failed"
-          ).makeView(in: context))
+          ).makeView(in: ctx))
       } else {
-        stack.append(LoadingCaptionView(title: startup.summary).named("startup-line"))
+        stack.append(LoadingCaptionView(title: start.summary).named("startup-line"))
       }
     }
-    if let working = footer.working {
+    if let work = footer.working {
       stack.append(
         footer.isCLI
-          ? CLIWorkingLine(isBlocked: working.isBlocked, startedAt: working.startedAt).makeView(
-            in: context)
-          : WorkingIndicator(isBlocked: working.isBlocked, startedAt: working.startedAt).makeView(
-            in: context))
+          ? CLIWorkingLine(isBlocked: work.isBlocked, startedAt: work.startedAt).makeView(in: ctx)
+          : WorkingIndicator(isBlocked: work.isBlocked, startedAt: work.startedAt).makeView(in: ctx)
+      )
     }
-    if let failure = footer.turnFailure {
+    if let fail = footer.turnFailure {
       let resume =
         actions.resume.map {
-          [ContentAction("Resume session", in: context, action: $0).named("turn-failure-resume")]
+          [ContentAction("Resume session", in: ctx, action: $0).named("turn-failure-resume")]
         } ?? []
-      stack.append(
-        banner(
-          StatusBanner(
-            kind: .failure, title: "The last turn failed", detail: failure, copyText: failure,
-            identifier: "turn-failure", actions: resume
-          ).makeView(in: context), in: context))
+      appendBanner(
+        StatusBanner(
+          kind: .failure, title: "The last turn failed", detail: fail, copyText: fail,
+          identifier: "turn-failure", actions: resume
+        ).makeView(in: ctx), to: stack, in: ctx)
     }
-    if let error = footer.sessionError {
-      stack.append(
-        banner(
-          ErrorBanner(message: error, dismiss: actions.dismissError, retry: actions.retry).makeView(
-            in: context), in: context))
+    if let err = footer.sessionError {
+      appendBanner(
+        ErrorBanner(message: err, dismiss: actions.dismissError, retry: actions.retry).makeView(
+          in: ctx), to: stack, in: ctx)
     }
     return stack
   }
   static func bottomPadding(isCLI: Bool, hasContent: Bool, hasHinge: Bool = false) -> CGFloat {
     guard hasContent else { return 1 }
-    return hasHinge ? Theme.Spacing.small : TranscriptTableHeaderView.rowGap(isCLI: isCLI) + 1
+    return hasHinge ? Gap.small : TranscriptTableHeaderView.rowGap(isCLI: isCLI) + 1
   }
   private var hasContent: Bool {
     footer.decisions != nil || footer.startup != nil || footer.working != nil
@@ -543,48 +563,41 @@ enum TranscriptTableCellKind: Hashable {
   case text(TranscriptTableRowKind)
   case cliText(TranscriptTableRowKind)
   case native(TranscriptTableRowKind)
-  case toolSummary
-  case smartRouting
-  case sentMessage
+  case toolSummary, smartRouting, sentMessage
   #if os(macOS)
-    case systemNotice
-    case retry
-    case activityMarker
+    case systemNotice, retry, activityMarker
     case disclosure(MacActivityDisclosureKind)
   #endif
-  var isHosted: Bool {
-    if case .hosted = self { return true }
-    return false
-  }
+  var isHosted: Bool { if case .hosted = self { true } else { false } }
 }
 @MainActor struct TranscriptTableCellPool<Cell> {
-  var parkedLimit = 48
-  var spareLimit = 4
-  private var parked: [String: Cell] = [:]
-  private var order: [String] = []
-  private var spares: [TranscriptTableCellKind: [Cell]] = [:]
-  private let shownID: (Cell) -> String?
-  private let kindOf: (Cell) -> TranscriptTableCellKind?
-  init(shownID: @escaping (Cell) -> String?, kind: @escaping (Cell) -> TranscriptTableCellKind?) {
+  var (parkedLimit, spareLimit) = (48, 4)
+  private var (parked, order, spares) = (
+    [:] as [String: Cell], [] as [String], [:] as [CellKind: [Cell]]
+  )
+  private let (shownID, kindOf): ((Cell) -> String?, (Cell) -> CellKind?)
+  init(
+    shownID: @escaping (Cell) -> String?, kind: @escaping (Cell) -> TranscriptTableCellKind?
+  ) {
     (self.shownID, kindOf) = (shownID, kind)
   }
   func parkedCell(for id: String) -> Cell? { parked[id] }
+  private mutating func removeParked(_ id: String) -> Cell? {
+    guard let cell = parked.removeValue(forKey: id) else { return nil }
+    order.removeAll { $0 == id }
+    return cell
+  }
   mutating func take(id: String, kind: TranscriptTableCellKind) -> Cell? {
-    if let cell = parked.removeValue(forKey: id) {
-      order.removeAll { $0 == id }
-      guard kindOf(cell) == kind else {
-        spare(cell)
-        return take(id: id, kind: kind)
-      }
-      return cell
+    if let cell = removeParked(id) {
+      if kindOf(cell) == kind { return cell }
+      spare(cell)
+      return take(id: id, kind: kind)
     }
     if let cell = spares[kind]?.popLast() { return cell }
     guard parked.count >= parkedLimit,
-      let oldest = order.first(where: { parked[$0].map(kindOf) == kind }),
-      let cell = parked.removeValue(forKey: oldest)
+      let oldest = order.first(where: { parked[$0].map(kindOf) == kind })
     else { return nil }
-    order.removeAll { $0 == oldest }
-    return cell
+    return removeParked(oldest)
   }
   mutating func park(_ cell: Cell) {
     guard let id = shownID(cell) else {
@@ -612,23 +625,10 @@ enum TranscriptTableCellKind: Hashable {
 }
 #if os(macOS)
   typealias TranscriptOverlayToggle = TranscriptMessageActionButton
-  extension TranscriptFlippedView {
-    override var isFlipped: Bool { true }
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      attachmentChanged()
-    }
-  }
-  extension TranscriptFlashBackdropView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  }
   extension NativeImage {
     static func symbol(_ name: String) -> NativeImage? {
       NSImage(systemSymbolName: name, accessibilityDescription: nil)
     }
-  }
-  extension NativeIcon {
-    fileprivate func applyIconTint(_ tint: NativeColor) { contentTintColor = tint }
   }
   extension NativeView {
     func ensureHoverTracking(
@@ -641,17 +641,6 @@ enum TranscriptTableCellKind: Hashable {
       let area = NSTrackingArea(rect: .zero, options: options, owner: self)
       addTrackingArea(area)
       slot = area
-    }
-    fileprivate func animateOpacity(
-      to value: CGFloat, duration: TimeInterval, completion: (@MainActor @Sendable () -> Void)?
-    ) {
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = duration
-        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        animator().alphaValue = value
-      } completionHandler: {
-        MainActor.assumeIsolated { completion?() }
-      }
     }
     func setAccessibilityLabelOptional(_ label: String?) {
       setAccessibilityLabel(label)
@@ -692,9 +681,9 @@ enum TranscriptTableCellKind: Hashable {
   }
   extension TranscriptOverlayToggle {
     static func makeOverlayToggle() -> TranscriptOverlayToggle {
-      let button = TranscriptMessageActionButton()
-      (button.title, button.isBordered) = ("", false)
-      return button
+      let btn = TranscriptMessageActionButton()
+      (btn.title, btn.isBordered) = ("", false)
+      return btn
     }
     func setToggleHover(_ color: NativeColor?) { hoverColor = color }
     func setPointerInteractive(_ enabled: Bool) {}
@@ -713,12 +702,12 @@ enum TranscriptTableCellKind: Hashable {
   final class TranscriptTableClipView: NSClipView {
     var reflectsScroll = false
     weak var owner: TranscriptTableController?
-    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
-      let constrained = super.constrainBoundsRect(proposedBounds)
-      guard !reflectsScroll, proposedBounds.origin.y.isFinite, let owner else { return constrained }
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+      let constrained = super.constrainBoundsRect(proposed)
+      guard !reflectsScroll, proposed.origin.y.isFinite, let owner else { return constrained }
       let origin = owner.clipWillMove(to: constrained.origin)
-      guard origin != constrained.origin else { return constrained }
-      return super.constrainBoundsRect(NSRect(origin: origin, size: constrained.size))
+      return origin == constrained.origin
+        ? constrained : super.constrainBoundsRect(NSRect(origin: origin, size: constrained.size))
     }
     override func setFrameSize(_ newSize: NSSize) {
       owner?.viewportWillResize(to: newSize)
@@ -729,21 +718,21 @@ enum TranscriptTableCellKind: Hashable {
   final class TranscriptTableScrollView: NSScrollView, RoutedScroller {
     weak var owner: TranscriptTableController?
     let edgeMask = CAGradientLayer()
-    override func reflectScrolledClipView(_ clipView: NSClipView) {
-      let clip = clipView as? TranscriptTableClipView
-      let wasReflecting = clip?.reflectsScroll ?? false
-      clip?.reflectsScroll = true
-      defer { clip?.reflectsScroll = wasReflecting }
-      super.reflectScrolledClipView(clipView)
-    }
-    override func scrollWheel(with event: NSEvent) { ScrollGestureRouter.deliver(event, to: self) }
     var isOutermost: Bool { true }
     func accepts(_ event: NSEvent) -> Bool { true }
+    override func invalidateIntrinsicContentSize() {}
+    override func scrollWheel(with event: NSEvent) { ScrollGestureRouter.deliver(event, to: self) }
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+      let clip = clipView as? TranscriptTableClipView
+      let prev = clip?.reflectsScroll ?? false
+      clip?.reflectsScroll = true
+      defer { clip?.reflectsScroll = prev }
+      super.reflectScrolledClipView(clipView)
+    }
     func scroll(for event: NSEvent) {
       owner?.readerScrolled()
       super.scrollWheel(with: event)
     }
-    override func invalidateIntrinsicContentSize() {}
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       if unsafe newWindow !== window { owner?.resumeCursorRects() }
       super.viewWillMove(toWindow: newWindow)
@@ -762,24 +751,22 @@ enum TranscriptTableCellKind: Hashable {
     }
     override func tile() {
       super.tile()
-      updateEdgeMask()
-    }
-    func updateEdgeMask() {
-      let height = bounds.height
-      let top = min(max(0, contentInsets.top), height / 2)
-      let bottom = min(max(0, contentInsets.bottom), height / 2)
-      guard height > 0, top > 0 || bottom > 0 else {
+      let hgt = bounds.height
+      let (top, bot) = (
+        min(max(0, contentInsets.top), hgt / 2), min(max(0, contentInsets.bottom), hgt / 2)
+      )
+      guard hgt > 0, top > 0 || bot > 0 else {
         layer?.mask = nil
         return
       }
       wantsLayer = true
       CATransaction.withoutActions {
         let (clear, opaque) = (CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1))
-        let (first, last) = isFlipped ? (top, bottom) : (bottom, top)
+        let (first, last) = isFlipped ? (top, bot) : (bot, top)
         (edgeMask.frame, edgeMask.colors, edgeMask.startPoint, edgeMask.endPoint) = (
-          bounds, [clear, opaque, opaque, clear], CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)
+          bounds, [clear, opaque, opaque, clear], cgPoint(0.5, 0), cgPoint(0.5, 1)
         )
-        edgeMask.locations = [0, first / height, 1 - last / height, 1].map {
+        edgeMask.locations = [0, first / hgt, 1 - last / hgt, 1].map {
           // swiftlint:disable:next legacy_objc_type
           NSNumber(value: Double($0))
         }
@@ -792,36 +779,40 @@ enum TranscriptTableCellKind: Hashable {
     var defersPrependViewport = false
     private(set) var isSettingFrameSize = false
     private var holdsKeyboard = false
-    override func setFrameSize(_ newSize: NSSize) {
-      let wasSettingSize = isSettingFrameSize
-      isSettingFrameSize = true
-      defer { isSettingFrameSize = wasSettingSize }
-      super.setFrameSize(newSize)
-    }
     override var visibleRect: NSRect { defersPrependViewport ? .zero : super.visibleRect }
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    func scrollsForKey(_ event: NSEvent) -> Bool { owner?.scrolls(for: event) == true }
+    // swiftlint:disable:next discouraged_optional_collection
+    override func accessibilityChildren() -> [Any]? {
+      owner?.accessibilityRows() ?? super.accessibilityChildren()
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+      let prev = isSettingFrameSize
+      isSettingFrameSize = true
+      defer { isSettingFrameSize = prev }
+      super.setFrameSize(newSize)
+    }
     override var acceptsFirstResponder: Bool {
       if holdsKeyboard { return true }
-      guard let window = unsafe window, window.keyViewSelectionDirection != .directSelection else {
+      guard let win = unsafe window, win.keyViewSelectionDirection != .directSelection else {
         return false
       }
       return shownRowViews.contains { $0.containsKeyView }
     }
     override func becomeFirstResponder() -> Bool {
       guard super.becomeFirstResponder() else { return false }
-      guard !holdsKeyboard, let window = unsafe window else { return true }
-      let direction = window.keyViewSelectionDirection
+      guard !holdsKeyboard, let win = unsafe window else { return true }
+      let dir = win.keyViewSelectionDirection
       MainRunLoop.onMain { [weak self] in
-        guard let self, let window = unsafe self.window, window.firstResponder === self else {
-          return
-        }
-        if !window.autorecalculatesKeyViewLoop { window.recalculateKeyViewLoop() }
-        if direction == .selectingPrevious {
-          if let last = self.shownRowViews.last { window.selectKeyView(preceding: last.loopEnd) }
-        } else if let first = self.shownRowViews.first {
-          window.selectKeyView(following: first)
+        guard let self, let win = unsafe window, win.firstResponder === self else { return }
+        if !win.autorecalculatesKeyViewLoop { win.recalculateKeyViewLoop() }
+        if dir == .selectingPrevious {
+          if let last = shownRowViews.last { win.selectKeyView(preceding: last.loopEnd) }
+        } else if let first = shownRowViews.first {
+          win.selectKeyView(following: first)
         }
       }
       return true
@@ -832,27 +823,55 @@ enum TranscriptTableCellKind: Hashable {
       return resigned
     }
     override func keyDown(with event: NSEvent) {
-      if owner?.scrolls(for: event) == true { return }
-      super.keyDown(with: event)
+      if owner?.scrolls(for: event) != true { super.keyDown(with: event) }
     }
-    func scrollsForKey(_ event: NSEvent) -> Bool { owner?.scrolls(for: event) == true }
     override func willRemoveSubview(_ subview: NSView) {
       super.willRemoveSubview(subview)
-      guard let window = unsafe window, let responder = window.firstResponder as? NSView,
+      guard let win = unsafe window, let responder = win.firstResponder as? NSView,
         responder !== self, responder.isDescendant(of: subview)
       else { return }
       holdsKeyboard = true
-      if !window.makeFirstResponder(self) { holdsKeyboard = false }
+      if !win.makeFirstResponder(self) { holdsKeyboard = false }
     }
-    override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    // swiftlint:disable:next discouraged_optional_collection
-    override func accessibilityChildren() -> [Any]? {
-      owner?.accessibilityRows() ?? super.accessibilityChildren()
+    var shownRowViews: [TranscriptTableRowView] {
+      var rows: [(Int, TranscriptTableRowView)] = []
+      enumerateAvailableRowViews { rowView, row in
+        if let rowView = rowView as? RowView { rows.append((row, rowView)) }
+      }
+      return rows.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+    func keyView(from rowView: TranscriptTableRowView, forward: Bool) -> NSView? {
+      let rows = shownRowViews
+      guard let idx = rows.firstIndex(where: { $0 === rowView }) else { return nil }
+      return forward
+        ? rows[(idx + 1)...].lazy.compactMap(\.keyViews.first).first
+        : rows[..<idx].reversed().lazy.compactMap(\.keyViews.last).first
+    }
+    func give(_ view: NSView) {
+      guard let win = unsafe window, win.makeFirstResponder(view) else { return }
+      view.scrollToVisible(view.bounds)
+    }
+    func leaveForward(from edge: NSView) {
+      guard let win = unsafe window else { return }
+      let transcript: NSView = enclosingScrollView ?? self
+      var view = unsafe edge.nextKeyView
+      for _ in 0..<RowView.loopLimit {
+        guard let cur = view else { break }
+        if !cur.isDescendant(of: transcript) {
+          if cur.canBecomeKeyView {
+            win.makeFirstResponder(cur)
+          } else {
+            win.selectKeyView(following: cur)
+          }
+          return
+        }
+        view = unsafe cur.nextKeyView
+      }
+      win.selectKeyView(following: self)
     }
   }
   final class TranscriptTableRowView: NSTableRowView {
-    static let identifier = NSUserInterfaceItemIdentifier("transcript-row")
-    static let loopLimit = 500
+    static let (identifier, loopLimit) = (NSUserInterfaceItemIdentifier("transcript-row"), 500)
     let loopStart = TranscriptTableKeyLoopEdge(.start)
     let loopEnd = TranscriptTableKeyLoopEdge(.end)
     override init(frame frameRect: NSRect) {
@@ -863,40 +882,29 @@ enum TranscriptTableCellKind: Hashable {
     required init?(coder: NSCoder) { nil }
     override func layout() {
       super.layout()
-      let (top, bottom) =
-        isFlipped ? (bounds.minY, bounds.maxY - 1) : (bounds.maxY - 1, bounds.minY)
-      let start = NSRect(x: bounds.minX, y: top, width: 1, height: 1)
-      let end = NSRect(x: bounds.maxX - 1, y: bottom, width: 1, height: 1)
-      if loopStart.frame != start { loopStart.frame = start }
-      if loopEnd.frame != end { loopEnd.frame = end }
+      let (top, bot) = isFlipped ? (bounds.minY, bounds.maxY - 1) : (bounds.maxY - 1, bounds.minY)
+      loopStart.place(in: cgRect(bounds.minX, top, 1, 1))
+      loopEnd.place(in: cgRect(bounds.maxX - 1, bot, 1, 1))
     }
     var containsKeyView: Bool {
       func acceptsTab(_ view: NSView) -> Bool {
-        !view.isHidden && !(view is TranscriptTableKeyLoopEdge)
+        !view.isHidden && !(view is LoopEdge)
           && (view.canBecomeKeyView || view.subviews.contains(where: acceptsTab))
       }
       return !isHidden && subviews.contains(where: acceptsTab)
     }
-    var firstKeyView: NSView? { keyViews.first }
-    var lastKeyView: NSView? { keyViews.last }
-    private var keyViews: [NSView] {
-      var found: [NSView] = []
-      var view = unsafe nextKeyView
+    var keyViews: [NSView] {
+      var (found, view) = ([] as [NSView], unsafe nextKeyView)
       for _ in 0..<Self.loopLimit {
-        guard let current = view, current !== self, current.isDescendant(of: self) else { break }
-        if !(current is TranscriptTableKeyLoopEdge), current.canBecomeKeyView {
-          found.append(current)
-        }
-        view = unsafe current.nextKeyView
+        guard let cur = view, cur !== self, cur.isDescendant(of: self) else { break }
+        if !(cur is LoopEdge), cur.canBecomeKeyView { found.append(cur) }
+        view = unsafe cur.nextKeyView
       }
       return found
     }
   }
   final class TranscriptTableKeyLoopEdge: NSView {
-    enum Edge {
-      case start
-      case end
-    }
+    enum Edge { case start, end }
     let edge: Edge
     init(_ edge: Edge) {
       self.edge = edge
@@ -904,44 +912,40 @@ enum TranscriptTableCellKind: Hashable {
     }
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool {
-      guard let window = unsafe window else { return false }
-      return window.keyViewSelectionDirection != .directSelection
-    }
-    override func becomeFirstResponder() -> Bool {
-      guard let window = unsafe window, super.becomeFirstResponder() else { return false }
-      let direction = window.keyViewSelectionDirection
-      MainRunLoop.onMain { [weak self] in self?.passOn(direction) }
-      return true
-    }
-    private func passOn(_ direction: NSWindow.SelectionDirection) {
-      guard let window = unsafe window, window.firstResponder === self,
-        let rowView = unsafe superview as? TranscriptTableRowView,
-        let table = unsafe rowView.superview as? TranscriptTableNSView,
-        TranscriptTableKeyLoopHops.take()
-      else { return }
-      let forward = direction != .selectingPrevious
-      let target: NSView? =
-        switch (edge, forward) {
-        case (.end, true): table.keyView(after: rowView)
-        case (.start, false): table.keyView(before: rowView)
-        case (.end, false): rowView.lastKeyView ?? table.keyView(before: rowView)
-        case (.start, true): rowView.firstKeyView ?? table.keyView(after: rowView)
-        }
-      if let target {
-        table.give(target)
-      } else if forward {
-        table.leaveForward(from: self)
-      } else {
-        window.selectKeyView(preceding: table)
-      }
+      (unsafe window)?.keyViewSelectionDirection != .directSelection && (unsafe window != nil)
     }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func becomeFirstResponder() -> Bool {
+      guard let win = unsafe window, super.becomeFirstResponder() else { return false }
+      let dir = win.keyViewSelectionDirection
+      MainRunLoop.onMain { [weak self] in
+        guard let self, let win = unsafe window, win.firstResponder === self,
+          let rowView = unsafe superview as? RowView,
+          let tbl = unsafe rowView.superview as? TranscriptTableNSView,
+          TranscriptTableKeyLoopHops.take()
+        else { return }
+        let fwd = dir != .selectingPrevious
+        let target: NSView? =
+          switch (edge, fwd) {
+          case (.end, true): tbl.keyView(from: rowView, forward: true)
+          case (.start, false): tbl.keyView(from: rowView, forward: false)
+          case (.end, false): rowView.keyViews.last ?? tbl.keyView(from: rowView, forward: false)
+          case (.start, true): rowView.keyViews.first ?? tbl.keyView(from: rowView, forward: true)
+          }
+        if let target {
+          tbl.give(target)
+        } else if fwd {
+          tbl.leaveForward(from: self)
+        } else {
+          win.selectKeyView(preceding: tbl)
+        }
+      }
+      return true
+    }
   }
   @MainActor enum TranscriptTableKeyLoopHops {
-    static let limit = 8
-    static let burst: CFTimeInterval = 0.02
-    private static var last: CFTimeInterval = 0
-    private static var hops = 0
+    static let (limit, burst): (Int, CFTimeInterval) = (8, 0.02)
+    private static var (last, hops): (CFTimeInterval, Int) = (0, 0)
     static func take() -> Bool {
       let now = CACurrentMediaTime()
       if now - last > burst { hops = 0 }
@@ -949,67 +953,12 @@ enum TranscriptTableCellKind: Hashable {
       return hops <= limit
     }
   }
-  extension TranscriptTableNSView {
-    var shownRowViews: [TranscriptTableRowView] {
-      var rows: [(Int, TranscriptTableRowView)] = []
-      enumerateAvailableRowViews { rowView, row in
-        if let rowView = rowView as? TranscriptTableRowView { rows.append((row, rowView)) }
-      }
-      return rows.sorted { $0.0 < $1.0 }.map(\.1)
-    }
-    func keyView(after rowView: TranscriptTableRowView) -> NSView? {
-      let rows = shownRowViews
-      guard let index = rows.firstIndex(where: { $0 === rowView }) else { return nil }
-      return rows[(index + 1)...].lazy.compactMap(\.firstKeyView).first
-    }
-    func keyView(before rowView: TranscriptTableRowView) -> NSView? {
-      let rows = shownRowViews
-      guard let index = rows.firstIndex(where: { $0 === rowView }) else { return nil }
-      return rows[..<index].reversed().lazy.compactMap(\.lastKeyView).first
-    }
-    func give(_ view: NSView) {
-      guard let window = unsafe window, window.makeFirstResponder(view) else { return }
-      view.scrollToVisible(view.bounds)
-    }
-    func leaveForward(from edge: NSView) {
-      guard let window = unsafe window else { return }
-      let transcript: NSView = enclosingScrollView ?? self
-      var view = unsafe edge.nextKeyView
-      for _ in 0..<TranscriptTableRowView.loopLimit {
-        guard let current = view else { break }
-        if !current.isDescendant(of: transcript) {
-          if current.canBecomeKeyView {
-            window.makeFirstResponder(current)
-          } else {
-            window.selectKeyView(following: current)
-          }
-          return
-        }
-        view = unsafe current.nextKeyView
-      }
-      window.selectKeyView(following: self)
-    }
-  }
 #else
   typealias TranscriptOverlayToggle = TouchPrimaryActionButton
-  extension TranscriptFlippedView {
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      attachmentChanged()
-    }
-  }
   extension NativeImage {
     static func symbol(_ name: String) -> NativeImage? { UIImage(systemName: name) }
   }
-  extension NativeIcon { fileprivate func applyIconTint(_ tint: NativeColor) { tintColor = tint } }
   extension NativeView {
-    fileprivate func animateOpacity(
-      to value: CGFloat, duration: TimeInterval, completion: (@MainActor @Sendable () -> Void)?
-    ) {
-      UIView.animate(
-        withDuration: duration, delay: 0, options: .curveEaseOut,
-        animations: { self.alpha = value }, completion: { _ in completion?() })
-    }
     func setAccessibilityLabelOptional(_ label: String?) { accessibilityLabel = label }
     func setAccessibilityValueOptional(_ value: String?) { accessibilityValue = value }
     func setAccessibilityHelpOptional(_ help: String?) { accessibilityHint = help }
@@ -1030,10 +979,10 @@ enum TranscriptTableCellKind: Hashable {
     func styleCaptionLink(font: NativeFont) {
       contentHorizontalAlignment = .leading
       configuration?.titleLineBreakMode = .byTruncatingTail
-      configuration?.titleTextAttributesTransformer = .init { incoming in
-        var attributes = incoming
-        attributes.font = font
-        return attributes
+      configuration?.titleTextAttributesTransformer = .init {
+        var attrs = $0
+        attrs.font = font
+        return attrs
       }
     }
   }

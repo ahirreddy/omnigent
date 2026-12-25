@@ -1,7 +1,4 @@
-//! Writes to a session: messages, interrupts and decision answers (`POST /v1/sessions/{id}/events` and the elicitation resolve route), plus attachment uploads and changed-file reads.
-
-use serde_json::{Value, json};
-
+//! Writes to a session: messages, interrupts, decision answers, attachment uploads, and changed-file reads.
 use super::json::Obj;
 use super::requests::{
     HOST_OFFLINE_HOLD_HEADER, address_built_request, connected_base_url, malformed,
@@ -19,228 +16,35 @@ use crate::config::session::HOST_OFFLINE_REASON;
 use crate::decisions::{Decision, DecisionError, DecisionResponse, ResolveError, ResolveRoute};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::ledger::{SubmissionOperation, SubmissionOutcome};
-use crate::macros::pub_structs;
-
+use serde_json::{Value, json};
 const HOST_OFFLINE_REPLY: &str = "The host for this session is offline, so the reply wasn\u{2019}t sent. Try again once it reconnects.";
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct MessageSubmission => "The server's acknowledgement of a message." {
-        pub queued: bool, pub item_id: Option<String>, pub pending_id: Option<String>,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessQueueItem => "Submission waiting in the native harness queue." {
-        pub id: String, pub text: String, pub action: Option<String>,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessQueue => "Live queue and its Submit now scope." {
-        pub scope: String, pub items: Vec<HarnessQueueItem>,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct MessageSent => "A sent message and the composer state after it." {
-        pub submission: MessageSubmission, pub draft: String,
-    }
+client_records! {
+    [Clone, PartialEq, Eq] pub struct MessageSubmission { queued: bool, item_id: Option<String>, pending_id: Option<String> }
+    [Clone, PartialEq, Eq, serde::Deserialize] uniffi pub struct HarnessQueueItem { id: String, text: String, action: Option<String> }
+    [Clone, PartialEq, Eq, serde::Deserialize] uniffi pub struct HarnessQueue { scope: String, items: Vec<HarnessQueueItem> }
+    [Clone, PartialEq, Eq] pub struct MessageSent { submission: MessageSubmission, draft: String }
+    uniffi("ChangedFileSummary") pub struct ChangedFile { path: String, status: String }
 }
-
 client_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ChangedFilesUpdate => "Changed-files state for a session." {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ChangedFilesUpdate {
         Loaded(#[cfg_attr(feature = "uniffi", uniffi(name = "files"))] Vec<ChangedFile>),
         Unavailable(#[cfg_attr(feature = "uniffi", uniffi(name = "message"))] String),
     }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "ChangedFileSummary"))] pub struct ChangedFile => "One changed file." {
-        pub path: String, pub status: String,
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SendPayload {
+        Message, Mentioning { preamble: String }, NativeMessage { queue_after_turn: bool, preamble: String },
+        Skill { name: String, arguments: String }, Compact,
     }
 }
-
 enum Acknowledgement {
     Accepted(MessageSubmission),
     Denied(Option<String>),
 }
-
-fn acknowledgement(value: &Value) -> Result<Acknowledgement, String> {
-    let obj = Obj::of(value, "acknowledgement")?;
-    let queued = obj.opt_bool("queued")?.ok_or("`queued` is missing")?;
-    if obj.opt_bool("denied")? == Some(true) {
-        return Ok(Acknowledgement::Denied(obj.str("reason")?));
-    }
-    Ok(Acknowledgement::Accepted(MessageSubmission {
-        queued,
-        item_id: obj.str("item_id")?,
-        pending_id: obj.str("pending_id")?,
-    }))
-}
-
-fn message_body(text: &str, attachments: &[UploadedAttachment]) -> Value {
-    timed_message_body("message", text, attachments)
-}
-
-fn timed_message_body(kind: &str, text: &str, attachments: &[UploadedAttachment]) -> Value {
-    let mut content: Vec<Value> = attachments
-        .iter()
-        .map(|attachment| {
-            let kind = if attachment.is_image {
-                "input_image"
-            } else {
-                "input_file"
-            };
-            json!({"type": kind, "file_id": attachment.id, "filename": attachment.filename})
-        })
-        .collect();
-    if !text.trim().is_empty() {
-        content.push(json!({"type": "input_text", "text": text}));
-    }
-    json!({"type": kind, "data": {"role": "user", "content": content}})
-}
-
-fn is_harness_ack(value: &Value) -> bool {
-    value.get("acknowledged_by").and_then(Value::as_str) == Some("harness")
-}
-
-fn decode_ack(path: &str, value: &Value) -> Result<MessageSubmission, SessionError> {
-    match acknowledgement(value).map_err(uncertain_ack(path))? {
-        Acknowledgement::Accepted(submission) => Ok(submission),
-        Acknowledgement::Denied(reason) => Err(SessionError::MessageDenied { reason }),
-    }
-}
-
-fn changed_files(value: &Value) -> Result<Vec<ChangedFile>, String> {
-    let entries = match value {
-        Value::Array(entries) => entries,
-        // The server answers `{object: "list", data: [...]}`; NativeLab fixtures use `entries`.
-        Value::Object(object) => match object.get("data").or_else(|| object.get("entries")) {
-            Some(Value::Array(entries)) => entries,
-            _ => return Err("`data` is not an array".to_owned()),
-        },
-        _ => return Err("changes is not an object".to_owned()),
-    };
-    entries
-        .iter()
-        .map(|entry| {
-            let obj = Obj::of(entry, "change")?;
-            Ok(ChangedFile {
-                path: obj.req_str("path")?,
-                status: obj.str_or("status")?,
-            })
-        })
-        .collect()
-}
-
-client_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SendPayload => "What a send posts for the composer text." {
-        Message,
-        Mentioning { preamble: String },
-        NativeMessage { queue_after_turn: bool, preamble: String },
-        Skill { name: String, arguments: String },
-        Compact,
-    }
-}
-
-impl SendPayload {
-    pub(super) fn message_preamble(&self) -> Option<&str> {
-        match self {
-            Self::Message => Some(""),
-            Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } => Some(preamble),
-            Self::Skill { .. } | Self::Compact => None,
-        }
-    }
-
-    const fn is_message(&self) -> bool {
-        matches!(
-            self,
-            Self::Message | Self::Mentioning { .. } | Self::NativeMessage { .. }
-        )
-    }
-
-    fn has_preamble(&self) -> bool {
-        matches!(self, Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } if !preamble.trim().is_empty())
-    }
-
-    fn body(&self, text: &str, attachments: &[UploadedAttachment]) -> Value {
-        match self {
-            Self::Message => message_body(text, attachments),
-            Self::Mentioning { preamble } => {
-                message_body(&format!("{preamble}{text}"), attachments)
-            }
-            Self::NativeMessage {
-                queue_after_turn,
-                preamble,
-            } => {
-                let kind = if *queue_after_turn {
-                    "queue_message"
-                } else {
-                    "steer_message"
-                };
-                timed_message_body(kind, &format!("{preamble}{text}"), attachments)
-            }
-            Self::Skill { name, arguments } => json!({
-                "type": "slash_command",
-                "data": {"kind": "skill", "name": name, "arguments": arguments},
-            }),
-            Self::Compact => json!({"type": "compact", "data": {}}),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttachmentSource {
     Nothing,
     Staged,
     Held(HoldId),
 }
-
-pub(super) fn add_connection_headers(
-    connection: Option<&HostedConnection>,
-    request: &mut HttpRequest,
-) {
-    if let Some(connection) = connection {
-        if let Some(org) = connection.endpoint().databricks_org_id() {
-            request
-                .headers
-                .push(HttpHeader::new(DATABRICKS_ORG_HEADER, org));
-        }
-        request
-            .headers
-            .extend(connection.endpoint().cookie_header());
-        if let Some(authorization) = connection.authorization() {
-            request
-                .headers
-                .push(HttpHeader::new("Authorization", authorization.expose()));
-        }
-    }
-}
-
-pub(super) fn upload_request(
-    state: &State,
-    target: &UploadTarget,
-    file: &UploadFile,
-    boundary: &str,
-) -> Result<HttpRequest, UploadError> {
-    let mut request = target.request(file, boundary)?;
-    add_connection_headers(state.connection.as_ref(), &mut request);
-    let _addressing = address_built_request(state, &mut request);
-    Ok(request)
-}
-
-pub(super) fn malformed_answer(error: &ResolveError) -> SessionError {
-    malformed_detail(error.to_string())
-}
-
-pub(super) fn upload_outlived_connection() -> UploadError {
-    UploadError::Uncertain(UploadUncertainty::Transport(TransportError::Other {
-        message: "the connection ended while the upload was in flight".into(),
-    }))
-}
-
-pub(super) fn upload_failure(session_id: &str, error: UploadError) -> SessionError {
-    match error {
-        UploadError::Unreachable(error) => SessionError::Transport(error),
-        UploadError::Forbidden => SessionError::ReadOnly,
-        UploadError::Rejected { status: 404 } => SessionError::SessionNotFound {
-            session_id: session_id.to_owned(),
-        },
-        other => other.into(),
-    }
-}
-
 struct SendGate {
     operation: SubmissionOperation,
     epoch: u64,
@@ -251,164 +55,382 @@ struct SendGate {
     batch: Option<AttachmentSubmission>,
     key: DraftKey,
 }
-
-impl<T: HttpTransport> ClientCore<T> {
-    fn draft_key(&self, session_id: &str) -> Result<DraftKey, SessionError> {
-        let scope = lock(&self.state).scope()?;
-        Ok(DraftKey::new(scope, session_id))
+impl_fns! {
+    SendPayload {
+        pub(super) fn message_preamble(&self) -> Option<&str> => match self {
+            Self::Message => Some(""), Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } => Some(preamble),
+            Self::Skill { .. } | Self::Compact => None,
+        };
+        const fn is_message(&self) -> bool => matches!(self, Self::Message | Self::Mentioning { .. } | Self::NativeMessage { .. });
+        fn has_preamble(&self) -> bool => matches!(self, Self::Mentioning { preamble } | Self::NativeMessage { preamble, .. } if !preamble.trim().is_empty());
+        fn body(&self, text: &str, attachments: &[UploadedAttachment]) -> Value => match self {
+            Self::Message => message_body(text, attachments),
+            Self::Mentioning { preamble } => message_body(&format!("{preamble}{text}"), attachments),
+            Self::NativeMessage { queue_after_turn, preamble } => timed_message_body(if *queue_after_turn { "queue_message" } else { "steer_message" }, &format!("{preamble}{text}"), attachments),
+            Self::Skill { name, arguments } => json!({"type": "slash_command", "data": {"kind": "skill", "name": name, "arguments": arguments}}),
+            Self::Compact => json!({"type": "compact", "data": {}}),
+        };
     }
-
-    pub(super) async fn upload_state(
-        &self,
-        session_id: &str,
-    ) -> Result<std::sync::MutexGuard<'_, State>, SessionError> {
+}
+fns! {
+    fn acknowledgement(value: &Value) -> Result<Acknowledgement, String> => {
+        let obj = Obj::of(value, "acknowledgement")?;
+        let queued = obj.opt_bool("queued")?.ok_or("`queued` is missing")?;
+        if obj.opt_bool("denied")? == Some(true) { return Ok(Acknowledgement::Denied(obj.str("reason")?)); }
+        Ok(Acknowledgement::Accepted(MessageSubmission { queued, item_id: obj.str("item_id")?, pending_id: obj.str("pending_id")? }))
+    };
+    fn message_body(text: &str, attachments: &[UploadedAttachment]) -> Value => timed_message_body("message", text, attachments);
+    fn timed_message_body(kind: &str, text: &str, attachments: &[UploadedAttachment]) -> Value => {
+        let mut content: Vec<Value> = attachments.iter().map(|a| {
+            json!({"type": if a.is_image { "input_image" } else { "input_file" }, "file_id": a.id, "filename": a.filename})
+        }).collect();
+        if !text.trim().is_empty() { content.push(json!({"type": "input_text", "text": text})); }
+        json!({"type": kind, "data": {"role": "user", "content": content}})
+    };
+    fn is_harness_ack(value: &Value) -> bool => value.get("acknowledged_by").and_then(Value::as_str) == Some("harness");
+    fn decode_ack(path: &str, value: &Value) -> Result<MessageSubmission, SessionError> => match acknowledgement(value).map_err(uncertain_ack(path))? {
+        Acknowledgement::Accepted(submission) => Ok(submission),
+        Acknowledgement::Denied(reason) => Err(SessionError::MessageDenied { reason }),
+    };
+    fn changed_files(value: &Value) -> Result<Vec<ChangedFile>, String> => {
+        let entries = match value {
+            Value::Array(e) => e,
+            Value::Object(o) => match o.get("data").or_else(|| o.get("entries")) { Some(Value::Array(e)) => e, _ => return Err("`data` is not an array".to_owned()) },
+            _ => return Err("changes is not an object".to_owned()),
+        };
+        entries.iter().map(|e| { let o = Obj::of(e, "change")?; Ok(ChangedFile { path: o.req_str("path")?, status: o.str_or("status")? }) }).collect()
+    };
+    pub(super) fn add_connection_headers(connection: Option<&HostedConnection>, request: &mut HttpRequest) => {
+        if let Some(c) = connection {
+            if let Some(org) = c.endpoint().databricks_org_id() { request.headers.push(HttpHeader::new(DATABRICKS_ORG_HEADER, org)); }
+            request.headers.extend(c.endpoint().cookie_header());
+            if let Some(auth) = c.authorization() { request.headers.push(HttpHeader::new("Authorization", auth.expose())); }
+        }
+    };
+    pub(super) fn upload_request(state: &State, target: &UploadTarget, file: &UploadFile, boundary: &str) -> Result<HttpRequest, UploadError> => {
+        let mut request = target.request(file, boundary)?;
+        add_connection_headers(state.connection.as_ref(), &mut request);
+        let _addressing = address_built_request(state, &mut request);
+        Ok(request)
+    };
+    pub(super) fn malformed_answer(error: &ResolveError) -> SessionError => malformed_detail(error.to_string());
+    pub(super) fn upload_outlived_connection() -> UploadError =>
+        UploadError::Uncertain(UploadUncertainty::Transport(TransportError::Other { message: "the connection ended while the upload was in flight".into() }));
+    pub(super) fn upload_failure(session_id: &str, error: UploadError) -> SessionError => match error {
+        UploadError::Unreachable(e) => SessionError::Transport(e),
+        UploadError::Forbidden => SessionError::ReadOnly,
+        UploadError::Rejected { status: 404 } => SessionError::SessionNotFound { session_id: session_id.to_owned() },
+        other => other.into(),
+    };
+}
+client_methods! {
+    fn draft_key(&self, session_id: &str) -> Result<DraftKey, SessionError> => Ok(DraftKey::new(lock(&self.state).scope()?, session_id));
+    pub(super) async fn upload_state(&self, session_id: &str) -> std::sync::MutexGuard<'_, State> => {
         let epoch = lock(&self.state).epoch;
         self.resolve_session_host(session_id).await;
         let state = lock(&self.state);
-        if state.epoch != epoch || !state.is_connected() {
-            return Err(SessionError::NotConnected);
-        }
+        if state.epoch != epoch || !state.is_connected() { return Err(SessionError::NotConnected); }
         Ok(state)
-    }
-
-    pub(super) fn upload_target(
-        state: &State,
-        session_id: &str,
-    ) -> Result<(UploadTarget, bool), SessionError> {
+    };
+    pub(super) fn upload_target(state: &State, session_id: &str) -> Result<(UploadTarget, bool), SessionError> => {
         let server = state.connected.as_ref().ok_or(SessionError::NotConnected)?;
-        // The confirmed connection decides, not the host: an accounts server on 127.0.0.1 has
-        // real users, and its uploads carry the signed-in account like any other server's.
-        let local = state
-            .connection
-            .as_ref()
-            .is_some_and(HostedConnection::is_single_user);
-        let server_url = connected_base_url(&server.base_url)?;
-        Ok((
-            UploadTarget {
-                server_url,
-                session_id: session_id.to_owned(),
-                user_id: (!local).then(|| server.user_id.clone()),
-            },
-            local,
-        ))
-    }
-
-    /// The composer text the core tracks for `session_id` (empty when none was set).
-    pub fn composer_text(&self, session_id: &str) -> Result<String, SessionError> {
+        let local = state.connection.as_ref().is_some_and(HostedConnection::is_single_user);
+        Ok((UploadTarget { server_url: connected_base_url(&server.base_url)?, session_id: session_id.to_owned(), user_id: (!local).then(|| server.user_id.clone()) }, local))
+    };
+    pub fn composer_text(&self, session_id: &str) -> Result<String, SessionError> => {
         let key = self.draft_key(session_id)?;
-        Ok(lock(&self.state)
-            .composer
-            .get(&(key.scope, key.session_id))
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    /// Records the composer text for `session_id`, so a send that completes after the user kept typing does not clear the newer text.
-    pub fn update_composer(&self, session_id: &str, text: &str) -> Result<(), SessionError> {
+        Ok(lock(&self.state).composer.get(&(key.scope, key.session_id)).cloned().unwrap_or_default())
+    };
+    pub fn update_composer(&self, session_id: &str, text: &str) -> Result<(), SessionError> => {
         let key = self.draft_key(session_id)?;
-        lock(&self.state)
-            .composer
-            .insert((key.scope, key.session_id), text.to_owned());
+        lock(&self.state).composer.insert((key.scope, key.session_id), text.to_owned());
         Ok(())
-    }
-
-    /// Stages `file` in `session_id`'s attachment draft.
-    pub fn add_attachment(
-        &self,
-        session_id: &str,
-        file: UploadFile,
-    ) -> Result<DraftItemId, SessionError> {
+    };
+    pub fn add_attachment(&self, session_id: &str, file: UploadFile) -> Result<DraftItemId, SessionError> => {
         let key = self.draft_key(session_id)?;
         Ok(lock(&self.state).drafts.add(file, &key)?)
-    }
-
-    /// Removes a staged file.
-    pub fn remove_attachment(
-        &self,
-        session_id: &str,
-        item: DraftItemId,
-    ) -> Result<(), SessionError> {
+    };
+    pub fn remove_attachment(&self, session_id: &str, item: DraftItemId) -> Result<(), SessionError> => {
         let key = self.draft_key(session_id)?;
         Ok(lock(&self.state).drafts.remove(&key, item)?)
-    }
-
-    /// `session_id`'s attachment draft.
-    pub fn attachment_draft(&self, session_id: &str) -> Result<AttachmentDraft, SessionError> {
+    };
+    pub fn attachment_draft(&self, session_id: &str) -> Result<AttachmentDraft, SessionError> => {
         let key = self.draft_key(session_id)?;
         Ok(lock(&self.state).drafts.draft(&key).clone())
-    }
-
-    /// Moves `session_id`'s uploaded files out of its composer to go with a queued message; `None` when there are none.
-    pub fn hold_attachments(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<(HoldId, Vec<DraftItem>)>, SessionError> {
+    };
+    pub fn hold_attachments(&self, session_id: &str) -> Result<Option<(HoldId, Vec<DraftItem>)>, SessionError> => {
         let key = self.draft_key(session_id)?;
         let mut state = lock(&self.state);
-        let Some(hold) = state.drafts.hold(&key)? else {
-            return Ok(None);
-        };
+        let Some(hold) = state.drafts.hold(&key)? else { return Ok(None); };
         Ok(Some((hold, state.drafts.held(&key, hold)?.to_vec())))
-    }
-
-    /// Puts a queued message's files back in `session_id`'s composer.
-    pub fn restore_held_attachments(
-        &self,
-        session_id: &str,
-        hold: HoldId,
-    ) -> Result<(), SessionError> {
+    };
+    pub fn restore_held_attachments(&self, session_id: &str, hold: HoldId) -> Result<(), SessionError> => {
         let key = self.draft_key(session_id)?;
         Ok(lock(&self.state).drafts.restore(&key, hold)?)
-    }
-
-    /// Forgets a removed queued message's files.
-    pub fn discard_held_attachments(
-        &self,
-        session_id: &str,
-        hold: HoldId,
-    ) -> Result<(), SessionError> {
+    };
+    pub fn discard_held_attachments(&self, session_id: &str, hold: HoldId) -> Result<(), SessionError> => {
         let key = self.draft_key(session_id)?;
         Ok(lock(&self.state).drafts.discard(&key, hold)?)
-    }
-
-    /// Uploads one staged file to `session_id` with the multipart `boundary` (random in production).
-    pub async fn upload_attachment(
-        &self,
-        session_id: &str,
-        item: DraftItemId,
-        boundary: &str,
-    ) -> Result<UploadedAttachment, SessionError> {
-        self.upload_default(session_id, item, boundary, true).await
-    }
-
-    /// Uploads one staged file to a session this client just created, before its live stream opens (for the first message).
-    pub async fn upload_first_attachment(
-        &self,
-        session_id: &str,
-        item: DraftItemId,
-        boundary: &str,
-    ) -> Result<UploadedAttachment, SessionError> {
-        self.upload_default(session_id, item, boundary, false).await
-    }
-
-    async fn upload_default(
-        &self,
-        session_id: &str,
-        item: DraftItemId,
-        boundary: &str,
-        require_live_stream: bool,
-    ) -> Result<UploadedAttachment, SessionError> {
-        self.upload_attachment_using(
-            session_id,
-            item,
-            boundary,
-            require_live_stream,
-            |request, _| self.transport.send(request),
-        )
-        .await
-    }
-
-    /// Uploads through the supplied transport, with an attempt-scoped progress reporter.
+    };
+    pub async fn upload_attachment(&self, session_id: &str, item: DraftItemId, boundary: &str) -> UploadedAttachment => self.upload_default(session_id, item, boundary, true).await;
+    pub async fn upload_first_attachment(&self, session_id: &str, item: DraftItemId, boundary: &str) -> UploadedAttachment => self.upload_default(session_id, item, boundary, false).await;
+    async fn upload_default(&self, session_id: &str, item: DraftItemId, boundary: &str, require_live_stream: bool) -> UploadedAttachment =>
+        self.upload_attachment_using(session_id, item, boundary, require_live_stream, |r, _| self.transport.send(r)).await;
+    #[must_use] pub fn report_attachment_progress(&self, attempt: &UploadAttempt, fraction: f64) -> bool =>
+        lock(&self.state).drafts.update_progress(attempt, fraction).is_ok();
+    pub(super) fn require_sendable(&self, session_id: &str, require_live_stream: bool) -> Result<(), SessionError> => {
+        if let Some(summary) = self.cached_editable(session_id)? {
+            if summary.is_archived { return Err(SessionError::Archived); }
+            let unavailable = summary.configuration.as_ref().and_then(|c| {
+                let reason = c.execution_unavailable_reason()?;
+                (reason != HOST_OFFLINE_REASON || c.host_resumable.is_some()).then_some(reason)
+            }).filter(|_| !lock(&self.state).awaiting_first_message.contains(session_id));
+            if let Some(reason) = unavailable { return Err(SessionError::ExecutionUnavailable { reason: reason.to_owned() }); }
+        }
+        if require_live_stream && !lock(&self.state).live_sessions.contains(session_id) { return Err(SessionError::StreamNotReady); }
+        Ok(())
+    };
+    pub async fn send_message(&self, session_id: &str, text: &str) -> MessageSent =>
+        self.send_dispatched(session_id, text, &SendPayload::Message, true, AttachmentSource::Staged).await;
+    pub async fn send_message_mentioning(&self, session_id: &str, text: &str, harness: Option<&str>, paths: &[String]) -> MessageSent =>
+        self.send_dispatched(session_id, text, &SendPayload::Mentioning { preamble: crate::mentions::mention_preamble(harness, paths) }, true, AttachmentSource::Staged).await;
+    pub async fn send_queued_message(&self, session_id: &str, text: &str, hold: Option<HoldId>, harness: Option<&str>, paths: &[String]) -> MessageSent => {
+        let payload = if paths.is_empty() { SendPayload::Message } else { SendPayload::Mentioning { preamble: crate::mentions::mention_preamble(harness, paths) } };
+        self.send_dispatched(session_id, text, &payload, true, hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held)).await
+    };
+    pub async fn harness_queue(&self, session_id: &str) -> Option<HarnessQueue> => {
+        let path = session_path(session_id, "/native_queue")?;
+        let value = match self.get_json(&path, &[]).await {
+            Err(SessionError::HttpStatus { status: 404 | 405 }) => {
+                let value = self.get_json(&session_path(session_id, "")?, &[("include_items", "false".to_owned())]).await?;
+                let items = value.get("pending_inputs").and_then(Value::as_array).into_iter().flatten().map(|input| {
+                    let input: omnigent_protocol::sessions::PendingInput = serde_json::from_value(input.clone()).map_err(|e| malformed_detail(e.to_string()))?;
+                    let text = omnigent_protocol::content::visible_text(&input.content);
+                    Ok(HarnessQueueItem { id: input.pending_id, text: if text.is_empty() { "Attachment".to_owned() } else { text }, action: None })
+                }).collect::<Result<_, SessionError>>()?;
+                return Ok(Some(HarnessQueue { scope: "pending".to_owned(), items }));
+            }
+            read => read?,
+        };
+        if !is_harness_ack(&value) { return Ok(None); }
+        serde_json::from_value(value).map(Some).map_err(|e| malformed_detail(e.to_string()))
+    };
+    pub async fn start_harness_queue(&self, session_id: &str, action: &str) -> () => {
+        validate_identifier(action)?;
+        let reply = self.write_json("POST", &session_path(session_id, &format!("/native_queue/{action}"))?, &json!({})).await?;
+        if !is_harness_ack(&reply) { return Err(malformed_detail("The host did not confirm the queue action.")); }
+        Ok(())
+    };
+    pub async fn native_submission_modes(&self, session_id: &str) -> (bool, bool) => {
+        let path = session_path(session_id, "/native_submission_modes")?;
+        let value = match self.get_json(&path, &[]).await { Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)), read => read? };
+        if !is_harness_ack(&value) { return Ok((false, false)); }
+        let modes = value.get("modes").and_then(Value::as_array).ok_or_else(|| malformed(&path)("expected an array of submission modes".into()))?;
+        Ok((modes.iter().any(|v| v == "queue"), modes.iter().any(|v| v == "steer")))
+    };
+    pub async fn submit_native_message(&self, session_id: &str, text: &str, hold: Option<HoldId>, harness: Option<&str>, paths: &[String], queue_after_turn: bool) -> MessageSent => {
+        let payload = SendPayload::NativeMessage { queue_after_turn, preamble: crate::mentions::mention_preamble(harness, paths) };
+        self.send_dispatched(session_id, text, &payload, true, hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held)).await
+    };
+    pub async fn send_command(&self, session_id: &str, text: &str, payload: SendPayload) -> MessageSent =>
+        self.send_dispatched(session_id, text, &payload, true, AttachmentSource::Staged).await;
+    pub dispatched send_workflow_run_message(&self, session_id: &str, workflow_run_id: &str, text: &str) -> MessageSubmission => {
+        let path = session_path(session_id, "/events")?;
+        validate_identifier(workflow_run_id)?;
+        let mut body = message_body(text, &[]);
+        if let Some(event) = body.as_object_mut() { event.insert("workflow_run_id".to_owned(), json!(workflow_run_id)); }
+        decode_ack(&path, &self.write_json("POST", &path, &body).await.map_err(refused_write(session_id))?)
+    };
+    pub async fn send_reply(&self, session_id: &str, text: &str) -> MessageSent =>
+        self.send_dispatched(session_id, text, &SendPayload::Message, false, AttachmentSource::Nothing).await.map_err(|e| match e {
+            SessionError::HostOffline { .. } => SessionError::HostOffline { message: HOST_OFFLINE_REPLY.to_owned() },
+            other => other,
+        });
+    async fn send_dispatched(&self, session_id: &str, text: &str, payload: &SendPayload, require_live_stream: bool, attachments: AttachmentSource) -> MessageSent =>
+        dispatch!(self, self.send_payload(session_id, text, payload, require_live_stream, attachments).await);
+    pub(crate) async fn send(&self, session_id: &str, text: &str, require_live_stream: bool) -> MessageSent =>
+        self.send_payload(session_id, text, &SendPayload::Message, require_live_stream, AttachmentSource::Staged).await;
+    async fn send_payload(&self, session_id: &str, text: &str, payload: &SendPayload, require_live_stream: bool, attachments: AttachmentSource) -> MessageSent => {
+        let gate = self.begin_send(session_id, text, payload, attachments)?;
+        let expectation = gate.confirmed.is_none().then(|| self.expect_turn(session_id, &gate.payload)).flatten();
+        let mut result = match &gate.confirmed {
+            Some(c) => Ok(c.clone()),
+            None => self.deliver(session_id, text, &gate, require_live_stream).await,
+        };
+        let uncertain = result.as_ref().is_err_and(|e| e.submission_outcome() == SubmissionOutcome::Uncertain);
+        if uncertain && gate.stable_id.is_some() && lock(&self.state).request_send_history(&gate.key) {
+            let _verification = self.conversation(session_id, super::sessions::DEFAULT_PAGE_LIMIT).await;
+        }
+        let mut state = lock(&self.state);
+        if (uncertain || gate.reviewed_retry) && let Some(confirmed) = state.send_receipts.get(&gate.key).and_then(|r| r.confirmed.clone()) {
+            state.awaiting_first_message.remove(session_id);
+            result = Ok(confirmed);
+        }
+        let outcome = match &result { Ok(_) => SubmissionOutcome::Accepted, Err(e) => e.submission_outcome() };
+        let keep_reviewed = gate.reviewed_retry && result.as_ref().is_err_and(|e| !matches!(e, SessionError::Rejected { .. } | SessionError::MessageDenied { .. }));
+        if outcome != SubmissionOutcome::Uncertain && !keep_reviewed { state.send_receipts.remove(&gate.key); }
+        if let Some(exp) = expectation.filter(|_| outcome != SubmissionOutcome::Accepted) { state.end_turn_expectation(session_id, exp); }
+        let current = state.composer.get(&(gate.key.scope.clone(), gate.key.session_id.clone())).cloned().unwrap_or_else(|| text.to_owned());
+        let resolution = state.ledger.complete(&gate.operation, outcome, &current)?;
+        if let Some(batch) = &gate.batch { state.drafts.finish_submission(batch, outcome)?; }
+        if outcome != SubmissionOutcome::Rejected { state.request_rehydration(session_id); }
+        let submission = result?;
+        state.composer.insert((gate.key.scope.clone(), gate.key.session_id.clone()), resolution.draft.clone());
+        Ok(MessageSent { submission, draft: resolution.draft })
+    };
+    fn begin_send(&self, session_id: &str, text: &str, payload: &SendPayload, attachments: AttachmentSource) -> Result<SendGate, SessionError> => {
+        validate_identifier(session_id)?;
+        let mut state = lock(&self.state);
+        let key = DraftKey::new(state.scope()?, session_id);
+        let has_attachments = match attachments {
+            AttachmentSource::Nothing => false,
+            AttachmentSource::Staged => state.drafts.draft(&key).has_attachments(),
+            AttachmentSource::Held(hold) => !state.drafts.held(&key, hold)?.is_empty(),
+        };
+        if text.trim().is_empty() && !has_attachments && !payload.has_preamble() { return Err(SessionError::EmptyMessage); }
+        if has_attachments && (!payload.is_message() || (attachments == AttachmentSource::Staged && !state.drafts.can_submit(&key))) {
+            return Err(DraftError::NotReady.into());
+        }
+        let operation = state.ledger.begin(&key.scope, session_id, text)?;
+        let captured = match attachments {
+            _ if !has_attachments => Ok(None),
+            AttachmentSource::Held(hold) => state.drafts.begin_held_submission(&key, hold).map(Some),
+            _ => state.drafts.begin_submission(&key).map(Some),
+        };
+        let batch = match captured {
+            Ok(b) => b,
+            Err(e) => { state.ledger.complete(&operation, SubmissionOutcome::Rejected, text)?; return Err(e.into()); }
+        };
+        let (mut reviewed_retry, mut confirmed, mut effective_payload) = (false, None, payload.clone());
+        let stable_id = if let Some(r) = state.send_receipts.get_mut(&key) && let Some(orig) = r.matching_native_payload(text, payload, batch.as_ref()) {
+            reviewed_retry = true;
+            effective_payload.clone_from(orig);
+            confirmed.clone_from(&r.confirmed);
+            r.batch.clone_from(&batch);
+            Some(r.stable_id.clone())
+        } else {
+            state.send_receipts.remove(&key);
+            self.submission_seed.filter(|_| payload.is_message()).map(|seed| {
+                let id = format!("{seed:016x}{:016x}", operation.id().get());
+                state.send_receipts.insert(key.clone(), SendReceipt::new(session_id, id.clone(), text, payload, batch.clone()));
+                id
+            })
+        };
+        Ok(SendGate { operation, epoch: state.epoch, payload: effective_payload, stable_id, reviewed_retry, confirmed, batch, key })
+    };
+    fn expect_turn(&self, session_id: &str, payload: &SendPayload) -> Option<u64> => {
+        if matches!(payload, SendPayload::Compact | SendPayload::NativeMessage { queue_after_turn: true, .. }) { return None; }
+        let expectation = {
+            let mut state = lock(&self.state);
+            state.turn_expectations += 1;
+            let exp = state.turn_expectations;
+            state.events.push(ClientEvent::TurnExpected { session_id: session_id.to_owned(), expectation: exp });
+            exp
+        };
+        self.dispatch();
+        Some(expectation)
+    };
+    async fn deliver(&self, session_id: &str, text: &str, gate: &SendGate, require_live_stream: bool) -> MessageSubmission => {
+        let attachments = gate.batch.as_ref().map(|b| b.attachments().to_vec()).unwrap_or_default();
+        let (target, local) = Self::upload_target(&lock(&self.state), session_id)?;
+        target.validate_message_attachments(&attachments, local)?;
+        self.post_message(session_id, text, &gate.payload, &attachments, require_live_stream, gate.stable_id.as_deref().map(|id| (id, gate.epoch))).await
+    };
+    pub(super) async fn post_message(&self, session_id: &str, text: &str, payload: &SendPayload, attachments: &[UploadedAttachment], require_live_stream: bool, identity: Option<(&str, u64)>) -> MessageSubmission => {
+        self.require_sendable(session_id, require_live_stream)?;
+        let path = format!("/v1/sessions/{session_id}/events");
+        let mut body = payload.body(text, attachments);
+        if let Some((stable_id, _)) = identity && let Some(data) = body.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert("stable_id".to_owned(), Value::from(stable_id));
+        }
+        let mut prepared = self.prepare("POST", &path, &[], Some(&body))?;
+        if identity.is_some_and(|(_, epoch)| epoch != prepared.epoch) { return Err(SessionError::NotConnected); }
+        if payload.is_message() { prepared.request.headers.push(HttpHeader::new(HOST_OFFLINE_HOLD_HEADER, "on")); }
+        let response = self.write(prepared).await.map_err(refused_write(session_id))?;
+        let value = super::requests::acknowledgement(&path, &response)?;
+        let submission = decode_ack(&path, &value)?;
+        if matches!(payload, SendPayload::NativeMessage { .. }) && (!submission.queued || !is_harness_ack(&value)) {
+            return Err(uncertain("The harness has not confirmed this submission."));
+        }
+        if payload.is_message() { lock(&self.state).awaiting_first_message.remove(session_id); }
+        Ok(submission)
+    };
+    pub fn acknowledge_uncertain_send(&self, session_id: &str) -> Result<bool, SessionError> => {
+        let key = self.draft_key(session_id)?;
+        let mut state = lock(&self.state);
+        let (att, msg) = (state.drafts.acknowledge_uncertainty(&key), state.ledger.acknowledge_uncertainty(&key.scope, session_id));
+        if msg && state.send_receipts.get(&key).is_none_or(|r| !r.is_native()) { state.send_receipts.remove(&key); }
+        Ok(att || msg)
+    };
+    pub fn is_send_blocked(&self, session_id: &str) -> Result<bool, SessionError> => {
+        let key = self.draft_key(session_id)?;
+        Ok(lock(&self.state).ledger.is_blocked(&key.scope, session_id))
+    };
+    pub(super) async fn post_session_event(&self, session_id: &str, kind: &str) -> HttpResponse => {
+        self.cached_editable(session_id)?;
+        let path = format!("/v1/sessions/{session_id}/events");
+        let response = self.write(self.prepare("POST", &path, &[], Some(&json!({"type": kind, "data": {}})))?).await.map_err(refused_write(session_id))?;
+        lock(&self.state).request_rehydration(session_id);
+        Ok(response)
+    };
+    pub async fn interrupt(&self, session_id: &str) -> () => dispatch!(self, self.post_session_event(session_id, "interrupt").await).map(drop);
+    pub dispatched resolve_decision(&self, session_id: &str, decision_id: &str, response: &DecisionResponse) -> () => {
+        validate_identifier(decision_id)?;
+        let (decoded, epoch) = self.fetch_snapshot(session_id).await?;
+        if lock(&self.state).accept_projection(&decoded.projection, epoch)?.is_read_only { return Err(SessionError::ReadOnly); }
+        let decision = decoded.snapshot.pending_elicitations.iter().find(|r| r.elicitation_id == decision_id)
+            .map(|r| Decision::from_request(r, session_id))
+            .ok_or_else(|| DecisionError::NotFound { decision_id: decision_id.to_owned() })?;
+        let request = decision.resolve_request(response)?;
+        if request.session_id != session_id {
+            self.cached_editable(&request.session_id)?;
+            lock(&self.state).routing.record_ancestor(&request.session_id, session_id);
+        }
+        let body = request.body(ResolveRoute::Dedicated).map_err(|e| malformed_answer(&e))?;
+        let path = format!("/v1/sessions/{}/elicitations/{}/resolve", request.session_id, request.elicitation_id);
+        self.write(self.prepare("POST", &path, &[], Some(&body))?).await.map_err(refused_write(&request.session_id))?;
+        let mut state = lock(&self.state);
+        state.request_rehydration(session_id);
+        if request.session_id != session_id { state.request_rehydration(&request.session_id); }
+        Ok(())
+    };
+    pub async fn pending_decisions(&self, session_id: &str) -> Vec<Decision> => dispatch!(self, self.fetch_snapshot(session_id).await.map(|(d, _)| {
+        d.snapshot.pending_elicitations.iter().map(|r| Decision::from_request(r, session_id)).collect()
+    }));
+    pub async fn invalidate_changed_files(&self, session_id: &str, environment_id: &str) -> raw () => dispatch!(self, { self.load_changed_files(session_id, environment_id).await; });
+    pub(super) async fn load_changed_files(&self, session_id: &str, environment_id: &str) -> raw Option<ChangedFilesUpdate> => {
+        let key = (session_id.to_owned(), environment_id.to_owned());
+        let connection_epoch = {
+            let mut state = lock(&self.state);
+            if !state.live_sessions.contains(session_id) { return None; }
+            let fetch = state.changed_files.entry(key.clone()).or_default();
+            fetch.epoch = fetch.epoch.wrapping_add(1);
+            if fetch.in_flight { return None; }
+            fetch.in_flight = true;
+            state.epoch
+        };
+        loop {
+            let started = lock(&self.state).changed_files.get(&key).map_or(0, |f| f.epoch);
+            let update = match self.fetch_changed_files(session_id, environment_id).await {
+                Ok(files) => ChangedFilesUpdate::Loaded(files),
+                Err(error) => ChangedFilesUpdate::Unavailable(format!("Changed files unavailable: {error}")),
+            };
+            let mut state = lock(&self.state);
+            if state.epoch != connection_epoch || !state.live_sessions.contains(session_id) { state.changed_files.remove(&key); return None; }
+            let fetch = state.changed_files.entry(key.clone()).or_default();
+            if fetch.epoch != started { continue; }
+            *fetch = ChangedFilesFetch { epoch: fetch.epoch, in_flight: false };
+            state.events.push(ClientEvent::ChangedFiles { session_id: session_id.to_owned(), environment_id: environment_id.to_owned(), update: update.clone() });
+            return Some(update);
+        }
+    };
+    async fn fetch_changed_files(&self, session_id: &str, environment_id: &str) -> Vec<ChangedFile> => {
+        validate_identifier(environment_id)?;
+        let path = session_path(session_id, &format!("/resources/environments/{environment_id}/changes"))?;
+        changed_files(&self.get_json(&path, &[]).await?).map_err(malformed(&path))
+    };
+}
+impl<T: HttpTransport> ClientCore<T> {
     pub async fn upload_attachment_using<
         F: Future<Output = Result<HttpResponse, TransportError>>,
     >(
@@ -430,15 +452,15 @@ impl<T: HttpTransport> ClientCore<T> {
                 .draft(&key)
                 .items()
                 .iter()
-                .find(|candidate| candidate.id() == item)
-                .map(|candidate| candidate.file().clone())
+                .find(|c| c.id() == item)
+                .map(|c| c.file().clone())
                 .ok_or(DraftError::UnknownItem)?;
             let attempt = state.drafts.begin_upload(&key, item)?;
             let request = match upload_request(&state, &target, &file, boundary) {
-                Ok(request) => request,
-                Err(error) => {
-                    state.drafts.finish_upload(&attempt, Err(error.clone()))?;
-                    return Err(error.into());
+                Ok(r) => r,
+                Err(e) => {
+                    state.drafts.finish_upload(&attempt, Err(e.clone()))?;
+                    return Err(e.into());
                 }
             };
             (attempt, file, target, request, state.epoch)
@@ -456,751 +478,13 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         drop(state);
         self.dispatch();
-        mapped.map_err(|error| upload_failure(session_id, error))
-    }
-
-    /// Applies a progress callback only while its original request owns the item.
-    #[must_use]
-    pub fn report_attachment_progress(&self, attempt: &UploadAttempt, fraction: f64) -> bool {
-        lock(&self.state)
-            .drafts
-            .update_progress(attempt, fraction)
-            .is_ok()
-    }
-
-    pub(super) fn require_sendable(
-        &self,
-        session_id: &str,
-        require_live_stream: bool,
-    ) -> Result<(), SessionError> {
-        if let Some(summary) = self.cached_editable(session_id)? {
-            if summary.is_archived {
-                return Err(SessionError::Archived);
-            }
-            // Only a full read says whether an offline host can be woken: a row that never
-            // had one leaves an offline host to the server.
-            let unavailable = summary.configuration.as_ref().and_then(|configuration| {
-                let reason = configuration.execution_unavailable_reason()?;
-                (reason != HOST_OFFLINE_REASON || configuration.host_resumable.is_some())
-                    .then_some(reason)
-            });
-            // A session created here sends its first message before its machine is known to be
-            // up: a new sandbox has no host until it starts, and the server holds the message.
-            let unavailable = unavailable.filter(|_| {
-                !lock(&self.state)
-                    .awaiting_first_message
-                    .contains(session_id)
-            });
-            if let Some(reason) = unavailable {
-                return Err(SessionError::ExecutionUnavailable {
-                    reason: reason.to_owned(),
-                });
-            }
-        }
-        if require_live_stream && !lock(&self.state).live_sessions.contains(session_id) {
-            return Err(SessionError::StreamNotReady);
-        }
-        Ok(())
-    }
-
-    /// Sends `text` and every uploaded attachment staged for `session_id`, through the full send gate (see the [module docs](self)).
-    pub async fn send_message(
-        &self,
-        session_id: &str,
-        text: &str,
-    ) -> Result<MessageSent, SessionError> {
-        self.send_dispatched(
-            session_id,
-            text,
-            &SendPayload::Message,
-            true,
-            AttachmentSource::Staged,
-        )
-        .await
-    }
-
-    /// Sends `text` with the `@`-tagged workspace `paths` as marker lines ahead of it, through the same gate as [`Self::send_message`].
-    pub async fn send_message_mentioning(
-        &self,
-        session_id: &str,
-        text: &str,
-        harness: Option<&str>,
-        paths: &[String],
-    ) -> Result<MessageSent, SessionError> {
-        let payload = SendPayload::Mentioning {
-            preamble: crate::mentions::mention_preamble(harness, paths),
-        };
-        self.send_dispatched(session_id, text, &payload, true, AttachmentSource::Staged)
-            .await
-    }
-
-    /// Sends a queued message: `text` with the files of `hold` (none when `None`) and the `@`-tagged `paths` ahead of it, through the same gate as [`Self::send_message`].
-    pub async fn send_queued_message(
-        &self,
-        session_id: &str,
-        text: &str,
-        hold: Option<HoldId>,
-        harness: Option<&str>,
-        paths: &[String],
-    ) -> Result<MessageSent, SessionError> {
-        let payload = if paths.is_empty() {
-            SendPayload::Message
-        } else {
-            SendPayload::Mentioning {
-                preamble: crate::mentions::mention_preamble(harness, paths),
-            }
-        };
-        let attachments = hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held);
-        self.send_dispatched(session_id, text, &payload, true, attachments)
-            .await
-    }
-
-    /// Reads waiting submissions from the live native harness.
-    pub async fn harness_queue(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<HarnessQueue>, SessionError> {
-        let path = session_path(session_id, "/native_queue")?;
-        let value = match self.get_json(&path, &[]).await {
-            Err(SessionError::HttpStatus { status: 404 | 405 }) => {
-                let value = self
-                    .get_json(
-                        &session_path(session_id, "")?,
-                        &[("include_items", "false".to_owned())],
-                    )
-                    .await?;
-                let items = value
-                    .get("pending_inputs")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|input| {
-                        let input: omnigent_protocol::sessions::PendingInput =
-                            serde_json::from_value(input.clone())
-                                .map_err(|err| malformed_detail(err.to_string()))?;
-                        let text = omnigent_protocol::content::visible_text(&input.content);
-                        Ok(HarnessQueueItem {
-                            id: input.pending_id,
-                            text: if text.is_empty() {
-                                "Attachment".to_owned()
-                            } else {
-                                text
-                            },
-                            action: None,
-                        })
-                    })
-                    .collect::<Result<_, SessionError>>()?;
-                return Ok(Some(HarnessQueue {
-                    scope: "pending".to_owned(),
-                    items,
-                }));
-            }
-            read => read?,
-        };
-        if !is_harness_ack(&value) {
-            return Ok(None);
-        }
-        serde_json::from_value(value)
-            .map(Some)
-            .map_err(|err| malformed_detail(err.to_string()))
-    }
-
-    /// Advances an already admitted submission without posting its contents again.
-    pub async fn start_harness_queue(
-        &self,
-        session_id: &str,
-        action: &str,
-    ) -> Result<(), SessionError> {
-        validate_identifier(action)?;
-        let path = session_path(session_id, &format!("/native_queue/{action}"))?;
-        let reply = self.write_json("POST", &path, &json!({})).await?;
-        if !is_harness_ack(&reply) {
-            return Err(malformed_detail(
-                "The host did not confirm the queue action.",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Reads the live harness's explicit queue and steer capabilities.
-    pub async fn native_submission_modes(
-        &self,
-        session_id: &str,
-    ) -> Result<(bool, bool), SessionError> {
-        let path = session_path(session_id, "/native_submission_modes")?;
-        // A session may support native input before the server-wide event list is refreshed.
-        let value = match self.get_json(&path, &[]).await {
-            Err(SessionError::HttpStatus { status: 404 | 405 }) => return Ok((false, false)),
-            read => read?,
-        };
-        if !is_harness_ack(&value) {
-            return Ok((false, false));
-        }
-        let modes = value
-            .get("modes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| malformed(&path)("expected an array of submission modes".into()))?;
-        Ok((
-            modes.iter().any(|v| v == "queue"),
-            modes.iter().any(|v| v == "steer"),
-        ))
-    }
-
-    /// Submits a queued composer's contents directly with a harness-native timing choice.
-    pub async fn submit_native_message(
-        &self,
-        session_id: &str,
-        text: &str,
-        hold: Option<HoldId>,
-        harness: Option<&str>,
-        paths: &[String],
-        queue_after_turn: bool,
-    ) -> Result<MessageSent, SessionError> {
-        let payload = SendPayload::NativeMessage {
-            queue_after_turn,
-            preamble: crate::mentions::mention_preamble(harness, paths),
-        };
-        let attachments = hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held);
-        self.send_dispatched(session_id, text, &payload, true, attachments)
-            .await
-    }
-
-    /// Sends the composer `text` as `payload` through the same gate as [`Self::send_message`].
-    pub async fn send_command(
-        &self,
-        session_id: &str,
-        text: &str,
-        payload: SendPayload,
-    ) -> Result<MessageSent, SessionError> {
-        self.send_dispatched(session_id, text, &payload, true, AttachmentSource::Staged)
-            .await
-    }
-
-    /// Sends `text` to a workflow run's session from a page other than its chat, such as Stop or Continue on a run's row.
-    pub async fn send_workflow_run_message(
-        &self,
-        session_id: &str,
-        workflow_run_id: &str,
-        text: &str,
-    ) -> Result<MessageSubmission, SessionError> {
-        dispatched!(self, {
-            let path = session_path(session_id, "/events")?;
-            validate_identifier(workflow_run_id)?;
-            let mut body = message_body(text, &[]);
-            if let Some(event) = body.as_object_mut() {
-                event.insert("workflow_run_id".to_owned(), json!(workflow_run_id));
-            }
-            let value = self
-                .write_json("POST", &path, &body)
-                .await
-                .map_err(refused_write(session_id))?;
-            decode_ack(&path, &value)
-        })
-    }
-
-    /// Sends `text` alone to a session that is not open here (the Inbox's reply): the same ledger and cached-row check as [`Self::send_message`], without the live-stream requirement and without the composer's staged attachments.
-    pub async fn send_reply(
-        &self,
-        session_id: &str,
-        text: &str,
-    ) -> Result<MessageSent, SessionError> {
-        self.send_dispatched(
-            session_id,
-            text,
-            &SendPayload::Message,
-            false,
-            AttachmentSource::Nothing,
-        )
-        .await
-        .map_err(|error| match error {
-            // The Inbox keeps the reply in its field rather than holding it for the host.
-            SessionError::HostOffline { .. } => SessionError::HostOffline {
-                message: HOST_OFFLINE_REPLY.to_owned(),
-            },
-            other => other,
-        })
-    }
-
-    async fn send_dispatched(
-        &self,
-        session_id: &str,
-        text: &str,
-        payload: &SendPayload,
-        require_live_stream: bool,
-        attachments: AttachmentSource,
-    ) -> Result<MessageSent, SessionError> {
-        dispatch!(
-            self,
-            self.send_payload(session_id, text, payload, require_live_stream, attachments)
-                .await
-        )
-    }
-
-    pub(crate) async fn send(
-        &self,
-        session_id: &str,
-        text: &str,
-        require_live_stream: bool,
-    ) -> Result<MessageSent, SessionError> {
-        self.send_payload(
-            session_id,
-            text,
-            &SendPayload::Message,
-            require_live_stream,
-            AttachmentSource::Staged,
-        )
-        .await
-    }
-
-    async fn send_payload(
-        &self,
-        session_id: &str,
-        text: &str,
-        payload: &SendPayload,
-        require_live_stream: bool,
-        attachments: AttachmentSource,
-    ) -> Result<MessageSent, SessionError> {
-        let gate = self.begin_send(session_id, text, payload, attachments)?;
-        let expectation = gate
-            .confirmed
-            .is_none()
-            .then(|| self.expect_turn(session_id, &gate.payload))
-            .flatten();
-        let mut result = match &gate.confirmed {
-            Some(confirmed) => Ok(confirmed.clone()),
-            None => {
-                self.deliver(session_id, text, &gate, require_live_stream)
-                    .await
-            }
-        };
-        let uncertain = result
-            .as_ref()
-            .is_err_and(|error| error.submission_outcome() == SubmissionOutcome::Uncertain);
-        if uncertain
-            && gate.stable_id.is_some()
-            && lock(&self.state).request_send_history(&gate.key)
-        {
-            // A failed receipt read leaves the original POST error and its review flow intact.
-            let _verification = self
-                .conversation(session_id, super::sessions::DEFAULT_PAGE_LIMIT)
-                .await;
-        }
-        let mut state = lock(&self.state);
-        if (uncertain || gate.reviewed_retry)
-            && let Some(confirmed) = state
-                .send_receipts
-                .get(&gate.key)
-                .and_then(|receipt| receipt.confirmed.clone())
-        {
-            state.awaiting_first_message.remove(session_id);
-            result = Ok(confirmed);
-        }
-        let outcome = match &result {
-            Ok(_) => SubmissionOutcome::Accepted,
-            Err(error) => error.submission_outcome(),
-        };
-        // A retry blocked locally cannot resolve the original unknown delivery.
-        let keep_reviewed = gate.reviewed_retry
-            && result.as_ref().is_err_and(|error| {
-                !matches!(
-                    error,
-                    SessionError::Rejected { .. } | SessionError::MessageDenied { .. }
-                )
-            });
-        if outcome != SubmissionOutcome::Uncertain && !keep_reviewed {
-            state.send_receipts.remove(&gate.key);
-        }
-        if let Some(expectation) = expectation.filter(|_| outcome != SubmissionOutcome::Accepted) {
-            state.end_turn_expectation(session_id, expectation);
-        }
-        let current = state
-            .composer
-            .get(&(gate.key.scope.clone(), gate.key.session_id.clone()))
-            .cloned()
-            .unwrap_or_else(|| text.to_owned());
-        let resolution = state.ledger.complete(&gate.operation, outcome, &current)?;
-        if let Some(batch) = &gate.batch {
-            state.drafts.finish_submission(batch, outcome)?;
-        }
-        if outcome != SubmissionOutcome::Rejected {
-            state.request_rehydration(session_id);
-        }
-        let submission = result?;
-        state.composer.insert(
-            (gate.key.scope.clone(), gate.key.session_id.clone()),
-            resolution.draft.clone(),
-        );
-        Ok(MessageSent {
-            submission,
-            draft: resolution.draft,
-        })
-    }
-
-    fn begin_send(
-        &self,
-        session_id: &str,
-        text: &str,
-        payload: &SendPayload,
-        attachments: AttachmentSource,
-    ) -> Result<SendGate, SessionError> {
-        validate_identifier(session_id)?;
-        let mut state = lock(&self.state);
-        let key = DraftKey::new(state.scope()?, session_id);
-        let has_attachments = match attachments {
-            AttachmentSource::Nothing => false,
-            AttachmentSource::Staged => state.drafts.draft(&key).has_attachments(),
-            AttachmentSource::Held(hold) => !state.drafts.held(&key, hold)?.is_empty(),
-        };
-        if text.trim().is_empty() && !has_attachments && !payload.has_preamble() {
-            return Err(SessionError::EmptyMessage);
-        }
-        if has_attachments && !payload.is_message() {
-            return Err(DraftError::NotReady.into());
-        }
-        if attachments == AttachmentSource::Staged
-            && has_attachments
-            && !state.drafts.can_submit(&key)
-        {
-            return Err(DraftError::NotReady.into());
-        }
-        let operation = state.ledger.begin(&key.scope, session_id, text)?;
-        let captured = match attachments {
-            _ if !has_attachments => Ok(None),
-            AttachmentSource::Held(hold) => {
-                state.drafts.begin_held_submission(&key, hold).map(Some)
-            }
-            _ => state.drafts.begin_submission(&key).map(Some),
-        };
-        let batch = match captured {
-            Ok(batch) => batch,
-            Err(error) => {
-                state
-                    .ledger
-                    .complete(&operation, SubmissionOutcome::Rejected, text)?;
-                return Err(error.into());
-            }
-        };
-        let mut reviewed_retry = false;
-        let mut confirmed = None;
-        let mut effective_payload = payload.clone();
-        let stable_id = if let Some(receipt) = state.send_receipts.get_mut(&key)
-            && let Some(original) = receipt.matching_native_payload(text, payload, batch.as_ref())
-        {
-            reviewed_retry = true;
-            effective_payload.clone_from(original);
-            confirmed.clone_from(&receipt.confirmed);
-            receipt.batch.clone_from(&batch);
-            Some(receipt.stable_id.clone())
-        } else {
-            state.send_receipts.remove(&key);
-            self.submission_seed
-                .filter(|_| payload.is_message())
-                .map(|seed| {
-                    let id = format!("{seed:016x}{:016x}", operation.id().get());
-                    state.send_receipts.insert(
-                        key.clone(),
-                        SendReceipt::new(session_id, id.clone(), text, payload, batch.clone()),
-                    );
-                    id
-                })
-        };
-        Ok(SendGate {
-            operation,
-            epoch: state.epoch,
-            payload: effective_payload,
-            stable_id,
-            reviewed_retry,
-            confirmed,
-            batch,
-            key,
-        })
-    }
-
-    fn expect_turn(&self, session_id: &str, payload: &SendPayload) -> Option<u64> {
-        if matches!(
-            payload,
-            SendPayload::Compact
-                | SendPayload::NativeMessage {
-                    queue_after_turn: true,
-                    ..
-                }
-        ) {
-            return None;
-        }
-        let expectation = {
-            let mut state = lock(&self.state);
-            state.turn_expectations += 1;
-            let expectation = state.turn_expectations;
-            state.events.push(ClientEvent::TurnExpected {
-                session_id: session_id.to_owned(),
-                expectation,
-            });
-            expectation
-        };
-        self.dispatch();
-        Some(expectation)
-    }
-
-    async fn deliver(
-        &self,
-        session_id: &str,
-        text: &str,
-        gate: &SendGate,
-        require_live_stream: bool,
-    ) -> Result<MessageSubmission, SessionError> {
-        let attachments = gate
-            .batch
-            .as_ref()
-            .map(|batch| batch.attachments().to_vec())
-            .unwrap_or_default();
-        let (target, local) = Self::upload_target(&lock(&self.state), session_id)?;
-        target.validate_message_attachments(&attachments, local)?;
-        self.post_message(
-            session_id,
-            text,
-            &gate.payload,
-            &attachments,
-            require_live_stream,
-            gate.stable_id.as_deref().map(|id| (id, gate.epoch)),
-        )
-        .await
-    }
-
-    pub(super) async fn post_message(
-        &self,
-        session_id: &str,
-        text: &str,
-        payload: &SendPayload,
-        attachments: &[UploadedAttachment],
-        require_live_stream: bool,
-        identity: Option<(&str, u64)>,
-    ) -> Result<MessageSubmission, SessionError> {
-        self.require_sendable(session_id, require_live_stream)?;
-        let path = format!("/v1/sessions/{session_id}/events");
-        let mut body = payload.body(text, attachments);
-        if let Some((stable_id, _)) = identity
-            && let Some(data) = body.get_mut("data").and_then(Value::as_object_mut)
-        {
-            data.insert("stable_id".to_owned(), Value::from(stable_id));
-        }
-        let mut prepared = self.prepare("POST", &path, &[], Some(&body))?;
-        if identity.is_some_and(|(_, epoch)| epoch != prepared.epoch) {
-            return Err(SessionError::NotConnected);
-        }
-        if payload.is_message() {
-            // The caller keeps a message refused for an offline host, so none is recorded.
-            prepared
-                .request
-                .headers
-                .push(HttpHeader::new(HOST_OFFLINE_HOLD_HEADER, "on"));
-        }
-        let response = self
-            .write(prepared)
-            .await
-            .map_err(refused_write(session_id))?;
-        let value = super::requests::acknowledgement(&path, &response)?;
-        let submission = decode_ack(&path, &value)?;
-        if matches!(payload, SendPayload::NativeMessage { .. })
-            && (!submission.queued || !is_harness_ack(&value))
-        {
-            return Err(uncertain("The harness has not confirmed this submission."));
-        }
-        if payload.is_message() {
-            lock(&self.state).awaiting_first_message.remove(session_id);
-        }
-        Ok(submission)
-    }
-
-    /// Records that the user reviewed the uncertain send to `session_id`, unblocking the next one.
-    pub fn acknowledge_uncertain_send(&self, session_id: &str) -> Result<bool, SessionError> {
-        let key = self.draft_key(session_id)?;
-        let mut state = lock(&self.state);
-        let attachments = state.drafts.acknowledge_uncertainty(&key);
-        let message = state.ledger.acknowledge_uncertainty(&key.scope, session_id);
-        // The ledger unlocks manual retries. A native retry keeps its original mode and id.
-        if message
-            && state
-                .send_receipts
-                .get(&key)
-                .is_none_or(|receipt| !receipt.is_native())
-        {
-            state.send_receipts.remove(&key);
-        }
-        Ok(attachments || message)
-    }
-
-    /// Whether a send to `session_id` is in flight or unreviewed.
-    pub fn is_send_blocked(&self, session_id: &str) -> Result<bool, SessionError> {
-        let key = self.draft_key(session_id)?;
-        Ok(lock(&self.state).ledger.is_blocked(&key.scope, session_id))
-    }
-
-    pub(super) async fn post_session_event(
-        &self,
-        session_id: &str,
-        kind: &str,
-    ) -> Result<HttpResponse, SessionError> {
-        self.cached_editable(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/events");
-        let response = self
-            .write(self.prepare("POST", &path, &[], Some(&json!({"type": kind, "data": {}})))?)
-            .await
-            .map_err(refused_write(session_id))?;
-        lock(&self.state).request_rehydration(session_id);
-        Ok(response)
-    }
-
-    /// Cancels the session's active turn (`type: "interrupt"`, never the owner-only `stop_session`) with one request.
-    pub async fn interrupt(&self, session_id: &str) -> Result<(), SessionError> {
-        dispatch!(self, self.post_session_event(session_id, "interrupt").await).map(drop)
-    }
-
-    /// Answers the pending decision `decision_id` shown in `session_id`, after reading the session once so a stale card is never answered.
-    pub async fn resolve_decision(
-        &self,
-        session_id: &str,
-        decision_id: &str,
-        response: &DecisionResponse,
-    ) -> Result<(), SessionError> {
-        dispatched!(self, {
-            validate_identifier(decision_id)?;
-            // The core keeps no decisions, so this one read supplies the card the answer is checked
-            // against, and with it the caller's permission.
-            let (decoded, epoch) = self.fetch_snapshot(session_id).await?;
-            let summary = lock(&self.state).accept_projection(&decoded.projection, epoch)?;
-            if summary.is_read_only {
-                return Err(SessionError::ReadOnly);
-            }
-            let decision = decoded
-                .snapshot
-                .pending_elicitations
-                .iter()
-                .find(|request| request.elicitation_id == decision_id)
-                .map(|request| Decision::from_request(request, session_id))
-                .ok_or_else(|| DecisionError::NotFound {
-                    decision_id: decision_id.to_owned(),
-                })?;
-            let request = decision.resolve_request(response)?;
-            if request.session_id != session_id {
-                self.cached_editable(&request.session_id)?;
-                // The child runs on this session's runner. An answer sent to another replica is
-                // accepted and dropped there, so it must be keyed like this session's requests.
-                lock(&self.state)
-                    .routing
-                    .record_ancestor(&request.session_id, session_id);
-            }
-            let body = request
-                .body(ResolveRoute::Dedicated)
-                .map_err(|error| malformed_answer(&error))?;
-            let path = format!(
-                "/v1/sessions/{}/elicitations/{}/resolve",
-                request.session_id, request.elicitation_id
-            );
-            self.write(self.prepare("POST", &path, &[], Some(&body))?)
-                .await
-                .map_err(refused_write(&request.session_id))?;
-            let mut state = lock(&self.state);
-            state.request_rehydration(session_id);
-            if request.session_id != session_id {
-                state.request_rehydration(&request.session_id);
-            }
-            Ok(())
-        })
-    }
-
-    /// The decisions `session_id` is waiting on now, read fresh from the server (mirrored child cards included), whether or not the session is open.
-    pub async fn pending_decisions(&self, session_id: &str) -> Result<Vec<Decision>, SessionError> {
-        dispatch!(
-            self,
-            self.fetch_snapshot(session_id).await.map(|(decoded, _)| {
-                decoded
-                    .snapshot
-                    .pending_elicitations
-                    .iter()
-                    .map(|request| Decision::from_request(request, session_id))
-                    .collect()
-            })
-        )
-    }
-
-    /// Handles `session.changed_files.invalidated` for `session_id`: one session-scoped read of the environment's changes, published as [`ClientEvent::ChangedFiles`].
-    pub async fn invalidate_changed_files(&self, session_id: &str, environment_id: &str) {
-        dispatch!(self, {
-            self.load_changed_files(session_id, environment_id).await;
-        });
-    }
-
-    pub(super) async fn load_changed_files(
-        &self,
-        session_id: &str,
-        environment_id: &str,
-    ) -> Option<ChangedFilesUpdate> {
-        let key = (session_id.to_owned(), environment_id.to_owned());
-        let connection_epoch = {
-            let mut state = lock(&self.state);
-            if !state.live_sessions.contains(session_id) {
-                return None;
-            }
-            let fetch = state.changed_files.entry(key.clone()).or_default();
-            fetch.epoch = fetch.epoch.wrapping_add(1);
-            if fetch.in_flight {
-                return None;
-            }
-            fetch.in_flight = true;
-            state.epoch
-        };
-        loop {
-            let started = lock(&self.state)
-                .changed_files
-                .get(&key)
-                .map_or(0, |fetch| fetch.epoch);
-            let update = match self.fetch_changed_files(session_id, environment_id).await {
-                Ok(files) => ChangedFilesUpdate::Loaded(files),
-                Err(error) => {
-                    ChangedFilesUpdate::Unavailable(format!("Changed files unavailable: {error}"))
-                }
-            };
-            let mut state = lock(&self.state);
-            if state.epoch != connection_epoch || !state.live_sessions.contains(session_id) {
-                state.changed_files.remove(&key);
-                return None;
-            }
-            let fetch = state.changed_files.entry(key.clone()).or_default();
-            if fetch.epoch != started {
-                continue;
-            }
-            *fetch = ChangedFilesFetch {
-                epoch: fetch.epoch,
-                in_flight: false,
-            };
-            state.events.push(ClientEvent::ChangedFiles {
-                session_id: session_id.to_owned(),
-                environment_id: environment_id.to_owned(),
-                update: update.clone(),
-            });
-            return Some(update);
-        }
-    }
-
-    async fn fetch_changed_files(
-        &self,
-        session_id: &str,
-        environment_id: &str,
-    ) -> Result<Vec<ChangedFile>, SessionError> {
-        validate_identifier(environment_id)?;
-        let path = session_path(
-            session_id,
-            &format!("/resources/environments/{environment_id}/changes"),
-        )?;
-        changed_files(&self.get_json(&path, &[]).await?).map_err(malformed(&path))
+        mapped.map_err(|e| upload_failure(session_id, e))
     }
 }
-
 #[cfg(test)]
 mod changed_files_tests {
     use super::super::test_support::prelude::*;
     use super::{ChangedFile, UploadedAttachment, changed_files, message_body};
-
     #[test]
     fn changed_files_and_image_attachment_body() {
         let rec: Value = json_str(include_str!(

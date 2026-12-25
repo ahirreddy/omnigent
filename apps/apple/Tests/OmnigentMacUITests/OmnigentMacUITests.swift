@@ -4,8 +4,9 @@ import Network
 import XCTest
 
 @MainActor struct MacAppSession {
-  let (app, test, server): (XCUIApplication, XCTestCase, String)
-
+  let app: XCUIApplication
+  let test: XCTestCase
+  let server: String
   nonisolated static var env: [String: String] { ProcessInfo.processInfo.environment }
   nonisolated static let noLocalServerArguments = [
     "-desktop.localServer.cliPath", "/var/empty/no-omnigent-cli-in-ui-tests",
@@ -18,8 +19,8 @@ import XCTest
       "-NSWindow Frame OmnigentServerWindow", "0 0 1440 900 0 0 1440 900 ",
     ] + noLocalServerArguments
   nonisolated static var hostHasTmux: Bool {
-    ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
-      .contains(FileManager.default.isExecutableFile(atPath:))
+    ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].contains(
+      FileManager.default.isExecutableFile(atPath:))
   }
   nonisolated static func scratchDir() -> URL {
     FileManager.default.temporaryDirectory.appending(
@@ -44,15 +45,13 @@ import XCTest
     _ test: XCTestCase, server: String? = nil, demo: Bool = false, tabs: URL = scratchDir(),
     args: [String] = []
   ) -> MacAppSession {
-    let (target, app) = (
-      demo ? "http://127.0.0.1:6767" : (server ?? defaultServer()), XCUIApplication()
-    )
+    let target = demo ? "http://127.0.0.1:6767" : (server ?? defaultServer())
+    let app = XCUIApplication()
     app.launchArguments =
-      (demo ? ["-OmnigentDemo", "YES"] : [])
-      + ["-desktop.defaultServerURL", target, "-OmnigentTabsDirectory", tabs.path] + freshArgs
-      + args
-    app.launch()
-    XCTAssertTrue(app.windows.firstMatch.appears(30), "no window")
+      (demo ? ["-OmnigentDemo", "YES"] : []) + [
+        "-desktop.defaultServerURL", target, "-OmnigentTabsDirectory", tabs.path,
+      ] + freshArgs + args
+    _ = (app.launch(), XCTAssertTrue(app.windows.firstMatch.appears(30), "no window"))
     MacNotificationPrompts.decline(waiting: 3)
     MacNotificationPrompts.declineLocalNetwork(waiting: 0)
     app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.6)).hover()
@@ -61,7 +60,6 @@ import XCTest
   static func launchDemo(_ test: XCTestCase, tabs: URL = scratchDir(), args: [String] = [])
     -> MacAppSession
   { launch(test, demo: true, tabs: tabs, args: args) }
-
   func elem(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
   func elems(prefix: String) -> XCUIElementQuery {
     app.descendants(matching: .any).matching(
@@ -89,15 +87,13 @@ import XCTest
     app.typeKey(key, modifierFlags: flags)
   }
   func click(_ element: XCUIElement, _ name: String = "", timeout: TimeInterval = 10) {
-    XCTAssertTrue(element.appears(timeout), "\(name) missing")
-    element.click()
+    _ = (XCTAssertTrue(element.appears(timeout), "\(name) missing"), element.click())
   }
   func click(id: String, timeout: TimeInterval = 10) { click(elem(id), id, timeout: timeout) }
   func pick(
     _ target: XCUIElement, _ item: String, waitLabel: String? = nil, timeout: TimeInterval = 10
   ) {
-    click(target, item)
-    clickMenuItem(item)
+    _ = (click(target, item), clickMenuItem(item))
     if let waitLabel {
       XCTAssertTrue(waitUntil(timeout: timeout) { target.label.contains(waitLabel) })
     }
@@ -111,9 +107,9 @@ import XCTest
     for _ in 0..<30 where stuck < 2 && row.exists {
       let rect = row.frame
       if rect.isEmpty || (clear.minY < rect.minY && rect.maxY < clear.maxY) { break }
-      win.coordinate(withNormalizedOffset: .zero)
-        .withOffset(CGVector(dx: rect.midX - edges.minX, dy: edges.height / 2))
-        .scroll(byDeltaX: 0, deltaY: rect.midY > clear.midY ? -40 : 40)
+      win.coordinate(withNormalizedOffset: .zero).withOffset(
+        CGVector(dx: rect.midX - edges.minX, dy: edges.height / 2)
+      ).scroll(byDeltaX: 0, deltaY: rect.midY > clear.midY ? -40 : 40)
       stuck = waitUntil(timeout: 1) { !row.exists || row.frame.minY != rect.minY } ? 0 : stuck + 1
     }
     row.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).click()
@@ -164,10 +160,7 @@ import XCTest
     _ = waitUntil(timeout: 5) { composer.exists && composer.isEnabled }
     click(composer, "composer")
   }
-  func draft(_ text: String) {
-    focusComposer()
-    app.typeText(text)
-  }
+  func draft(_ text: String) { _ = (focusComposer(), app.typeText(text)) }
   private func clickHittable(
     _ query: XCUIElementQuery, _ title: String, timeout: TimeInterval = 5, waitEnabled: Bool = false
   ) {
@@ -188,8 +181,7 @@ import XCTest
   }
   func contextMenu(_ target: XCUIElement, choose title: String) {
     XCTAssertTrue(target.appears(30), "\(target) missing")
-    target.rightClick()
-    clickMenuItem(title)
+    _ = (target.rightClick(), clickMenuItem(title))
   }
   func clickDialogButton(_ title: String) {
     clickHittable(
@@ -203,14 +195,10 @@ import XCTest
       key("n", .command)
       _ = page.appears()
     }
-    XCTAssertTrue(page.exists && composer.appears(), "New Session failed")
-    send(message)
+    _ = (XCTAssertTrue(page.exists && composer.appears(), "New Session failed"), send(message))
     XCTAssertTrue(elems(prefix: "transcript-").firstMatch.appears(15))
   }
-  func send(_ message: String) {
-    draft(message)
-    key(.return, .command)
-  }
+  func send(_ message: String) { _ = (draft(message), key(.return, .command)) }
   func assertShows(_ message: String, timeout: TimeInterval = 15) {
     XCTAssertTrue(
       waitUntil(timeout: timeout) { !composerText.contains(message) }
@@ -225,8 +213,7 @@ import XCTest
   func clear(_ search: XCUIElement) {
     let isEmpty = { (search.value as? String ?? "").isEmpty }
     for _ in 0..<3 where !isEmpty() {
-      search.click()
-      search.typeKey("a", modifierFlags: .command)
+      _ = (search.click(), search.typeKey("a", modifierFlags: .command))
       search.typeKey(.delete, modifierFlags: [])
       _ = waitUntil(timeout: 3, isEmpty)
     }
@@ -239,11 +226,11 @@ import XCTest
   let apply: @MainActor (MacAppSession) -> Void
   static func demo(_ sid: String) -> Self { Self { $0.openDemo(sid) } }
   static func open(_ sid: String) -> Self { Self { $0.open(sid) } }
-  static func key(_ ch: String, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
-    Self { $0.key(ch, mods) }
+  static func key(_ chr: String, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
+    Self { $0.key(chr, mods) }
   }
-  static func kbd(_ ch: XCUIKeyboardKey, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
-    Self { $0.key(ch, mods) }
+  static func kbd(_ chr: XCUIKeyboardKey, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
+    Self { $0.key(chr, mods) }
   }
   static func type(_ text: String) -> Self { Self { $0.app.typeText(text) } }
   static func draft(_ text: String) -> Self { Self { $0.draft(text) } }
@@ -251,18 +238,16 @@ import XCTest
   static func tap(_ id: String, _ wait: TimeInterval = 10) -> Self {
     Self { $0.click(id: id, timeout: wait) }
   }
-  static func clk(_ el: XCUIElement, _ name: String = "", _ wait: TimeInterval = 10) -> Self {
-    Self { $0.click(el, name, timeout: wait) }
+  static func clk(_ elem: XCUIElement, _ name: String = "", _ wait: TimeInterval = 10) -> Self {
+    Self { $0.click(elem, name, timeout: wait) }
   }
   static func dlg(_ title: String) -> Self { Self { $0.clickDialogButton(title) } }
-  static func ctx(_ el: XCUIElement, _ item: String) -> Self {
-    Self { $0.contextMenu(el, choose: item) }
+  static func ctx(_ elem: XCUIElement, _ item: String) -> Self {
+    Self { $0.contextMenu(elem, choose: item) }
   }
   static func pick(
-    _ el: XCUIElement, _ item: String, _ wait: String? = nil, _ sec: TimeInterval = 10
-  )
-    -> Self
-  { Self { $0.pick(el, item, waitLabel: wait, timeout: sec) } }
+    _ elem: XCUIElement, _ item: String, _ wait: String? = nil, _ sec: TimeInterval = 10
+  ) -> Self { Self { $0.pick(elem, item, waitLabel: wait, timeout: sec) } }
   static func row(_ sid: String, _ text: String, _ has: Bool = true) -> Self {
     Self { $0.assertRow(sid, contains: text, has) }
   }
@@ -277,9 +262,7 @@ import XCTest
   }
   static func shot(_ name: String) -> Self { Self { $0.shot(name) } }
   static func exp(_ cond: @autoclosure @escaping @MainActor () -> Bool, _ msg: String = "") -> Self
-  {
-    Self { _ in XCTAssertTrue(cond(), msg) }
-  }
+  { Self { _ in XCTAssertTrue(cond(), msg) } }
   static func act(_ body: @escaping @MainActor (MacAppSession) -> Void) -> Self {
     Self(apply: body)
   }
@@ -299,27 +282,20 @@ import XCTest
   private static var quietLaunches = 0
   static func decline(waiting seconds: TimeInterval) {
     let center = XCUIApplication(bundleIdentifier: "com.apple.notificationcenterui")
-    let (prompts, mid) = (
-      center.groups.matching(NSPredicate(format: "label CONTAINS 'Notifications may include'")),
-      CGVector(dx: 0.5, dy: 0.5)
-    )
+    let prompts = center.groups.matching(
+      NSPredicate(format: "label CONTAINS 'Notifications may include'"))
+    let mid = CGVector(dx: 0.5, dy: 0.5)
     var declined = 0
     while declined < 6,
       prompts.firstMatch.appears(declined == 0 ? (quietLaunches >= 2 ? 0 : seconds) : 2)
     {
       let label = prompts.firstMatch.label
       prompts.firstMatch.coordinate(withNormalizedOffset: mid).hover()
-      for (target, desc) in [
-        (
-          center.descendants(matching: .any).matching(
-            NSPredicate(format: "title == 'Options' OR label == 'Options'")
-          ).firstMatch, "Options"
-        ),
-        (
-          center.menuItems.matching(NSPredicate(format: "title BEGINSWITH 'Don'")).firstMatch,
-          "Don't Allow"
-        ),
-      ] {
+      let opts = center.descendants(matching: .any).matching(
+        NSPredicate(format: "title == 'Options' OR label == 'Options'")
+      ).firstMatch
+      let deny = center.menuItems.matching(NSPredicate(format: "title BEGINSWITH 'Don'")).firstMatch
+      for (target, desc) in [(opts, "Options"), (deny, "Don't Allow")] {
         XCTAssertTrue(target.appears(5), "no \(desc) on \(label)")
         target.coordinate(withNormalizedOffset: mid).click()
       }
@@ -337,8 +313,7 @@ import XCTest
     guard prompt.appears(seconds) else { return }
     let deny = sys.dialogs.buttons.matching(NSPredicate(format: "title BEGINSWITH 'Don'"))
       .firstMatch
-    XCTAssertTrue(deny.exists, "no Don't Allow")
-    deny.click()
+    _ = (XCTAssertTrue(deny.exists, "no Don't Allow"), deny.click())
     XCTAssertTrue(prompt.disappears(), "local network prompt stayed")
   }
 }
@@ -361,7 +336,6 @@ final class OmnigentMacUITests: XCTestCase {
     continueAfterFailure = true
     super.tearDown()
   }
-
   @MainActor func testLaunchShowsConnectForm() {
     let app = XCUIApplication()
     app.launchArguments =
@@ -373,14 +347,11 @@ final class OmnigentMacUITests: XCTestCase {
       app.windows.firstMatch.appears() && app.buttons["auth.connect"].appears()
         && app.textFields["auth.server-url"].exists)
   }
-
   @MainActor func testPaletteTabsSplitSidebarInspectorWindowsAndDrafts() {
     let mac = MacAppSession.launchDemo(self)
     defer { mac.app.terminate() }
-    let (draft, newTabs, sidebar, inspector) = (
-      "draft \(UUID().uuidString.prefix(6))", mac.tabs("newTab"), mac.elem("sidebar"),
-      mac.elems(prefix: "inspector-tab-").firstMatch
-    )
+    let (draft, newTabs) = ("draft \(UUID().uuidString.prefix(6))", mac.tabs("newTab"))
+    let (sidebar, inspector) = (mac.elem("sidebar"), mac.elems(prefix: "inspector-tab-").firstMatch)
     let (beforeTabs, shownInsp, windows) = (newTabs.count, inspector.exists, mac.app.windows.count)
     mac.run(
       .demo("demo-notes"), .key("k", .command), .see("command-palette"), .type("design"),
@@ -393,15 +364,14 @@ final class OmnigentMacUITests: XCTestCase {
       .key("t", .command), .exp(mac.waitUntil { newTabs.count == beforeTabs + 1 }),
       .key("w", .command), .exp(mac.waitUntil { newTabs.count == beforeTabs }),
       .key("t", [.command, .shift]), .key("t", .command),
-      .exp(mac.waitUntil { newTabs.count >= 1 }),
-      .key("]", [.command, .shift]), .key("]", [.command, .shift]),
-      .key("[", [.command, .shift]), .key("[", [.command, .shift]), .key("1", .command),
-      .see("transcript-demo-notes"), .key("\\", [.command, .shift]), .see("tab-overview-done"),
-      .exp(mac.elems(prefix: "tab-overview-row-").count >= 2), .tap("tab-overview-done"),
-      .key("\\", .command), .off("tab-overview-done"), .see("tab-split-divider"),
-      .kbd(.leftArrow, [.command, .option]), .kbd(.rightArrow, [.command, .option]),
-      .key("\\", .command), .off("tab-split-divider"), .demo("demo-question"),
-      .exp(mac.waitUntil { !newTabs.firstMatch.exists }),
+      .exp(mac.waitUntil { newTabs.count >= 1 }), .key("]", [.command, .shift]),
+      .key("]", [.command, .shift]), .key("[", [.command, .shift]), .key("[", [.command, .shift]),
+      .key("1", .command), .see("transcript-demo-notes"), .key("\\", [.command, .shift]),
+      .see("tab-overview-done"), .exp(mac.elems(prefix: "tab-overview-row-").count >= 2),
+      .tap("tab-overview-done"), .key("\\", .command), .off("tab-overview-done"),
+      .see("tab-split-divider"), .kbd(.leftArrow, [.command, .option]),
+      .kbd(.rightArrow, [.command, .option]), .key("\\", .command), .off("tab-split-divider"),
+      .demo("demo-question"), .exp(mac.waitUntil { !newTabs.firstMatch.exists }),
       .act { $0.clickTitle(of: $0.row("demo-notes"), "demo-notes") },
       .exp(mac.waitUntil { newTabs.count >= 1 }), .key("s", [.command, .control]),
       .exp(sidebar.disappears()), .key("s", [.command, .control]), .exp(sidebar.appears()),
@@ -415,16 +385,14 @@ final class OmnigentMacUITests: XCTestCase {
       .exp(mac.waitUntil(timeout: 20) { mac.app.windows.count == windows + 1 }),
       .see("transcript-demo-question", 20), .act { $0.assertRunning("after shell workflows") })
   }
-
   @MainActor func testSidebarLifecycleSearchFiltersApprovalsAndInbox() {
     let mac = MacAppSession.launchDemo(self)
     defer { mac.app.terminate() }
-    let (qRow, notes, renamed, search, approve, opt) = (
-      mac.row("demo-question"), mac.row("demo-notes"), "Renamed \(UUID().uuidString.prefix(6))",
-      mac.app.windows.firstMatch.searchFields.firstMatch,
-      mac.elems(prefix: "approval-approve-").firstMatch,
-      mac.elems(prefix: "inbox-decision-option-").firstMatch
-    )
+    let (qRow, notes) = (mac.row("demo-question"), mac.row("demo-notes"))
+    let renamed = "Renamed \(UUID().uuidString.prefix(6))"
+    let search = mac.app.windows.firstMatch.searchFields.firstMatch
+    let approve = mac.elems(prefix: "approval-approve-").firstMatch
+    let opt = mac.elems(prefix: "inbox-decision-option-").firstMatch
     mac.run(
       .demo("demo-notes"), .act { $0.clickTitle(of: qRow, "demo-question") },
       .see("transcript-demo-question"),
@@ -443,36 +411,32 @@ final class OmnigentMacUITests: XCTestCase {
       .act { sess in
         let toggles = sess.elems(prefix: "inbox-toggle-")
         for idx in 0..<toggles.count where !opt.exists {
-          toggles.element(boundBy: idx).coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 160, dy: 12)).click()
+          toggles.element(boundBy: idx).coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: 160, dy: 12)
+          ).click()
           _ = opt.appears(3)
         }
       }, .clk(opt, "inbox option"), .row("demo-question", "Needs you", false),
       .ctx(qRow, "Archive"),
       .act {
         if $0.text("Archive running session?").appears(3) { $0.clickDialogButton("Archive") }
-      },
-      .exp(qRow.disappears()), .tap("undo-action"),
-      .exp(qRow.appears() && mac.elem("undo-banner").disappears()),
-      .ctx(qRow, "Delete\u{2026}"), .dlg("Cancel"),
-      .exp(mac.app.sheets.firstMatch.disappears() && qRow.exists),
+      }, .exp(qRow.disappears()), .tap("undo-action"),
+      .exp(qRow.appears() && mac.elem("undo-banner").disappears()), .ctx(qRow, "Delete\u{2026}"),
+      .dlg("Cancel"), .exp(mac.app.sheets.firstMatch.disappears() && qRow.exists),
       .ctx(qRow, "Delete\u{2026}"), .dlg("Delete"), .exp(qRow.disappears(15)))
   }
-
   @MainActor func testNewSessionComposerStreamingQueueModelAndDecisions() {
     let mac = MacAppSession.launchDemo(self)
     defer { mac.app.terminate() }
-    let (option, folder, choose, chip, working, stop) = (
-      mac.elems(prefix: "decision-option-").firstMatch, mac.elem("new-session-folder"),
-      mac.elem("folder-browser-choose"), mac.elem("composer-configuration"),
-      mac.elem("transcript-working"), mac.elem("composer-stop")
-    )
+    let option = mac.elems(prefix: "decision-option-").firstMatch
+    let (folder, choose) = (mac.elem("new-session-folder"), mac.elem("folder-browser-choose"))
+    let (chip, stop) = (mac.elem("composer-configuration"), mac.elem("composer-stop"))
+    let working = mac.elem("transcript-working")
     let replies = mac.app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier BEGINSWITH 'message-' AND identifier CONTAINS '-reply-'"))
-    let (firstMsg, followUp, queuedMsg) = (
-      "First message \(UUID().uuidString.prefix(6))", "Follow up \(UUID().uuidString.prefix(6))",
-      "Queued \(UUID().uuidString.prefix(6))"
-    )
+    let firstMsg = "First message \(UUID().uuidString.prefix(6))"
+    let followUp = "Follow up \(UUID().uuidString.prefix(6))"
+    let queuedMsg = "Queued \(UUID().uuidString.prefix(6))"
     var beforeReplies = 0
     mac.run(
       .demo("demo-question"), .clk(option, "first option"), .exp(option.disappears(15)),
@@ -507,16 +471,14 @@ final class OmnigentMacUITests: XCTestCase {
       .exp(stop.appears(15)), .key(".", .command), .exp(stop.disappears(15)),
       .act { $0.assertRunning("after composer flows") })
   }
-
   @MainActor func testSettingsCategoriesPreservationAndRelaunchPersistence() {
     let tabs = MacAppSession.scratchDir()
     var mac = MacAppSession.launchDemo(self, tabs: tabs)
     defer { mac.app.terminate() }
-    let (draft, transcript, row, window, toggle) = (
-      "draft \(UUID().uuidString.prefix(6))", mac.elem("transcript-demo-question"),
-      mac.row("demo-question"), mac.app.windows.firstMatch,
-      mac.elem("settings.notifications.play-sound")
-    )
+    let draft = "draft \(UUID().uuidString.prefix(6))"
+    let transcript = mac.elem("transcript-demo-question")
+    let (row, window) = (mac.row("demo-question"), mac.app.windows.firstMatch)
+    let toggle = mac.elem("settings.notifications.play-sound")
     mac.run(.demo("demo-question"), .draft(draft))
     let (windows, chatTabs, title) = (mac.app.windows.count, mac.tabs("chat").count, window.title)
     mac.run(
@@ -525,8 +487,8 @@ final class OmnigentMacUITests: XCTestCase {
         mac.app.windows.count == windows && mac.waitUntil { window.title == "Settings" }
           && !transcript.exists && !row.exists))
     for (cat, content): (String, XCUIElement) in [
-      ("General", mac.elem("settings.submit-with-command-return")),
-      ("Notifications", toggle), ("Appearance", mac.elem("settings.appearance")),
+      ("General", mac.elem("settings.submit-with-command-return")), ("Notifications", toggle),
+      ("Appearance", mac.elem("settings.appearance")),
       ("Terminal", mac.elem("settings.terminal-font-family")), ("Phone", mac.text("iPhone")),
       ("Servers", mac.elem("server-settings")),
       ("Local Server", mac.text("Start the server when Omnigent opens")),
@@ -562,13 +524,11 @@ final class MacLiveServerUITests: XCTestCase {
     continueAfterFailure = true
     super.tearDown()
   }
-
   #if OMNIGENT_CHROMIUM
     @MainActor func testBrowserTabLoadsAPage() throws {
-      let (session, title, folder) = (
-        try MacAppSession.seeded("OMNIGENT_UITEST_SESSION"),
-        "Omnigent UI check \(UUID().uuidString.prefix(8))", MacAppSession.scratchDir()
-      )
+      let session = try MacAppSession.seeded("OMNIGENT_UITEST_SESSION")
+      let title = "Omnigent UI check \(UUID().uuidString.prefix(8))"
+      let folder = MacAppSession.scratchDir()
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       let url = folder.appending(path: "index.html")
       try "<!doctype html><title>\(title)</title><h1>\(title)</h1>".write(
@@ -581,15 +541,13 @@ final class MacLiveServerUITests: XCTestCase {
         .exp(mac.tabs("browser").firstMatch.appears(20)), .clk(omnibox, "address field", 20),
         .act { sess in
           for _ in 0..<3 {
-            sess.key("a", .command)
-            sess.app.typeText(address)
+            _ = (sess.key("a", .command), sess.app.typeText(address))
             if sess.waitUntil(timeout: 2, { omnibox.value as? String == address }) { break }
           }
         }, .type("\r"), .txt(title, 30), .act { $0.assertRunning("after loading page") },
         .shot("browser-page"))
     }
   #endif
-
   @MainActor func testTerminalTabAndPerSessionTabs() throws {
     let session = try MacAppSession.seeded("OMNIGENT_UITEST_SESSION")
     let other = try MacAppSession.seeded("OMNIGENT_LONG_SESSION", "seed-large-fixtures.py")
@@ -601,10 +559,8 @@ final class MacLiveServerUITests: XCTestCase {
         filePath: try MacAppSession.seeded("OMNIGENT_UITEST_WORKSPACE"), directoryHint: .isDirectory
       ).appending(path: "terminal-check-\(UUID()).txt")
       defer { try? FileManager.default.removeItem(at: marker) }
-      let (cmd, surface, ownTerminal) = (
-        mac.app.menuBars.menuItems["New Shell"], mac.elem("terminal-tab"),
-        mac.elem("session-terminal")
-      )
+      let cmd = mac.app.menuBars.menuItems["New Shell"]
+      let (surface, ownTerminal) = (mac.elem("terminal-tab"), mac.elem("session-terminal"))
       mac.run(
         .act { _ = $0.waitUntil(timeout: 5) { cmd.exists && cmd.isEnabled } },
         .key("t", [.command, .option]),
@@ -620,8 +576,7 @@ final class MacLiveServerUITests: XCTestCase {
         .exp(
           mac.waitUntil(timeout: 30) {
             ownTerminal.exists || (surface.exists && surface.isHittable)
-          }
-        ), .key("`", .control),
+          }), .key("`", .control),
         .exp(
           mac.waitUntil(timeout: 10) {
             !ownTerminal.exists && !(surface.exists && surface.isHittable)
@@ -638,7 +593,6 @@ final class MacLiveServerUITests: XCTestCase {
       mac.run(.open(target), .exp(mac.waitUntil { tabCount() == want }))
     }
   }
-
   @MainActor func testInspectorSectionsFileViewerAndAtMentions() throws {
     let mac = MacAppSession.launch(self)
     defer { mac.app.terminate() }
@@ -655,15 +609,12 @@ final class MacLiveServerUITests: XCTestCase {
       if tab.exists { tab.click() }
       mac.assertRunning(section)
     }
-    let (notes, filter) = (
-      mac.elem("workspace.tree.row.notes.md"), mac.elem("workspace.tree.filter")
-    )
+    let notes = mac.elem("workspace.tree.row.notes.md")
+    let filter = mac.elem("workspace.tree.filter")
     let clearDraft: MacStep = .act { sess in
       let remove = sess.app.buttons["Remove src/model/"]
       if remove.exists { remove.click() }
-      sess.focusComposer()
-      sess.key("a", .command)
-      sess.key(.delete)
+      _ = (sess.focusComposer(), sess.key("a", .command), sess.key(.delete))
     }
     mac.run(
       .tap("inspector-tab-files"), .exp(notes.appears(30)), .clk(filter, "filter"),
@@ -673,12 +624,9 @@ final class MacLiveServerUITests: XCTestCase {
       .tap("composer-completion-attach-@src/model/", 20), .see("composer-mention-src/model/"),
       clearDraft, .off("composer-mention-src/model/"), .exp(mac.composerText.isEmpty))
   }
-
   @MainActor func testReconnectWarningsClearAndReconnectedShows() throws {
-    let (session, proxy) = (
-      try MacAppSession.seeded("OMNIGENT_UITEST_SESSION"),
-      try MacFlowProxy(to: MacAppSession.defaultServer())
-    )
+    let session = try MacAppSession.seeded("OMNIGENT_UITEST_SESSION")
+    let proxy = try MacFlowProxy(to: MacAppSession.defaultServer())
     try proxy.start()
     addTeardownBlock { proxy.stop() }
     let mac = MacAppSession.launch(self, server: proxy.server)
@@ -705,7 +653,6 @@ final class MacFlowProxy: @unchecked Sendable {
   private var listener: NWListener?
   private var relays: [(NWConnection, NWConnection)] = []
   private var port: NWEndpoint.Port = .any
-
   init(to server: String) throws {
     guard let url = URL(string: server), let host = url.host(), let raw = url.port,
       let targetPort = NWEndpoint.Port(rawValue: UInt16(raw))
@@ -715,12 +662,10 @@ final class MacFlowProxy: @unchecked Sendable {
   var server: String { "http://127.0.0.1:\(queue.sync { port.rawValue })" }
   func start() throws {
     let params = NWParameters.tcp
-    (params.allowLocalEndpointReuse, params.requiredInterfaceType, params.requiredLocalEndpoint) = (
-      true, .loopback, .hostPort(host: "127.0.0.1", port: queue.sync { port })
-    )
-    let listener = try NWListener(using: params)
-    let done = DispatchSemaphore(value: 0)
-    var (failure, finished): (String?, Bool) = (nil, false)
+    (params.allowLocalEndpointReuse, params.requiredInterfaceType) = (true, .loopback)
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: queue.sync { port })
+    let (listener, done) = try (NWListener(using: params), DispatchSemaphore(value: 0))
+    var (failure, finished) = (nil as String?, false)
     listener.stateUpdateHandler = { state in
       guard !finished else { return }
       switch state {
@@ -734,8 +679,7 @@ final class MacFlowProxy: @unchecked Sendable {
       let outbound = NWConnection(to: target, using: .tcp)
       relays.append((inbound, outbound))
       for conn in [inbound, outbound] { conn.start(queue: queue) }
-      Self.pipe(from: inbound, to: outbound)
-      Self.pipe(from: outbound, to: inbound)
+      _ = (Self.pipe(from: inbound, to: outbound), Self.pipe(from: outbound, to: inbound))
     }
     listener.start(queue: queue)
     if done.wait(timeout: .now() + 10) != .success { failure = "timeout" }
@@ -752,10 +696,7 @@ final class MacFlowProxy: @unchecked Sendable {
     queue.sync {
       listener?.cancel()
       listener = nil
-      for (inbound, outbound) in relays {
-        inbound.cancel()
-        outbound.cancel()
-      }
+      for (inbound, outbound) in relays { _ = (inbound.cancel(), outbound.cancel()) }
       relays.removeAll()
     }
   }

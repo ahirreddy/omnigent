@@ -12,36 +12,35 @@ public import OmnigentUIComponents
   public import Observation
   public import OmnigentDesktop
 #endif
+typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
 @MainActor final class PaletteAdapter {
   let session: ServerSession
-  @NativeValue var selection: SidebarDestination?
+  @NativeValue var selection: NavTarget?
   let sessionMatches: PaletteSessionMatches
   var savedViews: [SidebarSavedView]
   var savedViewActions: SidebarSavedViewActions?
   var windowTabs: WindowTabs?
-  private let presenter = PalettePresentation()
-  private let reviews = ReviewMenuSources()
-  private let sidebarToggle = SidebarToggle()
-  private var context = NativeViewContext()
+  private let (presenter, reviews, sidebarToggle, featureWatch) = (
+    PalettePresentation(), ReviewMenuSources(), SidebarToggle(), Watch()
+  )
+  private var context = ViewContext()
   private var selectedCommands: SessionCommandActions?
   private var featureSheet: NativeSheet?
-  private let featureWatch = NativeObservation()
   private var selectedPullRequestMenu: PullRequestTabCommands? {
     reviews.pullRequest(session.tabs.selected?.id)
   }
   private var selectedReview: ReviewMenuCommand? { reviews.review(session.tabs.selected?.id) }
   init(
-    session: ServerSession, selection: NativeValue<SidebarDestination?>,
+    session: ServerSession, selection: NativeValue<NavTarget?>,
     sessionMatches: PaletteSessionMatches = PaletteSessionMatches(),
     savedViews: [SidebarSavedView] = [], savedViewActions: SidebarSavedViewActions? = nil,
     windowTabs: WindowTabs? = nil
   ) {
     (self.session, _selection, self.sessionMatches) = (session, selection, sessionMatches)
-    (self.savedViews, self.savedViewActions, self.windowTabs) = (
-      savedViews, savedViewActions, windowTabs
-    )
+    (self.savedViews, self.savedViewActions) = (savedViews, savedViewActions)
+    self.windowTabs = windowTabs
   }
-  func update(_ context: inout NativeViewContext) {
+  func update(_ context: inout ViewContext) {
     if !AppPlatform.isMac { context.sidebarToggle = sidebarToggle }
     context.reviewMenuSources = reviews
     if let selectedCommands { context.sessionCommands = selectedCommands }
@@ -81,7 +80,7 @@ public import OmnigentUIComponents
           id: $0, title: URL(string: $0)?.host() ?? $0, detail: "Recent server",
           symbol: "server.rack", target: .server($0))
       }
-    var state = PaletteViewState(
+    var out = PaletteViewState(
       scope: connection.connectedServer?.serverName ?? "Connected server",
       sessions: connection.sessionList.sessionsByID.values.sortedNewestFirst.map {
         entry($0, detail: nil, prefix: "session")
@@ -89,25 +88,18 @@ public import OmnigentUIComponents
     // Gated as the sidebar rows are, on what the server offers.
     let offered = connection.pages?.offered
     let quickPick = connection.pages?.featureDefault(.quickPick) != nil
-    (
-      state.quickPickAvailable, state.usesFuzzySearch, state.showsPullRequests,
-      state.pullRequestCommands
-    ) = (
-      quickPick, !quickPick || connection.pages?.quickPickEnabled == true,
-      windowTabs?.pullRequestLauncher() != nil, selectedPullRequestMenu?.entries ?? []
-    )
-    (state.canFinishReview, state.canDiscardReview) = (
-      selectedReview?.canFinish == true, selectedReview?.canDiscard == true
-    )
-    (
-      state.showsAutomations, state.showsWorkflows, state.showsUsage, state.offersNestedAgents,
-      state.offersTerminalSplit
-    ) = (
-      offered?.automations == true, offered?.workflows == true, offered?.usage == true,
-      NestedAgentGate.offered(connection), offered?.splittableTerminalView == true
-    )
+    out.quickPickAvailable = quickPick
+    out.usesFuzzySearch = !quickPick || connection.pages?.quickPickEnabled == true
+    out.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
+    out.pullRequestCommands = selectedPullRequestMenu?.entries ?? []
+    out.canFinishReview = selectedReview?.canFinish == true
+    out.canDiscardReview = selectedReview?.canDiscard == true
+    out.showsAutomations = offered?.automations == true
+    (out.showsWorkflows, out.showsUsage) = (offered?.workflows == true, offered?.usage == true)
+    out.offersNestedAgents = NestedAgentGate.offered(connection)
+    out.offersTerminalSplit = offered?.splittableTerminalView == true
     if savedViewActions != nil {
-      state.sidebarViewCommands =
+      out.sidebarViewCommands =
         [
           PaletteEntry(
             id: "save-sidebar-view", title: "Save sidebar view…", symbol: "bookmark",
@@ -125,7 +117,7 @@ public import OmnigentUIComponents
           ]
         }
     }
-    return state
+    return out
   }
   func recentSessions(limit: Int) async -> PaletteSearchResults? {
     guard let rows = try? await session.connection.sessionList.paletteRecents(limit: UInt32(limit))
@@ -150,10 +142,8 @@ public import OmnigentUIComponents
       return results
     } catch { return PaletteSearchResults(failure: error.message) }
   }
-  private func entry(_ core: OmnigentCoreFFI.SessionSummary, detail: String?, prefix: String)
-    -> PaletteEntry
-  {
-    let summary = OmnigentUIComponents.SessionSummary(core)
+  private func entry(_ core: CoreSession, detail: String?, prefix: String) -> PaletteEntry {
+    let summary = UISession(core)
     let stateLabel =
       summary.isArchived
       ? "Archived"
@@ -161,15 +151,14 @@ public import OmnigentUIComponents
         ? "Needs you"
         : summary.status == .running
           ? "Working" : summary.failureMessage == nil ? "Ready" : "Failed"
-    let breadcrumb: PaletteBreadcrumb? =
-      if summary.isNestedMember {
-        {
-          let list = session.connection.sessionList
-          let project = zip(list.projects, list.members(of: [core])).first { !$0.1.isEmpty }?.0.name
-          return .nested(
-            summary, project: project, loadedTitle: { list.sessionWithoutActivity($0)?.title })
-        }()
-      } else { nil }
+    let breadcrumb: PaletteBreadcrumb?
+    if summary.isNestedMember {
+      let list = session.connection.sessionList
+      let project = zip(list.projects, list.members(of: [core])).first { !$0.1.isEmpty }?.0.name
+      breadcrumb = .nested(summary, project: project, loadedTitle: list.title(of:))
+    } else {
+      breadcrumb = nil
+    }
     var entry = PaletteEntry(
       id: "\(prefix)-\(summary.id)", title: summary.title,
       detail: detail ?? "\(stateLabel) · \(summary.agentName) · \(summary.workspace)",
@@ -179,9 +168,8 @@ public import OmnigentUIComponents
     entry.keywords = [
       core.id, core.configuration?.gitBranch, core.agentName, core.pullRequest?.title,
     ].compactMap(\.self)
-    if let request = core.pullRequest {
-      entry.pullRequest = PalettePullRequest(
-        number: request.number, url: request.url, repository: request.repository)
+    entry.pullRequest = core.pullRequest.map {
+      PalettePullRequest(number: $0.number, url: $0.url, repository: $0.repository)
     }
     return entry
   }
@@ -223,7 +211,7 @@ public import OmnigentUIComponents
   }
 }
 @MainActor final class PaletteSessionMatches {
-  typealias Record = OmnigentCoreFFI.SessionSummary
+  typealias Record = CoreSession
   private var account: String?
   private var search: [String: Record] = [:]
   private var recents: [String: Record] = [:]
@@ -351,7 +339,7 @@ extension ServerSession {
     return ServerChoice.normalizedID(lhs.absoluteString)
       == ServerChoice.normalizedID(rhs.absoluteString)
   }
-  func applyImmediateRoute(_ route: OmnigentDeepLinks.DeepLinkRoute) -> SidebarDestination? {
+  func applyImmediateRoute(_ route: LinkRoute) -> NavTarget? {
     switch route {
     case .page(let page): return DeepLinkDestinations.selection(for: page)
     case .automation(let id):
@@ -381,22 +369,18 @@ public enum SceneReturn {
 #if os(iOS)
   /// Routes links through one scene, including links received before sign-in finishes.
   @MainActor public final class PhoneDeepLinks {
-    private var session: ServerSession?
-    private var restoringServer: URL?
-    private let destination: NativeValue<SidebarDestination?>
-    private var knownServers: [URL] = []
+    private let destination: NativeValue<NavTarget?>
     private let switchServer: @MainActor (URL) -> Void
-    private var context = NativeViewContext()
-    private var waiting: OmnigentDeepLink?
-    private var pending: (route: OmnigentDeepLinks.DeepLinkRoute, origin: ServerOrigin)?
-    private var consent: OmnigentDeepLink?
-    private var problem: String?
-    private var navigation: Task<Void, Never>?
+    private var (session, restoringServer): (ServerSession?, URL?) = (nil, nil)
+    private var (knownServers, context): ([URL], ViewContext) = ([], ViewContext())
+    private var (waiting, consent): (OmnigentDeepLink?, OmnigentDeepLink?) = (nil, nil)
+    private var pending: (route: LinkRoute, origin: ServerOrigin)?
+    private var (problem, navigation): (String?, Task<Void, Never>?) = (nil, nil)
     /// Each window keeps its own server, navigation and settings actions.
     public init(
       selection: NativeValue<SidebarDestination?>, switchServer: @escaping @MainActor (URL) -> Void
     ) { (destination, self.switchServer) = (selection, switchServer) }
-    private var selection: SidebarDestination? {
+    private var selection: NavTarget? {
       get { destination.value }
       set { destination.value = newValue }
     }
@@ -407,9 +391,8 @@ public enum SceneReturn {
       in context: NativeViewContext
     ) {
       if self.session !== session { navigation?.cancel() }
-      (self.session, self.restoringServer, self.knownServers, self.context) = (
-        session, restoringServer, knownServers, context
-      )
+      (self.session, self.restoringServer) = (session, restoringServer)
+      (self.knownServers, self.context) = (knownServers, context)
       routeWaiting()
       if let server = readyServer, let pending, ServerOrigin(validURL: server) == pending.origin {
         self.pending = nil
@@ -468,9 +451,7 @@ public enum SceneReturn {
       case .confirm: consent = link
       }
     }
-    private func move(
-      to server: URL, then route: OmnigentDeepLinks.DeepLinkRoute, origin: ServerOrigin
-    ) {
+    private func move(to server: URL, then route: LinkRoute, origin: ServerOrigin) {
       guard let session else { return }
       if case .register(let invite) = route,
         let link = SceneLinkPlan.inviteLink(server: server, invite: invite)
@@ -485,7 +466,7 @@ public enum SceneReturn {
       switchServer(server)
     }
     // One case per route: a new route fails to compile here instead of going nowhere.
-    private func apply(_ route: OmnigentDeepLinks.DeepLinkRoute, server: URL?) {
+    private func apply(_ route: LinkRoute, server: URL?) {
       if let destination = session?.applyImmediateRoute(route) {
         selection = destination
         return
@@ -647,10 +628,7 @@ public enum SceneReturn {
   }
   /// Scoped to one mounted server window. Message traffic only rechecks the pending queues.
   @MainActor public final class DesktopAttentionMonitor {
-    private let signIn = NativeObservation()
-    private let permission = NativeObservation()
-    private let pending = NativeObservation()
-    private let offline = NativeObservation()
+    private let (signIn, permission, pending, offline) = (Watch(), Watch(), Watch(), Watch())
     private struct Queue: Equatable {
       let store: ObjectIdentifier?
       let server: URL?
@@ -686,8 +664,7 @@ public enum SceneReturn {
         })
     }
     private static func observeQueue(
-      _ observation: NativeObservation, connection: ConnectionStore,
-      serverURL: @escaping @MainActor () -> URL?,
+      _ observation: Watch, connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
       count: @escaping @MainActor (NotificationsStore?) -> Int,
       deliver: @escaping @MainActor (NotificationsStore, URL) async -> Void
     ) {
@@ -705,9 +682,7 @@ public enum SceneReturn {
         })
     }
     /// Stops receiving changes when the window disconnects.
-    public func stop() {
-      for observation in [signIn, permission, pending, offline] { observation.cancel() }
-    }
+    public func stop() { cancelAll(signIn, permission, pending, offline) }
   }
   /// Approve, Deny and Reply from the Mac's notifications.
   public enum DesktopSupervision {
@@ -776,8 +751,7 @@ public enum SceneReturn {
     private static func askTheDeviceOwner() async throws -> Bool {
       try await LAContext().evaluatePolicy(
         .deviceOwnerAuthentication, localizedReason: "approve a request from a notification")
-    }
-    // coverage:on
+    }  // coverage:on
   }
   /// The menu bar extra's sessions, across every open server window.
   @Observable public final class MenuBarSessions: MenuBarSessionSource {
@@ -834,7 +808,7 @@ public enum SceneReturn {
   @MainActor public final class MenuBarSessionRegistration {
     private let menuBar: MenuBarSessions
     private let instance: UUID
-    private let observation = NativeObservation()
+    private let observation = Watch()
     private var registered = false
     /// Registers the connection while the window is bound and signed in.
     public init(

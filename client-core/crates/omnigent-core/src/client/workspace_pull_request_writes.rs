@@ -3,11 +3,11 @@ use serde_json::Value;
 use super::requests::{acknowledgement, invalid_input, uncertain};
 use super::workspace_connect::SERVICE;
 use super::workspace_pull_requests::{github_path, method_missing};
-use super::{ClientCore, SessionError, lock};
-use crate::http::{HttpHeader, HttpTransport};
+use super::{SessionError, lock};
+use crate::http::HttpHeader;
 
-fn write_method(resource: &str) -> Option<&'static str> {
-    crate::macros::str_table! { resource;
+fns! {
+    fn write_method(resource: &str) -> Option<&'static str> => crate::macros::str_table! { resource;
         "publication/upload" => "UploadAttachment", "publication/auto-merge" => "EnableAutoMerge",
         "publication/resolve" => "SetReviewThreadResolved", "publication/edit" => "EditComment",
         "publication/delete" => "DeleteComment", "publication/react" => "AddReaction",
@@ -22,169 +22,74 @@ fn write_method(resource: &str) -> Option<&'static str> {
         "merge-as" => "MergePullRequestAsAccount", "preferences" => "SetPullRequestAccount",
         "disable-auto-merge" => "DisableAutoMerge", "comments" => "CreateComment",
         "details" => "UpdatePullRequestDetails", "review-threads" => "CreateReviewThread",
-    }
-    .or_else(|| reply_thread(resource).map(|_| "ReplyToReviewThread"))
-}
-
-fn reply_thread(resource: &str) -> Option<&str> {
-    resource
-        .strip_prefix("review-threads/")?
-        .strip_suffix("/replies")
-}
-
-fn write_body(resource: &str, original: &Value) -> Value {
-    let mut body = original.clone();
-    if let Some(fields) = body.as_object_mut() {
-        if let Some(head) = fields.remove("expected_head") {
-            fields.insert("expected_head_oid".to_owned(), head);
+    }.or_else(|| reply_thread(resource).map(|_| "ReplyToReviewThread"));
+    fn reply_thread(resource: &str) -> Option<&str> => resource.strip_prefix("review-threads/")?.strip_suffix("/replies");
+    fn write_body(resource: &str, original: &Value) -> Value => {
+        let mut body = original.clone();
+        if let Some(fields) = body.as_object_mut() {
+            if let Some(head) = fields.remove("expected_head") { fields.insert("expected_head_oid".to_owned(), head); }
+            if let Some(thread) = reply_thread(resource) { fields.insert("thread_id".to_owned(), thread.into()); }
         }
-        if let Some(thread) = reply_thread(resource) {
-            fields.insert("thread_id".to_owned(), thread.into());
-        }
-    }
-    body
-}
-
-fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
-    if is_any!(method; "EnableAutoMerge", "SetReviewThreadResolved", "EditComment", "DeleteComment", "AddReaction", "RemoveReaction", "SubmitReview", "SubmitReviewVerdict")
-    {
-        return super::pull_request_publication::confirmed(method, request, payload);
-    }
-    if is_any!(method; "StartPendingReview", "SubmitPendingReview", "DiscardPendingReview", "AddPendingReviewComment", "UpdatePendingReviewComment", "DeletePendingReviewComment")
-    {
-        return super::pending_pull_request_review::confirmed(method, request, payload);
-    }
-    match method {
-        "UploadAttachment" => confirmed_attachment(request, payload),
-        "EnqueuePullRequest" | "DequeuePullRequest" => {
-            super::pull_request_queue::confirmed(method, request, payload)
-        }
-        "SetPullRequestState" => {
-            payload["object"] == "session.github.pr_state"
-                && request["pr_url"] == payload["pr_url"]
-                && request["state"]
-                    .as_str()
-                    .zip(payload["state"].as_str())
-                    .is_some_and(|(wanted, got)| wanted.eq_ignore_ascii_case(got))
-        }
-        "SetPullRequestDraft" => {
-            payload["object"] == "session.github.pr_draft"
-                && request["pr_url"] == payload["pr_url"]
-                && request["draft"] == payload["is_draft"]
-        }
-        "UpdateLabels" => payload["labels"].is_array(),
-        "UpdateReviewers" => payload["reviewers"].is_array(),
-        "CreateComment" | "ReplyToReviewThread" => payload["comment"].is_object(),
-        "UpdatePullRequestDetails" => payload["title"].is_string(),
-        "CreateReviewThread" => payload["thread"].is_object(),
-        "SetPullRequestAccount" => payload["available"].is_boolean(),
-        "MergePullRequest" | "MergePullRequestAsAccount" | "DisableAutoMerge" => request["pr_url"]
-            .as_str()
-            .is_some_and(|url| payload["pr_url"].as_str() == Some(url)),
-        _ => false,
-    }
-}
-
-fn confirmed_attachment(request: &Value, payload: &Value) -> bool {
-    let Some(pr) = request["pr_url"]
-        .as_str()
-        .and_then(|s| url::Url::parse(s).ok())
-    else {
-        return false;
+        body
     };
-    let Some(asset) = payload["url"]
-        .as_str()
-        .and_then(|s| url::Url::parse(s).ok())
-    else {
-        return false;
+    fn confirmed(method: &str, request: &Value, payload: &Value) -> bool => {
+        if is_any!(method; "EnableAutoMerge", "SetReviewThreadResolved", "EditComment", "DeleteComment", "AddReaction", "RemoveReaction", "SubmitReview", "SubmitReviewVerdict") {
+            return super::pull_request_publication::confirmed(method, request, payload);
+        }
+        if is_any!(method; "StartPendingReview", "SubmitPendingReview", "DiscardPendingReview", "AddPendingReviewComment", "UpdatePendingReviewComment", "DeletePendingReviewComment") {
+            return super::pending_pull_request_review::confirmed(method, request, payload);
+        }
+        match method {
+            "UploadAttachment" => confirmed_attachment(request, payload),
+            "EnqueuePullRequest" | "DequeuePullRequest" => super::pull_request_queue::confirmed(method, request, payload),
+            "SetPullRequestState" => payload["object"] == "session.github.pr_state" && request["pr_url"] == payload["pr_url"]
+                && request["state"].as_str().zip(payload["state"].as_str()).is_some_and(|(w, g)| w.eq_ignore_ascii_case(g)),
+            "SetPullRequestDraft" => payload["object"] == "session.github.pr_draft"
+                && request["pr_url"] == payload["pr_url"] && request["draft"] == payload["is_draft"],
+            "UpdateLabels" => payload["labels"].is_array(),
+            "UpdateReviewers" => payload["reviewers"].is_array(),
+            "CreateComment" | "ReplyToReviewThread" => payload["comment"].is_object(),
+            "UpdatePullRequestDetails" => payload["title"].is_string(),
+            "CreateReviewThread" => payload["thread"].is_object(),
+            "SetPullRequestAccount" => payload["available"].is_boolean(),
+            "MergePullRequest" | "MergePullRequestAsAccount" | "DisableAutoMerge" =>
+                request["pr_url"].as_str().is_some_and(|u| payload["pr_url"].as_str() == Some(u)),
+            _ => false,
+        }
     };
-    let id = asset
-        .path()
-        .strip_prefix("/user-attachments/assets/")
-        .unwrap_or_default();
-    payload["object"] == "session.github.pr_attachment"
-        && asset.origin() == pr.origin()
-        && asset.scheme() == "https"
-        && asset.username().is_empty()
-        && asset.password().is_none()
-        && asset.query().is_none()
-        && asset.fragment().is_none()
-        && !id.is_empty()
-        && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-        && payload["name"].as_str().is_some_and(|s| !s.is_empty())
-        && payload["content_type"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("image/") || s.starts_with("video/"))
+    fn confirmed_attachment(request: &Value, payload: &Value) -> bool => {
+        let Some(pr) = request["pr_url"].as_str().and_then(|s| url::Url::parse(s).ok()) else { return false; };
+        let Some(asset) = payload["url"].as_str().and_then(|s| url::Url::parse(s).ok()) else { return false; };
+        let id = asset.path().strip_prefix("/user-attachments/assets/").unwrap_or_default();
+        payload["object"] == "session.github.pr_attachment" && asset.origin() == pr.origin() && asset.scheme() == "https"
+            && asset.username().is_empty() && asset.password().is_none() && asset.query().is_none() && asset.fragment().is_none()
+            && !id.is_empty() && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+            && payload["name"].as_str().is_some_and(|s| !s.is_empty())
+            && payload["content_type"].as_str().is_some_and(|s| s.starts_with("image/") || s.starts_with("video/"))
+    };
 }
-
-impl<T: HttpTransport> ClientCore<T> {
-    pub(super) async fn write_pull_request_resource(
-        &self,
-        path: &str,
-        body: &Value,
-    ) -> Result<Value, SessionError> {
+client_methods! {
+    pub(super) async fn write_pull_request_resource(&self, path: &str, body: &Value) -> Value => {
         let epoch = lock(&self.state).epoch;
-        self.write_pull_request_resource_at_epoch(path, body, epoch)
-            .await
-    }
-
-    pub(super) async fn write_pull_request_resource_at_epoch(
-        &self,
-        path: &str,
-        body: &Value,
-        epoch: u64,
-    ) -> Result<Value, SessionError> {
-        let Some((session, resource)) = github_path(path) else {
-            return Err(invalid_input("Unknown pull request resource."));
-        };
-        let Some(method) = write_method(resource) else {
-            return Err(invalid_input("Unknown pull request change."));
-        };
+        self.write_pull_request_resource_at_epoch(path, body, epoch).await
+    };
+    pub(super) async fn write_pull_request_resource_at_epoch(&self, path: &str, body: &Value, epoch: u64) -> Value => {
+        let Some((session, resource)) = github_path(path) else { return Err(invalid_input("Unknown pull request resource.")); };
+        let Some(method) = write_method(resource) else { return Err(invalid_input("Unknown pull request change.")); };
         let served = self.served_pr_method(session, method).await?;
-        let host_only = [
-            "pending-review/",
-            "lifecycle/",
-            "merge-queue/",
-            "publication/",
-        ]
-        .iter()
-        .any(|prefix| resource.starts_with(prefix));
-        if !served && host_only {
-            return Err(method_missing(method));
-        }
-        let (target, body) = if served {
-            (
-                format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}"),
-                write_body(resource, body),
-            )
-        } else {
-            (path.to_owned(), body.clone())
-        };
+        let host_only = ["pending-review/", "lifecycle/", "merge-queue/", "publication/"].iter().any(|p| resource.starts_with(p));
+        if !served && host_only { return Err(method_missing(method)); }
+        let (target, body) = if served { (format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}"), write_body(resource, body)) }
+            else { (path.to_owned(), body.clone()) };
         let mut prepared = self.prepare("POST", &target, &[], Some(&body))?;
-        if prepared.epoch != epoch {
-            return Err(SessionError::NotConnected);
-        }
-        if served {
-            prepared
-                .request
-                .headers
-                .push(HttpHeader::new("Connect-Protocol-Version", "1"));
-        }
+        if prepared.epoch != epoch { return Err(SessionError::NotConnected); }
+        if served { prepared.request.headers.push(HttpHeader::new("Connect-Protocol-Version", "1")); }
         let answer = acknowledgement(&target, &self.write(prepared).await?)?;
-        if !served {
-            return Ok(answer);
-        }
-        if method == "EnableAutoMerge"
-            && let Some(error) = answer
-                .get("payload")
-                .and_then(|payload| super::pull_request_publication::auto_refusal(&body, payload))
-        {
+        if !served { return Ok(answer); }
+        if method == "EnableAutoMerge" && let Some(error) = answer.get("payload").and_then(|p| super::pull_request_publication::auto_refusal(&body, p)) {
             return Err(error);
         }
-        answer
-            .get("payload")
-            .filter(|payload| confirmed(method, &body, payload))
-            .cloned()
+        answer.get("payload").filter(|p| confirmed(method, &body, p)).cloned()
             .ok_or_else(|| uncertain(format!("{method} did not confirm the requested change.")))
-    }
+    };
 }

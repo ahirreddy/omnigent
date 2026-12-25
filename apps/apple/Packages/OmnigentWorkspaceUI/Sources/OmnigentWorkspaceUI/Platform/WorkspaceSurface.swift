@@ -132,7 +132,7 @@ final class WorkspacePage: WorkspaceSurface {
     let type = ObjectIdentifier(type(of: screen))
     if let child, identity == type, self.path == path { screen.update(child, context: context) } else {
       (identity, self.path) = (type, path)
-      installChild(&child, screen.makeView(in: context))
+      installChild(\.child, screen.makeView(in: context))
       requestLayout()
     }
   }
@@ -140,7 +140,7 @@ final class WorkspacePage: WorkspaceSurface {
     let status = child as? WorkspaceStatus ?? WorkspaceStatus(frame: .zero)
     identity = nil
     status.use(context)
-    installChild(&child, status)
+    installChild(\.child, status)
     requestLayout()
     return status
   }
@@ -180,7 +180,7 @@ final class WorkspaceStatus: WorkspaceSurface {
     guard progress?.title != text else { return }
     let caption = progress ?? LoadingCaptionView(title: text)
     caption.title = text
-    installChild(&progress, caption)
+    installChild(\.progress, caption)
     (title.isHidden, showsSelectableDetail) = (true, false)
     for child: NativeView in [message, selectableDetail, action, icon] { child.removeFromSuperview() }
     configureInline(false, loading: false)
@@ -188,7 +188,7 @@ final class WorkspaceStatus: WorkspaceSurface {
   }
   func failure(_ error: WorkspaceFailure, retry: (() -> Void)? = nil) { show(error.presentationTitle, symbol: error.symbol, detail: error.displayMessage, selectable: true, perform: retry) }
   func show(_ text: String, symbol: String? = nil, detail: String = "", selectable: Bool = false, button: String = "Try Again", buttonID: String? = nil, inline: Bool = false, perform: (() -> Void)? = nil) {
-    installChild(&progress, nil)
+    installChild(\.progress, nil)
     display(icon, when: symbol != nil)
     icon.show(symbol: symbol)
     (title.isHidden, title.value, message.value, selectableDetail.text) = (false, text, detail, detail)

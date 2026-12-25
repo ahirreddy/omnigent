@@ -196,7 +196,7 @@ final class ModelPane: WorkspaceSurface {
     guard previous?.data != model.data || previous?.format != model.format || previous?.truncated != model.truncated else { return }
     previous = model
     pending?.cancel()
-    installChild(&sceneView, nil)
+    installChild(\.sceneView, nil)
     remove([progress, note])
     if model.truncated { failure("3D model is too large to preview (truncated by the server).") }
     else if !ModelPreviewView.canRead(model.format) { failure("This 3D format can\u{2019}t be previewed here. Download the file to open it.") }
@@ -212,7 +212,7 @@ final class ModelPane: WorkspaceSurface {
         let view = SCNView()
         (view.scene, view.autoenablesDefaultLighting, view.allowsCameraControl, view.backgroundColor, view.antialiasingMode) = (scene, true, true, .clear, .multisampling4X)
         view.identify("workspace.model", label: "3D model")
-        installChild(&sceneView, view)
+        installChild(\.sceneView, view)
         requestLayout()
       }
     }

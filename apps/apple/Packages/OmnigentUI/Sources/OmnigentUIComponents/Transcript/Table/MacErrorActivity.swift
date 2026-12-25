@@ -3,169 +3,189 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
+  private typealias TextStyle = TranscriptTableTextStyle
+  private typealias DetailStyle = MacToolDetailStyle
+
   final class MacErrorActivity: TranscriptFlippedView, MacActivityDisclosure {
-    private let style: TranscriptTableTextStyle
+    private let style: TextStyle
     private let disclosures: TranscriptDisclosures
-    private let wrapWatcher = TranscriptCodeWrapWatcher()
-    private let icon = NativeIcon()
-    private let title = NativeLabel("")
-    private let message = NativeLabel("")
-    private let cause = NativeLabel("", secondary: true)
-    private let command = NativeLabel("")
-    private let copyError = MacToolCopyButton()
-    private let retry = MacPressButton(frame: .zero)
-    private let fork = MacPressButton(frame: .zero)
-    private let copyCommand = MacToolCopyButton(showsLabel: true)
-    private let signIn = MacPressButton(frame: .zero)
-    private let copyCode = MacToolCopyButton(showsLabel: true)
-    private let note = NativeLabel("", secondary: true)
-    private let toggle = MacPressButton(frame: .zero)
-    private var details: MacToolRawSections?
-    private var fetching: Task<Void, Never>?
-    private var code: String?
-    private var feedback: String?
-    private var row: Row?
-    private var width: CGFloat = 0
-    private let actionsObserver = TranscriptObservation()
+    private let (wrapWatcher, actionsObserver) = (
+      TranscriptCodeWrapWatcher(), TranscriptObservation()
+    )
+    private let (icon, copyError) = (NativeIcon(), MacToolCopyButton())
+    private let (title, message, command) = (NativeLabel(""), NativeLabel(""), NativeLabel(""))
+    private let (cause, note) = (NativeLabel("", secondary: true), NativeLabel("", secondary: true))
+    private let (copyCommand, copyCode) = (
+      MacToolCopyButton(showsLabel: true), MacToolCopyButton(showsLabel: true)
+    )
+    private lazy var retry = makeMacPressButton(target: self, action: #selector(performAction(_:)))
+    private lazy var fork = makeMacPressButton(target: self, action: #selector(performAction(_:)))
+    private lazy var signIn = makeMacPressButton(target: self, action: #selector(performAction(_:)))
+    private lazy var toggle = makeMacPressButton(
+      bordered: false, target: self, action: #selector(performAction(_:)))
+    private let headerRow = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small, alignment: .start)
+    private let (signInRow, recoveryRow, detailsSlot) = (
+      NativeWrapRow(spacing: Theme.Spacing.small), NativeWrapRow(spacing: Theme.Spacing.small),
+      NativeSlot()
+    )
+    private let (textStack, indentedStack, toggleRow, root) = (
+      NativeStack(.vertical, spacing: Theme.Spacing.extraSmall),
+      NativeStack(
+        .vertical, spacing: Theme.Spacing.small, insets: .init(leading: Theme.Spacing.large)),
+      NativeStack(.horizontal, alignment: .start),
+      NativeStack(.vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    )
+    private var (details, fetching) = (nil as MacToolRawSections?, nil as Task<Void, Never>?)
+    private var (code, feedback, row, width) = (
+      nil as String?, nil as String?, nil as Row?, CGFloat(0)
+    )
     private(set) var height: CGFloat = 0
     var changed: (() -> Void)?
     init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
       (self.style, self.disclosures) = (style, disclosures)
       super.init(frame: .zero)
       configureAccessibility(role: .group, isElement: true)
-      for button in [retry, fork, signIn, toggle] {
-        button.cell = MacPressButton.AccessibleCell()
-        (button.bezelStyle, button.imagePosition) = (.rounded, .imageLeading)
-        button.setPrimaryAction(target: self, action: #selector(performAction(_:)))
-      }
-      signIn.image = NativeImage.symbol("arrow.up.forward.square")
-      (toggle.isBordered, toggle.imageHugsTitle) = (false, true)
-      for field in [title, message, cause, command, note] {
-        field.isSelectable = field === message || field === command
-      }
-      addSubviews([
-        icon, title, message, cause, command, copyError, signIn, copyCode, note, retry, fork,
-        copyCommand, toggle,
-      ])
+      (signIn.image, toggle.imageHugsTitle) = (NativeImage.symbol("arrow.up.forward.square"), true)
+      (message.isSelectable, command.isSelectable, detailsSlot.isHidden) = (true, true, true)
+      textStack.setViews([title, message, cause, command])
+      headerRow.append(icon, fixed: Theme.Control.icon)
+      headerRow.append(textStack, share: 1)
+      headerRow.append(copyError, fixed: Theme.Control.target)
+      signInRow.setViews([signIn, copyCode])
+      recoveryRow.setViews([retry, fork, copyCommand])
+      indentedStack.setViews([signInRow, note, recoveryRow])
+      toggleRow.append(toggle)
+      root.setViews([headerRow, indentedStack, toggleRow, detailsSlot])
+      addSubview(root)
     }
     required init?(coder: NSCoder) { nil }
     func show(_ row: Row, width: CGFloat) {
-      guard let activity = row.activity, let values = style.environment.values else { return }
+      guard let act = row.activity, let ctx = style.environment.values else { return }
       if self.row?.id != row.id {
         clearSignIn()
-        detachView(&details)
+        clearDetails()
       }
       (self.row, self.width) = (row, width)
-      let neutral = ErrorRowView.isNeutral(activity)
-      icon.show(
-        symbol: neutral ? "info.circle.fill" : "exclamationmark.octagon.fill",
-        tintColor: neutral ? .secondaryLabel : Theme.failure.resolve(in: values))
-      configureAccessibility(
-        id: "error-\(row.id)", label: "\(neutral ? "Notice" : "Error"): \(activity.title)")
-      let detailStyle = MacToolDetailStyle(style: style)
-      label(
-        title, activity.title, font: detailStyle.values.font(.callout, weight: .semibold),
-        style: detailStyle)
-      label(message, ErrorRowView.message(for: activity), style: detailStyle)
-      label(cause, activity.detail("cause"), style: detailStyle)
-      label(command, activity.detail("remediation"), font: Theme.codeFont, style: detailStyle)
-      copyError.show(label: String(localized: "Copy error"), enabled: values.isEnabled) {
-        row.text.isEmpty ? activity.summary : row.text
+      let neutral = ErrorRowView.isNeutral(act)
+      let tint: ThemeColor = neutral ? Theme.secondary : Theme.failure
+      let card = ThemeBackdrop.Style.card(tint: tint, stroke: tint.opacity(0.35))
+      root.backdrop = ThemeBackdrop(card, in: ctx, radius: Theme.Radius.medium)
+      let sym = neutral ? "info.circle.fill" : "exclamationmark.octagon.fill"
+      icon.show(symbol: sym, tintColor: tint.resolve(in: ctx))
+      let prefix = neutral ? "Notice" : "Error"
+      configureAccessibility(id: "error-\(row.id)", label: "\(prefix): \(act.title)")
+      let detStyle = DetailStyle(style: style)
+      setLabel(title, act.title, font: ctx.font(.callout, weight: .semibold), detStyle)
+      setLabel(message, ErrorRowView.message(for: act), detStyle)
+      setLabel(cause, act.detail("cause"), detStyle)
+      setLabel(command, act.detail("remediation"), font: Theme.codeFont, detStyle)
+      copyError.show(label: String(localized: "Copy error"), enabled: ctx.isEnabled) {
+        row.text.isEmpty ? act.summary : row.text
       }
-      actions(row: row, activity: activity, style: detailStyle)
-      diagnostics(row: row, activity: activity, style: detailStyle)
-      place(rtl: values.layoutDirection == .rightToLeft)
-      setNeedsRedraw()
+      actions(row: row, act: act, style: detStyle)
+      diagnostics(row: row, act: act, style: detStyle)
+      place(direction: ctx.layoutDirection)
     }
-    private func label(
-      _ field: NSTextField, _ text: String?, font: NSFont? = nil, style: MacToolDetailStyle
+    private func setLabel(
+      _ field: NSTextField, _ text: String?, font: NSFont? = nil, _ style: DetailStyle
     ) {
       field.isHidden = text == nil
       style.label(field, text ?? "", font: font, secondary: field === cause || field === note)
     }
-    private func actions(row: Row, activity: Activity, style: MacToolDetailStyle) {
-      let values = style.values
-      let hosts = values.conversationActions
-      let failure = activity.detail("code")
+    private func setCopy(
+      _ btn: MacToolCopyButton, text: String?, label: String, id: String, enabled: Bool
+    ) {
+      btn.isHidden = text == nil
+      btn.show(label: label, enabled: enabled && text != nil) { text ?? "" }
+      btn.identify(id)
+    }
+    private func actions(row: Row, act: Activity, style: DetailStyle) {
+      let (ctx, failure) = (style.values, act.detail("code"))
+      let hosts = ctx.conversationActions
       (retry.isHidden, retry.title) = (
-        hosts.retryFailedTurn == nil || activity.recovery == nil, activity.recovery?.title ?? ""
+        hosts.retryFailedTurn == nil || act.recovery == nil, act.recovery?.title ?? ""
       )
-      retry.setToolTip(activity.recovery?.help)
+      retry.setToolTip(act.recovery?.help)
       retry.identify("error-retry-\(row.id)")
       let forkTitle = ErrorRowView.forkLabel(code: failure)
+      let forkIcon = ErrorRowView.isWorkspaceMissing(act) ? "folder" : "arrow.triangle.branch"
       (fork.isHidden, fork.title, fork.image) = (
         hosts.forkToRecover == nil || forkTitle == nil, forkTitle ?? "",
-        NativeImage.symbol(
-          ErrorRowView.isWorkspaceMissing(activity) ? "folder" : "arrow.triangle.branch")
+        NativeImage.symbol(forkIcon)
       )
       fork.identify("error-fork-\(row.id)")
-      for button in [retry, fork] { button.isEnabled = values.isEnabled && !button.isHidden }
-      let remediation = activity.detail("remediation")
-      copyCommand.isHidden = remediation == nil
-      copyCommand.show(
-        label: String(localized: "Copy Recovery Command"),
-        enabled: values.isEnabled && remediation != nil
-      ) { remediation ?? "" }
-      copyCommand.identify("error-copy-recovery-\(row.id)")
+      for btn in [retry, fork] { btn.isEnabled = ctx.isEnabled && !btn.isHidden }
+      let remLabel = String(localized: "Copy Recovery Command")
+      setCopy(
+        copyCommand, text: act.detail("remediation"), label: remLabel,
+        id: "error-copy-recovery-\(row.id)", enabled: ctx.isEnabled)
       signIn.isHidden =
         hosts.openSignIn == nil || !ErrorSignInActions.pendingCodes.contains(failure ?? "")
       if signIn.isHidden { clearSignIn() }
-      (signIn.title, signIn.isEnabled) = (
+      let signTitle =
         fetching == nil
-          ? String(localized: "Open Sign-In Link") : String(localized: "Fetching Link…"),
-        values.isEnabled && !signIn.isHidden && fetching == nil
+        ? String(localized: "Open Sign-In Link") : String(localized: "Fetching Link…")
+      (signIn.title, signIn.isEnabled) = (
+        signTitle, ctx.isEnabled && !signIn.isHidden && fetching == nil
       )
       signIn.identify("error-sign-in-\(row.id)")
-      copyCode.isHidden = code == nil
-      let current = code ?? ""
-      copyCode.show(label: "Copy Code \(current)", enabled: values.isEnabled && code != nil) {
-        current
-      }
-      copyCode.identify("error-sign-in-code-\(row.id)")
-      label(note, feedback, style: style)
+      setCopy(
+        copyCode, text: code, label: "Copy Code \(code ?? "")", id: "error-sign-in-code-\(row.id)",
+        enabled: ctx.isEnabled)
+      setLabel(note, feedback, style)
       note.identify("error-sign-in-note-\(row.id)")
+      signInRow.isHidden = signIn.isHidden && copyCode.isHidden
+      recoveryRow.isHidden = retry.isHidden && fork.isHidden && copyCommand.isHidden
+      indentedStack.isHidden = signInRow.isHidden && note.isHidden && recoveryRow.isHidden
       observeActions()
     }
-    private func diagnostics(row: Row, activity: Activity, style: MacToolDetailStyle) {
-      let sections = ErrorRowView.diagnostics(for: activity)
-      let expanded = !sections.isEmpty && disclosures.madeChoice("error-\(row.id)") == true
-      (toggle.isHidden, toggle.isEnabled, toggle.font, toggle.title) = (
-        sections.isEmpty, !sections.isEmpty && style.values.isEnabled, style.values.font(.caption1),
+    private func diagnostics(row: Row, act: Activity, style: DetailStyle) {
+      let sections = ErrorRowView.diagnostics(for: act)
+      let open = !sections.isEmpty && disclosures.madeChoice("error-\(row.id)") == true
+      (toggle.isHidden, toggleRow.isHidden) = (sections.isEmpty, sections.isEmpty)
+      (toggle.isEnabled, toggle.font, toggle.title) = (
+        !sections.isEmpty && style.values.isEnabled, style.values.font(.caption1),
         String(localized: "View Diagnostics")
       )
-      toggle.image = NativeImage.symbol(
-        TranscriptChevron.symbol(
-          expanded: expanded, rtl: style.values.layoutDirection == .rightToLeft))
-      toggle.setAccessibilityExpanded(expanded)
-      toggle.configureAccessibility(
-        id: "error-diagnostics-\(row.id)", value: expanded ? "Expanded" : "Collapsed")
-      guard expanded else {
-        detachView(&details)
+      let sym = TranscriptChevron.symbol(expanded: open, rtl: style.values.isRightToLeft)
+      toggle.image = NativeImage.symbol(sym)
+      toggle.setAccessibilityExpanded(open)
+      let state = style.values.localized(open ? "Expanded" : "Collapsed")
+      toggle.configureAccessibility(id: "error-diagnostics-\(row.id)", value: state)
+      guard open else {
+        clearDetails()
         return
       }
-      mount(&details) { MacToolRawSections() }.show(sections, row: row.id, style: style)
+      let view = details ?? MacToolRawSections()
+      details = view
+      view.show(sections, row: row.id, style: style)
+      (detailsSlot.content, detailsSlot.isHidden) = (view, false)
       wrapWatcher.watch(details: sections, in: self.style.environment) { [weak self] in
         if let self, details != nil { refresh() }
       }
     }
+    private func clearDetails() {
+      (details, detailsSlot.content, detailsSlot.isHidden) = (nil, nil, true)
+    }
     private func refresh() {
       guard let row else { return }
-      let previous = height
+      let prev = height
       show(row, width: width)
-      if height != previous { changed?() }
+      if height != prev { changed?() }
     }
     @objc private func performAction(_ sender: MacPressButton) {
-      guard sender.isEnabled, let row, let activity = row.activity,
+      guard sender.isEnabled, let row, let act = row.activity,
         let hosts = style.environment.values?.conversationActions
       else { return }
-      if sender === retry {
-        hosts.retryFailedTurn?(row)
-      } else if sender === fork {
-        hosts.forkToRecover?(ErrorRowView.isWorkspaceMissing(activity))
-      } else if sender === toggle {
+      switch sender {
+      case retry: hosts.retryFailedTurn?(row)
+      case fork: hosts.forkToRecover?(ErrorRowView.isWorkspaceMissing(act))
+      case toggle:
         disclosures.choice("error-\(row.id)").isExpanded = details == nil
         refresh()
-      } else if sender === signIn, fetching == nil, let open = hosts.openSignIn {
+      case signIn where fetching == nil:
+        guard let open = hosts.openSignIn else { return }
         feedback = nil
         fetching = Task { [weak self] in
           guard !Task.isCancelled else { return }
@@ -176,6 +196,7 @@
           refresh()
         }
         refresh()
+      default: break
       }
     }
     private func clearSignIn() {
@@ -183,118 +204,47 @@
       (fetching, code, feedback) = (nil, nil, nil)
     }
     override func attachmentChanged() { if isAttachedToWindow { refresh() } }
-    private struct AvailableActions: Equatable, Sendable {
-      let retry: Bool
-      let fork: Bool
-      let signIn: Bool
-    }
-    private var availableActions: AvailableActions {
-      let actions = style.environment.values?.conversationActions
-      return AvailableActions(
-        retry: actions?.retryFailedTurn != nil, fork: actions?.forkToRecover != nil,
-        signIn: actions?.openSignIn != nil)
+    private var availableActions: [Bool] {
+      let acts = style.environment.values?.conversationActions
+      return [acts?.retryFailedTurn != nil, acts?.forkToRecover != nil, acts?.openSignIn != nil]
     }
     private func observeActions() {
       guard !actionsObserver.isActive, isAttachedToWindow else { return }
-      let previous = availableActions
+      let prev = availableActions
       _ = actionsObserver.track {
         availableActions
       } onChange: { [weak self] in
         guard let self, isAttachedToWindow else { return }
-        if availableActions != previous { refresh() } else { observeActions() }
+        if availableActions != prev { refresh() } else { observeActions() }
       }
     }
-    override func draw(_ dirtyRect: NSRect) {
-      guard let values = style.environment.values, let tint = icon.contentTintColor else { return }
-      let contrast = values.colorSchemeContrast == .increased
-      let thickness = contrast ? 1.5 : 0.5
-      let shape = NSBezierPath(
-        roundedRect: bounds.insetBy(dx: thickness / 2, dy: thickness / 2),
-        xRadius: Theme.Radius.medium, yRadius: Theme.Radius.medium)
-      ThemeColor.surface.resolve(in: values).setFill()
-      shape.fill()
-      tint.withAlphaComponent(values.accessibilityReduceTransparency ? 0.04 : 0.05).setFill()
-      shape.fill()
-      (contrast ? ThemeColor.border.resolve(in: values) : tint.withAlphaComponent(0.35)).setStroke()
-      shape.lineWidth = thickness
-      shape.stroke()
-    }
-    private func place(rtl: Bool) {
-      let inset = min(Theme.Spacing.medium, width / 8)
-      let inner = width - 2 * inset
-      let (gap, symbol, button) = (
-        min(Theme.Spacing.small, inner / 10), min(Theme.Control.icon, inner / 6),
-        min(Theme.Control.target, inner / 5)
-      )
-      let left = inset + gap + (rtl ? button : symbol)
-      let available = inner - symbol - button - gap * 2
-      icon.frame = CGRect.rtl(
-        leading: inset, top: inset, width: symbol, height: symbol, in: width, rtl: rtl)
-      copyError.frame = CGRect.rtl(
-        leading: width - inset - button, top: inset, width: button, height: button, in: width,
-        rtl: rtl)
-      var top = inset
-      for field in [title, message, cause, command] where !field.isHidden {
-        if field !== title { top += Theme.Spacing.extraSmall }
-        field.frame = CGRect(
-          x: left, y: top, width: available, height: RoutingText.height(field, width: available))
-        top = field.frame.maxY
-      }
-      top = max(top, copyError.frame.maxY, icon.frame.maxY)
-      let indent = min(Theme.Spacing.large, inner / 6)
-      let actions = inner - indent
-      top = place([signIn, copyCode], below: top, width: actions, edge: inset + indent, rtl: rtl)
-      if !note.isHidden {
-        note.frame = CGRect(
-          x: rtl ? inset : inset + indent, y: top + Theme.Spacing.small, width: actions,
-          height: RoutingText.height(note, width: actions))
-        top = note.frame.maxY
-      }
-      top = place(
-        [retry, fork, copyCommand], below: top, width: actions, edge: inset + indent, rtl: rtl)
-      top = place([toggle], below: top, width: inner, edge: inset, rtl: rtl)
-      if let details {
-        details.frame = CGRect(
-          x: inset, y: top + Theme.Spacing.small, width: inner, height: details.place(width: inner))
-        top = details.frame.maxY
-      }
-      height = ceil(top + inset)
-    }
-    private func place(
-      _ buttons: [NSButton], below start: CGFloat, width available: CGFloat, edge: CGFloat,
-      rtl: Bool
-    ) -> CGFloat {
-      let gap = Theme.Spacing.small
-      var (offset, top, end): (CGFloat, CGFloat, CGFloat) = (0, start + gap, start)
-      for button in buttons where !button.isHidden {
-        let natural = button.intrinsicContentSize
-        let length = min(available, ceil(natural.width))
-        if offset + length > available { (offset, top) = (0, end + gap) }
-        button.frame = CGRect.rtl(
-          leading: edge + offset, top: top, width: length,
-          height: max(Theme.Control.target, ceil(natural.height)), in: width, rtl: rtl)
-        end = max(end, button.frame.maxY)
-        offset += length + gap
-      }
-      return end
+    private func place(direction: InterfaceDirection) {
+      let views: [NativeView] = [
+        root, headerRow, textStack, indentedStack, signInRow, recoveryRow, toggleRow,
+      ]
+      for view in views { view.applyLayoutDirection(direction) }
+      height = ceil(root.preferredSize(in: .init(width: width)).height)
+      root.frame = CGRect(x: 0, y: 0, width: width, height: height)
+      root.requestLayout()
+      root.layoutNow()
     }
   }
   extension TranscriptTableRow {
-    var retryActivity: Row? {
-      guard case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment,
-        row.activity?.kind == .retry
-      else { return nil }
-      return row
-    }
+    var retryActivity: Row? { activityRow.flatMap { $0.activity?.kind == .retry ? $0 : nil } }
   }
   final class MacRetryCell: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptTableTextStyle
     private let grouped: Bool
-    private let symbol = NativeIcon()
-    private let title = NativeLabel("")
-    private let summary = NativeLabel("", secondary: true)
-    private var spinner: NativeSpinner?
-    private var serial = -1
+    private let (symbol, title, summary) = (
+      NativeIcon(), NativeLabel(""), NativeLabel("", secondary: true)
+    )
+    private let (glyphSlot, textStack, rowStack) = (
+      NativeSlot(), NativeStack(.vertical, spacing: Theme.Spacing.tiny),
+      NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.small, vertical: 0), alignment: .start)
+    )
+    private var (spinner, serial) = (nil as NativeSpinner?, -1)
     var kind: TranscriptTableCellKind? { .retry }
     override var idealHeight: CGFloat {
       get { flashFrame.height + (grouped ? 0 : Theme.Spacing.row) }
@@ -307,300 +257,49 @@
       for field in [title, summary] {
         field.isSelectable = false
         field.configureAccessibility(isElement: false)
-        addSubview(field)
       }
-      addSubview(symbol)
+      textStack.setViews([title, summary])
+      rowStack.append(glyphSlot, fixed: Theme.Control.icon)
+      rowStack.append(textStack, share: 1)
+      addSubview(rowStack)
       configureAccessibility(role: .staticText, isElement: true)
     }
     required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || style.serial != serial, let step = row.retryActivity,
-        let activity = step.activity, let values = style.environment.values
+        let act = step.activity, let ctx = style.environment.values
       else { return }
       if shown?.id != next.id || shown?.version != version || style.serial != serial {
-        (title.font, title.value, summary.font, summary.value, summary.isHidden, symbol.isHidden) =
-          (
-            Theme.Typography.label, activity.title, values.font(.caption1), activity.summary,
-            activity.summary.isEmpty, step.isStreaming
-          )
+        (title.font, title.value, summary.font, summary.value, summary.isHidden) = (
+          Theme.Typography.label, act.title, ctx.font(.caption1), act.summary, act.summary.isEmpty
+        )
+        let align: NSTextAlignment = ctx.isRightToLeft ? .right : .left
+        title.align(align)
+        summary.align(align)
         if step.isStreaming {
-          _ = mount(&spinner) {
-            let progress = NativeSpinner(size: .small, spinning: true)
-            progress.configureAccessibility(isElement: false)
-            return progress
-          }
+          let spin = spinner ?? NativeSpinner(size: .small, spinning: true)
+          spin.configureAccessibility(isElement: false)
+          spinner = spin
+          (spin.isHidden, spin.isSpinning, glyphSlot.content) = (false, true, spin)
         } else {
-          symbol.show(
-            symbol: activity.kind.systemImage, tintColor: Theme.warning.resolve(in: values))
+          spinner?.isHidden = true
+          spinner?.isSpinning = false
+          symbol.show(symbol: act.kind.systemImage, tintColor: Theme.warning.resolve(in: ctx))
+          glyphSlot.content = symbol
         }
-        spinner?.isHidden = !step.isStreaming
-        spinner?.isSpinning = step.isStreaming
-        configureAccessibility(
-          id: "retry-\(row.id)",
-          label: [activity.title, activity.summary].filter { !$0.isEmpty }.joined(separator: ", "))
+        let spoken = [act.title, act.summary].filter { !$0.isEmpty }.joined(separator: ", ")
+        configureAccessibility(id: "retry-\(row.id)", label: spoken)
       }
       (shown, serial) = (next, style.serial)
-      place(width: width, rtl: values.layoutDirection == .rightToLeft)
-      if !grouped { showFlash(values.transcriptFocus?.flashedRowID) }
-    }
-    private func place(width: CGFloat, rtl: Bool) {
-      let column = style.toolCardMetrics(width: width, grouped: grouped)
-      let gap = min(Theme.Spacing.small, column.columnWidth / 5)
-      let icon = min(Theme.Control.icon, max(0, column.columnWidth - gap * 3))
-      let left = column.columnX + gap
-      let inset = TranscriptTableFoldButton.labelInset
-      let fieldX = left + (rtl ? 0 : icon + gap) - inset
-      let fieldWidth = column.columnWidth - gap * 3 - icon + 2 * inset
-      title.align(rtl ? .right : .left)
-      summary.align(title.alignment)
-      let height = RoutingText.height(title, width: fieldWidth)
-      title.frame = CGRect(x: fieldX, y: 0, width: fieldWidth, height: height)
-      symbol.frame = CGRect(
-        x: rtl ? column.columnX + column.columnWidth - gap - icon : left,
-        y: max(0, floor((title.firstBaselineOffsetFromTop - icon) / 2)), width: icon, height: icon)
-      spinner?.frame = symbol.frame
-      var bottom = max(height, symbol.frame.maxY)
-      if !summary.isHidden {
-        summary.frame = CGRect(
-          x: fieldX, y: bottom + Theme.Spacing.tiny, width: fieldWidth,
-          height: RoutingText.height(summary, width: fieldWidth))
-        bottom = summary.frame.maxY
-      }
-      flashFrame = CGRect(x: column.columnX, y: 0, width: column.columnWidth, height: ceil(bottom))
+      let col = style.toolCardMetrics(width: width, grouped: grouped)
+      for stack in [rowStack, textStack] { stack.applyLayoutDirection(ctx.layoutDirection) }
+      let height = ceil(rowStack.preferredSize(in: .init(width: col.columnWidth)).height)
+      flashFrame = CGRect(x: col.columnX, y: 0, width: col.columnWidth, height: height)
+      rowStack.frame = flashFrame
+      rowStack.layoutNow()
       flashView?.frame = flashFrame
-    }
-  }
-  final class MacTerminalActivity: TranscriptFlippedView, MacActivityDisclosure {
-    private let style: TranscriptTableTextStyle
-    private let disclosures: TranscriptDisclosures
-    private let icon = NativeIcon(symbol: "apple.terminal", tintColor: .systemGreen)
-    private let title = NativeLabel("", lines: 1)
-    private let chevron = NativeIcon(tintColor: .tertiaryLabel)
-    let toggle = TranscriptOverlayToggle.makeOverlayToggle()
-    private var spinner: NativeSpinner?
-    private var detail: Output?
-    private var row: Row?
-    private var expanded = false
-    private var serial = -1
-    private var width: CGFloat = 0
-    private(set) var height: CGFloat = 0
-    var changed: (() -> Void)?
-    init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
-      (self.style, self.disclosures) = (style, disclosures)
-      super.init(frame: .zero)
-      configureAccessibility(isElement: true)
-      (chevron.image, chevron.wantsLayer) = (TranscriptTableFoldButton.chevronImage, true)
-      title.configureAccessibility(isElement: false)
-      toggle.setPrimaryAction(target: self, action: #selector(disclose))
-      addSubviews([icon, title, chevron, toggle])
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ row: Row, width: CGFloat) {
-      guard let activity = row.activity, let values = style.environment.values else { return }
-      let open = disclosures.madeChoice("terminal-\(row.id)") == true
-      let refresh = self.row != row || serial != style.serial
-      guard refresh || width != self.width || open != expanded else { return }
-      if self.row?.id != row.id { detachView(&detail) }
-      (self.row, serial, self.width) = (row, style.serial, width)
-      if refresh {
-        configureHeader(activity, row: row, values: values)
-        updateMenu(activity, values: values)
-      }
-      expanded = !toggle.isHidden && open
-      render(activity, values: values)
-    }
-    private func configureHeader(_ activity: Activity, row: Row, values: NativeViewContext) {
-      let input = activity.detail("input")
-      let hasOutput =
-        activity.detail("stdout")?.isEmpty == false || activity.detail("stderr")?.isEmpty == false
-      let font = Theme.codeFont
-      if let input, !input.isEmpty {
-        let command = NSMutableAttributedString(
-          string: "$",
-          attributes: [
-            .font: NativeFont.monospaced(size: font.pointSize, weight: .bold),
-            .foregroundColor: NSColor.systemGreen,
-          ])
-        command.append(NSAttributedString(string: " " + input, attributes: [.font: font]))
-        title.attributedText = command
-      } else {
-        title.attributedText = NSAttributedString(
-          string: hasOutput ? "Terminal output" : "Terminal (no output)",
-          attributes: [.font: font, .foregroundColor: NSColor.secondaryLabel])
-      }
-      title.align(values.layoutDirection == .rightToLeft ? .right : .left)
-      (toggle.isEnabled, toggle.isHidden, toggle.hoverColor, chevron.isHidden) = (
-        hasOutput && values.isEnabled, !hasOutput, style.palette?.hover, !hasOutput
-      )
-      toggle.configureAccessibility(
-        id: hasOutput ? "terminal-toggle-\(row.id)" : "",
-        label: input.map { "Terminal command \($0)" } ?? "Terminal output")
-      configureAccessibility(id: "terminal-\(row.id)", role: hasOutput ? .group : .staticText)
-      setAccessibilityLabelOptional(hasOutput ? nil : title.value)
-      if row.isStreaming {
-        if spinner == nil {
-          let progress = NativeSpinner(size: .small, spinning: true)
-          progress.configureAccessibility(isElement: false)
-          insert(progress, below: toggle)
-          spinner = progress
-        }
-        spinner?.isSpinning = true
-      } else {
-        spinner?.isSpinning = false
-        detachView(&spinner)
-      }
-    }
-    private func updateMenu(_ activity: Activity, values: NativeViewContext) {
-      let entries = [("input", "Copy Command"), ("stdout", "Copy Output")].compactMap {
-        key, label in
-        activity.detail(key).map { text in
-          NativeMenuItem(title: label, symbol: "doc.on.doc", isEnabled: values.isEnabled) {
-            Pasteboard.copy(text)
-          }
-        }
-      }
-      menu = entries.isEmpty ? nil : NativeMenu.makeNSMenu(entries)
-      toggle.menu = menu
-    }
-    @objc private func disclose() {
-      guard toggle.isEnabled, let row, let activity = row.activity,
-        let values = style.environment.values
-      else { return }
-      expanded.toggle()
-      disclosures.choice("terminal-\(row.id)").isExpanded = expanded
-      render(activity, values: values)
-      changed?()
-    }
-    private func render(_ activity: Activity, values: NativeViewContext) {
-      let rtl = values.layoutDirection == .rightToLeft
-      toggle.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
-      chevron.frameCenterRotation = expanded ? -90 : (rtl ? 180 : 0)
-      height = placeHeader(rtl: rtl)
-      if expanded, let palette = style.palette {
-        let output = mount(&detail) { Output() }
-        let inset = min(Theme.Spacing.medium, width / 4)
-        let available = width - 2 * inset
-        let size = output.show(
-          activity, width: available, values: values, palette: palette, menu: menu)
-        output.frame = CGRect(x: inset, y: height, width: available, height: size)
-        height += size + Theme.Spacing.medium
-      } else {
-        detachView(&detail)
-      }
-      setNeedsRedraw()
-    }
-    private func placeHeader(rtl: Bool) -> CGFloat {
-      let (inset, gap, side) = (
-        min(Theme.Spacing.medium, width / 10), min(Theme.Spacing.small, width / 12),
-        min(Theme.Control.icon, width / 7)
-      )
-      let labelHeight = ceil(title.intrinsicContentSize.height)
-      let height = max(side, labelHeight, spinner?.intrinsicContentSize.height ?? 0) + 14
-      func place(_ view: NSView, start: CGFloat, length: CGFloat, tall: CGFloat) {
-        view.frame = CGRect.rtl(
-          leading: start, top: floor((height - tall) / 2), width: length, height: tall, in: width,
-          rtl: rtl)
-      }
-      place(icon, start: inset, length: side, tall: side)
-      var trailing = width - inset
-      for view in [chevron, spinner].compactMap({ $0 }) where !view.isHidden {
-        let length = min(side, view.intrinsicContentSize.width)
-        trailing -= length
-        place(view, start: trailing, length: length, tall: view.intrinsicContentSize.height)
-        trailing -= gap
-      }
-      let leading = inset + side + gap
-      place(title, start: leading, length: max(0, trailing - leading), tall: labelHeight)
-      toggle.frame = CGRect(x: 0, y: 0, width: width, height: height)
-      return height
-    }
-    override func draw(_ dirtyRect: NSRect) {
-      let path = NSBezierPath(
-        roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Theme.Radius.medium,
-        yRadius: Theme.Radius.medium)
-      NSColor.primaryLabel.withAlphaComponent(0.04).setFill()
-      path.fill()
-      NSColor.separator.withAlphaComponent(0.5).setStroke()
-      path.stroke()
-    }
-    private final class Output: TranscriptFlippedView {
-      private let note = MacRecordedActivityNote()
-      private var streams: [String: Stream] = [:]
-      override init(frame: CGRect) {
-        super.init(frame: frame)
-        addSubview(note)
-      }
-      required init?(coder: NSCoder) { nil }
-      func show(
-        _ activity: Activity, width: CGFloat, values: NativeViewContext,
-        palette: MessageTextPalette, menu: NSMenu?
-      ) -> CGFloat {
-        var top: CGFloat = 0
-        for key in ["stdout", "stderr"] {
-          guard let text = activity.detail(key), !text.isEmpty else {
-            streams.removeValue(forKey: key)?.removeFromSuperview()
-            continue
-          }
-          let stream = streams[key] ?? Stream(palette: palette)
-          if streams[key] == nil {
-            streams[key] = stream
-            insert(stream, below: note)
-          }
-          stream.menu = menu
-          let height = stream.show(text, font: Theme.codeFont, error: key == "stderr", width: width)
-          stream.frame = CGRect(x: 0, y: top, width: width, height: height)
-          top += height + Theme.Spacing.small
-        }
-        note.frame = CGRect(
-          x: 0, y: top, width: width,
-          height: note.show(
-            String(
-              localized: "Recorded output. Nothing runs on this device.", locale: values.locale),
-            font: .caption2, width: width, values: values))
-        setAccessibleElements(["stdout", "stderr"].compactMap { streams[$0] as NSView? } + [note])
-        return note.frame.maxY
-      }
-    }
-    private final class Stream: InnerScrollView {
-      private let text = MessageTextKitView(usingTextLayoutManager: true)
-      private var size: MessageTextSize?
-      private var font: NSFont?
-      init(palette: MessageTextPalette) {
-        super.init(frame: .zero)
-        (drawsBackground, contentView.drawsBackground) = (false, false)
-        (hasHorizontalScroller, autohidesScrollers, verticalScrollElasticity) = (true, true, .none)
-        text.configureForMessage(palette: palette)
-        if let container = text.textLayoutManager?.textContainer {
-          (
-            container.lineFragmentPadding, container.widthTracksTextView,
-            container.heightTracksTextView
-          ) = (0, false, false)
-          container.size = CGSize(width: 100_000, height: MessageTextKit2.unlimitedHeight)
-        }
-        documentView = text
-      }
-      required init?(coder: NSCoder) { nil }
-      func show(_ source: String, font: NSFont, error: Bool, width: CGFloat) -> CGFloat {
-        guard let manager = text.textLayoutManager else { return 0 }
-        if text.string != source || self.font != font {
-          let selection = text.selectedRange()
-          let value = NSAttributedString(
-            string: source,
-            attributes: [
-              .font: font, .foregroundColor: error ? NSColor.systemRed : NSColor.primaryLabel,
-            ])
-          text.textContentStorage?.textStorage?.setAttributedString(value)
-          if NSMaxRange(selection) <= value.length { text.setSelectedRange(selection) }
-          self.font = font
-          size = MessageTextSize.measure(manager, width: 100_000, topInset: 0)
-        }
-        guard let size else { return 0 }
-        text.setFrameSize(CGSize(width: max(width, size.usedWidth), height: size.height))
-        let legacy = scrollerStyle == .legacy && size.usedWidth > width
-        return size.height
-          + (legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0)
-      }
+      if !grouped { showFlash(ctx.transcriptFocus?.flashedRowID) }
     }
   }
 #endif

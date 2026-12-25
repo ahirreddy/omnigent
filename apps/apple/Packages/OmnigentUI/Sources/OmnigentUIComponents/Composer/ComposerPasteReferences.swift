@@ -14,8 +14,7 @@ final class ChatDropTarget: NativeSlot {
   fileprivate var add: (@MainActor ([ComposerAttachmentInput]) -> Void)?
   fileprivate var failure: (@MainActor (String) -> Void)?
   private var highlight: NativeView?
-  private var context = NativeViewContext()
-  private var targeted = false
+  private var (ctx, targeted): (NativeViewContext, Bool) = (.init(), false)
   var targetChanged: (@MainActor (Bool) -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -28,7 +27,7 @@ final class ChatDropTarget: NativeSlot {
     add: (@MainActor ([ComposerAttachmentInput]) -> Void)?,
     failure: (@MainActor (String) -> Void)? = nil
   ) {
-    self.context = context
+    ctx = context
     let enabled = isEnabled && add != nil
     if enabled != (self.add != nil) {
       #if os(macOS)
@@ -36,8 +35,7 @@ final class ChatDropTarget: NativeSlot {
       #endif
       if !enabled { mark(false) }
     }
-    self.add = enabled ? add : nil
-    self.failure = failure
+    (self.add, self.failure) = (enabled ? add : nil, failure)
   }
   fileprivate func mark(_ value: Bool) {
     guard value != targeted else { return }
@@ -46,29 +44,26 @@ final class ChatDropTarget: NativeSlot {
       targetChanged(value)
       return
     }
-    if value {
-      let box = NativeStack(.vertical, alignment: .center)
-      box.backdrop = ThemeBackdrop(
-        .card(tint: .accent.opacity(0.06), stroke: .accent), in: context, radius: Theme.Radius.large
-      )
-      box.appendSpace()
-      box.append(
-        contentCaption(
-          "Drop files here", symbol: "arrow.down.doc", in: context, color: context.controlAccent))
-      box.appendSpace()
-      box.setInteractionEnabled(false)
-      let overlay = box.named("chat-drop-target")
-      highlight = overlay
-      addSubview(overlay)
-      requestLayout()
-    } else {
+    guard value else {
       highlight?.removeFromSuperview()
       highlight = nil
+      return
     }
+    let box = vCol(0, alignment: .center)
+    box.backdrop = ThemeBackdrop(
+      .card(tint: .accent.opacity(0.06), stroke: .accent), in: ctx, radius: Theme.Radius.large)
+    box.appendSpace()
+    box.append(ctx.note("Drop files here", "arrow.down.doc", color: ctx.controlAccent))
+    box.appendSpace()
+    box.setInteractionEnabled(false)
+    let overlay = box.named("chat-drop-target")
+    highlight = overlay
+    addSubview(overlay)
+    requestLayout()
   }
   override func arrange(in rect: CGRect) {
     content?.place(in: rect)
-    let inset = min(Theme.Spacing.medium, min(rect.width, rect.height) / 2)
+    let inset = min(Gap.medium, min(rect.width, rect.height) / 2)
     highlight?.place(in: rect.insetBy(dx: inset, dy: inset))
   }
   #if os(macOS)
@@ -86,8 +81,7 @@ final class ChatDropTarget: NativeSlot {
       guard let add else { return false }
       let files: [ComposerAttachmentInput] = (sender.draggingPasteboard.pasteboardItems ?? [])
         .compactMap { item in
-          guard let string = item.string(forType: .fileURL), let url = URL(string: string),
-            url.isFileURL
+          guard let raw = item.string(forType: .fileURL), let url = URL(string: raw), url.isFileURL
           else { return nil }
           return .file(url: url)
         }
@@ -102,10 +96,8 @@ final class ChatDropTarget: NativeSlot {
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
       -> Bool
     {
-      add != nil
-        && session.hasItemsConforming(toTypeIdentifiers: [
-          UTType.fileURL.identifier, UTType.image.identifier,
-        ])
+      let types = [UTType.fileURL.identifier, UTType.image.identifier]
+      return add != nil && session.hasItemsConforming(toTypeIdentifiers: types)
     }
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
@@ -123,9 +115,9 @@ final class ChatDropTarget: NativeSlot {
       guard let add else { return }
       let providers = session.items.map(\.itemProvider)
       Task { [failure] in
-        let result = await AttachmentLoading.providers(providers)
-        if !result.inputs.isEmpty { add(result.inputs) }
-        if !result.failures.isEmpty { failure?(result.failures.joined(separator: "\n")) }
+        let res = await AttachmentLoading.providers(providers)
+        if !res.inputs.isEmpty { add(res.inputs) }
+        if !res.failures.isEmpty { failure?(res.failures.joined(separator: "\n")) }
       }
     }
   }
@@ -161,39 +153,35 @@ enum ItemProviderLoader {
         guard let bytes = try await optionalData(from: provider, type: type) else {
           throw LoadError.empty(provider.suggestedName ?? "The item")
         }
-        let image = try PastedImage.normalized(bytes, type: type)
-        return .data(image.data, suggestedName: image.fileName(name), contentType: image.type)
+        let img = try PastedImage.normalized(bytes, type: type)
+        return .data(img.data, suggestedName: img.fileName(name), contentType: img.type)
       } catch { reasons.append(error.localizedDescription) }
     }
     if canLoadImage {
       do {
-        let image = try await image(from: provider)
-        return .data(image.data, suggestedName: image.fileName(name), contentType: image.type)
+        let img = try await image(from: provider)
+        return .data(img.data, suggestedName: img.fileName(name), contentType: img.type)
       } catch { reasons.append(error.localizedDescription) }
     }
     throw LoadError.unreadableImage(name, reasons: reasons)
   }
   static func optionalData(from provider: NSItemProvider, type: UTType) async throws -> Data? {
-    try await withCheckedThrowingContinuation { continuation in
-      _ = provider.loadDataRepresentation(for: type) { data, error in
-        if let error {
-          continuation.resume(throwing: error)
-        } else {
-          continuation.resume(returning: data)
-        }
+    try await withCheckedThrowingContinuation { cont in
+      _ = provider.loadDataRepresentation(for: type) { data, err in
+        if let err { cont.resume(throwing: err) } else { cont.resume(returning: data) }
       }
     }
   }
   private static func image(from provider: NSItemProvider) async throws -> PastedImage {
     let name = provider.suggestedName ?? "The image"
-    return try await withCheckedThrowingContinuation { continuation in
-      _ = provider.loadObject(ofClass: PlatformImage.self) { object, error in
-        if let error {
-          continuation.resume(throwing: error)
-        } else if let image = object as? PlatformImage {
-          continuation.resume(with: Result { try PastedImage.png(image) })
+    return try await withCheckedThrowingContinuation { cont in
+      _ = provider.loadObject(ofClass: PlatformImage.self) { object, err in
+        if let err {
+          cont.resume(throwing: err)
+        } else if let img = object as? PlatformImage {
+          cont.resume(with: Result { try PastedImage.png(img) })
         } else {
-          continuation.resume(throwing: LoadError.empty(name))
+          cont.resume(throwing: LoadError.empty(name))
         }
       }
     }
@@ -210,17 +198,15 @@ nonisolated struct PastedImage: Sendable {
   }
   static func normalized(_ data: Data, type: UTType) throws -> Self {
     if isSentAsIs(type) { return Self(data: data, type: type) }
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+      let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
     else { throw ConversionError.undecodable(type.localizedDescription ?? type.identifier) }
-    let output = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(
-        output, UTType.png.identifier as CFString, 1, nil)
+    let out = NSMutableData()
+    guard let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)
     else { throw ConversionError.unencodable }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { throw ConversionError.unencodable }
-    return Self(data: output as Data, type: .png)
+    CGImageDestinationAddImage(dst, img, nil)
+    guard CGImageDestinationFinalize(dst) else { throw ConversionError.unencodable }
+    return Self(data: out as Data, type: .png)
   }
   static func png(_ image: PlatformImage) throws -> Self {
     #if os(macOS)
@@ -250,8 +236,8 @@ nonisolated struct PastedTextAttachment: Equatable {
   let filename: String
   let data: Data
   init?(_ original: String, names: [String]) {
-    let text = original.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(
-      of: "\r", with: "\n")
+    let text = original.replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
     if text.utf16.count < 4_000 {
       let counted = text.last == "\n" ? text.dropLast() : text[...]
       guard counted.lazy.filter({ $0 == "\n" }).prefix(39).count == 39 else { return nil }
@@ -281,9 +267,8 @@ nonisolated struct PastedTextAttachment: Equatable {
       let value: String
     }
     var activeEditor: NSTextView? {
-      guard let editor, unsafe editor.window?.firstResponder === editor, editor.isEditable else {
-        return nil
-      }
+      guard let editor, unsafe editor.window?.firstResponder === editor, editor.isEditable
+      else { return nil }
       return editor
     }
     func caret() -> Caret? {
@@ -320,11 +305,9 @@ nonisolated struct PastedTextAttachment: Equatable {
   {
     #if os(macOS)
       guard let target else { return await AttachmentLoading.providers(providers) }
-      let insertion = caret()
-      let result = await AttachmentLoading.providers(providers)
-      return AttachmentLoading.Result(
-        failures: result.failures
-          + stage(result.inputs, at: insertion, target: target, state: state))
+      let (insertion, result) = (caret(), await AttachmentLoading.providers(providers))
+      let staged = stage(result.inputs, at: insertion, target: target, state: state)
+      return AttachmentLoading.Result(failures: result.failures + staged)
     #else
       await AttachmentLoading.providers(providers)
     #endif
@@ -337,12 +320,11 @@ nonisolated struct PastedTextAttachment: Equatable {
       let original = caret?.value ?? ""
       var reserved = Set(state.attachments.map(\.title) + state.mentions)
       var (staged, names, failures) = ([String: String](), [String](), [String]())
+      let combined = ([original] + state.quotes.map(\.before)).joined(separator: "\n")
       for input in inputs {
         do {
           let file = try input.contents()
-          let name = Self.availableName(
-            file.name, reserved: reserved,
-            text: ([original] + state.quotes.map(\.before)).joined(separator: "\n"))
+          let name = Self.availableName(file.name, reserved: reserved, text: combined)
           guard let id = target.stage(name, file.mediaType, file.data, largeText) else {
             failures.append("Could not attach \(name).")
             continue
@@ -361,27 +343,25 @@ nonisolated struct PastedTextAttachment: Equatable {
       files.merge(staged) { _, new in new }
       let prefix = original[..<selected.lowerBound].last.map { $0.isWhitespace ? "" : " " } ?? ""
       let suffix = original[selected.upperBound...].first?.isWhitespace == true ? "" : " "
-      let replacement = prefix + names.map { "@" + $0 }.joined(separator: " ") + suffix
+      let text = prefix + names.map { "@" + $0 }.joined(separator: " ") + suffix
       editor.breakUndoCoalescing()
-      editor.insertText(replacement, replacementRange: caret.range)
+      editor.insertText(text, replacementRange: caret.range)
       lastText = editor.string
-      editor.setSelectedRange(
-        NSRange(location: caret.range.location + replacement.utf16.count, length: 0))
+      editor.setSelectedRange(NSRange(location: caret.range.location + text.utf16.count, length: 0))
       editor.breakUndoCoalescing()
       return failures
     }
     static func availableName(_ suggested: String, reserved: Set<String>, text: String) -> String {
-      let cleaned = suggested.components(separatedBy: .controlCharacters.union(.newlines)).joined(
-        separator: " "
-      ).split(separator: " ").joined(separator: " ").trimmed
+      let cleaned = suggested.components(separatedBy: .controlCharacters.union(.newlines))
+        .joined(separator: " ").split(separator: " ").joined(separator: " ").trimmed
       let original = cleaned.isEmpty ? "pasted-file" : cleaned
       let dot =
         original.lastIndex(of: ".").flatMap { $0 == original.startIndex ? nil : $0 }
         ?? original.endIndex
-      var (name, number) = (original, 2)
+      var (name, num) = (original, 2)
       while reserved.contains(name) || !ComposerTokens.mentions(in: text, paths: [name]).isEmpty {
-        name = "\(original[..<dot]) (\(number))\(original[dot...])"
-        number += 1
+        name = "\(original[..<dot]) (\(num))\(original[dot...])"
+        num += 1
       }
       return name
     }
@@ -390,21 +370,21 @@ nonisolated struct PastedTextAttachment: Equatable {
       guard !names.isEmpty, let caret = caret(), let editor = caret.editor, caret.range.length == 0,
         let insertion = Range(caret.range, in: caret.value)?.lowerBound
       else { return false }
-      let characters = caret.value
-      let offset = characters.distance(from: characters.startIndex, to: insertion)
-      let afterSpace = characters[..<insertion].last == " "
+      let chars = caret.value
+      let offset = chars.distance(from: chars.startIndex, to: insertion)
+      let afterSpace = chars[..<insertion].last == " "
       guard
-        let token = ComposerTokens.mentions(in: characters, paths: names).first(where: {
+        let token = ComposerTokens.mentions(in: chars, paths: names).first(where: {
           $0.upperBound == offset || (afterSpace && $0.upperBound == offset - 1)
         })
       else { return false }
-      let start = characters.index(characters.startIndex, offsetBy: token.lowerBound)
-      let replacement = NSRange(start..<insertion, in: characters)
+      let range = NSRange(
+        chars.index(chars.startIndex, offsetBy: token.lowerBound)..<insertion, in: chars)
       editor.breakUndoCoalescing()
       lastText = caret.value
-      editor.insertText("", replacementRange: replacement)
+      editor.insertText("", replacementRange: range)
       edited(editor.string, isUndoOrRedo: false)
-      editor.setSelectedRange(NSRange(location: replacement.location, length: 0))
+      editor.setSelectedRange(NSRange(location: range.location, length: 0))
       editor.breakUndoCoalescing()
       return true
     }
@@ -420,21 +400,19 @@ nonisolated struct PastedTextAttachment: Equatable {
       }
       return URL(string: text)?.scheme != nil && !text.contains(where: \.isWhitespace)
     }
+    private static func register(_ provider: NSItemProvider, type: UTType, data: Data?) {
+      provider.registerDataRepresentation(for: type, visibility: .all) { done in
+        done(data, data == nil ? MissingRepresentation(format: type.identifier) : nil)
+        return nil
+      }
+    }
     static func providers(_ pasteboard: NSPasteboard) -> [NSItemProvider] {
       (pasteboard.pasteboardItems ?? []).compactMap { item in
         let types = imageTypes(item)
         guard !types.isEmpty else { return nil }
         let provider = NSItemProvider()
-        for (pasteboardType, type) in types {
-          let data = item.data(forType: pasteboardType)
-          provider.registerDataRepresentation(for: type, visibility: .all) { completion in
-            if let data {
-              completion(data, nil)
-            } else {
-              completion(nil, MissingRepresentation(format: type.identifier))
-            }
-            return nil
-          }
+        for (pbType, type) in types {
+          register(provider, type: type, data: item.data(forType: pbType))
         }
         return provider
       }
@@ -446,25 +424,18 @@ nonisolated struct PastedTextAttachment: Equatable {
     private static func imageTypes(_ item: NSPasteboardItem) -> [(
       NSPasteboard.PasteboardType, UTType
     )] {
-      item.types.compactMap { pasteboardType in
-        guard let type = UTType(pasteboardType.rawValue), type.conforms(to: .image) else {
-          return nil
-        }
-        return (pasteboardType, type)
+      item.types.compactMap { pbType in
+        UTType(pbType.rawValue).flatMap { $0.conforms(to: .image) ? (pbType, $0) : nil }
       }
     }
     static func handlePaste(
       from pasteboard: NSPasteboard, paste: ([NSItemProvider]) -> Void, pasteText: (String) -> Bool
     ) -> Bool {
       let files = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
-        guard let value = item.string(forType: .fileURL), let url = URL(string: value),
-          url.isFileURL
+        guard let raw = item.string(forType: .fileURL), let url = URL(string: raw), url.isFileURL
         else { return nil }
         let provider = NSItemProvider()
-        provider.registerDataRepresentation(for: .fileURL, visibility: .all) { completion in
-          completion(url.dataRepresentation, nil)
-          return nil
-        }
+        register(provider, type: .fileURL, data: url.dataRepresentation)
         return provider
       }
       if !files.isEmpty {
@@ -478,17 +449,17 @@ nonisolated struct PastedTextAttachment: Equatable {
       return pasteboard.string(forType: .string).map(pasteText) ?? false
     }
   }
-  extension ComposerDraftInput {
+  extension ComposerEditing {
     func paste(from pasteboard: NSPasteboard) -> Bool {
-      PasteboardImages.handlePaste(from: pasteboard, paste: pasteProviders) { text in
-        guard state.acceptsAttachments,
-          let file = PastedTextAttachment(
-            text, names: actions.extras.pasteTarget == nil ? state.attachments.map(\.title) : [])
+      PasteboardImages.handlePaste(from: pasteboard, paste: load) { text in
+        let names = actions.extras.pasteTarget == nil ? state.attachments.map(\.title) : []
+        guard state.acceptsAttachments, let file = PastedTextAttachment(text, names: names)
         else { return false }
         if let target = actions.extras.pasteTarget {
+          let input = ComposerAttachmentInput.data(
+            file.data, suggestedName: file.filename, contentType: .plainText)
           return pasted.stage(
-            [.data(file.data, suggestedName: file.filename, contentType: .plainText)],
-            at: pasted.caret(), target: target, state: state, largeText: true
+            [input], at: pasted.caret(), target: target, state: state, largeText: true
           ).isEmpty
         }
         return actions.extras.stagePastedText?(file.filename, file.data) == true

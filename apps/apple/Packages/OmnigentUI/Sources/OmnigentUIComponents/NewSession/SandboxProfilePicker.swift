@@ -14,22 +14,14 @@ public struct SandboxProfilePicker {
   let state: SandboxProfilesState
   let actions: SandboxProfilesActions
   /// Creates the sandbox profile picker.
-  public init(state: SandboxProfilesState, actions: SandboxProfilesActions) {
-    (self.state, self.actions) = (state, actions)
-  }
+  public init(state: SandboxProfilesState, actions: SandboxProfilesActions) { (self.state, self.actions) = (state, actions) }
   /// Builds the picker chip or inline segmented control.
-  public func makeView(in context: NativeViewContext) -> NativeView {
-    button(in: context) { _, _ in }
-  }
-  func button(
-    in context: NativeViewContext,
-    onOpen: @escaping @MainActor (NativeView, NativeViewContext) -> Void
-  ) -> NativeView {
+  public func makeView(in context: NativeViewContext) -> NativeView { button(in: context) { _, _ in } }
+  func button(in context: NativeViewContext, onOpen: @escaping @MainActor (NativeView, NativeViewContext) -> Void) -> NativeView {
     if let choices = inlineChoices(in: context) { return choices }
     let button = ContentAction(state.label, symbol: "shippingbox", in: context) {
       context.presentSheet("Sandbox Profile", size: CGSize(width: 380, height: 390)) { sheet in
-        let view = SandboxProfileList(state: state, actions: actions, close: sheet.dismiss)
-          .makeView(in: sheet)
+        let view = SandboxProfileList(state: state, actions: actions, close: sheet.dismiss).makeView(in: sheet)
         onOpen(view, sheet)
         return view
       }
@@ -44,14 +36,10 @@ public struct SandboxProfilePicker {
       (2...3).contains(profiles.count), Set(profiles.map(\.name)).count == profiles.count,
       profiles.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 14 }),
       let selected = state.selected,
-      let index = profiles.firstIndex(where: {
-        $0.id == selected.id && $0.revision == selected.revision
-      })
+      let index = profiles.firstIndex(where: { $0.id == selected.id && $0.revision == selected.revision })
     else { return nil }
-    let selection = NativeValue(
-      { index }, { if profiles.indices.contains($0) { actions.select(profiles[$0]) } })
-    let segments = ContentSegments(
-      "Sandbox profile", labels: profiles.map(\.name), selection: selection, in: context)
+    let selection = NativeValue({ index }, { if profiles.indices.contains($0) { actions.select(profiles[$0]) } })
+    let segments = ContentSegments("Sandbox profile", labels: profiles.map(\.name), selection: selection, in: context)
     #if os(macOS)
       if let picker = segments.content as? NSSegmentedControl {
         picker.controlSize = .small
@@ -70,9 +58,7 @@ struct SandboxProfileList {
   let actions: SandboxProfilesActions
   let close: () -> Void
   func makeView(in context: NativeViewContext) -> NativeView { ProfileResults(self, in: context) }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ProfileResults)?.refresh(self, in: context)
-  }
+  func update(_ view: NativeView, in context: NativeViewContext) { (view as? ProfileResults)?.refresh(self, in: context) }
 }
 private final class ProfileResults: NativeSlot {
   private let (search, area) = (NativeValue.local(""), NativeSlot())
@@ -82,8 +68,7 @@ private final class ProfileResults: NativeSlot {
   init(_ model: SandboxProfileList, in context: NativeViewContext) {
     self.model = model
     super.init(frame: .zero)
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
     if actions.search != nil {
       let field = ContentField("Search profiles", text: search, in: context)
       field.field.identify("sandbox-profile-search")
@@ -97,55 +82,39 @@ private final class ProfileResults: NativeSlot {
     let previous = state
     model = next
     if area.content != nil && (previous == state || !search.value.isEmpty) { return }
-    area.content = ObservedContent(
-      { [search] in search.value.trimmedSpaces },
-      { [weak self] text in
-        guard let self else { return nil }
-        guard !text.isEmpty, let find = actions.search else {
-          return results(state.profiles, error: state.error, searching: false, in: context)
+    area.content = ObservedContent({ [search] in search.value.trimmedSpaces }, { [weak self] text in
+      guard let self else { return nil }
+      guard !text.isEmpty, let find = actions.search else {
+        return results(state.profiles, error: state.error, searching: false, in: context)
+      }
+      return ContentLoad(LoadingCaptionView(title: "Loading profiles…")) { [weak self] present in
+        do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(200))) } catch { return }
+        let found = await find(text)
+        guard let self, !Task.isCancelled else { return }
+        switch found {
+        case .success(let values): present(results(values, error: nil, searching: true, in: context))
+        case .failure(let issue): present(results([], error: issue.message, searching: true, in: context))
         }
-        return ContentLoad(LoadingCaptionView(title: "Loading profiles…")) { [weak self] present in
-          do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(200))) } catch { return }
-          let found = await find(text)
-          guard let self, !Task.isCancelled else { return }
-          switch found {
-          case .success(let values):
-            present(results(values, error: nil, searching: true, in: context))
-          case .failure(let issue):
-            present(results([], error: issue.message, searching: true, in: context))
-          }
-        }
-      })
+      }
+    })
   }
-  private func results(
-    _ rows: [SandboxProfileOption], error: String?, searching: Bool, in context: NativeViewContext
-  ) -> NativeView {
+  private func results(_ rows: [SandboxProfileOption], error: String?, searching: Bool, in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
     for profile in rows {
-      let item = NativeStack(
-        .vertical, spacing: 2, views: [contentLabel(profile.name, font: context.font(.body))])
-      if !profile.description.isEmpty {
-        item.append(
-          contentLabel(
-            profile.description, font: context.font(.caption1), color: .secondaryText, lines: 2))
-      }
-      stack.append(
-        PressableContent(item, label: profile.name, in: context) { [weak self] in
-          self?.actions.select(profile)
-          self?.model.close()
-        })
+      let item = NativeStack(.vertical, spacing: 2, views: [contentLabel(profile.name, font: context.font(.body))])
+      if !profile.description.isEmpty { item.append(contentLabel(profile.description, font: context.font(.caption1), color: .secondaryText, lines: 2)) }
+      stack.append(PressableContent(item, label: profile.name, in: context) { [weak self] in
+        self?.actions.select(profile)
+        self?.model.close()
+      })
     }
     if let error {
       stack.append(context.formDetail(error, color: Theme.failure.resolve(in: context)))
-      if let retry = actions.retry, !searching {
-        stack.append(ContentAction("Try Again", in: context, action: retry))
-      }
+      if let retry = actions.retry, !searching { stack.append(ContentAction("Try Again", in: context, action: retry)) }
     } else if !searching && state.isLoading {
       stack.append(LoadingCaptionView(title: "Loading profiles…"))
     } else if rows.isEmpty {
-      stack.append(
-        context.formDetail(
-          searching ? "No matching profiles." : "No sandbox profiles available for this provider."))
+      stack.append(context.formDetail(searching ? "No matching profiles." : "No sandbox profiles available for this provider."))
     } else if !searching && state.hasMore {
       stack.append(context.formDetail("Showing the first profiles. Search to find others."))
     }
@@ -157,34 +126,21 @@ public struct SandboxRepositoriesEditor {
   let state: SandboxRepositoriesState
   let actions: SandboxRepositoriesActions
   /// Creates the sandbox repositories editor.
-  public init(state: SandboxRepositoriesState, actions: SandboxRepositoriesActions) {
-    (self.state, self.actions) = (state, actions)
-  }
+  public init(state: SandboxRepositoriesState, actions: SandboxRepositoriesActions) { (self.state, self.actions) = (state, actions) }
   /// Builds the list of repositories to clone into the sandbox.
-  public func makeView(in context: NativeViewContext) -> NativeView {
-    RepositoryEditor(self, in: context)
-  }
+  public func makeView(in context: NativeViewContext) -> NativeView { RepositoryEditor(self, in: context) }
   /// Refreshes the mounted repository picker and its actions.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? RepositoryEditor)?.refresh(self, in: context)
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? RepositoryEditor)?.refresh(self, in: context) }
 }
 private final class RepositoryEditor: NativeSlot {
-  private var state: SandboxRepositoriesState
-  private var actions: SandboxRepositoriesActions
-  private var context: NativeViewContext
-  private var url = ""
-  private let urlField: ContentField
-  private let add: ContentAction
-  private let validation = NativeSlot()
-  private var waiting = Set<String>()
-  private var (branchFields, notes): ([String: ContentField], [String: NativeSlot]) = ([:], [:])
-  private var menus: [String: NativeSlot] = [:]
-  private let warning = NativeSlot()
+  private var (state, actions, context): (SandboxRepositoriesState, SandboxRepositoriesActions, NativeViewContext)
+  private var (url, waiting) = ("", Set<String>())
+  private let (urlField, add): (ContentField, ContentAction)
+  private let (validation, warning) = (NativeSlot(), NativeSlot())
+  private var (branchFields, notes, menus): ([String: ContentField], [String: NativeSlot], [String: NativeSlot]) = ([:], [:], [:])
   init(_ model: SandboxRepositoriesEditor, in context: NativeViewContext) {
     (self.context, state, actions) = (context, model.state, model.actions)
-    urlField = ContentField("Repository URL", value: "", in: context) { _ in }
-    add = ContentAction("Add", symbol: "plus", in: context) {}
+    (urlField, add) = (ContentField("Repository URL", value: "", in: context) { _ in }, ContentAction("Add", symbol: "plus", in: context) {})
     super.init(frame: .zero)
     identify("sandbox-repositories")
     urlField.field.identify("sandbox-repository-url")
@@ -197,11 +153,9 @@ private final class RepositoryEditor: NativeSlot {
   }
   func refresh(_ model: SandboxRepositoriesEditor, in context: NativeViewContext) {
     let next = model.state
-    let structureChanged =
-      next.repos.map(\.url) != state.repos.map(\.url) || next.maxRepos != state.maxRepos
+    let structureChanged = next.repos.map(\.url) != state.repos.map(\.url) || next.maxRepos != state.maxRepos
       || next.githubRepos != state.githubRepos || next.githubError != state.githubError
-      || next.githubTruncated != state.githubTruncated || self.context.isDark != context.isDark
-      || self.context.isEnabled != context.isEnabled
+      || next.githubTruncated != state.githubTruncated || self.context.isDark != context.isDark || self.context.isEnabled != context.isEnabled
     (self.context, state, actions) = (context, next, model.actions)
     if structureChanged { rebuild() } else { refreshValues() }
     if isAttachedToWindow { requestBranches() }
@@ -213,17 +167,14 @@ private final class RepositoryEditor: NativeSlot {
     }
   }
   private func rebuild() {
-    branchFields.removeAll()
-    notes.removeAll()
-    menus.removeAll()
+    (branchFields, notes, menus) = ([:], [:], [:])
     let stack = NativeStack(.vertical, spacing: Theme.Spacing.small, views: [warning])
     for repo in state.repos { stack.append(row(repo)) }
     if state.repos.count < state.maxRepos {
       if !state.repos.isEmpty { stack.append(contentDivider()) }
       addControls(to: stack)
     }
-    let explanation =
-      state.maxRepos > 1
+    let explanation = state.maxRepos > 1
       ? "Repositories are cloned side by side at startup. The agent starts in their parent folder or inside a single repository."
       : "The repository is cloned at startup and becomes the working directory."
     stack.append(caption(explanation + " Leave empty for a blank workspace."))
@@ -231,9 +182,7 @@ private final class RepositoryEditor: NativeSlot {
     refreshValues()
   }
   private func caption(_ text: String, failure: Bool = false) -> NativeView {
-    contentLabel(
-      text, font: context.font(.caption1),
-      color: failure ? Theme.failure.resolve(in: context) : .secondaryText)
+    contentLabel(text, font: context.font(.caption1), color: failure ? Theme.failure.resolve(in: context) : .secondaryText)
   }
   private func github(_ repo: SandboxRepoChoice) -> GithubRepoOption? {
     state.githubRepos.first { actions.isSameRepo($0.cloneURL, repo.url) }
@@ -256,31 +205,20 @@ private final class RepositoryEditor: NativeSlot {
       branchFields[repo.url] = branch
       line.append(branch, fixed: 150)
     }
-    line.append(
-      ContentAction("Remove \(name)", symbol: "xmark", iconOnly: true, in: context) { [weak self] in
-        guard let self else { return }
-        actions.setRepos(state.repos.filter { $0.url != repo.url })
-      })
+    line.append(ContentAction("Remove \(name)", symbol: "xmark", iconOnly: true, in: context) { [weak self] in
+      guard let self else { return }
+      actions.setRepos(state.repos.filter { $0.url != repo.url })
+    })
     let note = NativeSlot()
     notes[repo.url] = note
     return NativeStack(.vertical, spacing: 2, views: [line, note]).named("sandbox-repository-row")
   }
   private func refreshValues() {
-    warning.display(
-      state.repos.count > state.maxRepos
-        ? state.problem.map {
-          contentCaption(
-            $0, symbol: "exclamationmark.triangle.fill", in: context,
-            color: Theme.warning.resolve(in: context))
-        } : nil)
+    warning.display(state.repos.count > state.maxRepos ? state.problem.map { contentCaption($0, symbol: "exclamationmark.triangle.fill", in: context, color: Theme.warning.resolve(in: context)) } : nil)
     urlField.setEditable(context.isEnabled)
     for repo in state.repos {
-      if let option = github(repo) {
-        menus[repo.url]?.content = branchMenu(repo, option)
-      } else {
-        branchFields[repo.url]?.update(value: repo.branch) { [weak self] in
-          self?.setBranch(repo.url, $0)
-        }
+      if let option = github(repo) { menus[repo.url]?.content = branchMenu(repo, option) } else {
+        branchFields[repo.url]?.update(value: repo.branch) { [weak self] in self?.setBranch(repo.url, $0) }
       }
       refreshNote(repo)
     }
@@ -288,37 +226,23 @@ private final class RepositoryEditor: NativeSlot {
   }
   private func refreshNote(_ repo: SandboxRepoChoice) {
     let problem = actions.branchProblem(repo.url, repo.branch)
-    notes[repo.url]?.display(
-      (problem ?? state.notes[repo.url]).map { caption($0, failure: problem != nil) })
+    notes[repo.url]?.display((problem ?? state.notes[repo.url]).map { caption($0, failure: problem != nil) })
   }
   private func requestBranches() {
     guard let load = actions.loadBranches else { return }
     let names = Set(state.repos.compactMap { github($0)?.fullName })
     waiting.formIntersection(names)
-    for name in names where state.branches[name] == nil && waiting.insert(name).inserted {
-      load(name)
-    }
+    for name in names where state.branches[name] == nil && waiting.insert(name).inserted { load(name) }
   }
   private func branchMenu(_ repo: SandboxRepoChoice, _ option: GithubRepoOption) -> NativeView {
     let label = option.defaultBranch.map { "Default (\($0))" } ?? "Default branch"
-    let menu = contentMenu(
-      repo.branch.isEmpty ? label : repo.branch, symbol: "arrow.triangle.branch", iconOnly: false,
-      in: context
-    ) { [weak self] in
+    let menu = contentMenu(repo.branch.isEmpty ? label : repo.branch, symbol: "arrow.triangle.branch", iconOnly: false, in: context) { [weak self] in
       guard let self else { return [] }
-      var items: [TabMenuEntry] = [
-        .action(.init(title: label) { [weak self] in self?.setBranch(repo.url, "") })
-      ]
-      guard let branches = state.branches[option.fullName] else {
-        return items + [.action(.init(title: "Loading branches…", enabled: false) {})]
-      }
+      var items: [TabMenuEntry] = [.item(label) { [weak self] in self?.setBranch(repo.url, "") }]
+      guard let branches = state.branches[option.fullName] else { return items + [.item("Loading branches…", enabled: false) {}] }
       for branch in branches where branch != option.defaultBranch {
         let issue = actions.branchProblem(repo.url, branch)
-        items.append(
-          .action(
-            .init(title: branch, help: issue, enabled: issue == nil) { [weak self] in
-              self?.setBranch(repo.url, branch)
-            }))
+        items.append(.item(branch, help: issue, enabled: issue == nil) { [weak self] in self?.setBranch(repo.url, branch) })
       }
       return items
     }
@@ -326,44 +250,26 @@ private final class RepositoryEditor: NativeSlot {
     return menu
   }
   private func addControls(to stack: NativeStack) {
-    let available = state.githubRepos.filter { option in
-      !state.repos.contains { actions.isSameRepo($0.url, option.cloneURL) }
-    }
+    let available = state.githubRepos.filter { option in !state.repos.contains { actions.isSameRepo($0.url, option.cloneURL) } }
     if !available.isEmpty {
-      stack.append(
-        contentMenu("Choose a Repository…", symbol: "chevron.down", iconOnly: false, in: context) {
-          [weak self] in
-          available.map { option in
-            .action(
-              .init(title: option.fullName, symbol: option.isPrivate ? "lock" : "book.closed") {
-                [weak self] in
-                guard let self, state.repos.count < state.maxRepos,
-                  !state.repos.contains(where: { actions.isSameRepo($0.url, option.cloneURL) })
-                else { return }
-                actions.setRepos(state.repos + [SandboxRepoChoice(url: option.cloneURL)])
-              })
+      stack.append(contentMenu("Choose a Repository…", symbol: "chevron.down", iconOnly: false, in: context) { [weak self] in
+        available.map { option in
+          .item(option.fullName, symbol: option.isPrivate ? "lock" : "book.closed") { [weak self] in
+            guard let self, state.repos.count < state.maxRepos, !state.repos.contains(where: { actions.isSameRepo($0.url, option.cloneURL) }) else { return }
+            actions.setRepos(state.repos + [SandboxRepoChoice(url: option.cloneURL)])
           }
-        }.named("sandbox-github-repos"))
-      if state.githubTruncated {
-        stack.append(
-          caption("Showing your most recently pushed repositories. Paste a URL for another."))
-      }
+        }
+      }.named("sandbox-github-repos"))
+      if state.githubTruncated { stack.append(caption("Showing your most recently pushed repositories. Paste a URL for another.")) }
     }
     if let error = state.githubError {
-      stack.append(
-        caption(
-          "Couldn't load your GitHub repositories (\(error)). Paste a repository URL below.",
-          failure: true))
+      stack.append(caption("Couldn't load your GitHub repositories (\(error)). Paste a repository URL below.", failure: true))
     }
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    line.append(urlField, share: 1)
-    line.append(add)
-    stack.append(line)
+    stack.append(NativeStack.spread(urlField, [add]))
     stack.append(validation)
   }
   private var canAdd: Bool {
-    context.isEnabled && !url.trimmedSpaces.isEmpty && actions.urlProblem(url, state.repos) == nil
-      && state.repos.count < state.maxRepos
+    context.isEnabled && !url.trimmedSpaces.isEmpty && actions.urlProblem(url, state.repos) == nil && state.repos.count < state.maxRepos
   }
   private func validate() {
     add.isEnabled = canAdd
@@ -378,9 +284,7 @@ private final class RepositoryEditor: NativeSlot {
     actions.setRepos(next)
   }
   private func setBranch(_ repository: String, _ branch: String) {
-    guard let index = state.repos.firstIndex(where: { $0.url == repository }),
-      state.repos[index].branch != branch
-    else { return }
+    guard let index = state.repos.firstIndex(where: { $0.url == repository }), state.repos[index].branch != branch else { return }
     state.repos[index].branch = branch
     refreshNote(state.repos[index])
     actions.setRepos(state.repos)
@@ -438,171 +342,82 @@ nonisolated public struct AgentHarnessOption: Hashable, Sendable, Identifiable {
 /// Custom-agent creation and edit sheet supporting MCP servers and bundle import.
 public struct CreateAgentSheet {
   private let harnesses: [AgentHarnessOption]
-  private let title: String
-  private let saveLabel: String
-  private let notice: String?
+  private let (title, saveLabel): (String, String)
+  private let (notice, errorMessage): (String?, String?)
   private let isSaving: Bool
-  private let errorMessage: String?
   private let problem: @MainActor (AgentForm) -> String?
   private let save: @MainActor (AgentForm) -> Void
   private let importBundle: (@MainActor () -> Void)?
   private let cancel: @MainActor () -> Void
   /// Creates a custom-agent editor sheet with validation, save, and optional bundle import.
-  public init(
-    harnesses: [AgentHarnessOption], title: String = "Create Custom Agent",
-    saveLabel: String = "Create", notice: String? = nil, isSaving: Bool = false,
-    errorMessage: String? = nil, problem: @escaping @MainActor (AgentForm) -> String?,
-    save: @escaping @MainActor (AgentForm) -> Void, importBundle: (@MainActor () -> Void)? = nil,
-    cancel: @escaping @MainActor () -> Void
-  ) {
-    (self.harnesses, self.title, self.saveLabel, self.notice, self.isSaving) = (
-      harnesses, title, saveLabel, notice, isSaving
-    )
-    (self.errorMessage, self.problem, self.save, self.importBundle, self.cancel) = (
-      errorMessage, problem, save, importBundle, cancel
-    )
+  public init(harnesses: [AgentHarnessOption], title: String = "Create Custom Agent", saveLabel: String = "Create", notice: String? = nil, isSaving: Bool = false, errorMessage: String? = nil, problem: @escaping @MainActor (AgentForm) -> String?, save: @escaping @MainActor (AgentForm) -> Void, importBundle: (@MainActor () -> Void)? = nil, cancel: @escaping @MainActor () -> Void) {
+    (self.harnesses, self.title, self.saveLabel, self.notice, self.isSaving, self.errorMessage, self.problem, self.save, self.importBundle, self.cancel) = (
+      harnesses, title, saveLabel, notice, isSaving, errorMessage, problem, save, importBundle, cancel)
   }
   /// Mounts the editor for this agent.
   public func makeView(in context: NativeViewContext) -> NativeView {
     ContentFormHost(self) { input in
       let form = NativeValue.local(AgentForm(harness: harnesses.first?.id ?? ""))
-      let page = PageSheet(
-        title, action: saveLabel, identifier: "create-agent-submit", in: context,
-        cancel: { input.value.cancel() },
-        submit: {
-          let current = input.value
-          guard !current.isSaving, current.problem(form.value) == nil else { return }
-          current.save(form.value)
-        })
+      let page = PageSheet(title, action: saveLabel, identifier: "create-agent-submit", in: context, cancel: { input.value.cancel() }, submit: {
+        let current = input.value
+        guard !current.isSaving, current.problem(form.value) == nil else { return }
+        current.save(form.value)
+      })
       page.validate {
         let current = input.value
         let problem = current.problem(form.value)
-        return .init(
-          enabled: problem == nil, busy: current.isSaving, canCancelWhileBusy: true, reason: problem
-        )
+        return .init(enabled: problem == nil, busy: current.isSaving, canCancelWhileBusy: true, reason: problem)
       }
       page.fields.setViews([
         ObservedContent { input.value.notice.map { context.formDetail($0) } },
-        ObservedContent(
-          { input.value.isSaving },
-          { saving in
-            Self.fields(
-              input, form: form, in: context.setting(\.isEnabled, context.isEnabled && !saving))
-          }),
+        ObservedContent({ input.value.isSaving }, { Self.fields(input, form: form, in: context.setting(\.isEnabled, context.isEnabled && !$0)) }),
         ObservedContent {
           let current = input.value
           let problem = form.value.name.isEmpty ? nil : current.problem(form.value)
           guard let message = current.errorMessage ?? problem else { return nil }
-          let tint = current.errorMessage == nil ? Theme.warning : Theme.failure
-          return contentCaption(
-            message, symbol: "exclamationmark.triangle.fill", in: context,
-            color: tint.resolve(in: context), selectable: true
-          ).named("create-agent-error")
+          return contentCaption(message, symbol: "exclamationmark.triangle.fill", in: context, color: (current.errorMessage == nil ? Theme.warning : Theme.failure).resolve(in: context), selectable: true).named("create-agent-error")
         },
       ])
       return page.named("create-agent-sheet")
     }
   }
   /// Updates the saving state without clearing the form on a recoverable error.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ContentFormHost<Self>)?.input.value = self
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? ContentFormHost<Self>)?.input.value = self }
+  private static func fields(_ input: NativeValue<Self>, form: NativeValue<AgentForm>, in ctx: NativeViewContext) -> NativeView {
+    vCol(Theme.Spacing.medium, [
+      ctx.formSection(views: [
+        ContentField("Name", text: form.name, in: ctx).named("create-agent-name"),
+        ContentField("Description (optional)", text: form.description, in: ctx),
+        ObservedContent({ input.value.harnesses }, { ctx.formChoice("Harness", selection: form.harness, options: $0.map { ($0.id, $0.label) }, identifier: "create-agent-harness") }),
+        ContentField("Model", text: form.model, in: ctx).named("create-agent-model"),
+      ]),
+      ctx.formSection("Instructions", views: [ContentField("Instructions", text: form.instructions, lines: 4...12, in: ctx).named("create-agent-instructions")]),
+      ctx.formSection("MCP Servers", views: [
+        ObservedContent({ form.value.mcpServers.map(\.id) }, { ids in
+          vCol(Theme.Spacing.medium, ids.compactMap { id in form.value.mcpServers.first(where: { $0.id == id }).map { serverRow($0, form: form, in: ctx) } })
+        }),
+        ContentAction("Add MCP Server", symbol: "plus", in: ctx) { form.value.mcpServers.append(AgentMCPServerForm()) }.named("create-agent-add-mcp"),
+      ]),
+      ObservedContent({ input.value.importBundle != nil }, {
+        $0 ? ContentAction("Import Bundle\u{2026}", symbol: "square.and.arrow.down", in: ctx) { input.value.importBundle?() }.named("create-agent-import") : nil
+      }),
+    ])
   }
-  private static func fields(
-    _ input: NativeValue<Self>, form: NativeValue<AgentForm>, in ctx: NativeViewContext
-  ) -> NativeView {
-    vCol(
-      Theme.Spacing.medium,
-      [
-        ctx.formSection(views: [
-          ContentField("Name", text: form.name, in: ctx).named("create-agent-name"),
-          ContentField("Description (optional)", text: form.description, in: ctx),
-          ObservedContent(
-            { input.value.harnesses },
-            {
-              ctx.formChoice(
-                "Harness", selection: form.harness, options: $0.map { ($0.id, $0.label) },
-                identifier: "create-agent-harness")
-            }), ContentField("Model", text: form.model, in: ctx).named("create-agent-model"),
-        ]),
-        ctx.formSection(
-          "Instructions",
-          views: [
-            ContentField("Instructions", text: form.instructions, lines: 4...12, in: ctx).named(
-              "create-agent-instructions")
-          ]),
-        ctx.formSection(
-          "MCP Servers",
-          views: [
-            ObservedContent(
-              { form.value.mcpServers.map(\.id) },
-              { ids in
-                vCol(
-                  Theme.Spacing.medium,
-                  ids.compactMap { id in
-                    form.value.mcpServers.first(where: { $0.id == id }).map {
-                      serverRow($0, form: form, in: ctx)
-                    }
-                  })
-              }),
-            ContentAction("Add MCP Server", symbol: "plus", in: ctx) {
-              form.value.mcpServers.append(AgentMCPServerForm())
-            }.named("create-agent-add-mcp"),
-          ]),
-        ObservedContent(
-          { input.value.importBundle != nil },
-          {
-            $0
-              ? ContentAction("Import Bundle\u{2026}", symbol: "square.and.arrow.down", in: ctx) {
-                input.value.importBundle?()
-              }.named("create-agent-import") : nil
-          }),
-      ])
-  }
-  private static func serverRow(
-    _ initial: AgentMCPServerForm, form: NativeValue<AgentForm>, in ctx: NativeViewContext
-  ) -> NativeView {
+  private static func serverRow(_ initial: AgentMCPServerForm, form: NativeValue<AgentForm>, in ctx: NativeViewContext) -> NativeView {
     let id = initial.id
-    let server = NativeValue(
-      { form.value.mcpServers.first { $0.id == id } ?? initial },
-      { value in
-        if let index = form.value.mcpServers.firstIndex(where: { $0.id == id }) {
-          form.value.mcpServers[index] = value
-        }
-      })
-    let row = NativeStack.spread(
-      ContentField("Server name", text: server.name, in: ctx),
-      [
-        ContentAction("Remove", symbol: "trash", iconOnly: true, in: ctx) {
-          form.value.mcpServers.removeAll { $0.id == id }
-        }.named("create-agent-remove-mcp")
-      ], alignment: .fill)
-    let transport = ctx.formChoice(
-      "Transport", selection: server.transport,
-      options: [(.stdio, "Local (stdio)"), (.http, "HTTP")], identifier: "create-agent-transport")
-    let details = ObservedContent(
-      { server.value.transport },
-      {
-        switch $0 {
-        case .stdio:
-          vCol(
-            Theme.Spacing.small,
-            [
-              ContentField("Command", text: server.command, in: ctx),
-              ContentField("Arguments", text: server.arguments, in: ctx),
-              ContentField(
-                "KEY=value, one per line", text: server.environment, lines: 1...5, in: ctx),
-            ])
-        case .http:
-          vCol(
-            Theme.Spacing.small,
-            [
-              ContentField("https://example.com/mcp", text: server.url, in: ctx),
-              ContentField(
-                "Authorization: Bearer …, one per line", text: server.headers, lines: 1...5, in: ctx
-              ),
-            ])
-        }
-      })
+    let server = NativeValue({ form.value.mcpServers.first { $0.id == id } ?? initial }, { value in
+      if let index = form.value.mcpServers.firstIndex(where: { $0.id == id }) { form.value.mcpServers[index] = value }
+    })
+    let row = NativeStack.spread(ContentField("Server name", text: server.name, in: ctx), [
+      ContentAction("Remove", symbol: "trash", iconOnly: true, in: ctx) { form.value.mcpServers.removeAll { $0.id == id } }.named("create-agent-remove-mcp")
+    ], alignment: .fill)
+    let transport = ctx.formChoice("Transport", selection: server.transport, options: [(.stdio, "Local (stdio)"), (.http, "HTTP")], identifier: "create-agent-transport")
+    let details = ObservedContent({ server.value.transport }, {
+      switch $0 {
+      case .stdio: vCol(Theme.Spacing.small, [ContentField("Command", text: server.command, in: ctx), ContentField("Arguments", text: server.arguments, in: ctx), ContentField("KEY=value, one per line", text: server.environment, lines: 1...5, in: ctx)])
+      case .http: vCol(Theme.Spacing.small, [ContentField("https://example.com/mcp", text: server.url, in: ctx), ContentField("Authorization: Bearer …, one per line", text: server.headers, lines: 1...5, in: ctx)])
+      }
+    })
     return vCol(Theme.Spacing.small, [row, transport, details])
   }
 }
@@ -615,26 +430,15 @@ public struct RemoteHostInventory: Sendable {
     let title: String
     let confirmation: String?
     /// Creates a tool menu item with an optional confirmation prompt.
-    public init(id: String, title: String, confirmation: String? = nil) {
-      (self.id, self.title, self.confirmation) = (id, title, confirmation)
-    }
+    public init(id: String, title: String, confirmation: String? = nil) { (self.id, self.title, self.confirmation) = (id, title, confirmation) }
   }
   /// Latest status report from the instance provider.
   nonisolated public struct Status: Equatable, Sendable {
     let state: String
-    let hostname: String?
-    let region: String?
-    let type: String?
-    let launched: String?
-    let shutdown: String?
+    let (hostname, region, type, launched, shutdown): (String?, String?, String?, String?, String?)
     /// Creates a status report using the provider's state and timestamps.
-    public init(
-      state: String, hostname: String? = nil, region: String? = nil, type: String? = nil,
-      launched: String? = nil, shutdown: String? = nil
-    ) {
-      (self.state, self.hostname, self.region, self.type, self.launched, self.shutdown) = (
-        state, hostname, region, type, launched, shutdown
-      )
+    public init(state: String, hostname: String? = nil, region: String? = nil, type: String? = nil, launched: String? = nil, shutdown: String? = nil) {
+      (self.state, self.hostname, self.region, self.type, self.launched, self.shutdown) = (state, hostname, region, type, launched, shutdown)
     }
   }
   /// Independent sources for configured aliases and SSH config file timestamps.
@@ -642,10 +446,9 @@ public struct RemoteHostInventory: Sendable {
     let configured: @Sendable () async throws -> Set<String>
     let sshFiles: @Sendable () async throws -> [String: Date]
     /// Creates an alias discovery source.
-    public init(
-      configured: @escaping @Sendable () async throws -> Set<String>,
-      sshFiles: @escaping @Sendable () async throws -> [String: Date]
-    ) { (self.configured, self.sshFiles) = (configured, sshFiles) }
+    public init(configured: @escaping @Sendable () async throws -> Set<String>, sshFiles: @escaping @Sendable () async throws -> [String: Date]) {
+      (self.configured, self.sshFiles) = (configured, sshFiles)
+    }
   }
   /// Saved local-to-remote port mapping.
   nonisolated public struct PortMapping: Identifiable, Sendable {
@@ -660,26 +463,18 @@ public struct RemoteHostInventory: Sendable {
     let fields: [String: String]
     let access: @Sendable (String, String?) async throws -> String
     /// Creates provider preferences backed by a read/write accessor (`nil` reads).
-    public init(
-      fields: [String: String], access: @escaping @Sendable (String, String?) async throws -> String
-    ) { (self.fields, self.access) = (fields, access) }
+    public init(fields: [String: String], access: @escaping @Sendable (String, String?) async throws -> String) { (self.fields, self.access) = (fields, access) }
   }
   /// Live resource gauge reading (CPU percentage or memory bytes).
   nonisolated public struct Resource: Identifiable, Sendable {
     /// Displayed resource label.
     public let id: String
-    let used: Double
-    let total: Double
+    let (used, total): (Double, Double)
     /// Creates a resource reading.
-    public init(name: String, used: Double, total: Double) {
-      (id, self.used, self.total) = (name, used, total)
-    }
+    public init(name: String, used: Double, total: Double) { (id, self.used, self.total) = (name, used, total) }
     var display: String {
       if id == "CPU" { return (used / 100).formatted(.percent.precision(.fractionLength(0))) }
-      let bytes: (Double) -> String = {
-        Int64(clamping: UInt64(min(max($0, 0), Double(Int64.max)))).formatted(
-          .byteCount(style: .memory))
-      }
+      let bytes: (Double) -> String = { Int64(clamping: UInt64(min(max($0, 0), Double(Int64.max)))).formatted(.byteCount(style: .memory)) }
       return "\(bytes(used)) / \(bytes(total))"
     }
   }
@@ -691,17 +486,8 @@ public struct RemoteHostInventory: Sendable {
   let preferences: Preferences?
   let tools: [Tool]
   /// Creates an inventory that discovers instance selectors and queries them independently.
-  public init(
-    tools: [Tool], preferences: Preferences? = nil, aliases: AliasDiscovery? = nil,
-    portHistory: (@Sendable (String) async throws -> [PortMapping])? = nil,
-    resources: (@Sendable (String) async throws -> [Resource])? = nil,
-    discover: @escaping @Sendable () async throws -> [String: String],
-    status: @escaping @Sendable (String) async throws -> Status
-  ) {
-    (self.aliases, self.portHistory, self.resources, self.preferences) = (
-      aliases, portHistory, resources, preferences
-    )
-    (self.tools, self.discover, self.status) = (tools, discover, status)
+  public init(tools: [Tool], preferences: Preferences? = nil, aliases: AliasDiscovery? = nil, portHistory: (@Sendable (String) async throws -> [PortMapping])? = nil, resources: (@Sendable (String) async throws -> [Resource])? = nil, discover: @escaping @Sendable () async throws -> [String: String], status: @escaping @Sendable (String) async throws -> Status) {
+    (self.aliases, self.portHistory, self.resources, self.preferences, self.tools, self.discover, self.status) = (aliases, portHistory, resources, preferences, tools, discover, status)
   }
 }
 @Observable final class RemoteHostReadings {
@@ -745,9 +531,7 @@ public struct RemoteHostInventory: Sendable {
         let row = reading(for: name)
         group.addTask {
           let result: Result<RemoteHostInventory.Status, any Error>
-          do { result = .success(try await inventory.status(name)) } catch {
-            result = .failure(error)
-          }
+          do { result = .success(try await inventory.status(name)) } catch { result = .failure(error) }
           await row.receive(result)
         }
       }
@@ -800,24 +584,16 @@ struct RemoteHostAlias: Identifiable, Equatable {
       (files, sshError) = (dates, nil)
     } catch { sshError = error.localizedDescription }
   }
-  func match(
-    reports: [String: RemoteHostInventory.Status], failures: [String: String], now: Date = .now
-  ) {
+  func match(reports: [String: RemoteHostInventory.Status], failures: [String: String], now: Date = .now) {
     var selectors: [String: [String]] = [:]
-    for (name, report) in reports {
-      if let host = report.hostname { selectors[host, default: []].append(name) }
-    }
-    var matched: [String: RemoteHostAlias] = [:]
-    var remaining: [RemoteHostAlias] = []
+    for (name, report) in reports { if let host = report.hostname { selectors[host, default: []].append(name) } }
+    var (matched, remaining): ([String: RemoteHostAlias], [RemoteHostAlias]) = ([:], [])
     for name in configured.union(files.keys).sorted() {
-      let state: RemoteHostAlias.SSHState =
-        if let modified = files[name] {
-          now.timeIntervalSince(modified) > 10 * 24 * 3600 ? .archived : .available
-        } else { sshError == nil ? .missing : .unknown }
+      let state: RemoteHostAlias.SSHState = if let modified = files[name] {
+        now.timeIntervalSince(modified) > 10 * 24 * 3600 ? .archived : .available
+      } else { sshError == nil ? .missing : .unknown }
       let alias = RemoteHostAlias(id: name, state: state)
-      if let candidates = selectors[name], candidates.count == 1, let selector = candidates.first,
-        failures[selector] == nil
-      {
+      if let candidates = selectors[name], candidates.count == 1, let selector = candidates.first, failures[selector] == nil {
         matched[selector] = alias
       } else {
         remaining.append(alias)
@@ -871,8 +647,7 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
     switch self {
     case .launch(let size), .extend(let size): size
     case .restart(let size), .powerOn(let size), .start(let size): size
-    case .forward(let local, let remote, let reverse):
-      reverse ? "Host \(remote) → Mac \(local)" : "Mac \(local) → host \(remote)"
+    case .forward(let local, let remote, let reverse): reverse ? "Host \(remote) → Mac \(local)" : "Mac \(local) → host \(remote)"
     case .stop, .tool, .connect: nil
     }
   }
@@ -930,39 +705,25 @@ struct RemoteHostRecord: Identifiable, Codable {
     let key = Self.serverKey(server)
     return records.filter { $0.serverKey == key }
   }
-  func start(
-    _ operation: RemoteHostOperation, name: String, server: URL, provider: RemoteHostProvider
-  ) throws -> RemoteHostTerminal {
+  func start(_ operation: RemoteHostOperation, name: String, server: URL, provider: RemoteHostProvider) throws -> RemoteHostTerminal {
     if records.contains(where: { record in
-      guard record.provider == provider.name, record.name == name, record.exitCode == nil,
-        terminals[record.id] != nil
-      else { return false }
+      guard record.provider == provider.name, record.name == name, record.exitCode == nil, terminals[record.id] != nil else { return false }
       switch (record.operation, operation) {
-      case (
-        .forward(let local, let remote, let reverse),
-        .forward(let otherLocal, let otherRemote, let otherReverse)
-      ): return reverse == otherReverse && (reverse ? remote == otherRemote : local == otherLocal)
+      case (.forward(let local, let remote, let reverse), .forward(let otherLocal, let otherRemote, let otherReverse)):
+        return reverse == otherReverse && (reverse ? remote == otherRemote : local == otherLocal)
       case (.forward, _), (_, .forward), (.tool, _), (_, .tool): return false
       case (.extend, .extend): return true
       case (.extend, _), (_, .extend): return false
       default: return record.hostname == nil
       }
-    }) {
-      throw BusyInstance()
-    }
-    let record = RemoteHostRecord(
-      id: UUID(), serverKey: Self.serverKey(server), provider: provider.name, name: name,
-      operation: operation, date: .now)
+    }) { throw BusyInstance() }
+    let record = RemoteHostRecord(id: UUID(), serverKey: Self.serverKey(server), provider: provider.name, name: name, operation: operation, date: .now)
     records.insert(record, at: 0)
     save()
     do {
-      let view = try provider.run(operation, name, server) { [weak self] in
-        self?.received($0, id: record.id)
-      }
+      let view = try provider.run(operation, name, server) { [weak self] in self?.received($0, id: record.id) }
       let terminal = RemoteHostTerminal(id: record.id, content: view)
-      if records.first(where: { $0.id == record.id })?.exitCode == nil {
-        terminals[record.id] = terminal
-      }
+      if records.first(where: { $0.id == record.id })?.exitCode == nil { terminals[record.id] = terminal }
       return terminal
     } catch {
       if let index = records.firstIndex(where: { $0.id == record.id }) {
@@ -983,9 +744,7 @@ struct RemoteHostRecord: Identifiable, Codable {
     }
     save()
   }
-  private struct BusyInstance: LocalizedError {
-    var errorDescription: String? { "An operation is already in progress on this instance." }
-  }
+  private struct BusyInstance: LocalizedError { var errorDescription: String? { "An operation is already in progress on this instance." } }
   private func save() {
     guard storageError == nil else { return }
     do { defaults.set(try PropertyListEncoder().encode(records), forKey: key) } catch {

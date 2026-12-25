@@ -1,14 +1,12 @@
 //! Bounded, sanitised display of unknown JSON values.
-
+use crate::wire_enum::table;
 use serde_json::{Map, Value};
-
 pub const MAX_DISPLAY_CHARS: usize = 16_000;
 pub const MAX_STRING_CHARS: usize = 8_000;
 pub const MAX_DEPTH: usize = 7;
 pub const MAX_NODES: usize = 200;
 pub const MAX_ENTRIES: usize = 40;
 pub const MAX_NESTED_JSON_BYTES: usize = 262_144;
-
 pub const TRUNCATED_MARKER: &str = "\n[Truncated]";
 pub const OMITTED_DETAILS: &str = "[Additional details omitted]";
 pub const OMITTED_LARGE_PAYLOAD: &str = "[Large structured payload omitted]";
@@ -16,8 +14,7 @@ pub const INCOMPLETE_PAYLOAD: &str = "[Structured payload is incomplete]";
 pub const OMITTED_EMBEDDED_DATA: &str = "[Embedded data omitted]";
 pub const OMITTED_ENTRIES: &str = "[Additional or private content omitted]";
 pub const OMITTED_FIELDS: &str = "Additional fields omitted";
-
-pub const PRIVATE_CONTENT_TYPES: &[&str] = &[
+pub const PRIVATE_CONTENT_TYPES: &[&str] = &table!(
     "reasoning",
     "reasoning_text",
     "thinking",
@@ -27,18 +24,15 @@ pub const PRIVATE_CONTENT_TYPES: &[&str] = &[
     "chain_of_thought",
     "analysis",
     "analysis_text",
-    "redacted_reasoning",
-];
-
+    "redacted_reasoning"
+);
 const PRIVATE_KEYS: &str = "authorization proxyauthorization cookie setcookie credentials credential apikey xapikey accesskey privatekey token accesstoken refreshtoken idtoken sessiontoken authtoken bearer accesskeyid reasoning thinking reasoningcontent reasoningtext rawreasoning hiddenreasoning thinkingtext thinkingcontent hiddenthoughts analysis chainofthought hiddencontent filedata imagedata audiodata b64json signature compactedmessages";
 const PRIVATE_KEY_FRAGMENTS: &[&str] = &["password", "secret", "encrypted", "base64"];
 const TEXT_BLOCK_TYPES: &[&str] = &["text", "input_text", "output_text", "summary_text"];
-
 #[must_use]
 pub fn is_private_content_type(content_type: &str) -> bool {
     PRIVATE_CONTENT_TYPES.contains(&content_type.to_lowercase().as_str())
 }
-
 #[must_use]
 pub fn is_private_key(key: &str) -> bool {
     let normalized: String = key
@@ -49,14 +43,12 @@ pub fn is_private_key(key: &str) -> bool {
     PRIVATE_KEYS.split(' ').any(|e| e == normalized)
         || PRIVATE_KEY_FRAGMENTS.iter().any(|f| normalized.contains(f))
 }
-
 #[must_use]
 pub fn is_hidden_object(fields: &Map<String, Value>) -> bool {
     ["is_meta", "hidden", "is_hidden"]
         .iter()
         .any(|k| fields.get(*k) == Some(&Value::Bool(true)))
 }
-
 #[must_use]
 pub fn bounded(text: &str, limit: usize) -> String {
     if text.chars().nth(limit).is_none() {
@@ -66,27 +58,25 @@ pub fn bounded(text: &str, limit: usize) -> String {
     out.push_str(TRUNCATED_MARKER);
     out
 }
-
 #[must_use]
 pub fn safe_display_text(value: &Value) -> String {
-    let text = sanitized(value)
-        .as_ref()
-        .map(plain_text)
-        .unwrap_or_default();
-    bounded(&text, MAX_DISPLAY_CHARS)
+    bounded(
+        &sanitized(value)
+            .as_ref()
+            .map(plain_text)
+            .unwrap_or_default(),
+        MAX_DISPLAY_CHARS,
+    )
 }
-
 #[must_use]
 pub fn safe_display_str(text: &str) -> String {
     safe_display_text(&Value::String(text.to_owned()))
 }
-
 #[must_use]
 pub fn sanitized(value: &Value) -> Option<Value> {
     let mut budget = MAX_NODES;
     clean(value, 0, &mut budget)
 }
-
 fn clean(value: &Value, depth: usize, budget: &mut usize) -> Option<Value> {
     if *budget == 0 || depth >= MAX_DEPTH {
         return Some(Value::String(OMITTED_DETAILS.to_owned()));
@@ -99,7 +89,6 @@ fn clean(value: &Value, depth: usize, budget: &mut usize) -> Option<Value> {
         Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
     }
 }
-
 fn clean_string(text: &str, depth: usize, budget: &mut usize) -> Option<Value> {
     let trimmed = text.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -118,7 +107,6 @@ fn clean_string(text: &str, depth: usize, budget: &mut usize) -> Option<Value> {
     }
     Some(Value::String(bounded(text, MAX_STRING_CHARS)))
 }
-
 fn clean_array(values: &[Value], depth: usize, budget: &mut usize) -> Value {
     let mut result = Vec::new();
     for value in values.iter().take(MAX_ENTRIES) {
@@ -134,7 +122,6 @@ fn clean_array(values: &[Value], depth: usize, budget: &mut usize) -> Value {
     }
     Value::Array(result)
 }
-
 fn clean_object(fields: &Map<String, Value>, depth: usize, budget: &mut usize) -> Option<Value> {
     if is_hidden_object(fields) {
         return None;
@@ -165,24 +152,23 @@ fn clean_object(fields: &Map<String, Value>, depth: usize, budget: &mut usize) -
     }
     Some(Value::Object(result))
 }
-
 fn looks_like_binary(text: &str) -> bool {
     text.len() > 256
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+/=\n\r".contains(&b))
 }
-
 fn plain_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Array(values) => values.iter().map(plain_text).collect::<Vec<_>>().join("\n"),
         Value::Object(fields) => {
-            if let Some(Value::String(text)) = fields.get("text") {
-                let block_type = fields.get("type").and_then(Value::as_str).unwrap_or("");
-                if fields.len() == 1 || TEXT_BLOCK_TYPES.contains(&block_type) {
-                    return text.clone();
-                }
+            if let Some(Value::String(text)) = fields.get("text")
+                && (fields.len() == 1
+                    || TEXT_BLOCK_TYPES
+                        .contains(&fields.get("type").and_then(Value::as_str).unwrap_or("")))
+            {
+                return text.clone();
             }
             let mut keys: Vec<&String> = fields.keys().collect();
             keys.sort();
@@ -200,96 +186,67 @@ fn plain_text(value: &Value) -> String {
         Value::Null => String::new(),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{asserts, eqs, for_cases};
     use serde_json::json;
-
     #[test]
     fn sanitization_and_budgets() {
-        assert_eq!(sanitized(&json!({"a": 1})), Some(json!({"a": 1})));
         let large = Value::String(format!("[{}]", "1,".repeat(MAX_NESTED_JSON_BYTES)));
-        assert_eq!(
-            sanitized(&large),
-            Some(Value::String(OMITTED_LARGE_PAYLOAD.into()))
-        );
         let row: Vec<Value> = (0..MAX_ENTRIES).map(|i| json!(i)).collect();
         let wide_arr = Value::Array(
             (0..MAX_ENTRIES)
                 .map(|_| Value::Array(row.clone()))
                 .collect(),
         );
-        assert!(sanitized(&wide_arr).unwrap().as_array().unwrap().len() < MAX_ENTRIES);
         let wide_obj: Map<String, Value> = (0..MAX_ENTRIES)
             .map(|i| (format!("k{i:02}"), Value::Array(row.clone())))
             .collect();
-        assert!(
-            sanitized(&Value::Object(wide_obj))
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .len()
-                < MAX_ENTRIES
-        );
         let obj50: Map<String, Value> = (0..50).map(|i| (format!("k{i:02}"), json!(i))).collect();
-        let ot = safe_display_text(&Value::Object(obj50));
-        assert!(ot.contains(OMITTED_FIELDS) && !ot.contains("k45"));
         let arr100 = Value::Array((0..100).map(|i| json!(format!("e{i}"))).collect());
-        let at = safe_display_text(&arr100);
-        assert!(at.contains("e39") && !at.contains("e40"));
-        assert_eq!(bounded("ééé", 3), "ééé");
-        assert_eq!(bounded("éééé", 3), format!("ééé{TRUNCATED_MARKER}"));
+        let (ot, at) = (
+            safe_display_text(&Value::Object(obj50)),
+            safe_display_text(&arr100),
+        );
+        asserts! {
+            sanitized(&wide_arr).unwrap().as_array().unwrap().len() < MAX_ENTRIES;
+            sanitized(&Value::Object(wide_obj)).unwrap().as_object().unwrap().len() < MAX_ENTRIES;
+            ot.contains(OMITTED_FIELDS) && !ot.contains("k45"); at.contains("e39") && !at.contains("e40");
+        }
+        eqs! {
+            (sanitized(&json!({"a": 1})), sanitized(&large)) => (Some(json!({"a": 1})), Some(Value::String(OMITTED_LARGE_PAYLOAD.into())));
+            (bounded("ééé", 3), bounded("éééé", 3)) => ("ééé".into(), format!("ééé{TRUNCATED_MARKER}"));
+        }
     }
-
     #[test]
     fn redaction_and_safe_display_formatting() {
         let mixed = safe_display_text(&json!({"text": "body", "kind": "note"}));
-        assert!(mixed.contains("body") && mixed.contains("kind"));
         let redacted = safe_display_text(&json!({
-            "result": "Kept",
-            "headers": {"Authorization": "PRIVATE_AUTH", "X-Api-Key": "PRIVATE_KEY"},
-            "nested": {
-                "password": "PRIVATE_PW",
-                "encrypted_content": "PRIVATE_ENC",
-                "content": [
-                    {"type": "reasoning_text", "text": "PRIVATE_T"},
-                    {"type": "output_text", "text": "Public"},
-                    {"is_meta": true, "text": "PRIVATE_M"}
-                ]
-            },
-            "image_data": "PRIVATE_IMG",
-            "session_token": "PRIVATE_TOK"
+            "result": "Kept", "headers": {"Authorization": "PRIVATE_AUTH", "X-Api-Key": "PRIVATE_KEY"},
+            "nested": {"password": "PRIVATE_PW", "encrypted_content": "PRIVATE_ENC", "content": [
+                {"type": "reasoning_text", "text": "PRIVATE_T"}, {"type": "output_text", "text": "Public"}, {"is_meta": true, "text": "PRIVATE_M"}
+            ]},
+            "image_data": "PRIVATE_IMG", "session_token": "PRIVATE_TOK"
         }));
-        assert!(redacted.contains("Kept") && redacted.contains("Public"));
-        assert!(redacted.contains(OMITTED_ENTRIES) && !redacted.contains("PRIVATE_"));
-        let thinking = json!([{"type": "thinking", "summary": "Gist", "thinking": "PRIVATE"}]);
-        assert_eq!(safe_display_text(&thinking), "Gist");
+        asserts! {
+            mixed.contains("body") && mixed.contains("kind");
+            redacted.contains("Kept") && redacted.contains("Public") && redacted.contains(OMITTED_ENTRIES) && !redacted.contains("PRIVATE_");
+        }
+        assert_eq!(
+            safe_display_text(
+                &json!([{"type": "thinking", "summary": "Gist", "thinking": "PRIVATE"}])
+            ),
+            "Gist"
+        );
         let b64 = "QUJD".repeat(100);
-        for (raw, want) in [
-            ("data:image/png;base64,AAAA", OMITTED_EMBEDDED_DATA),
-            (b64.as_str(), OMITTED_EMBEDDED_DATA),
-            ("short plain text", "short plain text"),
-            (
-                r#"{"query":"weather","api_key":"PRIVATE_KEY"}"#,
-                "query: weather",
-            ),
-            (
-                r#"{"encrypted_content":"PRIVATE_PARTIAL"#,
-                INCOMPLETE_PAYLOAD,
-            ),
-            ("[Tool output unavailable]", "[Tool output unavailable]"),
-        ] {
-            assert_eq!(safe_display_str(raw), want);
-        }
-        for (v, want) in [
-            (json!(120), "120"),
-            (json!(2.0), "2"),
-            (json!(0.5), "0.5"),
-            (json!(true), "true"),
-            (Value::Null, ""),
-        ] {
+        for_cases! { (raw, want) in {
+            ("data:image/png;base64,AAAA", OMITTED_EMBEDDED_DATA); (b64.as_str(), OMITTED_EMBEDDED_DATA);
+            ("short plain text", "short plain text"); (r#"{"query":"weather","api_key":"PRIVATE_KEY"}"#, "query: weather");
+            (r#"{"encrypted_content":"PRIVATE_PARTIAL"#, INCOMPLETE_PAYLOAD); ("[Tool output unavailable]", "[Tool output unavailable]");
+        } { assert_eq!(safe_display_str(raw), want); }}
+        for_cases! { (v, want) in { (json!(120), "120"); (json!(2.0), "2"); (json!(0.5), "0.5"); (json!(true), "true"); (Value::Null, ""); } {
             assert_eq!(safe_display_text(&v), want);
-        }
+        }}
     }
 }

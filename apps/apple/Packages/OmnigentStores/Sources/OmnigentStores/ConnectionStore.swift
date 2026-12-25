@@ -19,7 +19,7 @@ public import os
     public var serverURL: String? {
       switch self {
       case .idle: nil
-      case .loading(let serverURL), .failed(let serverURL, _): serverURL
+      case .loading(let url), .failed(let url, _): url
       case .connected(let discovery): discovery.baseUrl
       }
     }
@@ -30,8 +30,8 @@ public import os
   public internal(set) var phase: ConnectionPhase = .disconnected {
     didSet {
       sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
-      if case .connected(let previous) = oldValue, oldValue != phase {
-        if case .connected(let current) = phase, previous.accountId == current.accountId { return }
+      if case .connected(let prev) = oldValue, oldValue != phase {
+        if case .connected(let cur) = phase, prev.accountId == cur.accountId { return }
         signedInGeneration &+= 1
       }
     }
@@ -118,10 +118,9 @@ public import os
     (self.core, uploadHTTP) = (core, uploadTransport)
     let list = sessionList
     notifications = core.map { NotificationsStore(core: $0, list: list) }
-    (browserActions, pages, canvas) = (
-      core.map(BrowserActionStore.init), core.map { PagesStore(core: $0) },
-      core.map { CanvasStore(core: $0) }
-    )
+    browserActions = core.map(BrowserActionStore.init)
+    pages = core.map { PagesStore(core: $0) }
+    canvas = core.map { CanvasStore(core: $0) }
     (workflows, extensions) = (core.map(WorkflowsStore.init), core.map(ExtensionsStore.init))
     if let core {
       sessionList.core = core
@@ -186,17 +185,17 @@ public import os
   }
   /// Signs in with a username and password (accounts mode).
   public func signIn(username: String, password: String) async -> ConnectedServer? {
-    await connectionCall { try await $0.signInWithPassword(username: username, password: password) }
+    await callCore { try await $0.signInWithPassword(username: username, password: password) }
   }
   /// Starts a native OIDC sign-in redirecting to `redirectURI`.
   public func beginBrowserSignIn(redirectURI: String) -> OidcChallenge? {
-    syncConnectionCall { try $0.beginOidcSignIn(redirectUri: redirectURI) }
+    syncCore { try $0.beginOidcSignIn(redirectUri: redirectURI) }
   }
   /// Finishes a native OIDC sign-in with the callback the sheet or listener received.
   public func completeBrowserSignIn(_ challenge: OidcChallenge, callbackURL: URL) async
     -> ConnectedServer?
   {
-    await connectionCall {
+    await callCore {
       try await $0.completeOidcSignIn(
         attemptId: challenge.attemptId, callbackUrl: callbackURL.absoluteString)
     }
@@ -207,11 +206,9 @@ public import os
   }
   /// Starts the browser-ticket sign-in; ``browserLogin`` holds the page to open.
   public func beginBrowserTicketSignIn() async {
-    if let login = await connectionCall({ try await $0.beginBrowserLogin() }) {
-      browserLogin = login
-    }
+    if let login = await callCore({ try await $0.beginBrowserLogin() }) { browserLogin = login }
   }
-  private func connectionCall<Value>(
+  private func callCore<Value>(
     scope: ErrorScope = .connection, _ body: (ClientCore) async throws -> Value
   ) async -> Value? {
     guard let core else { return nil }
@@ -220,7 +217,7 @@ public import os
       return nil
     }
   }
-  private func syncConnectionCall<Value>(_ body: (ClientCore) throws -> Value) -> Value? {
+  private func syncCore<Value>(_ body: (ClientCore) throws -> Value) -> Value? {
     guard let core else { return nil }
     do { return try body(core) } catch {
       record(scope: .connection, coreError(error))
@@ -254,21 +251,21 @@ public import os
   private func ensureConversation(_ sessionID: String) -> ConversationStore? {
     if let existing = conversations[sessionID] { return existing }
     guard let core else { return nil }
-    let pendingComposer = pendingComposers.removeValue(forKey: sessionID)
-    pendingComposer?.sendFinished = nil
+    let pending = pendingComposers.removeValue(forKey: sessionID)
+    pending?.sendFinished = nil
     let store = ConversationStore(
-      sessionID: sessionID, core: core, pendingComposer: pendingComposer,
+      sessionID: sessionID, core: core, pendingComposer: pending,
       listStatus: ListStatusExpectation(list: sessionList, sessionID: sessionID))
     store.tools.goalChanged = { [weak sessionList] in sessionList?.setOpenGoal($0, for: sessionID) }
     store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
-    if pendingComposer == nil {
+    if pending == nil {
       store.composer.draftStored = { [weak self] draft in
         guard let self, let archive = draftArchive, let account = connectedServer?.accountId
         else { return }
-        archive.record(draft, account: account, session: sessionID) { [weak self] message in
-          self?.record(scope: .session(sessionId: sessionID), .InvalidState(message: message))
+        archive.record(draft, account: account, session: sessionID) { [weak self] msg in
+          self?.record(scope: .session(sessionId: sessionID), .InvalidState(message: msg))
         }
       }
       if let account = connectedServer?.accountId,
@@ -322,7 +319,7 @@ public import os
   }
   /// Marks `sessionID` seen, as opening it does.
   @discardableResult public func markSeen(_ sessionID: String) async -> Bool {
-    await connectionCall(scope: .session(sessionId: sessionID)) {
+    await callCore(scope: .session(sessionId: sessionID)) {
       try await $0.markSessionSeen(sessionId: sessionID)
     } != nil
   }
@@ -346,7 +343,7 @@ public import os
   @discardableResult public func beginDatabricksSignIn(loopbackPort: UInt16? = nil)
     -> DatabricksChallenge?
   {
-    syncConnectionCall { core in
+    syncCore { core in
       let challenge = try core.beginDatabricksSignIn(loopbackPort: loopbackPort)
       databricksChallenge = challenge
       return challenge
@@ -362,8 +359,8 @@ public import os
       return try await core.completeDatabricksSignIn(
         attemptId: challenge.attemptId, callbackUrl: callbackURL.absoluteString)
     } catch {
-      let error = coreError(error)
-      if !error.isCancellation { record(scope: .connection, error) }
+      let err = coreError(error)
+      if !err.isCancellation { record(scope: .connection, err) }
       return nil
     }
   }
@@ -430,7 +427,7 @@ public import os
   public func createAccount(invite: String?, username: String, password: String) async
     -> ConnectedServer?
   {
-    await connectionCall {
+    await callCore {
       if let invite {
         try await $0.registerAccount(invite: invite, username: username, password: password)
       } else {
@@ -445,9 +442,8 @@ public import os
     for composer in pendingComposers.values {
       (composer.draftChanged, composer.draftStored, composer.sendFinished) = (nil, nil, nil)
     }
-    (pendingComposers, workspaceStores, terminalStores, creationStore, signedInUserID) = (
-      [:], [:], [:], nil, nil
-    )
+    (pendingComposers, workspaceStores, terminalStores) = ([:], [:], [:])
+    (creationStore, signedInUserID) = (nil, nil)
   }
   func accountConnected(_ userID: String) {
     if let signedInUserID, signedInUserID != userID { forgetAccount() }
@@ -489,16 +485,14 @@ public import os
   public var isSignedIn: Bool { connectedServer != nil }
   /// The server the core is connected to.
   public var connectedServer: ConnectedServer? {
-    if case .connected(let server) = phase { server } else { nil }
+    if case .connected(let srv) = phase { srv } else { nil }
   }
   /// The discovered server, when connected.
   public var discovery: ServerDiscovery? {
-    if case .connected(let discovery) = state { discovery } else { nil }
+    if case .connected(let disc) = state { disc } else { nil }
   }
   /// The failure message, when discovery failed.
-  public var errorMessage: String? {
-    if case .failed(_, let message) = state { message } else { nil }
-  }
+  public var errorMessage: String? { if case .failed(_, let msg) = state { msg } else { nil } }
   /// Turns the admin view on or off for this server and connects again with it.
   public func setAdminView(_ enabled: Bool) async {
     guard let server = connectedServer else { return }
@@ -531,7 +525,7 @@ extension ConnectionStore {
       connectionChanged(phase)
       observeReachability()
     case .updatesLinkChanged(let state):
-      setIfChanged(on: self, \.updatesLink, to: state)
+      setIfChanged(self, \.updatesLink, state)
       observeReachability()
     case .sessionListChanged(let change): sessionList.apply(change)
     case .sessionListLoaded: sessionList.loaded()
@@ -539,8 +533,8 @@ extension ConnectionStore {
       offlineChanged(serverURL)
       observeReachability()
     case .savedListShown(let serverURL, let viewerID): savedListShown(serverURL, viewerID: viewerID)
-    case .unreadChanged(let ids): setIfChanged(on: sessionList, \.unreadIDs, to: Set(ids))
-    case .mutedUnseenChanged(let ids): setIfChanged(on: self, \.mutedUnseenIDs, to: Set(ids))
+    case .unreadChanged(let ids): setIfChanged(sessionList, \.unreadIDs, Set(ids))
+    case .mutedUnseenChanged(let ids): setIfChanged(self, \.mutedUnseenIDs, Set(ids))
     case .sessionOfflineChanged(let id, let offline): conversations[id]?.offlineChanged(offline)
     case .sessionLinkChanged(let id, let state):
       conversations[id]?.linkChanged(state)
@@ -548,18 +542,18 @@ extension ConnectionStore {
     case .sessionHydrated(let id): conversations[id]?.hydrated()
     case .historyPagingChanged(let id, let hasOlder, let isLoading):
       conversations[id]?.historyPagingChanged(hasOlder: hasOlder, isLoading: isLoading)
-    case .transcriptReset(let id, let revision, let rows, let header, let sections, let decisions):
+    case .transcriptReset(let id, let rev, let rows, let header, let sections, let decisions):
       conversations[id]?.reset(
-        revision: revision, rows: rows, header: header, sections: sections, decisions: decisions)
-    case .transcriptChanged(let id, let revision, let change):
-      conversations[id]?.apply(revision: revision, change: change)
+        revision: rev, rows: rows, header: header, sections: sections, decisions: decisions)
+    case .transcriptChanged(let id, let rev, let change):
+      conversations[id]?.apply(revision: rev, change: change)
     case .decisionsChanged(let id, let decisions): conversations[id]?.decisions.replace(decisions)
-    case .sessionFailure(let id, let message): conversations[id]?.failure(message)
+    case .sessionFailure(let id, let msg): conversations[id]?.failure(msg)
     case .sessionClosed(let id): conversations[id]?.closed()
     case .sessionSuperseded(let id, let target): conversations[id]?.superseded(by: target)
     case .sessionJournalAppended(let id, let entry): tasksStores[id]?.journalAppended(entry)
-    case .changedFiles(let id, let environment, let update):
-      workspaceStores[id]?.changedFilesInvalidated(environmentID: environment, update: update)
+    case .changedFiles(let id, let env, let update):
+      workspaceStores[id]?.changedFilesInvalidated(environmentID: env, update: update)
       let changed = sessionList.session(id)
       for open in workspaceStores.keys
       where open == id || Self.sharesWorkspace(changed, sessionList.session(open)) {
@@ -580,9 +574,9 @@ extension ConnectionStore {
       reloadOfferedPages()
     case .browserActionRequested(let id, let actionID, let action, let args):
       guard let browserActions else { return }
-      let request = BrowserActionRequest(
+      let req = BrowserActionRequest(
         sessionId: id, actionId: actionID, action: action, argsJson: args)
-      Task { await browserActions.handle(request) }
+      Task { await browserActions.handle(req) }
     case .notification(let notification): notifications?.notify(notification)
     case .badgeChanged(let ids): notifications?.badge(ids)
     case .hostsChanged:
@@ -592,8 +586,8 @@ extension ConnectionStore {
     case .unknownUpdate(let frameType): unknownUpdates.appendCapped(frameType, limit: 20)
     case .error(let scope, let error):
       if isSignedIn && error.isAwaitingConnection { return }
-      if case .session(let id) = scope, let conversation = conversations[id] {
-        conversation.recordStreamFailure(error)
+      if case .session(let id) = scope, let conv = conversations[id] {
+        conv.recordStreamFailure(error)
       } else {
         record(scope: scope, error)
       }
@@ -619,7 +613,7 @@ extension ConnectionStore {
     await withCheckedContinuation { eventWaiters.append((target, $0)) }
   }
   private func connectionChanged(_ phase: ConnectionPhase) {
-    setIfChanged(on: self, \.phase, to: phase)
+    setIfChanged(self, \.phase, phase)
     if case .awaitingBrowserLogin(_, let login) = phase {
       browserLogin = login
     } else if browserLogin != nil {
@@ -646,26 +640,22 @@ extension ConnectionStore {
     let signal: ReachabilitySignal =
       if isOffline {
         .disrupted(.offline)
-      } else if case .failed(_, let error) = phase, error.isConnectivityProblem {
-        .disrupted(.unreachable(error))
-      } else if !isSignedIn {
-        .unsettled
-      } else {
+      } else if case .failed(_, let err) = phase,
+        err.isConnectivityProblem
+      { .disrupted(.unreachable(err)) } else if !isSignedIn { .unsettled } else {
         switch updatesLink {
         case .live: .reachable
         case .reconnecting(let reason, let failures, _):
           failures > 0 ? .disrupted(.reconnecting(reason: reason, failures: failures)) : .unsettled
-        case .failed(let error): error.requiresSignIn ? .unsettled : .disrupted(.unreachable(error))
+        case .failed(let err): err.requiresSignIn ? .unsettled : .disrupted(.unreachable(err))
         case .idle, .connecting, .closed, .stopped: .unsettled
         }
       }
     let server: String? =
-      if let offlineServerURL {
-        offlineServerURL
-      } else {
+      if let offlineServerURL { offlineServerURL } else {
         switch phase {
         case .discovering(let url), .failed(let url, _), .connecting(let url): url
-        case .connected(let server): server.baseUrl
+        case .connected(let srv): srv.baseUrl
         case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: nil
         }
       }
@@ -677,7 +667,7 @@ extension ConnectionStore {
       offeredPagesIssueID = nil
     }
     sessionList.connectionRecovered()
-    for conversation in conversations.values { conversation.connectionRecovered() }
+    for conv in conversations.values { conv.connectionRecovered() }
   }
   func connectionRecovered() {
     clearConnectivityErrors()
@@ -699,8 +689,8 @@ extension ConnectionStore {
   }
   /// The connected account or the verified owner of the saved list currently on screen.
   public var sessionListAccountID: String? {
-    if let connectedServer { return connectedServer.accountId }
-    return offlineServerURL != nil ? offlineListAccountID : savedListAccountID
+    connectedServer?.accountId
+      ?? (offlineServerURL != nil ? offlineListAccountID : savedListAccountID)
   }
   private var savedListAccountID: String? {
     guard let server = savedListServerURL, let viewer = savedListViewerID else { return nil }
@@ -712,14 +702,15 @@ extension ConnectionStore {
   }
   func offlineChanged(_ serverURL: String?) {
     if serverURL != offlineServerURL {
-      offlineListAccountID = serverURL == savedListServerURL ? savedListAccountID : nil
-      offlineServerURL = serverURL
+      (offlineListAccountID, offlineServerURL) = (
+        serverURL == savedListServerURL ? savedListAccountID : nil, serverURL
+      )
     }
     syncListDisplay(serverURL: serverURL)
   }
   func savedListShown(_ serverURL: String?, viewerID: String?) {
-    setIfChanged(on: self, \.savedListServerURL, to: serverURL)
-    setIfChanged(on: self, \.savedListViewerID, to: serverURL == nil ? nil : viewerID)
+    setIfChanged(self, \.savedListServerURL, serverURL)
+    setIfChanged(self, \.savedListViewerID, serverURL == nil ? nil : viewerID)
     if serverURL != nil, let viewerID, !isSignedIn, sessionList.viewerID != viewerID {
       sessionList.viewerID = viewerID
     }
@@ -755,16 +746,16 @@ extension ConnectionStore {
           }
           return
         case .superseded: return
-        case .failed(let error):
+        case .failed(let err):
           guard isSignedIn else { return }
           failures += 1
           if pages.offered == nil || failures > Self.quietOfferedPagesRetries {
             if let id = offeredPagesIssueID {
-              if let index = issues.firstIndex(where: { $0.id == id }) {
-                issues[index] = CoreIssue(id: id, scope: .connection, error: error)
+              if let idx = issues.firstIndex(where: { $0.id == id }) {
+                issues[idx] = CoreIssue(id: id, scope: .connection, error: err)
               }
             } else {
-              offeredPagesIssueID = record(scope: .connection, error)
+              offeredPagesIssueID = record(scope: .connection, err)
             }
           }
           guard await sleepIfNotCancelled(for: offeredPagesRetryDelay(failures)) else { return }
@@ -832,11 +823,10 @@ public enum SessionPreferences {
 /// Whether an admin uses the admin view on a server.
 public enum AdminViewPreference {
   static func key(for serverURL: String) -> String? {
-    guard let components = URLComponents(string: serverURL), let host = components.host,
-      !host.isEmpty
+    guard let comps = URLComponents(string: serverURL), let host = comps.host, !host.isEmpty
     else { return nil }
-    let scheme = components.scheme?.lowercased() ?? "https"
-    let port = components.port.map { ":\($0)" } ?? ""
+    let scheme = comps.scheme?.lowercased() ?? "https"
+    let port = comps.port.map { ":\($0)" } ?? ""
     return "omnigent.admin-view-off.\(scheme)://\(host.lowercased())\(port)"
   }
   /// Whether the admin view is on for `serverURL`: on unless the admin turned it off there.
@@ -880,10 +870,9 @@ extension CoreError {
     case .Transport(let kind, _): kind != .cancelled
     case .HttpStatus(let status, _): (502...504).contains(status)
     case .Link(let kind, _, let requiresSignIn): !requiresSignIn && kind != .notFound
-    case .Session(let kind, _, _, let requiresSignIn, let deliveryUncertain):
-      !requiresSignIn && !deliveryUncertain
-        && [SessionErrorKind.transport, .offline].contains(kind)
-    case .Auth(_, let failure, _, _), .Oidc(_, let failure, _): failure == .transport
+    case .Session(let kind, _, _, let requiresSignIn, let uncertain):
+      !requiresSignIn && !uncertain && [SessionErrorKind.transport, .offline].contains(kind)
+    case .Auth(_, let fail, _, _), .Oidc(_, let fail, _): fail == .transport
     default: false
     }
   }
@@ -939,17 +928,16 @@ nonisolated public enum SidebarLoadSignposts {
   /// What a sidebar event is, with its rows; `nil` for other events.
   public static func kind(of event: CoreEvent) -> String? {
     switch event {
-    case .connectionChanged(let phase):
-      "phase \(String(describing: phase).prefix { $0 != "(" })"
-    case .sessionListChanged(.reset(let sessions)): "reset \(sessions.count)"
-    case .sessionListChanged(.upsert(let sessions)): "upsert \(sessions.count)"
+    case .connectionChanged(let phase): "phase \(String(describing: phase).prefix { $0 != "(" })"
+    case .sessionListChanged(.reset(let rows)): "reset \(rows.count)"
+    case .sessionListChanged(.upsert(let rows)): "upsert \(rows.count)"
     case .sessionListChanged(.remove(let ids)): "remove \(ids.count)"
     case .sessionListLoaded: "loaded"
     case .offlineChanged(let url): "offline \(url != nil)"
     case .savedListShown(let url, _): "saved list \(url != nil)"
     case .projectsLoaded(let projects, _): "projects \(projects.count)"
     case .projectFoldersChanged(let folders): "folders \(folders.count)"
-    case .sessionListPagingChanged(let hasMore, let isLoading): "paging \(hasMore) \(isLoading)"
+    case .sessionListPagingChanged(let more, let loading): "paging \(more) \(loading)"
     case .unreadChanged(let ids): "unread \(ids.count)"
     default: nil
     }

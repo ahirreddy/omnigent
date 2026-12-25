@@ -60,17 +60,15 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   /// Creates the new-tab page state for a session.
   public init(
     sessionTitle: String? = nil, canOpenBrowser: Bool = false,
-    terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = [],
-    usesRemoteChrome: Bool = false, remoteBrowserUnavailable: Bool = false,
-    remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
+    terminals: NewTabTerminals = .unknown,
+    remoteBrowserProfiles: [String] = [], usesRemoteChrome: Bool = false,
+    remoteBrowserUnavailable: Bool = false, remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
   ) {
-    (
-      self.sessionTitle, self.canOpenBrowser, self.terminals, self.remoteBrowserProfiles,
-      self.usesRemoteChrome, self.remoteBrowserIssue
-    ) = (
-      sessionTitle, canOpenBrowser, terminals, remoteBrowserProfiles, usesRemoteChrome,
+    self.sessionTitle = sessionTitle
+    (self.canOpenBrowser, self.terminals) = (canOpenBrowser, terminals)
+    (self.remoteBrowserProfiles, self.usesRemoteChrome) = (remoteBrowserProfiles, usesRemoteChrome)
+    self.remoteBrowserIssue =
       remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
-    )
   }
   /// Primary profile selected for remote browser launch.
   public var remoteBrowserProfile: String {
@@ -100,16 +98,15 @@ public struct NewTabPageActions {
     openBrowser: (@MainActor () -> Void)? = nil,
     openRemoteBrowser: (@MainActor (String) -> Void)? = nil
   ) {
-    (self.newSideChat, self.newTerminal, self.openBrowser, self.openRemoteBrowser) = (
-      newSideChat, newTerminal, openBrowser, openRemoteBrowser
-    )
+    (self.newSideChat, self.newTerminal) = (newSideChat, newTerminal)
+    (self.openBrowser, self.openRemoteBrowser) = (openBrowser, openRemoteBrowser)
   }
   func browser(in state: NewTabPageState) -> (@MainActor () -> Void)? {
     state.canOpenBrowser ? openBrowser : nil
   }
   func offersLaunchers(in state: NewTabPageState) -> Bool {
-    openPullRequests != nil || newSideChat != nil || newTerminal != nil || browser(in: state) != nil
-      || openRemoteBrowser != nil || state.remoteBrowserIssue != nil
+    openPullRequests != nil || newSideChat != nil || newTerminal != nil
+      || browser(in: state) != nil || openRemoteBrowser != nil || state.remoteBrowserIssue != nil
   }
 }
 /// Combined state and actions for the new-tab page and `+` tab menu.
@@ -125,17 +122,14 @@ public struct NewTabOptions {
 }
 /// New-tab launcher page offering side chat, terminals, pull requests, and browsers.
 public struct NewTabPage {
-  private let state: NewTabPageState
-  private let actions: NewTabPageActions
+  private let (state, actions): (NewTabPageState, NewTabPageActions)
   /// Creates the new-tab page.
   public init(state: NewTabPageState, actions: NewTabPageActions) {
     (self.state, self.actions) = (state, actions)
   }
   /// Builds the launcher grid for the current session.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let page = NewTabSurface(frame: .zero)
-    update(page, in: context)
-    return page
+    NewTabSurface().tabWith { update($0, in: context) }
   }
   /// Updates available destinations and the preferred terminal.
   public func update(_ view: NativeView, in context: NativeViewContext) {
@@ -176,271 +170,230 @@ enum NewTabLauncher: Equatable, Identifiable {
     }
   }
   var enabled: Bool {
-    switch self {
-    case .terminal(.declared(let names), _): !names.isEmpty
-    case .recovery(_, let enabled): enabled
-    default: true
-    }
+    if case .terminal(.declared(let names), _) = self { return !names.isEmpty }
+    if case .recovery(_, let ok) = self { return ok }
+    return true
   }
   var choices: [String] {
-    switch self {
-    case .terminal(.declared(let names), _) where names.count > 1: names
-    case .remote(_, let others, _): others
-    default: []
-    }
+    if case .terminal(.declared(let names), _) = self, names.count > 1 { return names }
+    if case .remote(_, let others, _) = self { return others }
+    return []
   }
   var menuTitle: String {
-    switch self {
-    case .terminal(.declared(let names), let selected?) where names.count > 1:
-      "Terminal (\(selected))"
-    case .recovery(let issue, _): issue.menuTitle
-    default: title
+    if case .terminal(.declared(let names), let sel?) = self, names.count > 1 {
+      return "Terminal (\(sel))"
     }
+    if case .recovery(let issue, _) = self { return issue.menuTitle }
+    return title
   }
-  func open(using actions: NewTabPageActions) {
+  func open(using acts: NewTabPageActions) {
     guard enabled else { return }
     switch self {
-    case .sideChat: actions.newSideChat?()
-    case .terminal(_, let selected): actions.newTerminal?(selected)
-    case .pullRequests: actions.openPullRequests?()
-    case .browser: actions.openBrowser?()
-    case .remote(let profile, _, _): actions.openRemoteBrowser?(profile)
-    case .recovery: actions.recoverRemoteBrowser?()
+    case .sideChat: acts.newSideChat?()
+    case .terminal(_, let sel): acts.newTerminal?(sel)
+    case .pullRequests: acts.openPullRequests?()
+    case .browser: acts.openBrowser?()
+    case .remote(let prof, _, _): acts.openRemoteBrowser?(prof)
+    case .recovery: acts.recoverRemoteBrowser?()
     }
   }
 }
 extension NewTabOptions {
   func launchers(preferred: String?) -> [NewTabLauncher] {
-    var result: [NewTabLauncher] = []
-    if actions.newSideChat != nil { result.append(.sideChat) }
+    var list: [NewTabLauncher] = []
+    if actions.newSideChat != nil { list.append(.sideChat) }
     if actions.newTerminal != nil {
-      switch state.terminals {
-      case .unknown: result.append(.terminal(.unknown, selected: nil))
-      case .declared(let names):
-        result.append(
-          .terminal(
-            state.terminals, selected: PreferredTerminal.resolve(names, preferred: preferred)))
-      }
+      let sel: String? =
+        if case .declared(let names) = state.terminals {
+          PreferredTerminal.resolve(names, preferred: preferred)
+        } else { nil }
+      list.append(.terminal(state.terminals, selected: sel))
     }
-    if actions.openPullRequests != nil { result.append(.pullRequests) }
-    if actions.browser(in: state) != nil { result.append(.browser) }
+    if actions.openPullRequests != nil { list.append(.pullRequests) }
+    if actions.browser(in: state) != nil { list.append(.browser) }
     if actions.openRemoteBrowser != nil {
-      result.append(
+      list.append(
         .remote(
           profile: state.remoteBrowserProfile, others: state.otherRemoteBrowserProfiles,
           chrome: state.usesRemoteChrome))
     } else if let issue = state.remoteBrowserIssue {
-      result.append(.recovery(issue, enabled: actions.recoverRemoteBrowser != nil))
+      list.append(.recovery(issue, enabled: actions.recoverRemoteBrowser != nil))
     }
-    return result
+    return list
   }
   func menuEntries(preferred: String?, locale: Locale, remember: @escaping (String) -> Void)
     -> [TabMenuEntry]
   {
-    launchers(preferred: preferred).flatMap { launcher -> [TabMenuEntry] in
+    launchers(preferred: preferred).flatMap { item -> [TabMenuEntry] in
       let help: String? =
-        switch launcher {
-        case .remote, .recovery: launcher.detail
+        switch item {
+        case .remote, .recovery: item.detail
         default: nil
         }
       let open = TabMenuEntry.action(
         .init(
-          title: launcher.menuTitle, symbol: launcher.symbol, identifier: "tab-new-\(launcher.id)",
-          help: help, enabled: launcher.enabled
-        ) { launcher.open(using: actions) })
-      guard !launcher.choices.isEmpty else { return [open] }
-      switch launcher {
-      case .terminal(_, let selected):
-        return [
-          open,
-          .submenu(
-            String(localized: "Other Terminals", locale: locale),
-            launcher.choices.filter { $0 != selected }.map { name in
-              .action(
-                .init(title: name, identifier: "tab-new-terminal-\(name)") {
-                  remember(name)
-                  actions.newTerminal?(name)
-                })
-            }, symbol: "terminal", identifier: "tab-new-other-terminals"),
-        ]
+          title: item.menuTitle, symbol: item.symbol, identifier: "tab-new-\(item.id)",
+          help: help, enabled: item.enabled
+        ) { item.open(using: actions) })
+      guard !item.choices.isEmpty else { return [open] }
+      @MainActor func sub(
+        _ title: String.LocalizationValue, _ sym: String, _ id: String, _ pfx: String,
+        _ names: [String], _ run: @escaping @MainActor (String) -> Void
+      ) -> [TabMenuEntry] {
+        let kids = names.map { name in
+          TabMenuEntry.action(.init(title: name, identifier: pfx + name) { run(name) })
+        }
+        return [open, .submenu(locale.loc(title), kids, symbol: sym, identifier: id)]
+      }
+      switch item {
+      case .terminal(_, let sel):
+        let rest = item.choices.filter { $0 != sel }
+        return sub(
+          "Other Terminals", "terminal", "tab-new-other-terminals", "tab-new-terminal-", rest
+        ) {
+          remember($0)
+          actions.newTerminal?($0)
+        }
       case .remote:
-        return [
-          open,
-          .submenu(
-            String(localized: "Other Browser Profiles", locale: locale),
-            launcher.choices.map { profile in
-              .action(
-                .init(title: profile, identifier: "tab-new-remote-browser-\(profile)") {
-                  actions.openRemoteBrowser?(profile)
-                })
-            }, symbol: "person.2", identifier: "tab-new-remote-browser-profiles"),
-        ]
+        return sub(
+          "Other Browser Profiles", "person.2", "tab-new-remote-browser-profiles",
+          "tab-new-remote-browser-", item.choices
+        ) { actions.openRemoteBrowser?($0) }
       default: return [open]
       }
     }
   }
 }
 private struct NewTabPageStyle: Equatable {
-  let title: NativeFont
-  let body: NativeFont
-  let label: NativeFont
-  let caption: NativeFont
-  let primary: NativeColor
-  let secondary: NativeColor
-  let surface: NativeColor
-  let border: NativeColor
-  let hover: NativeColor
-  let borderWidth: CGFloat
-  let rtl: Bool
-  init(_ values: NativeViewContext) {
-    (title, body, label, caption) = (
-      values.font(.title2, weight: .semibold), values.font(.body),
-      values.font(.callout, weight: .medium), values.font(.caption1)
-    )
-    (primary, secondary, surface, border, hover, borderWidth, rtl) = (
-      ThemeColor.primary.resolve(in: values), Theme.secondary.resolve(in: values),
-      ThemeColor.surface.resolve(in: values), ThemeColor.border.resolve(in: values),
-      ThemeColor.hover.resolve(in: values), values.colorSchemeContrast == .increased ? 1.5 : 0.5,
-      values.isRightToLeft
-    )
+  let (title, body, label, caption): (NativeFont, NativeFont, NativeFont, NativeFont)
+  let (primary, secondary, surface, border, hover):
+    (NativeColor, NativeColor, NativeColor, NativeColor, NativeColor)
+  let (borderWidth, rtl): (CGFloat, Bool)
+  init(_ ctx: TabCtx) {
+    (title, body) = (ctx.font(.title2, weight: .semibold), ctx.font(.body))
+    (label, caption) = (ctx.font(.callout, weight: .medium), ctx.font(.caption1))
+    (primary, secondary) = (ctx.tint(.primary), ctx.tint(Theme.secondary))
+    (surface, border) = (ctx.tint(.surface), ctx.tint(.border))
+    hover = ctx.tint(.hover)
+    (borderWidth, rtl) = (ctx.colorSchemeContrast == .increased ? 1.5 : 0.5, ctx.isRightToLeft)
   }
 }
 private final class NewTabSurface: NativeLayoutView {
-  private let (canvas, grid) = (ThemeBackdrop(.canvas, in: .init()), NewTabPageGrid(frame: .zero))
-  private let scroll: NativeScrollPane
-  private let observation = NativeObservation()
+  private let (canvas, grid) = (ThemeBackdrop(.canvas, in: .init()), NewTabPageGrid())
+  private let (scroll, obs): (NativeScrollPane, NativeObservation)
   private var (selection, store): (StoredPreference<String>?, UserDefaults?) = (nil, nil)
   override init(frame: CGRect) {
-    scroll = NativeScrollPane(content: grid)
+    (scroll, obs) = (NativeScrollPane(content: grid), NativeObservation())
     super.init(frame: frame)
     identify("newtab-page")
     addSubviews([canvas, scroll])
   }
-  func show(_ options: NewTabOptions, in context: NativeViewContext) {
-    canvas.configure(.canvas, in: context)
-    if store !== context.settingsDefaults {
-      store = context.settingsDefaults
-      selection = StoredPreference(
-        PreferredTerminal.key, default: "", store: context.settingsDefaults)
+  func show(_ opts: NewTabOptions, in ctx: TabCtx) {
+    canvas.configure(.canvas, in: ctx)
+    if store !== ctx.settingsDefaults {
+      store = ctx.settingsDefaults
+      selection = StoredPreference(PreferredTerminal.key, default: "", store: ctx.settingsDefaults)
     }
-    guard let selection else { return }
-    let (style, compact) = (NewTabPageStyle(context), context.layoutWidth == .compact)
-    observation.bind {
-      selection.value
+    guard let sel = selection else { return }
+    let (style, compact) = (NewTabPageStyle(ctx), ctx.layoutWidth == .compact)
+    obs.bind {
+      sel.value
     } update: { [weak self] name in
-      self?.grid.show(
-        title: options.state.sessionTitle,
-        launchers: options.launchers(preferred: name.isEmpty ? nil : name),
-        actions: options.actions, compact: compact, style: style,
-        chooseTerminal: { selection.value = $0 })
+      let items = opts.launchers(preferred: name.isEmpty ? nil : name)
+      self?.grid.show(opts.state.sessionTitle, items, opts.actions, compact, style) {
+        sel.value = $0
+      }
       self?.scroll.requestLayout()
     }
   }
 }
 private final class NewTabPageGrid: NativeLayoutView {
-  private let (heading, subtitle) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
-  private let empty = NativeLabel(lines: 0)
-  private var (cards, title): ([String: NewTabLauncherCard], String?) = ([:], nil)
-  private var launchers: [NewTabLauncher] = []
-  private var actions = NewTabPageActions()
-  private var compact = false
+  private let heading = NativeLabel(lines: 1)
+  private let (subtitle, empty) = (NativeLabel(lines: 1), NativeLabel(lines: 0))
+  private var cards: [String: NewTabLauncherCard] = [:]
+  private var (title, launchers): (String?, [NewTabLauncher]) = (nil, [])
+  private var actions: NewTabPageActions = .init()
+  private var (compact, style): (Bool, NewTabPageStyle?) = (false, nil)
   private var chooseTerminal: (String) -> Void = { _ in }
-  private var style: NewTabPageStyle?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for label in [heading, subtitle, empty] { addSubview(label) }
+    addSubviews([heading, subtitle, empty])
     configureAccessibility(role: .group, isElement: true)
     heading.isHeading = true
     heading.configureAccessibility(isElement: true)
   }
   func show(
-    title: String?, launchers: [NewTabLauncher], actions: NewTabPageActions, compact: Bool,
-    style: NewTabPageStyle, chooseTerminal: @escaping (String) -> Void
+    _ title: String?, _ launchers: [NewTabLauncher], _ actions: NewTabPageActions, _ compact: Bool,
+    _ style: NewTabPageStyle, _ chooseTerminal: @escaping (String) -> Void
   ) {
-    let changed =
+    let chg =
       self.title != title || self.launchers != launchers || self.compact != compact
       || self.style != style
     (self.title, self.launchers, self.actions, self.compact) = (title, launchers, actions, compact)
     self.chooseTerminal = chooseTerminal
-    guard changed else { return }
+    guard chg else { return }
     self.style = style
-    apply(
-      heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
     (subtitle.isHidden, empty.isHidden) = (title == nil, !launchers.isEmpty)
-    apply(
-      subtitle, title.map { String(localized: "Opens in \($0)") } ?? "", font: style.body,
-      color: style.secondary, style: style)
-    apply(
-      empty, String(localized: "Nothing in this session opens in a tab."), font: style.body,
-      color: style.secondary, style: style)
-    let ids = Set(launchers.map(\.id))
-    for key in cards.keys where !ids.contains(key) {
-      cards.removeValue(forKey: key)?.removeFromSuperview()
-    }
-    for launcher in launchers {
-      let card = cards[launcher.id] ?? NewTabLauncherCard(frame: .zero)
-      if cards[launcher.id] == nil {
-        cards[launcher.id] = card
-        addSubview(card)
-        card.open = { [weak self] item in
-          if let actions = self?.actions { item.open(using: actions) }
-        }
-        card.choose = { [weak self] item, name in
-          if case .terminal = item {
-            chooseTerminal(name)
-          } else {
-            self?.actions.openRemoteBrowser?(name)
+    heading.tabStyle(sloc("New Tab"), style.title, style.primary, rtl: style.rtl)
+    subtitle.tabStyle(
+      title.map { sloc("Opens in \($0)") } ?? "", style.body, style.secondary,
+      rtl: style.rtl)
+    empty.tabStyle(
+      sloc("Nothing in this session opens in a tab."), style.body, style.secondary,
+      rtl: style.rtl)
+    tabPrune(in: &cards, keep: Set(launchers.map(\.id)))
+    for item in launchers {
+      let card = tabSync(in: &cards, item.id) {
+        NewTabLauncherCard().tabWith { card in
+          card.open = { [weak self] val in if let acts = self?.actions { val.open(using: acts) } }
+          card.choose = { [weak self] val, name in
+            if case .terminal = val {
+              chooseTerminal(name)
+            } else {
+              self?.actions.openRemoteBrowser?(name)
+            }
           }
         }
       }
-      card.show(launcher, style: style)
+      card.show(item, style: style)
     }
-    let elements: [NativeView] =
+    let els =
       [heading, subtitle, empty].filter { !$0.isHidden } + launchers.compactMap { cards[$0.id] }
-    setAccessibleElements(elements)
-    setAccessibilityNavigationOrder(elements)
+    setAccessibleElements(els)
+    tabNavOrder(els)
     invalidateMeasurement()
   }
-  private func apply(
-    _ label: NativeLabel, _ text: String, font: NativeFont, color: NativeColor,
-    style: NewTabPageStyle
-  ) {
-    (label.font, label.textColor, label.value) = (font, color, text)
-    label.align(style.rtl ? .right : .left)
+  override func preferredSize(in lim: ControlSizeLimit) -> CGSize {
+    let wid = lim.width ?? 640
+    return CGSize(width: wid, height: layoutPass(wid, placing: false))
   }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? 640
-    return CGSize(width: width, height: layoutPass(width: width, placing: false))
-  }
-  override func arrange(in rect: CGRect) { _ = layoutPass(width: rect.width, placing: true) }
-  private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
+  override func arrange(in rect: CGRect) { _ = layoutPass(rect.width, placing: true) }
+  private func layoutPass(_ width: CGFloat, placing: Bool) -> CGFloat {
     guard width > 0, let style else { return 0 }
-    let pad = compact ? Theme.Spacing.large : Theme.Spacing.section
+    let pad = compact ? Space.large : Space.section
     let room = min(640, max(0, width - 2 * pad))
-    let left = (width - room) / 2
+    let (left, gap) = ((width - room) / 2, Space.medium)
     var top = pad
-    func place(_ label: NativeLabel, spacing: CGFloat) {
-      let height = label.height(for: room)
-      if placing { label.place(x: left, y: top, width: room, height: height) }
-      top += height + spacing
+    func place(_ lbl: NativeLabel, _ spacing: CGFloat) {
+      let hgt = lbl.height(for: room)
+      if placing { lbl.place(x: left, y: top, width: room, height: hgt) }
+      top += hgt + spacing
     }
-    place(heading, spacing: subtitle.isHidden ? Theme.Spacing.section : Theme.Spacing.small)
-    if !subtitle.isHidden { place(subtitle, spacing: Theme.Spacing.section) }
-    if !empty.isHidden { place(empty, spacing: 0) }
-    let gap = Theme.Spacing.medium
-    let columns = max(1, Int((room + gap) / (170 + gap)))
-    let cellWidth = max(0, (room - CGFloat(columns - 1) * gap) / CGFloat(columns))
-    for start in stride(from: 0, to: launchers.count, by: columns) {
-      let row = launchers[start..<min(start + columns, launchers.count)].compactMap { cards[$0.id] }
-      let height = row.map { $0.height(width: cellWidth) }.max() ?? 0
+    place(heading, subtitle.isHidden ? Space.section : Space.small)
+    if !subtitle.isHidden { place(subtitle, Space.section) }
+    if !empty.isHidden { place(empty, 0) }
+    let cols = max(1, Int((room + gap) / (170 + gap)))
+    let cellW = max(0, (room - CGFloat(cols - 1) * gap) / CGFloat(cols))
+    for start in stride(from: 0, to: launchers.count, by: cols) {
+      let row = launchers[start..<min(start + cols, launchers.count)].compactMap { cards[$0.id] }
+      let hgt = row.map { $0.height(cellW) }.max() ?? 0
       if placing {
-        for (index, card) in row.enumerated() {
-          let col = style.rtl ? columns - index - 1 : index
-          card.place(
-            x: left + CGFloat(col) * (cellWidth + gap), y: top, width: cellWidth, height: height)
+        for (idx, card) in row.enumerated() {
+          let col = style.rtl ? cols - idx - 1 : idx
+          card.place(x: left + CGFloat(col) * (cellW + gap), y: top, width: cellW, height: hgt)
         }
       }
-      top += height + (start + columns < launchers.count ? gap : 0)
+      top += hgt + (start + cols < launchers.count ? gap : 0)
     }
     return ceil(top + pad)
   }
@@ -455,114 +408,99 @@ private final class NewTabLauncherCard: NativeLayoutView {
   var choose: ((NewTabLauncher, String) -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for view in [symbol, title, detail, primary] as [NativeView] { addSubview(view) }
-    for view in [symbol, title, detail] as [NativeView] {
-      view.configureAccessibility(isElement: false)
-    }
+    addPassive([symbol, title, detail])
+    addSubview(primary)
     configureAccessibility(role: .group, isElement: true)
     primary.setToolTip(nil)
-    primary.onPress = { [weak self] in
-      if let launcher = self?.launcher, launcher.enabled { self?.open?(launcher) }
+    primary.onPress = { [weak self] in if let cur = self?.launcher, cur.enabled { self?.open?(cur) }
     }
-    hoverTracker = onHover { [weak self] inside in
-      guard let self, let style = self.style else { return }
-      setSurface(
-        background: inside && launcher?.enabled == true ? style.hover : style.surface,
-        border: style.border, borderWidth: style.borderWidth, cornerRadius: Theme.Radius.medium)
-    }
+    hoverTracker = onHover { [weak self] inside in self?.applySurface(hovered: inside) }
+  }
+  private func applySurface(hovered: Bool) {
+    guard let style else { return }
+    let fill = hovered && launcher?.enabled == true ? style.hover : style.surface
+    setSurface(
+      background: fill, border: style.border, borderWidth: style.borderWidth,
+      cornerRadius: Theme.Radius.medium)
   }
   func show(_ next: NewTabLauncher, style: NewTabPageStyle) {
     guard launcher != next || self.style != style else { return }
     (measured, launcher, self.style) = (nil, next, style)
-    for (label, text, font, color) in [
-      (title, next.title, style.label, style.primary),
-      (detail, next.detail, style.caption, style.secondary),
-    ] {
-      (label.font, label.textColor, label.value) = (font, color, text)
-      label.align(style.rtl ? .right : .left)
-    }
+    title.tabStyle(next.title, style.label, style.primary, rtl: style.rtl)
+    detail.tabStyle(next.detail, style.caption, style.secondary, rtl: style.rtl)
     symbol.show(symbol: next.symbol, pointSize: style.title.pointSize, tintColor: style.secondary)
     primary.isEnabled = next.enabled
     primary.configureAccessibility(
       id: "newtab-\(next.id)", label: "\(next.title), \(next.detail)", isElement: true)
     setOpacity(next.enabled ? 1 : 0.5)
-    setSurface(
-      background: hoverTracker?.isHovered == true && next.enabled ? style.hover : style.surface,
-      border: style.border, borderWidth: style.borderWidth, cornerRadius: Theme.Radius.medium)
+    applySurface(hovered: hoverTracker?.isHovered == true)
     updateChooser(for: next)
     setAccessibleElements([primary, chooser].compactMap { $0 })
     requestLayout()
   }
-  func height(width: CGFloat) -> CGFloat {
-    let pad = Theme.Spacing.large
-    let text = textHeights(width: max(0, width - 2 * pad))
-    return 2 * pad + max(92, symbolHeight + text.title + text.detail + 2 * Theme.Spacing.small)
+  func height(_ width: CGFloat) -> CGFloat {
+    let pad = Space.large
+    let text = textHeights(max(0, width - 2 * pad))
+    return 2 * pad + max(92, symbolHeight + text.title + text.detail + 2 * Space.small)
   }
-  private func textHeights(width: CGFloat) -> (width: CGFloat, title: CGFloat, detail: CGFloat) {
+  private func textHeights(_ width: CGFloat) -> (width: CGFloat, title: CGFloat, detail: CGFloat) {
     if let measured, measured.width == width { return measured }
-    let result = (width, title.height(for: width), detail.height(for: width))
-    measured = result
-    return result
+    let res = (width, title.height(for: width), detail.height(for: width))
+    measured = res
+    return res
   }
   private var symbolHeight: CGFloat { ceil(style?.title.pointSize ?? 22) + 4 }
   override func arrange(in rect: CGRect) {
-    let pad = Theme.Spacing.large
-    let width = max(0, rect.width - 2 * pad)
-    let text = textHeights(width: width)
-    let (rtl, side) = (style?.rtl == true, min(width, symbolHeight))
+    let pad = Space.large
+    let wid = max(0, rect.width - 2 * pad)
+    let (text, rtl, side) = (textHeights(wid), style?.rtl == true, min(wid, symbolHeight))
     symbol.place(x: rtl ? rect.width - pad - side : pad, y: pad, width: side, height: symbolHeight)
-    title.place(
-      x: pad, y: symbol.frame.maxY + Theme.Spacing.small, width: width, height: text.title)
-    detail.place(
-      x: pad, y: title.frame.maxY + Theme.Spacing.small, width: width, height: text.detail)
+    title.place(x: pad, y: symbol.frame.maxY + Space.small, width: wid, height: text.title)
+    detail.place(x: pad, y: title.frame.maxY + Space.small, width: wid, height: text.detail)
     primary.place(in: rect)
     guard let chooser else { return }
-    let inset = Theme.Spacing.medium
-    let available = max(0, rect.width - inset - (pad + side + Theme.Spacing.small))
-    let size = chooser.intrinsicContentSize
-    let (choiceWidth, choiceHeight) = (
-      min(available, max(36, size.width)), max(TabPlatform.newTabChooserMinHeight, size.height)
-    )
+    let (ins, size) = (Space.medium, chooser.intrinsicContentSize)
+    let avail = max(0, rect.width - ins - (pad + side + Space.small))
+    let choiceW = min(avail, max(36, size.width))
+    let choiceH = max(platformValue(mac: 22, ios: 44), size.height)
     chooser.place(
-      x: rtl ? inset : rect.width - choiceWidth - inset,
-      y: max(0, pad + (symbolHeight - choiceHeight) / 2), width: choiceWidth, height: choiceHeight)
+      x: rtl ? ins : rect.width - choiceW - ins, y: max(0, pad + (symbolHeight - choiceH) / 2),
+      width: choiceW, height: choiceH)
   }
-  private func updateChooser(for launcher: NewTabLauncher) {
-    guard !launcher.choices.isEmpty else {
-      chooser?.removeFromSuperview()
-      chooser = nil
+  private func updateChooser(for item: NewTabLauncher) {
+    guard !item.choices.isEmpty else {
+      tabDrop(&chooser)
       return
     }
-    let selected: String? = if case .terminal(_, let name) = launcher { name } else { nil }
-    let title = selected ?? String(localized: "Other Profiles")
-    let label = selected == nil ? title : String(localized: "Terminal to open")
-    let identifier = selected == nil ? "newtab-remote-browser-profiles" : "newtab-terminal-choice"
-    let items = launcher.choices.map { name in
-      NativeMenuItem(title: name, identifier: name, isSelected: name == selected) { [weak self] in
-        if let current = self?.launcher { self?.choose?(current, name) }
+    let sel: String? = if case .terminal(_, let name) = item { name } else { nil }
+    let title = sel ?? sloc("Other Profiles")
+    let lbl = sel == nil ? title : sloc("Terminal to open")
+    let id = sel == nil ? "newtab-remote-browser-profiles" : "newtab-terminal-choice"
+    let items = item.choices.map { name in
+      NativeMenuItem(title: name, identifier: name, isSelected: name == sel) { [weak self] in
+        if let cur = self?.launcher { self?.choose?(cur, name) }
       }
     }
-    let button: NativeView
-    if let selected {
-      let picker = (chooser as? NativeChoicePicker) ?? NativeChoicePicker(id: identifier)
-      (picker.items, picker.selectedID) = (items, selected)
-      picker.onSelect = { [weak self] name in
-        if let current = self?.launcher { self?.choose?(current, name) }
+    let btn: NativeView
+    if let sel {
+      let pick = (chooser as? NativeChoicePicker) ?? NativeChoicePicker(id: id)
+      (pick.items, pick.selectedID) = (items, sel)
+      pick.onSelect = { [weak self] name in if let cur = self?.launcher { self?.choose?(cur, name) }
       }
-      picker.setToolTip(String(localized: "Choose the terminal that opens"))
-      button = picker
+      pick.setToolTip(sloc("Choose the terminal that opens"))
+      btn = pick
     } else {
       let menu = (chooser as? NativeMenuButton) ?? NativeMenuButton()
       menu.show(title, symbol: "", help: title)
       menu.items = { items }
-      button = menu
+      btn = menu
     }
-    TabPlatform.configureSmallChooserControl(button, captionFont: style?.caption)
-    button.identify(identifier, label: label)
-    if chooser !== button {
+    TabPlatform.configureSmallChooserControl(btn, captionFont: style?.caption)
+    btn.identify(id, label: lbl)
+    if chooser !== btn {
       chooser?.removeFromSuperview()
-      addSubview(button)
-      chooser = button
+      addSubview(btn)
+      chooser = btn
     }
   }
 }

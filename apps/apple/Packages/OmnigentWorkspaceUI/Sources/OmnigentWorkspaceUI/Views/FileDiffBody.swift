@@ -170,14 +170,16 @@ final class PatchLineView: NativeLayoutView {
       if let editor { return editor }
       selection?.focus(self)
       let view = MobileCodeSelection.editor(in: codeFrame, source: source, lineBreakMode: .byTruncatingTail)
-      installChild(&editor, view)
+      editor = view
+      addSubview(view)
       requestLayout()
       setNeedsRedraw()
       return view
     }
     func endSelection() {
-      guard editor != nil else { return }
-      installChild(&editor, nil)
+      guard let old = editor else { return }
+      editor = nil
+      old.removeFromSuperview()
       requestLayout()
       setNeedsRedraw()
     }

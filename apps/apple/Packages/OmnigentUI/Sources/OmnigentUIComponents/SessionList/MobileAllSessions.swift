@@ -47,34 +47,33 @@
       layouts.update(state, setCollapsed: sidebar.actions.setFamilyCollapsed)
       paging = sidebar.pagingControls(groups.sections).commands(palette: sidebar.openCommandPalette)
       empty = SidebarEmptyState.content(state: state, searchText: sidebar.searchText)
-      appendRoutes(
-        SidebarNavigationItem.rows(
-          state, gadgets: sidebar.gadgets, filters: sidebar.actions.setQuickFilter != nil),
-        to: .navigation)
+      let navItems = SidebarNavigationItem.rows(
+        state, gadgets: sidebar.gadgets, filters: sidebar.actions.setQuickFilter != nil)
+      appendRoutes(navItems, to: .navigation)
       if !state.grids.isEmpty {
         blocks.append(Block(group: .gridsHeading, rows: [.gridsHeading]))
-        if sidebar.expansion(of: "Grids").wrappedValue {
+        if sidebar.expansion(of: "Grids").value {
           appendRoutes(state.grids.map(SidebarNavigationItem.grid), to: .grids)
         }
       }
-      for section in groups.sections where headings[section.title] == nil {
-        headings[section.title] = section
-        blocks.append(Block(group: .heading(section.title), rows: [.heading(section.title)]))
-        guard sidebar.expansion(of: section.title).wrappedValue else { continue }
-        if section.isProjects {
-          let directory = MobileProjectDirectory(sidebar: sidebar, index: groups.projectIndex)
-          projects = directory
-          let rows = directory.matching("").map(Row.project)
+      for sec in groups.sections where headings[sec.title] == nil {
+        headings[sec.title] = sec
+        blocks.append(Block(group: .heading(sec.title), rows: [.heading(sec.title)]))
+        guard sidebar.expansion(of: sec.title).value else { continue }
+        if sec.isProjects {
+          let dir = MobileProjectDirectory(sidebar: sidebar, index: groups.projectIndex)
+          projects = dir
+          let rows = dir.matching("").map(Row.project)
           blocks.append(
-            Block(group: .members(section.title), rows: rows.isEmpty ? [.noProjects] : rows))
+            Block(group: .members(sec.title), rows: rows.isEmpty ? [.noProjects] : rows))
         } else {
-          appendSessions(section, layout: layouts.layout(section, state: state))
+          appendSessions(sec, layout: layouts.layout(sec, state: state))
         }
       }
-      let footer: [Row] =
+      let foot: [Row] =
         (paging.search != nil || paging.nextPage != nil ? [.paging] : [])
         + (empty != .nothing ? [.empty] : [])
-      if !footer.isEmpty { blocks.append(Block(group: .footer, rows: footer)) }
+      if !foot.isEmpty { blocks.append(Block(group: .footer, rows: foot)) }
     }
     private mutating func appendRoutes(_ items: [SidebarNavigationItem], to group: Group) {
       var rows: [Row] = []
@@ -90,119 +89,110 @@
       families[section.title] = layout
       var rows: [Row] = []
       rows.reserveCapacity(layout.visible.count)
-      for (index, session) in layout.visible.enumerated() {
-        let key = Row.session(section: section.title, id: session.id)
+      for (idx, sess) in layout.visible.enumerated() {
+        let key = Row.session(section: section.title, id: sess.id)
         guard positions[key] == nil else { continue }
-        positions[key] = index
+        positions[key] = idx
         rows.append(key)
       }
       blocks.append(Block(group: .members(section.title), rows: rows))
     }
     func session(_ key: Row) -> (SessionSummary, SidebarRowPlace)? {
-      guard case .session(let title, _) = key, let position = positions[key],
-        let layout = families[title], let section = headings[title]
+      guard case .session(let title, _) = key, let pos = positions[key],
+        let layout = families[title], let sec = headings[title]
       else { return nil }
-      let summary = layout.visible[position]
-      return (summary, sidebar.rowPlace(summary, in: section, layout: layout))
+      let row = layout.visible[pos]
+      return (row, sidebar.rowPlace(row, in: sec, layout: layout))
     }
     typealias Control = MobileAllSessionsController
     typealias Coordinator = Void
     func makeControl(context: Context) -> MobileAllSessionsController { .init(style: .plain) }
-    func refresh(_ controller: MobileAllSessionsController, context: Context) {
-      controller.show(self, environment: context.environment)
+    func refresh(_ ctrl: MobileAllSessionsController, context: Context) {
+      ctrl.show(self, env: context.environment)
     }
   }
   final class MobileAllSessionsController: MobileSessionTableController {
-    private typealias Group = MobileAllSessions.Group
-    private typealias Row = MobileAllSessions.Row
     private typealias Cell = MobileSidebarHomeController.Cell
-    private var list: MobileAllSessions?
-    private var environment = NativeViewContext()
-    private lazy var source = UITableViewDiffableDataSource<Group, Row>(tableView: tableView) {
-      [weak self] table, path, key in
-      let cell = table.dequeueReusableCell(withIdentifier: key.reuseID, for: path)
-      self?.configure(cell, key: key)
-      return cell
-    }
+    private var (list, env) = (nil as MobileAllSessions?, NativeViewContext())
+    private lazy var source:
+      UITableViewDiffableDataSource<
+        MobileAllSessions.Group, MobileAllSessions.Row
+      > = makeDataSource(
+        reuse: \.reuseID, configure: { [weak self] cell, key in self?.configure(cell, key: key) })
     override func viewDidLoad() {
       super.viewDidLoad()
       registerProjectCells()
-      for (type, id): (AnyClass, String) in [
+      registerCells([
         (Cell.self, "navigation"), (MobileSidebarHeadingCell.self, "heading"),
         (UITableViewCell.self, "no-projects"), (MobileSidebarPagingCell.self, "paging"),
         (MobileSidebarEmptyCell.self, "empty"),
-      ] { tableView.register(type, forCellReuseIdentifier: id) }
+      ])
       tableView.accessibilityIdentifier = "sidebar"
     }
-    func show(_ model: MobileAllSessions, environment: NativeViewContext) {
-      loadViewIfNeeded()
-      beginCellUpdates()
-      let changed = list?.blocks != model.blocks
-      (self.environment, list) = (environment, model)
-      if changed { applySnapshot(to: source, sections: model.blocks.map { ($0.group, $0.rows) }) }
-      refreshVisibleCells()
+    func show(_ model: MobileAllSessions, env: NativeViewContext) {
+      updateTable {
+        let changed = list?.blocks != model.blocks
+        (self.env, list) = (env, model)
+        if changed { applySnapshot(to: source, sections: model.blocks.map { ($0.group, $0.rows) }) }
+      }
     }
     override func refresh(_ cell: UITableViewCell, at path: IndexPath) {
       if let key = source.itemIdentifier(for: path) { configure(cell, key: key) }
     }
-    private func configure(_ cell: UITableViewCell, key: Row) {
+    private func configure(_ cell: UITableViewCell, key: MobileAllSessions.Row) {
       didConfigure(cell)
       guard let list else { return }
       let sidebar = list.sidebar
       cell.selectionStyle = .none
       switch key {
-      case .gridsHeading:
-        (cell as? MobileSidebarHeadingCell)?.showGrids(sidebar: sidebar, environment: environment)
+      case .gridsHeading: (cell as? MobileSidebarHeadingCell)?.showGrids(sidebar: sidebar, env: env)
       case .heading(let title):
-        if let section = list.headings[title] {
-          (cell as? MobileSidebarHeadingCell)?.show(
-            section, sidebar: sidebar, environment: environment)
+        if let sec = list.headings[title] {
+          (cell as? MobileSidebarHeadingCell)?.show(sec, sidebar: sidebar, env: env)
         }
-      case .project(let project):
-        list.projects?.configure(cell, key: project, environment: environment)
+      case .project(let proj): list.projects?.configure(cell, key: proj, env: env)
       case .navigation(let route):
         if let item = list.routes[route], let cell = cell as? Cell {
           cell.begin(.navigation(route))
-          item.configure(cell, in: sidebar, environment: environment)
+          item.configure(cell, in: sidebar, env: env)
           cell.markSelected(
-            item.isSelected(in: sidebar.state, selection: sidebar.selection),
-            environment: environment)
+            item.isSelected(in: sidebar.state, selection: sidebar.selection), env: env)
         }
       case .session:
-        if let (summary, place) = list.session(key), let cell = cell as? MobileRecentSessionCell {
-          cell.begin(.session(summary.id))
-          cell.show(sidebar.tableSession(summary, place: place), environment: environment)
-          cell.markSelected(sidebar.rowIsSelected(summary), environment: environment)
+        if let (row, place) = list.session(key), let cell = cell as? MobileRecentSessionCell {
+          cell.begin(.session(row.id))
+          cell.show(sidebar.tableSession(row, place: place), env: env)
+          cell.markSelected(sidebar.rowIsSelected(row), env: env)
         }
-      case .paging: (cell as? MobileSidebarPagingCell)?.show(list.paging, environment: environment)
+      case .paging: (cell as? MobileSidebarPagingCell)?.show(list.paging, env: env)
       case .empty:
         (cell as? MobileSidebarEmptyCell)?.show(
-          list.empty, setQuickFilter: sidebar.actions.setQuickFilter, environment: environment)
+          list.empty, setQuickFilter: sidebar.actions.setQuickFilter, env: env)
       case .noProjects:
         cell.backgroundColor = .clear
-        cell.showProjectNote(title: String(localized: "No projects"))
+        cell.showProjectNote(title: sloc("No projects"))
       }
       bindOpen(
         cell, key: key, lookup: { [weak self] in self?.source.itemIdentifier(for: $0) },
         open: { [weak self] cell, key in self?.open(cell, key: key) ?? false })
     }
-    @discardableResult private func open(_ cell: UITableViewCell, key: Row) -> Bool {
-      guard let list, environment.isEnabled else { return false }
+    @discardableResult private func open(_ cell: UITableViewCell, key: MobileAllSessions.Row)
+      -> Bool
+    {
+      guard let list, env.isEnabled else { return false }
       switch key {
       case .navigation(let route): return list.routes[route]?.open(in: list.sidebar) ?? false
-      case .project(let project):
-        return list.projects?.open(cell, key: project, environment: environment) ?? false
-      case .gridsHeading: list.sidebar.expansion(of: "Grids").wrappedValue.toggle()
-      case .heading(let title): list.sidebar.expansion(of: title).wrappedValue.toggle()
+      case .project(let proj): return list.projects?.open(cell, key: proj, env: env) ?? false
+      case .gridsHeading: list.sidebar.expansion(of: "Grids").value.toggle()
+      case .heading(let title): list.sidebar.expansion(of: title).value.toggle()
       case .session:
-        guard let (session, _) = list.session(key) else { return false }
-        list.sidebar.select(list.sidebar.state.destination(of: session))
+        guard let (row, _) = list.session(key) else { return false }
+        list.sidebar.select(list.sidebar.state.destination(of: row))
       case .noProjects, .empty, .paging: return false
       }
       return true
     }
-    override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
-      tableView.deselectRow(at: path, animated: false)
+    override func openRow(at path: IndexPath) {
       if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) {
         open(cell, key: key)
       }
@@ -220,113 +210,124 @@
     override func tableView(
       _ tableView: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint
     ) -> UIContextMenuConfiguration? {
-      guard let list, environment.isEnabled else { return nil }
+      guard let list, env.isEnabled else { return nil }
       if case .navigation(let route) = source.itemIdentifier(for: path) {
         return list.routes[route]?.menuConfiguration(in: list.sidebar)
       }
-      return defaultContextMenu(at: path)
+      return super.tableView(tableView, contextMenuConfigurationForRowAt: path, point: point)
     }
   }
-  final class MobileRecentSessionCell: MobileSidebarHomeController.Cell {
-    private let feed = SidebarSessionFeed()
-    private let standalone: MobileStandaloneSessionRow?
+  final class MobileRecentSessionCell: MobileSidebarHomeController.Cell,
+    UIContextMenuInteractionDelegate
+  {
+    private let (feed, dragDrop) = (SidebarSessionFeed(), MobileStringDragDrop())
+    private let isStandalone: Bool
     private let (face, check, line) = (MobileSessionFaceView(), UIImageView(), UIStackView())
-    private var disclosure: TouchPrimaryActionButton?
-    private let dragDrop = MobileStringDragDrop()
-    private var row: SessionRow?
-    private(set) var source: SidebarSessionSource?
-    private var environment = NativeViewContext()
-    private var edit = SidebarInlineEdit()
+    private var (disclosure, help, creator):
+      (
+        TouchPrimaryActionButton?, UIToolTipInteraction?, SidebarCreatorTracker?
+      ) = (nil, nil, nil)
+    private var (row, source): (SessionRow?, SidebarSessionSource?) = (nil, nil)
+    private var (env, edit, hovered) = (NativeViewContext(), SidebarInlineEdit(), false)
     private var field: UITextField? { face.titleEditor }
-    private var actionSurface: UIView { standalone == nil ? self : face }
+    private var actionSurface: UIView { isStandalone ? face : self }
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-      standalone = nil
+      isStandalone = false
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       configure()
     }
-    init(standalone: MobileStandaloneSessionRow) {
-      self.standalone = standalone
+    init(standalone: Bool) {
+      isStandalone = standalone
       super.init(style: .default, reuseIdentifier: nil)
       configure()
-      standalone.attach(to: self)
+      if standalone { setupStandalone() }
     }
     required init?(coder: NSCoder) { nil }
     private func configure() {
       line.addArrangedSubview(check)
       line.addArrangedSubview(face)
-      (line.spacing, line.alignment, check.isHidden) = (Theme.Spacing.small, .center, true)
+      (line.spacing, line.alignment, check.isHidden) = (Space.small, .center, true)
       check.setContentHuggingPriority(.required, for: .horizontal)
-      face.isAccessibilityElement = standalone != nil
-      let (side, vertical): (CGFloat, CGFloat) = (
-        standalone == nil ? 28 : 0, standalone == nil ? 4 : 0
-      )
+      face.isAccessibilityElement = isStandalone
+      let (side, vert): (CGFloat, CGFloat) = (isStandalone ? 0 : 28, isStandalone ? 0 : 4)
       pinToContentView(
-        line, leading: side, trailing: side, top: vertical, bottom: vertical,
-        minHeight: standalone == nil ? 40 : nil)
-      (isAccessibilityElement, accessibilityTraits) = (standalone == nil, .button)
+        line, leading: side, trailing: side, top: vert, bottom: vert,
+        minHeight: isStandalone ? nil : 40)
+      (isAccessibilityElement, accessibilityTraits) = (!isStandalone, .button)
       accessibilityLabelBlock = { [weak self] in self?.face.accessibilityLabel }
-      actionSurface.accessibilityCustomActionsBlock = { [weak self] in
-        guard let self, let row, let identity = source?.identity, canPerformAction(for: identity)
-        else { return [] }
-        var actions = row.menu.accessibleActions.filter(\.enabled).map { action in
-          UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
-            guard self?.canPerformAction(for: identity) == true else { return false }
-            action.perform()
-            return true
-          }
-        }
-        if standalone == nil, let label = disclosure?.accessibilityLabel {
-          actions.append(
-            UIAccessibilityCustomAction(name: label) { [weak self] _ in
-              guard let self, canPerformAction(for: identity) else { return false }
-              return disclosure?.accessibilityActivate() ?? false
-            })
-        }
-        return actions
-      }
+      actionSurface.accessibilityCustomActionsBlock = { [weak self] in self?.customActions() ?? [] }
       let rename = UITapGestureRecognizer(target: self, action: #selector(startEditing))
       rename.numberOfTapsRequired = 2
       contentView.addGestureRecognizer(rename)
-      if standalone == nil {
-        configureDragDrop()
-      } else {
+      if isStandalone {
         line.isLayoutMarginsRelativeArrangement = true
+      } else {
+        configureDragDrop()
       }
+    }
+    private func setupStandalone() {
+      let tip = UIToolTipInteraction()
+      (help, creator, backgroundConfiguration) = (tip, SidebarCreatorTracker(), .clear())
+      addInteraction(UIContextMenuInteraction(delegate: self))
+      addInteraction(tip)
+      onHover { [weak self] active in
+        guard let self, active != hovered else { return }
+        hovered = active
+        updateStandaloneHelp()
+      }
+    }
+    private func customActions() -> [UIAccessibilityCustomAction] {
+      guard let row, let identity = source?.identity, canPerformAction(for: identity) else {
+        return []
+      }
+      var actions = row.menu.accessibleActions.filter(\.enabled).map { act in
+        UIAccessibilityCustomAction(name: act.title) { [weak self] _ in
+          guard self?.canPerformAction(for: identity) == true else { return false }
+          act.perform()
+          return true
+        }
+      }
+      if !isStandalone, let label = disclosure?.accessibilityLabel {
+        actions.append(
+          UIAccessibilityCustomAction(name: label) { [weak self] _ in
+            guard let self, canPerformAction(for: identity) else { return false }
+            return disclosure?.accessibilityActivate() ?? false
+          })
+      }
+      return actions
     }
     private func configureDragDrop() {
       dragDrop.configure(
         on: self, drag: true, drop: true,
         dragProvider: { [weak self] in
           guard let drag = self?.source?.drag, let payload = drag.payload else { return nil }
-          let provider = NSItemProvider()
-          if let account = drag.gridAccount {
-            provider.register(GridSessionDrag(id: drag.id, account: account))
-          } else {
-            provider.register(payload)
-          }
-          return provider
+          guard let acc = drag.gridAccount else { return .sidebarString(payload) }
+          let prov = NSItemProvider()
+          prov.register(GridSessionDrag(id: drag.id, account: acc))
+          return prov
         }, canDrop: { [weak self] in self?.source != nil },
-        highlight: { [weak self] active in
-          self?.isHighlighted = active && self?.source?.drag.joinsNest == true
+        highlight: { [weak self] in self?.isHighlighted = $0 && self?.source?.drag.joinsNest == true
         },
         prepareDrop: { [weak self] in
           guard let self, let source else { return nil }
-          let (identity, drag, height) = (source.identity, source.drag, bounds.height)
-          return { [weak self] item, location in
-            guard let current = self?.source, current.identity == identity,
-              current.drag.gridAccount == drag.gridAccount
+          let (identity, drag, tall) = (source.identity, source.drag, bounds.height)
+          return { [weak self] item, loc in
+            guard let cur = self?.source, cur.identity == identity,
+              cur.drag.gridAccount == drag.gridAccount
             else { return }
-            _ = current.drop(
-              item, drag.joinsNest ? SidebarRowDropZone.at(location.y, height: height) : .row)
+            _ = cur.drop(item, drag.joinsNest ? SidebarRowDropZone.at(loc.y, height: tall) : .row)
           }
         })
     }
-    func show(_ source: SidebarSessionSource, environment: NativeViewContext) {
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? { menuConfiguration() }
+    func show(_ source: SidebarSessionSource, env: NativeViewContext) {
       if self.source?.identity != source.identity {
         finishEditing(commit: self.source?.account == source.account)
       }
-      (self.source, self.environment) = (source, environment)
-      feed.follow(source) { [weak self] row in self?.display(row) }
+      (self.source, self.env) = (source, env)
+      feed.follow(source) { [weak self] in self?.display($0) }
     }
     override func prepareForReuse() {
       finishEditing()
@@ -334,27 +335,62 @@
       (source, row) = (nil, nil)
       super.prepareForReuse()
     }
-    private func display(_ row: SessionRow) {
-      self.row = row
-      updateFamilyControl(row)
-      (actionSurface.accessibilityIdentifier, check.isHidden) = (
-        "session-row-\(row.session.id)", !row.isSelecting
-      )
-      if row.isSelecting {
-        check.image = UIImage(systemName: row.isChecked ? "checkmark.circle.fill" : "circle")
+    private func display(_ next: SessionRow) {
+      let prevID = row?.session.id
+      row = next
+      updateFamilyControl(next)
+      actionSurface.accessibilityIdentifier = "session-row-\(next.session.id)"
+      check.isHidden = !next.isSelecting
+      if next.isSelecting {
+        check.image = .sym(next.isChecked ? "checkmark.circle.fill" : "circle")
       }
       face.show(
-        row, labels: row.nativeText(row.visibleDetails), now: row.now ?? Date(),
-        environment: environment)
-      if let standalone {
-        check.tintColor = row.isChecked ? tintColor : .secondaryLabel
-        let gutter =
-          !row.family.isNested && disclosure == nil && environment.hingePosture == .unavailable
-        line.directionalLayoutMargins = .init(
-          top: 0, leading: gutter ? SessionFamilyMetrics.lead : 0, bottom: 0, trailing: 0)
-        line.semanticContentAttribute = face.semanticContentAttribute
-        standalone.show(row, face: face, enabled: environment.isEnabled)
+        next, labels: next.nativeText(next.visibleDetails), now: next.now ?? Date(), env: env)
+      guard isStandalone else { return }
+      check.tintColor = next.isChecked ? tintColor : .secondaryLabel
+      let gutter = !next.family.isNested && disclosure == nil && env.hingePosture == .unavailable
+      let lead = gutter ? SessionFamilyMetrics.lead : 0
+      line.directionalLayoutMargins = .init(top: 0, leading: lead, bottom: 0, trailing: 0)
+      line.semanticContentAttribute = face.semanticContentAttribute
+      if next.session.id != prevID || next.inlineRename == nil { removeStandaloneEditor() }
+      updateStandaloneHelp()
+      face.isAccessibilityElement = next.inlineRename == nil
+      face.accessibilityTraits =
+        next.isSelecting && next.isChecked ? [.staticText, .selected] : .staticText
+      if let rename = next.inlineRename {
+        let editor = face.titleEditor ?? makeStandaloneEditor()
+        (editor.font, editor.isEnabled) = (face.title.font, env.isEnabled)
+        if editor.text != rename.text.value { editor.text = rename.text.value }
       }
+    }
+    private func makeStandaloneEditor() -> UITextField {
+      let editor = face.installTitleEditor(delegate: self)
+      editor.addTarget(self, action: #selector(standaloneTextChanged), for: .editingChanged)
+      Task { [weak face, weak editor] in
+        try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(100)))
+        if let editor, face?.titleEditor === editor, editor.window != nil {
+          editor.becomeFirstResponder()
+        }
+      }
+      return editor
+    }
+    private func removeStandaloneEditor() {
+      guard let editor = face.titleEditor else { return }
+      (editor.delegate, face.titleEditor, face.isAccessibilityElement) = (nil, nil, true)
+    }
+    @objc private func standaloneTextChanged(_ textField: UITextField) {
+      if face.titleEditor === textField { row?.inlineRename?.text.value = textField.text ?? "" }
+    }
+    private func updateStandaloneHelp() {
+      guard let row else { return }
+      creator?.update(for: row, hovered: hovered) { [weak self] in self?.refreshTooltip() }
+      refreshTooltip()
+    }
+    private func refreshTooltip() {
+      guard let row else { return }
+      help?.defaultToolTip = SessionRowTooltip.text(
+        row.session, info: row.info, now: row.now ?? Date(), family: row.familyDetail,
+        creatorTitle: creator?.title)
     }
     var standaloneSize: CGSize {
       var size = face.idealSize
@@ -372,79 +408,65 @@
         disclosure = nil
         return
       }
-      let button =
+      let btn =
         disclosure
         ?? {
-          let control = TouchPrimaryActionButton(type: .system)
-          control.addAction(
-            UIAction { [weak self] _ in
-              if let self, field == nil, case .head(_, let toggle) = self.row?.family { toggle() }
-            }, for: .primaryActionTriggered)
-          line.insertArrangedSubview(control, at: 0)
-          line.setCustomSpacing(SessionFamilyMetrics.gutterSpacing, after: control)
-          NSLayoutConstraint.activate([
-            control.widthAnchor.constraint(equalToConstant: SessionFamilyMetrics.gutter),
-            control.heightAnchor.constraint(
-              equalToConstant: standalone == nil ? 40 : SessionFamilyMetrics.gutter),
-          ])
-          disclosure = control
-          return control
+          let ctrl = TouchPrimaryActionButton(type: .system)
+          ctrl.onTap { [weak self] in
+            if let self, field == nil, case .head(_, let toggle) = self.row?.family { toggle() }
+          }
+          line.insertArrangedSubview(ctrl, at: 0)
+          line.setCustomSpacing(SessionFamilyMetrics.gutterSpacing, after: ctrl)
+          ctrl.pinSize(SessionFamilyMetrics.gutter, isStandalone ? SessionFamilyMetrics.gutter : 40)
+          disclosure = ctrl
+          return ctrl
         }()
-      (
-        button.isEnabled, button.contentHorizontalAlignment, button.isPointerInteractionEnabled,
-        button.tintColor
-      ) = (environment.isEnabled, .leading, true, Theme.mutedText.resolve(in: environment))
-      SessionRow.configureFamilyDisclosure(button, sessionID: row.session.id, expanded: expanded)
-      button.applyDirection(environment)
-      button.setImage(
-        NativeImage.symbol(
-          expanded ? "chevron.down" : "chevron.forward", pointSize: 9, weight: .semibold),
-        for: .normal)
+      (btn.isEnabled, btn.contentHorizontalAlignment) = (env.isEnabled, .leading)
+      (btn.isPointerInteractionEnabled, btn.tintColor) = (true, env.tint(Theme.mutedText))
+      SessionRow.configureFamilyDisclosure(btn, sessionID: row.session.id, expanded: expanded)
+      btn.applyDirection(env)
+      let sym = expanded ? "chevron.down" : "chevron.forward"
+      btn.setImage(NativeImage.symbol(sym, pointSize: 9, weight: .semibold), for: .normal)
     }
     func menuConfiguration() -> UIContextMenuConfiguration? {
-      guard let identity = source?.identity, field == nil, environment.isEnabled else { return nil }
+      guard let identity = source?.identity, field == nil, env.isEnabled else { return nil }
       return .menu { [weak self] in
         guard let self, let row, source?.identity == identity else { return nil }
-        return row.menu.nativeMenu(in: environment) { [weak self] in
+        return row.menu.nativeMenu(in: env) { [weak self] in
           self?.canPerformAction(for: identity) == true
         }
       }
     }
     private func canPerformAction(for identity: SidebarSessionSource.Identity) -> Bool {
-      source?.identity == identity && field == nil && environment.isEnabled
+      source?.identity == identity && field == nil && env.isEnabled
     }
     func swipeActions(leading: Bool) -> UISwipeActionsConfiguration? {
       guard let identity = source?.identity, canPerformAction(for: identity), let row else {
         return nil
       }
       let actions = row.menu.swipes(leading: leading).map { item in
-        let action = UIContextualAction(style: .normal, title: item.title) {
-          [weak self] _, _, complete in
-          guard let self, canPerformAction(for: identity), let current = self.row,
-            let swipe = current.menu.swipes(leading: leading).first(where: {
+        let act = UIContextualAction(style: .normal, title: item.title) { [weak self] _, _, done in
+          guard let self, canPerformAction(for: identity), let cur = self.row,
+            let swipe = cur.menu.swipes(leading: leading).first(where: {
               $0.symbol == item.symbol && $0.title == item.title
             })
           else {
-            complete(false)
+            done(false)
             return
           }
           swipe.perform()
-          complete(true)
+          done(true)
         }
-        (action.image, action.backgroundColor) = (
-          UIImage(systemName: item.symbol), item.tint.resolve(in: environment)
-        )
-        return action
+        (act.image, act.backgroundColor) = (.sym(item.symbol), env.tint(item.tint))
+        return act
       }
       return actions.isEmpty ? nil : UISwipeActionsConfiguration(actions: actions)
     }
   }
   extension MobileRecentSessionCell: UITextFieldDelegate {
     @objc func startEditing() {
-      guard field == nil, let row, row.beginInlineRename != nil, environment.isEnabled else {
-        return
-      }
-      if standalone != nil {
+      guard field == nil, let row, row.beginInlineRename != nil, env.isEnabled else { return }
+      if isStandalone {
         row.beginInlineRename?()
         return
       }
@@ -459,142 +481,61 @@
       return true
     }
     func textFieldDidEndEditing(_ textField: UITextField) {
-      if field === textField { finishEditing() }
+      guard field === textField else { return }
+      if isStandalone {
+        guard let rename = row?.inlineRename else { return }
+        standaloneTextChanged(textField)
+        removeStandaloneEditor()
+        rename.commit()
+      } else {
+        finishEditing()
+      }
     }
     private func finishEditing(commit: Bool = true) {
-      guard standalone == nil, let field else { return }
-      (field.delegate, face.titleEditor, isAccessibilityElement, edit.text) = (
-        nil, nil, true, field.text ?? ""
-      )
-      if let (session, title) = edit.finish(), commit, row?.session.id == session.id,
-        row?.beginInlineRename != nil, environment.isEnabled
+      guard !isStandalone, let field else { return }
+      (field.delegate, face.titleEditor, isAccessibilityElement) = (nil, nil, true)
+      edit.text = field.text ?? ""
+      if let (sess, title) = edit.finish(), commit, row?.session.id == sess.id,
+        row?.beginInlineRename != nil, env.isEnabled
       {
-        row?.menu.actions.rename?(session, title)
+        row?.menu.actions.rename?(sess, title)
       }
     }
   }
   extension SessionRow: NativeControlConfiguration {
     typealias Control = MobileRecentSessionCell
     typealias Coordinator = Void
-    func makeControl(context: Context) -> MobileRecentSessionCell {
-      MobileRecentSessionCell(standalone: MobileStandaloneSessionRow())
-    }
+    func makeControl(context: Context) -> MobileRecentSessionCell { .init(standalone: true) }
     func refresh(_ cell: MobileRecentSessionCell, context: Context) {
-      cell.show(standaloneSource, environment: context.environment)
-      cell.markSelected(standaloneSelection, environment: context.environment)
+      cell.show(standaloneSource, env: context.environment)
+      cell.markSelected(standaloneSelection, env: context.environment)
     }
     func measure(
       _ proposal: ControlSizeLimit, control cell: MobileRecentSessionCell, context: Context
     ) -> CGSize? {
       let ideal = cell.standaloneSize
-      return CGSize(
-        width: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal.width,
-        height: ideal.height)
-    }
-  }
-  final class MobileStandaloneSessionRow: NSObject, UIContextMenuInteractionDelegate,
-    UITextFieldDelegate
-  {
-    private weak var cell: MobileRecentSessionCell?
-    private weak var face: MobileSessionFaceView?
-    private let help = UIToolTipInteraction()
-    private var hovered = false
-    private let creator = SidebarCreatorTracker()
-    private var row: SessionRow?
-    func attach(to cell: MobileRecentSessionCell) {
-      (self.cell, cell.backgroundConfiguration) = (cell, .clear())
-      cell.addInteraction(UIContextMenuInteraction(delegate: self))
-      cell.addInteraction(help)
-      cell.onHover { [weak self] active in
-        guard let self, active != hovered else { return }
-        hovered = active
-        updateHelp()
-      }
-    }
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? { cell?.menuConfiguration() }
-    func show(_ row: SessionRow, face: MobileSessionFaceView, enabled: Bool) {
-      if row.session.id != self.row?.session.id || row.inlineRename == nil { removeEditor() }
-      (self.row, self.face) = (row, face)
-      updateHelp()
-      (face.isAccessibilityElement, face.accessibilityTraits) = (
-        row.inlineRename == nil,
-        row.isSelecting && row.isChecked ? [.staticText, .selected] : .staticText
-      )
-      guard let rename = row.inlineRename else { return }
-      let editor = face.titleEditor ?? makeEditor(in: face)
-      (editor.font, editor.isEnabled) = (face.title.font, enabled)
-      if editor.text != rename.text.wrappedValue { editor.text = rename.text.wrappedValue }
-    }
-    private func makeEditor(in face: MobileSessionFaceView) -> UITextField {
-      let editor = face.installTitleEditor(delegate: self)
-      editor.addTarget(self, action: #selector(textChanged), for: .editingChanged)
-      Task { [weak face, weak editor] in
-        try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(100)))
-        if let editor, face?.titleEditor === editor, editor.window != nil {
-          editor.becomeFirstResponder()
-        }
-      }
-      return editor
-    }
-    private func removeEditor() {
-      guard let face, let editor = face.titleEditor else { return }
-      (editor.delegate, face.titleEditor, face.isAccessibilityElement) = (nil, nil, true)
-    }
-    @objc private func textChanged(_ field: UITextField) {
-      if face?.titleEditor === field { row?.inlineRename?.text.wrappedValue = field.text ?? "" }
-    }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      textField.resignFirstResponder()
-      return true
-    }
-    func textFieldDidEndEditing(_ textField: UITextField) {
-      guard face?.titleEditor === textField, let rename = row?.inlineRename else { return }
-      textChanged(textField)
-      removeEditor()
-      rename.commit()
-    }
-    private func updateHelp() {
-      guard let row else { return }
-      creator.update(for: row, hovered: hovered) { [weak self] in self?.refreshTooltip() }
-      refreshTooltip()
-    }
-    private func refreshTooltip() {
-      guard let row else { return }
-      help.defaultToolTip = SessionRowTooltip.text(
-        row.session, info: row.info, now: row.now ?? Date(), family: row.familyDetail,
-        creatorTitle: creator.title)
+      let wide = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal.width
+      return CGSize(width: wide, height: ideal.height)
     }
   }
   final class MobileSessionFaceView: UIView {
     private struct Display: Equatable {
       let labels: SessionRowLabels
       var indicator: SessionActivityContent
-      let shared: Bool
-      let harness: AgentHarnessImageKey?
-      let size: InterfaceTextSize
-      let bold: Bool
-      let phoneSidebar: Bool
-      let trailingHarness: Bool
-      let direction: InterfaceDirection
-      let branch: Branch?
+      let (shared, harness, env): (Bool, AgentHarnessImageKey?, SidebarTextEnv)
+      let (phoneSidebar, trailingHarness, branch): (Bool, Bool, Branch?)
     }
     private struct Branch: Equatable {
-      let continues: Bool
-      let rowHeight: CGFloat
-      let color: NativeColor
-      init?(_ family: SessionRowFamily, in environment: NativeViewContext) {
-        guard case .nested(let continues) = family else { return nil }
-        (self.continues, rowHeight, color) = (
-          continues, max(44, environment.font(.body).lineHeight + 18),
-          Theme.mutedText.resolve(in: environment).applyingOpacity(0.4)
-        )
+      let (continues, rowHeight, color): (Bool, CGFloat, NativeColor)
+      init?(_ family: SessionRowFamily, in env: NativeViewContext) {
+        guard case .nested(let cont) = family else { return nil }
+        (continues, rowHeight) = (cont, max(44, env.font(.body).lineHeight + 18))
+        color = env.tint(Theme.mutedText).applyingOpacity(0.4)
       }
     }
     private var connector: CAShapeLayer?
-    private let harness = UIImageView()
-    let title = UILabel()
+    private let (harness, shared) = (UIImageView(), NativeIcon())
+    let (title, indicator) = (UILabel(), SidebarActivityView())
     var titleEditor: UITextField? {
       didSet {
         oldValue?.removeFromSuperview()
@@ -606,13 +547,9 @@
       }
     }
     private var (goal, metadata): (MobileSessionCaption?, MobileSessionCaption?) = (nil, nil)
-    private let shared = NativeIcon()
-    let indicator = SidebarActivityView()
-    private var sizes = Sizes()
+    private var (sizes, display) = (Sizes(), nil as Display?)
     private var accessibilityDescription: SessionRowAccessibilityText?
-    private var (fixedDate, liveAge): (Date?, Date?) = (nil, nil)
-    private var tracksAge = false
-    private var display: Display?
+    private var (fixedDate, liveAge, tracksAge): (Date?, Date?, Bool) = (nil, nil, false)
     private(set) var idealSize = CGSize.zero
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -622,45 +559,35 @@
       addSubviews([title, indicator])
     }
     required init?(coder: NSCoder) { nil }
-    func show(
-      _ row: SessionRow, labels: SessionRowLabels, now: Date, environment: NativeViewContext
-    ) {
+    func show(_ row: SessionRow, labels: SessionRowLabels, now: Date, env: NativeViewContext) {
       let next = Display(
-        labels: labels, indicator: SessionActivityContent(row, now: now, in: environment),
-        shared: row.info.isShared, harness: row.harnessImageKey(in: environment),
-        size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
-        phoneSidebar: environment.hingePosture != .unavailable,
-        trailingHarness: environment.isPhoneRecentSession, direction: environment.layoutDirection,
-        branch: Branch(row.family, in: environment))
-      (accessibilityDescription, fixedDate) = (
-        row.accessibilityDescription(for: row.visibleDetails), row.now
-      )
+        labels: labels, indicator: SessionActivityContent(row, now: now, in: env),
+        shared: row.info.isShared, harness: row.harnessImageKey(in: env), env: SidebarTextEnv(env),
+        phoneSidebar: env.hingePosture != .unavailable, trailingHarness: env.isPhoneRecentSession,
+        branch: Branch(row.family, in: env))
+      accessibilityDescription = row.accessibilityDescription(for: row.visibleDetails)
+      fixedDate = row.now
       liveAge =
-        if case .age = next.indicator, fixedDate == nil, environment.windowIsActive {
+        if case .age = next.indicator, fixedDate == nil, env.windowIsActive {
           row.session.updatedDate
         } else { nil }
       updateClockRegistration()
-      indicator.symbol.identify(
-        row.activityMarker == nil && row.quietIndicator == .muted
-          ? "session-row-muted-\(row.session.id)" : nil)
+      let muted = row.activityMarker == nil && row.quietIndicator == .muted
+      indicator.symbol.identify(muted ? "session-row-muted-\(row.session.id)" : nil)
       guard display != next else { return }
       display = next
-      let (bodyStyle, caption): (UIFont.TextStyle, UIFont) = (
-        next.phoneSidebar ? .body : .callout, environment.font(.caption1)
-      )
-      (title.font, title.text, title.textColor) = (
-        next.labels.unread
-          ? environment.font(bodyStyle, weight: .semibold) : environment.font(bodyStyle),
-        labels.title,
+      let style: UIFont.TextStyle = next.phoneSidebar ? .body : .callout
+      let capFont: UIFont = env.font(.caption1)
+      title.font = next.labels.unread ? env.font(style, weight: .semibold) : env.font(style)
+      title.text = labels.title
+      title.textColor =
         labels.muted ? .secondaryLabel : (next.phoneSidebar ? PhoneSidebarStyle.ink : .label)
-      )
-      goal = captionView(goal, showing: labels.goal, font: caption)
-      metadata = captionView(metadata, showing: labels.metadata, font: caption)
-      applyDirection(environment)
+      goal = captionView(goal, showing: labels.goal, font: capFont)
+      metadata = captionView(metadata, showing: labels.metadata, font: capFont)
+      applyDirection(env)
       harness.image = next.harness?.image()
       display(harness, when: harness.image != nil)
-      shared.show(
-        symbol: next.shared ? "person.2" : nil, pointSize: environment.font(.caption2).pointSize)
+      shared.show(symbol: next.shared ? "person.2" : nil, pointSize: env.font(.caption2).pointSize)
       display(shared, when: next.shared)
       indicator.show(next.indicator, marker: row.activityMarker)
       indicator.isHidden = next.indicator.isEmpty
@@ -683,12 +610,11 @@
       MobileSessionAgeClock.shared.set(self, active: active)
     }
     fileprivate func refreshAge(at date: Date) {
-      guard let liveAge, let display,
-        case .age(let previous, let fontSize, let bold) = display.indicator
+      guard let liveAge, let display, case .age(let prev, let size, let bold) = display.indicator
       else { return }
       let age = RelativeTime.short(liveAge, now: date)
-      guard age != previous else { return }
-      self.display?.indicator = .age(age, fontSize: fontSize, bold: bold)
+      guard age != prev else { return }
+      self.display?.indicator = .age(age, fontSize: size, bold: bold)
       indicator.updateAgeText(age)
       updateMeasuredSize(for: display.branch)
       setNeedsLayout()
@@ -706,19 +632,18 @@
       return view
     }
     private func updateMeasuredSize(for branch: Branch?) {
-      let compressed = UIView.layoutFittingCompressedSize
+      let fit = UIView.layoutFittingCompressedSize
       sizes = Sizes(
-        title: title.intrinsicContentSize, goal: goal?.systemLayoutSizeFitting(compressed) ?? .zero,
-        metadata: metadata?.systemLayoutSizeFitting(compressed) ?? .zero,
+        title: title.intrinsicContentSize, goal: goal?.systemLayoutSizeFitting(fit) ?? .zero,
+        metadata: metadata?.systemLayoutSizeFitting(fit) ?? .zero,
         harness: harness.image?.size ?? .zero, shared: shared.image?.size ?? .zero,
         indicator: indicator.idealSize)
       var size = sizes.content
       if let branch {
         if connector == nil {
           let shape = CAShapeLayer()
-          (shape.actions, shape.fillColor) = (
-            ["path": NSNull(), "strokeColor": NSNull(), "hidden": NSNull()], nil
-          )
+          shape.actions = ["path": NSNull(), "strokeColor": NSNull(), "hidden": NSNull()]
+          shape.fillColor = nil
           layer.insertSublayer(shape, at: 0)
           connector = shape
         }
@@ -732,60 +657,54 @@
       }
     }
     override var intrinsicContentSize: CGSize {
-      CGSize(width: UIView.noIntrinsicMetric, height: idealSize.height)
+      .init(width: UIView.noIntrinsicMetric, height: idealSize.height)
     }
     override func layoutSubviews() {
       super.layoutSubviews()
       guard let display else { return }
-      let rtl = display.direction == .rightToLeft
+      let rtl = display.env.rtl
       let inset = display.branch == nil ? 0 : SessionFamilyMetrics.step + SessionFamilyMetrics.lead
-      func place(_ view: UIView?, at offset: CGFloat, top: CGFloat, size: CGSize) {
-        guard let view else { return }
-        let width = min(size.width, max(0, bounds.width - offset))
-        view.frame = CGRect(
-          x: rtl ? bounds.maxX - offset - width : bounds.minX + offset, y: top, width: width,
-          height: size.height)
+      let trail = max(inset, bounds.width - sizes.trailingWidth)
+      let hOff = display.trailingHarness ? max(inset, trail - sizes.leadingWidth) : inset
+      func center(_ view: UIView, _ off: CGFloat, _ size: CGSize) {
+        view.frame = bounds.hSlot(
+          off, min(size.width, max(0, bounds.width - off)), size.height, rtl: rtl)
       }
-      func center(_ view: UIView, at offset: CGFloat, size: CGSize) {
-        place(view, at: offset, top: bounds.midY - size.height / 2, size: size)
-      }
-      let trailing = max(inset, bounds.width - sizes.trailingWidth)
-      center(
-        harness, at: display.trailingHarness ? max(inset, trailing - sizes.leadingWidth) : inset,
-        size: sizes.harness)
-      center(shared, at: trailing, size: sizes.shared)
-      center(indicator, at: max(inset, bounds.width - sizes.indicator.width), size: sizes.indicator)
-      let leading = display.trailingHarness ? inset : inset + sizes.leadingWidth
-      let width = max(0, trailing - inset - sizes.leadingWidth - (sizes.trailingWidth > 0 ? 4 : 0))
+      center(harness, hOff, sizes.harness)
+      center(shared, trail, sizes.shared)
+      center(indicator, max(inset, bounds.width - sizes.indicator.width), sizes.indicator)
+      let lead = display.trailingHarness ? inset : inset + sizes.leadingWidth
+      let wide = max(0, trail - inset - sizes.leadingWidth - (sizes.trailingWidth > 0 ? 4 : 0))
       var top = bounds.midY - sizes.labelsHeight / 2
       for (view, size) in [(title, sizes.title), (goal, sizes.goal), (metadata, sizes.metadata)] {
         guard let view else { continue }
-        place(view, at: leading, top: top, size: CGSize(width: width, height: size.height))
+        let span = min(wide, max(0, bounds.width - lead))
+        let xPos = rtl ? bounds.maxX - lead - span : bounds.minX + lead
+        view.frame = CGRect(x: xPos, y: top, width: span, height: size.height)
         top += size.height + 1
       }
       titleEditor?.frame = title.frame
       guard let branch = display.branch else { return }
       let mark: UIView = harness.image == nil ? title : harness
-      let beyond = max(0, (branch.rowHeight - bounds.height) / 2)
+      let over = max(0, (branch.rowHeight - bounds.height) / 2)
+      let span = SessionFamilyMetrics.connectorEnd - SessionFamilyMetrics.connectorX
       let rect = CGRect(
-        x: SessionFamilyMetrics.connectorX, y: bounds.minY - beyond,
-        width: SessionFamilyMetrics.connectorEnd - SessionFamilyMetrics.connectorX,
-        height: bounds.height + 2 * beyond)
-      let transform =
+        x: SessionFamilyMetrics.connectorX, y: bounds.minY - over, width: span,
+        height: bounds.height + 2 * over)
+      let xform =
         rtl
         ? CGAffineTransform(translationX: bounds.maxX, y: 0).scaledBy(x: -1, y: 1)
         : CGAffineTransform(translationX: bounds.minX, y: 0)
+      let turn = mark.convert(mark.bounds, to: self).midY - rect.minY
       connector?.path = SessionFamilyConnector(
-        turn: mark.convert(mark.bounds, to: self).midY - rect.minY, continues: branch.continues,
-        cornerRadius: SessionFamilyMetrics.connectorRadius
-      ).path(in: rect, transform: transform)
+        turn: turn, continues: branch.continues, cornerRadius: SessionFamilyMetrics.connectorRadius
+      ).path(in: rect, transform: xform)
     }
     func installTitleEditor(delegate: any UITextFieldDelegate) -> UITextField {
       let editor = UITextField()
-      (
-        editor.delegate, editor.font, editor.returnKeyType, editor.placeholder,
-        editor.accessibilityIdentifier
-      ) = (delegate, title.font, .done, String(localized: "Title"), "session-row-rename-field")
+      (editor.delegate, editor.font, editor.returnKeyType) = (delegate, title.font, .done)
+      editor.placeholder = sloc("Title")
+      editor.accessibilityIdentifier = "session-row-rename-field"
       titleEditor = editor
       return editor
     }
@@ -800,16 +719,16 @@
         title.height + (goal.height > 0 ? goal.height + 1 : 0)
           + (metadata.height > 0 ? metadata.height + 1 : 0)
       }
-      var leadingWidth: CGFloat { harness.width > 0 ? harness.width + Theme.Spacing.small : 0 }
+      var leadingWidth: CGFloat { harness.width > 0 ? harness.width + Space.small : 0 }
       var trailingWidth: CGFloat {
         shared.width + indicator.width
-          + (shared.width > 0 && indicator.width > 0 ? Theme.Spacing.extraSmall : 0)
+          + (shared.width > 0 && indicator.width > 0 ? Space.extraSmall : 0)
       }
       var content: CGSize {
-        CGSize(
-          width: leadingWidth + max(title.width, goal.width, metadata.width)
-            + (trailingWidth > 0 ? trailingWidth + 4 : 0),
-          height: max(labelsHeight, harness.height, shared.height, indicator.height))
+        let textW = max(title.width, goal.width, metadata.width)
+        let wide = leadingWidth + textW + (trailingWidth > 0 ? trailingWidth + 4 : 0)
+        return CGSize(
+          width: wide, height: max(labelsHeight, harness.height, shared.height, indicator.height))
       }
     }
   }
@@ -821,11 +740,11 @@
       if active {
         rows.add(row)
         guard timer == nil else { return }
-        let timer = Timer(
+        let next = Timer(
           timeInterval: 60, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
-        timer.tolerance = 4
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        next.tolerance = 4
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
       } else {
         rows.remove(row)
         stopIfEmpty()
@@ -846,7 +765,7 @@
     private let (symbol, label) = (NativeIcon(), NativeLabel("", secondary: true, lines: 1))
     override init(frame: CGRect) {
       super.init(frame: frame)
-      (alignment, spacing) = (.center, Theme.Spacing.tiny)
+      (alignment, spacing) = (.center, Space.tiny)
       label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       symbol.setContentHuggingPriority(.required, for: .horizontal)
       addArrangedSubview(symbol)

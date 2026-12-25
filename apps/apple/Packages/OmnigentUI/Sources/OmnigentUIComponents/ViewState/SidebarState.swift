@@ -4,30 +4,18 @@ public import OmnigentCoreFFI
 
 /// Sidebar "Group by" option.
 nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterable, Codable {
-  case `default`
-  case status, harness, created, updated
-  private static let titles: [Self: String] = [
-    .default: "Default", .status: "Status", .harness: "Harness", .created: "Created",
-    .updated: "Updated",
-  ]
-  /// Menu display title.
-  public var title: String { Self.titles[self] ?? "Default" }
+  case `default`, status, harness, created, updated
+  var title: String { rawValue.sentenceCased }
 }
 /// Sidebar "Sort by" option.
 nonisolated public enum SessionSort: String, Hashable, Sendable, CaseIterable, Codable {
   case updated, created
-  /// Menu display title.
-  public var title: String { self == .updated ? "Updated" : "Created" }
+  var title: String { rawValue.sentenceCased }
 }
 /// Optional metadata fields shown under a sidebar session title.
 nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterable, Codable {
   case project, updated, environment, repo, branch
-  private static let titles: [Self: String] = [
-    .project: "Project", .updated: "Updated", .environment: "Environment", .repo: "Repo",
-    .branch: "Branch",
-  ]
-  /// Menu display title.
-  public var title: String { Self.titles[self] ?? "Updated" }
+  var title: String { rawValue.sentenceCased }
 }
 /// Persisted sidebar filter and display preferences.
 nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
@@ -35,8 +23,7 @@ nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
   public var show: SessionShowScope
   /// Section grouping mode.
   public var groupBy: SessionGrouping
-  /// Primary sort field.
-  public var sortBy: SessionSort
+  var sortBy: SessionSort
   /// Enabled row detail fields.
   public var details: Set<SessionRowDetail>
   /// Creates display options.
@@ -47,21 +34,16 @@ nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
 }
 /// Sidebar row metadata not carried directly on ``SessionSummary``.
 nonisolated public struct SessionRowInfo: Hashable, Sendable {
-  /// Harness id for grouping and tooltips.
-  public var harness: String?
+  var harness: String?
   /// Environment display label (host name or sandbox).
   public var environment: String?
-  /// Repository name.
-  public var repo: String?
-  /// Git branch name.
-  public var branch: String?
-  /// Creation time in Unix seconds.
-  public var createdAt: Int64?
-  /// Whether shared with the viewer by another user.
+  var repo: String?
+  var branch: String?
+  var createdAt: Int64?
   public var isShared: Bool
   /// Whether owner identity and owner-level permission are unknown.
   public var ownerIsUnknown = false
-  /// Whether this session has an unsent draft.
+  /// Whether this session currently has an unsent draft.
   public var hasDraft: Bool
   /// Whether the runner or host is disconnected.
   public var isDisconnected: Bool
@@ -121,8 +103,7 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   /// Session ids visible in the active grid.
   public var gridSessions: Set<String> = []
   var filingProjects: [SessionProject] { projects.filter { !$0.isPlaceholder } }
-  /// Inbox badge count.
-  public var inboxCount: Int
+  var inboxCount: Int
   /// Whether the server offers Canvas.
   public var showsCanvas: Bool
   /// Whether the server offers Automations.
@@ -133,18 +114,13 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var showsUsage = false
   /// Extension navigation entries.
   public var extensionEntries: [SidebarExtensionEntry] = []
-  /// Display menu choices.
-  public var display: SessionDisplayOptions
-  /// Active quick filter (Running or Needs you).
-  public var quickFilter: SessionFilter?
-  /// Available servers to switch between.
-  public var servers: [ServerChoice]
-  /// Active server id.
-  public var currentServerID: String?
+  var display: SessionDisplayOptions
+  var quickFilter: SessionFilter?
+  var servers: [ServerChoice]
+  var currentServerID: String?
   /// Transient undo banner, if any.
   public var undo: UndoBanner?
-  /// Maximum pinned sessions cap.
-  public var pinLimit: Int
+  var pinLimit: Int
   /// Project sort mode; `nil` until loaded.
   public var projectSort: ProjectSort?
   /// Whether the Display menu offers the Shared scope.
@@ -186,18 +162,15 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   }
   var currentServer: ServerChoice? { servers.first { $0.id == currentServerID } }
   var pinnedCount: Int { list.sessions.count { $0.isPinned && !$0.isNestedMember } }
-  /// Active sort for `group`.
-  public func sort(of group: SessionGroup) -> SessionGroupSort {
+  func sort(of group: SessionGroup) -> SessionGroupSort {
     groupSorts.sort(of: group, listSort: display.sortBy)
   }
-  /// Snapshot row content for `session` when not using ``SidebarLive``.
-  public func rowContent(_ session: SessionSummary) -> SidebarRowContent {
+  func rowContent(_ session: SessionSummary) -> SidebarRowContent {
     SidebarRowContent(
       session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
       isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
   }
-  /// Snapshot top-row badge counts.
-  public var counts: SidebarCounts { SidebarCounts(inbox: inboxCount, filters: list.filterCounts) }
+  var counts: SidebarCounts { SidebarCounts(inbox: inboxCount, filters: list.filterCounts) }
 }
 /// Sidebar actions; `nil` hides or disables the corresponding item.
 public struct SidebarActions {
@@ -211,20 +184,16 @@ public struct SidebarActions {
   public var creatorLookup: SessionCreatorLookup?
   /// Update display options.
   public var setDisplay: (@MainActor (SessionDisplayOptions) -> Void)?
-  /// Set or clear the quick filter.
-  public var setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
+  var setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
   /// Switch window to another server.
   public var switchServer: (@MainActor (ServerChoice) -> Void)?
   /// Open Connect to Server flow.
   public var addServer: (@MainActor () -> Void)?
   /// Open server settings.
   public var openServerSettings: (@MainActor () -> Void)?
-  /// Undo the active banner's mutation.
-  public var undo: (@MainActor (UndoBanner) -> Void)?
-  /// Dismiss the undo banner.
-  public var dismissUndo: (@MainActor () -> Void)?
-  /// Switch to archived sessions.
-  public var viewArchived: (@MainActor () -> Void)?
+  var undo: (@MainActor (UndoBanner) -> Void)?
+  var dismissUndo: (@MainActor () -> Void)?
+  var viewArchived: (@MainActor () -> Void)?
   /// Create a project with name, optional emoji icon, and optional session to file.
   public var createProject: (@MainActor (String, String?, SessionSummary?) -> Void)?
   /// Rename a project and update its optional emoji icon.
@@ -293,10 +262,8 @@ nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
   public var name: String
   /// Server URL string.
   public var url: String
-  /// Whether currently signed in or reachable.
-  public var isConnected: Bool
-  /// Whether provisioned by the user's organization.
-  public var isOrganization: Bool
+  var isConnected: Bool
+  var isOrganization: Bool
   /// Creates a server choice.
   public init(
     id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false
@@ -317,14 +284,12 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
   public var id: String
   /// Action kind.
   public var kind: Kind
-  /// Optional caveat displayed below the message.
-  public var note: String?
+  var note: String?
   /// Creates an undo banner.
   public init(id: String, kind: Kind, note: String? = nil) {
     (self.id, self.kind, self.note) = (id, kind, note)
   }
-  /// Display message text.
-  public var message: String {
+  var message: String {
     switch kind {
     case .deletedView(let name): "Deleted view “\(name)”"
     case .unpinned: "Unpinned session"
@@ -348,14 +313,11 @@ nonisolated public enum SidebarDestination: Hashable, Sendable {
 }
 /// Live content rendered for a single sidebar session row.
 nonisolated public struct SidebarRowContent: Hashable, Sendable {
-  /// Session summary with attention state.
-  public var session: SessionSummary
-  /// Extra row metadata.
+  var session: SessionSummary
+  /// Extra row metadata for this session.
   public var info: SessionRowInfo
-  /// Whether the session has unseen activity.
-  public var isUnread: Bool
-  /// Pending decision count when needing user response.
-  public var requests: Int?
+  var isUnread: Bool
+  var requests: Int?
   /// Creates row content.
   public init(
     session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false,
@@ -378,20 +340,18 @@ nonisolated public struct SidebarCounts: Hashable, Sendable {
   }
   /// Formatted Inbox badge string (e.g. `"3"`, `"3+"`), or `nil` when zero.
   public var inboxBadge: String? {
-    guard inbox > 0 || inboxIsAtLeast else { return nil }
-    return (inbox > 0 ? "\(inbox)" : "") + (inboxIsAtLeast ? "+" : "")
+    inbox > 0 || inboxIsAtLeast ? (inbox > 0 ? "\(inbox)" : "") + (inboxIsAtLeast ? "+" : "") : nil
   }
 }
 /// Live readers isolating per-row and badge observation from full sidebar rebuilds.
 public struct SidebarLive {
   private final class RowSource {}
   private(set) var rowSource: AnyObject
-  /// Read one session's live row content, or `nil` if removed.
-  public var row: @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent? {
+  /// Live reader for a single session row's content.
+  public var row: @MainActor (String, Bool) -> SidebarRowContent? {
     didSet { rowSource = RowSource() }
   }
-  /// Read live top-row counts.
-  public var counts: @MainActor () -> SidebarCounts
+  var counts: @MainActor () -> SidebarCounts
   private var readInboxBadge: (@MainActor () -> String?)?
   private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
   /// Creates live sidebar readers.
@@ -406,8 +366,7 @@ public struct SidebarLive {
   }
   @MainActor func inboxBadge() -> String? { readInboxBadge?() ?? counts().inboxBadge }
   @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
-    if let readFilterCount { return readFilterCount(filter) }
-    return counts().filters[filter]
+    readFilterCount?(filter) ?? counts().filters[filter]
   }
 }
 /// Snapshot of sidebar section titles and row ordering used to detect structural rearrangements.
@@ -426,18 +385,13 @@ nonisolated public struct SidebarArrangement: Equatable, Sendable {
 }
 /// Pagination state for the main session list and individual project folders.
 nonisolated public struct SidebarPaging: Hashable, Sendable {
-  /// Whether more main-list sessions exist on the server.
-  public var hasMore: Bool
+  var hasMore: Bool
   /// Total sessions fetched so far.
   public var loadedCount = 0
-  /// Whether a main-list page is loading.
-  public var isLoading: Bool
-  /// Project folder ids whose first page has loaded.
-  public var loadedProjects: Set<String>
-  /// Project folder ids with more pages on the server.
-  public var projectsWithMore: Set<String>
-  /// Project folder ids currently loading a page.
-  public var loadingProjects: Set<String>
+  var isLoading: Bool
+  var loadedProjects: Set<String>
+  var projectsWithMore: Set<String>
+  var loadingProjects: Set<String>
   /// Creates paging state.
   public init(
     hasMore: Bool = false, isLoading: Bool = false, loadedProjects: Set<String> = [],
@@ -448,14 +402,11 @@ nonisolated public struct SidebarPaging: Hashable, Sendable {
   }
 }
 nonisolated enum ProjectFolderPaging {
-  static let pageSize = 10
-  static let all = Int.max
+  static let (pageSize, all) = (10, Int.max)
   static func visibleCount(count: Int, shown: Int, selectedIndex: Int?) -> Int {
-    var limit = max(shown, pageSize)
-    if let selectedIndex, selectedIndex >= limit {
-      limit += ((selectedIndex + 1 - limit + pageSize - 1) / pageSize) * pageSize
-    }
-    return min(count, limit)
+    let base = max(shown, pageSize)
+    guard let selectedIndex, selectedIndex >= base else { return min(count, base) }
+    return min(count, base + ((selectedIndex - base) / pageSize + 1) * pageSize)
   }
 }
 nonisolated enum ProjectShowAll {
@@ -476,14 +427,10 @@ nonisolated enum ProjectShowAll {
       forKey: SidebarNavigationOrder.scoped(key, account: account))
   }
   private static func ids(account: String?, in defaults: UserDefaults) -> Set<String> {
-    Set(
-      (defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? "").split(
-        separator: "\n"
-      ).map(String.init))
+    let raw = defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? ""
+    return Set(raw.split(separator: "\n").map(String.init))
   }
 }
-/// Status displayed for a session in the list.
-public typealias SessionListStatus = OmnigentCoreFFI.SessionListStatus
 /// Session list filter.
 public typealias SessionFilter = OmnigentCoreFFI.SessionFilter
 /// Urgency-ordered attention state for a session.
@@ -493,16 +440,12 @@ public typealias SessionFamilyInfo = OmnigentCoreFFI.SessionFamily
 nonisolated extension OmnigentCoreFFI.SessionListStatus: @retroactive CaseIterable {
   /// All session list statuses.
   public static let allCases: [Self] = [.idle, .running, .needsResponse]
-  /// Stable string key matching the wire status name.
-  public var rawValue: String {
-    self == .idle ? "idle" : self == .running ? "running" : "needsResponse"
-  }
+  var rawValue: String { self == .idle ? "idle" : self == .running ? "running" : "needsResponse" }
 }
 /// One session row backed by ``OmnigentCoreFFI/SessionSummary`` plus attention and mute flags.
 @dynamicMemberLookup
 nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable, CoreRecordWrapping {
-  /// Core session summary record.
-  public var record: OmnigentCoreFFI.SessionSummary
+  var record: OmnigentCoreFFI.SessionSummary
   /// Derived attention state.
   public var attention: SessionAttentionState
   /// Whether this session inherits mute from its project.
@@ -510,25 +453,16 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable, Core
   /// Core key path for dynamic member lookup.
   public static var coreKeyPath: WritableKeyPath<Self, OmnigentCoreFFI.SessionSummary> { \.record }
   /// Session id.
-  public var id: String {
-    get { record.id }
-    set { record.id = newValue }
-  }
+  public var id: String { record.id }
   /// Automation whose runs start from a copy of this session.
-  public var automationSourceID: String? {
-    get { record.automationSourceId }
-    set { record.automationSourceId = newValue }
-  }
+  public var automationSourceID: String? { record.automationSourceId }
   /// Wraps a core summary with default attention (no read state).
   public init(_ record: OmnigentCoreFFI.SessionSummary) {
     self.init(record, attention: sessionAttention(session: record, isUnread: false))
   }
   /// Wraps a core summary with shared attention state.
   public init(_ record: OmnigentCoreFFI.SessionSummary, attention: OmnigentCoreFFI.SessionAttention)
-  {
-    self.record = record
-    self.attention = attention.state
-  }
+  { (self.record, self.attention) = (record, attention.state) }
   /// Creates a session summary.
   public init(
     id: String, title: String, preview: String = "", status: SessionListStatus = .idle,
@@ -555,22 +489,11 @@ nonisolated extension OmnigentCoreFFI.SessionFilter: @retroactive CaseIterable,
 {
   /// All session filters.
   public static let allCases: [Self] = [.all, .running, .needsResponse, .archived]
-  private static let info: [Self: (raw: String, title: String, symbol: String)] = [
-    .all: ("all", "All sessions", "tray.full"),
-    .running: ("running", "Running", "circle.dotted.circle"),
-    .needsResponse: ("needsResponse", "Needs you", "hand.raised"),
-    .archived: ("archived", "Archived", "archivebox"),
-  ]
-  /// Identity initializer for callers converting from the core record.
-  public init(_ filter: Self) { self = filter }
   /// The filter itself.
   public var id: Self { self }
-  /// Stable wire filter name.
-  public var rawValue: String { Self.info[self]?.raw ?? "all" }
-  /// Display title.
-  public var title: String { Self.info[self]?.title ?? "All sessions" }
-  /// SF Symbol for the filter.
-  public var systemImage: String { Self.info[self]?.symbol ?? "tray.full" }
+  var rawValue: String { pick("all", "running", "needsResponse", "archived") }
+  var title: String { pick("All sessions", "Running", "Needs you", "Archived") }
+  var systemImage: String { pick("tray.full", "circle.dotted.circle", "hand.raised", "archivebox") }
 }
 /// Load phase of a session list.
 nonisolated public enum SessionListPhase: Hashable, Sendable {
@@ -581,18 +504,13 @@ nonisolated public enum SessionListPhase: Hashable, Sendable {
 nonisolated public struct SessionListViewState: Hashable, Sendable {
   /// Ordered sessions.
   public var sessions: [SessionSummary]
-  /// Active filter.
-  public var filter: SessionFilter
-  /// Unread session ids.
-  public var unreadIds: Set<String>
-  /// Pending decision counts keyed by session id.
-  public var attentionCounts: [String: Int]
-  /// Badge counts per filter.
-  public var filterCounts: [SessionFilter: Int]
-  /// Load phase.
+  var filter: SessionFilter
+  var unreadIds: Set<String>
+  var attentionCounts: [String: Int]
+  var filterCounts: [SessionFilter: Int]
+  /// Current load phase of the session list.
   public var phase: SessionListPhase
-  /// Reference "now" for date grouping; `nil` uses current time.
-  public var now: Date?
+  var now: Date?
   /// Creates session list view state.
   public init(
     sessions: [SessionSummary], filter: SessionFilter = .all, unreadIds: Set<String> = [],
@@ -605,25 +523,19 @@ nonisolated public struct SessionListViewState: Hashable, Sendable {
 }
 /// Session list actions; `nil` hides or disables the corresponding control.
 public struct SessionListActions {
-  /// Pin or unpin a session.
-  public var setPinned: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Archive or restore a session.
-  public var setArchived: (@MainActor (SessionSummary, Bool) -> Void)?
-  /// Rename a session.
-  public var rename: (@MainActor (SessionSummary, String) -> Void)?
-  /// Mark a session read or unread.
-  public var setUnread: (@MainActor (SessionSummary, Bool) -> Void)?
+  var setPinned: (@MainActor (SessionSummary, Bool) -> Void)?
+  var setArchived: (@MainActor (SessionSummary, Bool) -> Void)?
+  var rename: (@MainActor (SessionSummary, String) -> Void)?
+  var setUnread: (@MainActor (SessionSummary, Bool) -> Void)?
   /// Mute or unmute a session for the caller.
   public var setMuted: (@MainActor (SessionSummary, Bool) -> Void)?
   /// Query live unread state for a session id.
   public var isUnread: (@MainActor (String) -> Bool)?
   /// Query whether a muted session has unseen activity.
   public var hasUnseenWhileMuted: (@MainActor (String) -> Bool)?
-  /// Open the Share sheet.
-  public var share: (@MainActor (SessionSummary) -> Void)?
+  var share: (@MainActor (SessionSummary) -> Void)?
   /// Reason Share shows disabled, if any.
   public var shareUnavailableReason: String?
-  /// Fork (clone) a session.
   public var fork: (@MainActor (SessionSummary) -> Void)?
   /// Reason Fork shows disabled for a session, if any.
   public var forkUnavailableReason: (@MainActor (SessionSummary) -> String?)?
@@ -631,44 +543,35 @@ public struct SessionListActions {
   public var createAutomation: (@MainActor (SessionSummary) -> Void)?
   /// Whether a session can source a new automation.
   public var offersCreateAutomation: (@MainActor (SessionSummary) -> Bool)?
-  /// Move a session to a project, or remove it (`nil`).
-  public var moveToProject: (@MainActor (SessionSummary, SessionProject?) -> Void)?
+  var moveToProject: (@MainActor (SessionSummary, SessionProject?) -> Void)?
   /// Move a session into or out of (`nil`) another session's nest.
   public var moveToNest: (@MainActor (SessionSummary, SessionSummary?) -> Void)?
   /// Whether sessions can join another nest.
   public var canJoinNests = false
   /// Open the Nests picker's server search.
   public var searchNests: (@MainActor (SessionSummary) -> Void)?
-  /// Stop a running session.
-  public var stop: (@MainActor (SessionSummary) -> Void)?
-  /// Delete a session after confirmation.
-  public var delete: (@MainActor (SessionSummary) -> Void)?
+  var stop: (@MainActor (SessionSummary) -> Void)?
+  var delete: (@MainActor (SessionSummary) -> Void)?
   /// Whether deleting a source session also deletes dependent automations.
   public var deletesSourceAutomations = false
   /// Delete a session, optionally removing its worktree branch.
-  public var deleteWithBranch: (@MainActor (SessionSummary, _ deleteBranch: Bool) -> Void)?
-  /// Leave a shared session after confirmation.
-  public var leave: (@MainActor (SessionSummary) -> Void)?
-  /// Saved grid targets for row menus.
-  public var gridTargets: [SidebarGrid] = []
+  public var deleteWithBranch: (@MainActor (SessionSummary, Bool) -> Void)?
+  var leave: (@MainActor (SessionSummary) -> Void)?
+  var gridTargets: [SidebarGrid] = []
   /// Resolve current window grid cells when a row menu opens.
   public var gridTargetsForMenu: (@MainActor () -> [SidebarGrid])?
   /// Split a session beside a visible grid cell.
   public var openInGrid: (@MainActor (String, String, TabPaneEdge) -> Void)?
-  /// Open a session in a new window.
-  public var openInNewWindow: (@MainActor (SessionSummary) -> Void)?
-  /// Open a session beside the selected tab in a split.
-  public var openInSplit: (@MainActor (SessionSummary) -> Void)?
-  /// Shareable web link for Copy Link.
-  public var webURL: (@MainActor (SessionSummary) -> URL?)?
+  var openInNewWindow: (@MainActor (SessionSummary) -> Void)?
+  var openInSplit: (@MainActor (SessionSummary) -> Void)?
+  var webURL: (@MainActor (SessionSummary) -> URL?)?
   /// Start a new session.
   public var newSession: (@MainActor () -> Void)?
   /// Open the Add nested agent composer beside a session.
   public var addNestedAgent: (@MainActor (SessionSummary) -> Void)?
   /// Delete a provisional nested-agent draft row.
   public var deleteNestedDraft: (@MainActor (SessionSummary) -> Void)?
-  /// Retry loading after failure.
-  public var retry: (@MainActor () -> Void)?
+  var retry: (@MainActor () -> Void)?
   /// Creates session list actions.
   public init(
     setPinned: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
@@ -694,34 +597,43 @@ public struct SessionListActions {
 /// Ordering mode for a sidebar group (Pinned or a project).
 nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterable, Codable {
   case recent, name, created, custom
-  /// Menu display title.
-  public var title: String {
-    self == .recent
-      ? "Recent activity" : self == .name ? "Name" : self == .created ? "Date created" : "Custom"
+  var title: String { pick("Recent activity", "Name", "Date created", "Custom") }
+  func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String])
+    -> [SessionSummary]
+  {
+    let place =
+      self == .custom
+      ? Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first }) : [:]
+    func precedes(_ lhs: SessionSummary, _ rhs: SessionSummary) -> Bool {
+      switch self {
+      case .custom: (place[lhs.orderKey] ?? -1) < (place[rhs.orderKey] ?? -1)
+      case .recent: lhs.updatedAt > rhs.updatedAt
+      case .created: createdAt(lhs) > createdAt(rhs)
+      case .name: lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+      }
+    }
+    return sessions.enumerated().sorted {
+      precedes($0.element, $1.element)
+        || (!precedes($1.element, $0.element) && $0.offset < $1.offset)
+    }.map(\.element)
   }
 }
 /// Sidebar group with independent session sorting.
 nonisolated public enum SessionGroup: Hashable, Sendable {
   case pinned
   case project(String)
-  /// Persistence key for this group's sort and custom order.
-  public var key: String { if case .project(let id) = self { "project:\(id)" } else { "pinned" } }
+  var key: String { if case .project(let id) = self { "project:\(id)" } else { "pinned" } }
 }
 /// Per-group sort selection and per-project custom session order persisted per server.
 nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
-  /// Chosen sort by group key.
-  public var chosen: [String: SessionGroupSort]
-  /// Custom session order (top to bottom) by project group key.
-  public var customOrder: [String: [String]]
+  var chosen: [String: SessionGroupSort]
+  var customOrder: [String: [String]]
   /// Creates group sort preferences.
   public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) {
     (self.chosen, self.customOrder) = (chosen, customOrder)
   }
-  /// Active sort for `group`, falling back to its default under `listSort`.
-  public func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
-    if let sort = chosen[group.key] { return sort }
-    guard group == .pinned else { return .recent }
-    return listSort == .created ? .created : .custom
+  func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
+    chosen[group.key] ?? (group != .pinned ? .recent : listSort == .created ? .created : .custom)
   }
   /// Whether row content updates can reorder any group.
   public var followsRows: Bool {
@@ -739,14 +651,13 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   /// Switches `group` to custom sort with `shown` merged into any off-screen remembered ids.
   public mutating func reorder(_ group: SessionGroup, shown: [String]) {
     chosen[group.key] = .custom
-    guard group != .pinned else { return }
-    customOrder[group.key] = Self.merged(stored: customOrder[group.key] ?? [], shown: shown)
+    if group != .pinned {
+      customOrder[group.key] = Self.merged(stored: customOrder[group.key] ?? [], shown: shown)
+    }
   }
   static func merged(stored: [String], shown: [String]) -> [String] {
     let onScreen = Set(shown)
-    var leading: [String] = []
-    var following: [String: [String]] = [:]
-    var anchor: String?
+    var (leading, following, anchor): ([String], [String: [String]], String?) = ([], [:], nil)
     for id in stored {
       if onScreen.contains(id) {
         anchor = id
@@ -790,34 +701,6 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
       })
   }
 }
-nonisolated extension SessionGroupSort {
-  func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String])
-    -> [SessionSummary]
-  {
-    if self == .custom {
-      let place = Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first })
-      return sessions.filter { place[$0.orderKey] == nil }
-        + Self.stablySorted(sessions.filter { place[$0.orderKey] != nil }) {
-          (place[$0.orderKey] ?? 0) < (place[$1.orderKey] ?? 0)
-        }
-    }
-    return Self.stablySorted(sessions) {
-      self == .recent
-        ? $0.updatedAt > $1.updatedAt
-        : self == .created
-          ? createdAt($0) > createdAt($1)
-          : $0.title.localizedStandardCompare($1.title) == .orderedAscending
-    }
-  }
-  private static func stablySorted(
-    _ sessions: [SessionSummary], by precedes: (SessionSummary, SessionSummary) -> Bool
-  ) -> [SessionSummary] {
-    sessions.enumerated().sorted { left, right in
-      precedes(left.element, right.element)
-        || (!precedes(right.element, left.element) && left.offset < right.offset)
-    }.map(\.element)
-  }
-}
 nonisolated extension Array where Element: Identifiable {
   func reordered(moving: Element.ID, onto target: Element.ID) -> [Element] {
     guard let from = firstIndex(where: { $0.id == moving }),
@@ -838,33 +721,21 @@ nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
 {
   /// All attention states in urgency precedence order.
   public static let allCases: [Self] = [.needsYou, .failed, .working, .unread, .idle]
-  private static let info: [Self: (rank: Int, label: String)] = [
-    .needsYou: (0, "Needs you"), .failed: (1, "Failed"), .working: (2, "Running"),
-    .unread: (3, "Unread"), .idle: (4, "Idle"),
-  ]
   /// Identity initializer for callers converting from the core record.
   public init(_ state: Self) { self = state }
-  /// Derives attention state from list status and optional failure message.
-  public init(status: SessionListStatus, failure: String?) {
+  init(status: SessionListStatus, failure: String?) {
     self =
       status == .needsResponse
       ? .needsYou : status == .running ? .working : failure == nil ? .idle : .failed
   }
-  /// Precedence rank (`0` is most urgent).
-  public var rawValue: Int { Self.info[self]?.rank ?? 4 }
-  /// Short accessibility and tooltip label.
-  public var label: String { Self.info[self]?.label ?? "Idle" }
+  var rawValue: Int { Self.allCases.firstIndex(of: self) ?? 4 }
+  var label: String { pick("Needs you", "Failed", "Running", "Unread", "Idle") }
   /// Orders more urgent states first.
   public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 nonisolated extension OmnigentCoreFFI.SessionFamily {
-  /// Representative session id.
-  public var representativeID: String? { representativeId }
-  /// Whether the viewer pinned the family.
-  public var isPinned: Bool {
-    get { pinned }
-    set { pinned = newValue }
-  }
+  var representativeID: String? { representativeId }
+  var isPinned: Bool { pinned }
   /// Creates a family using UI property names.
   public init(
     id: String, representativeID: String? = nil, representativeTitle: String? = nil,
@@ -914,17 +785,12 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
 }
 /// Stored PR summary shown in a sidebar row tooltip, backed by ``OmnigentCoreFFI/RowPullRequest``.
 nonisolated public struct SessionRowPullRequest: Hashable, Sendable {
-  private static let statusLabels: [PullRequestStatus: String] = [
-    .open: "Open", .draft: "Draft", .merged: "Merged", .closed: "Closed",
-  ]
-  /// Core pull request record.
-  public var record: OmnigentCoreFFI.RowPullRequest
-  /// Pull request number.
-  public var number: UInt64 { record.number }
-  /// Display status label (`"Open"`, `"Draft"`, `"Merged"`, `"Closed"`), or `nil`.
-  public var status: String? { Self.statusLabels[record.status] }
-  /// Timestamp when the host last fetched this PR.
-  public var checkedAt: Date? { record.checkedAt?.unixDate }
+  var record: OmnigentCoreFFI.RowPullRequest
+  var number: UInt64 { record.number }
+  var status: String? {
+    [.open: "Open", .draft: "Draft", .merged: "Merged", .closed: "Closed"][record.status]
+  }
+  var checkedAt: Date? { record.checkedAt?.unixDate }
   /// Wraps a core pull request record directly.
   public init(_ record: OmnigentCoreFFI.RowPullRequest) { self.record = record }
 }

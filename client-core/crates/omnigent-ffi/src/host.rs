@@ -9,7 +9,7 @@ pub use omnigent_core::auth::{SecureStoreError, SecureStoreKey};
 pub use omnigent_core::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 pub use omnigent_core::realtime::SocketMessage;
 
-use crate::macros::{debug_name, enum_from, export_impl, ffi_enums};
+use crate::macros::{debug_name, enum_from, export_impl, ffi_enums, impl_fns};
 
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
@@ -36,12 +36,10 @@ pub trait EventStreamTransport: Send + Sync {
         sink: Arc<ByteSink>,
     ) -> Result<Arc<dyn StreamHandle>, TransportError>;
 }
-
 #[uniffi::export(with_foreign)]
 pub trait StreamHandle: Send + Sync {
     fn cancel(&self);
 }
-
 #[uniffi::export(with_foreign)]
 pub trait WebSocketTransport: Send + Sync {
     fn open_socket(
@@ -50,7 +48,6 @@ pub trait WebSocketTransport: Send + Sync {
         sink: Arc<MessageSink>,
     ) -> Result<Arc<dyn WebSocketHandle>, TransportError>;
 }
-
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait WebSocketHandle: Send + Sync {
@@ -58,13 +55,11 @@ pub trait WebSocketHandle: Send + Sync {
     async fn send_binary(&self, bytes: Vec<u8>) -> Result<(), TransportError>;
     fn close(&self, code: u16, reason: String);
 }
-
 #[uniffi::export(with_foreign)]
 pub trait Clock: Send + Sync {
     fn monotonic_ms(&self) -> u64;
     fn unix_time_ms(&self) -> u64;
 }
-
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait Scheduler: Send + Sync {
@@ -75,14 +70,6 @@ pub trait Scheduler: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct CoreTask {
     future: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
-}
-
-impl CoreTask {
-    pub(crate) fn new(future: impl Future<Output = ()> + Send + 'static) -> Arc<Self> {
-        Arc::new(Self {
-            future: Mutex::new(Some(Box::pin(future))),
-        })
-    }
 }
 
 export_impl! { CoreTask {
@@ -124,13 +111,11 @@ callback_error! {
 pub trait EntropySource: Send + Sync {
     fn random_bytes(&self, len: u32) -> Result<Vec<u8>, EntropyError>;
 }
-
 #[uniffi::export(with_foreign)]
 pub trait SettingsStorage: Send + Sync {
     fn get(&self, key: String) -> Result<Option<String>, SettingsStorageError>;
     fn set(&self, key: String, value: Option<String>) -> Result<(), SettingsStorageError>;
 }
-
 #[uniffi::export(with_foreign)]
 pub trait ManagedPreferenceSource: Send + Sync {
     fn value(&self, key: String, domain: String) -> Option<String>;
@@ -143,7 +128,6 @@ pub(crate) enum SinkEvent {
     Chunk(Vec<u8>),
     Finished(Result<(), core::realtime::ConnectionFailure>),
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SocketEvent {
     Opened,
@@ -165,10 +149,7 @@ macro_rules! callback_sink {
     };
 }
 
-callback_sink! {
-    pub struct ByteSink(SinkEvent);
-    pub struct MessageSink(SocketEvent);
-}
+callback_sink! { pub struct ByteSink(SinkEvent); pub struct MessageSink(SocketEvent); }
 
 export_impl! { ByteSink {
     fn response(status: u16, headers: Vec<HttpHeader>) -> () => |this|
@@ -177,7 +158,6 @@ export_impl! { ByteSink {
     fn finish(failure: Option<ConnectionFailure>) -> () => |this|
         (this.deliver)(SinkEvent::Finished(failure.map_or(Ok(()), |f| Err(f.into()))));
 } }
-
 export_impl! { MessageSink {
     fn opened() -> () => |this| (this.deliver)(SocketEvent::Opened);
     fn message(message: SocketMessage) -> () => |this| (this.deliver)(SocketEvent::Message(message));
@@ -201,9 +181,7 @@ enum_from! {
 }
 
 macro_rules! foreign_async {
-    ($( $Wrap:ident($Dyn:ident) : $Trait:path {
-        $( fn $m:ident($($a:ident : $t:ty),*) -> $r:ty; )+
-    } )+) => {
+    ($( $Wrap:ident($Dyn:ident) : $Trait:path { $( fn $m:ident($($a:ident : $t:ty),*) -> $r:ty; )+ } )+) => {
         $(
             #[derive(Clone)]
             pub(crate) struct $Wrap(pub(crate) Arc<dyn $Dyn>);
@@ -232,36 +210,35 @@ foreign_async! {
 pub(crate) struct ForeignEntropy(pub(crate) Arc<dyn EntropySource>);
 impl core::auth::EntropySource for ForeignEntropy {
     fn random_bytes(&self, len: usize) -> Result<Vec<u8>, core::auth::EntropyError> {
-        let req = u32::try_from(len).map_err(|_| core::auth::EntropyError::ShortRead {
+        let short = |received| core::auth::EntropyError::ShortRead {
             requested: len,
-            received: 0,
-        })?;
-        let bytes = self.0.random_bytes(req).map_err(|e| match e {
-            EntropyError::Unavailable { message } => {
+            received,
+        };
+        let req = u32::try_from(len).map_err(|_| short(0))?;
+        let bytes = self
+            .0
+            .random_bytes(req)
+            .map_err(|EntropyError::Unavailable { message }| {
                 core::auth::EntropyError::Unavailable { message }
-            }
-        })?;
+            })?;
         let received = bytes.len();
         (received == len)
             .then_some(bytes)
-            .ok_or(core::auth::EntropyError::ShortRead {
-                requested: len,
-                received,
-            })
+            .ok_or_else(|| short(received))
     }
 }
 
-impl ForeignEntropy {
-    pub(crate) fn seed(&self) -> Result<u64, core::auth::EntropyError> {
-        let bytes = core::auth::EntropySource::random_bytes(self, 8)?;
-        let seed: [u8; 8] =
-            bytes
-                .try_into()
-                .map_err(|v: Vec<u8>| core::auth::EntropyError::ShortRead {
-                    requested: 8,
-                    received: v.len(),
-                })?;
-        Ok(u64::from_le_bytes(seed))
+impl_fns! {
+    CoreTask {
+        pub(crate) fn new(future: impl Future<Output = ()> + Send + 'static) -> Arc<Self> =>
+            Arc::new(Self { future: Mutex::new(Some(Box::pin(future))) });
+    }
+    ForeignEntropy {
+        pub(crate) fn seed(&self) -> Result<u64, core::auth::EntropyError> => {
+            let bytes = core::auth::EntropySource::random_bytes(self, 8)?;
+            let seed: [u8; 8] = bytes.try_into().map_err(|v: Vec<u8>| core::auth::EntropyError::ShortRead { requested: 8, received: v.len() })?;
+            Ok(u64::from_le_bytes(seed))
+        };
     }
 }
 

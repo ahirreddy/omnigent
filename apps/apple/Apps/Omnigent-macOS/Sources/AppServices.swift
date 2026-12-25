@@ -48,12 +48,11 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   @ObservationIgnored private let flushDrafts: () -> Void
   @ObservationIgnored private let notificationPermission: any NotificationAuthorizing
   @ObservationIgnored private let makeDemoSession: @MainActor () throws -> ServerSession
-
   var keyWindowTabCommands: TabCommandActions? {
     desktop.registry.keyWindow.flatMap { windowTabCommands[$0]?() }
   }
-  func menuTabCommands(in window: NSWindow?) -> TabCommandActions? {
-    desktop.registry.commandWindow(for: window).flatMap { windowTabCommands[$0]?() }
+  func menuTabCommands(in win: NSWindow?) -> TabCommandActions? {
+    desktop.registry.commandWindow(for: win).flatMap { windowTabCommands[$0]?() }
   }
   func performTabShortcut(_ key: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
     guard modifiers.intersection([.command, .shift, .control, .option, .function]) == .command,
@@ -126,17 +125,15 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   }
   func restoreTabs(in id: UUID) {
     let owner = workspace(for: id)
-    guard owner.attached, let session = owner.session else { return }
-    owner.tabRestoration.start(
-      session: session, context: tabContext(for: id, settings: owner.settings))
+    guard owner.attached, let ses = owner.session else { return }
+    owner.tabRestoration.start(session: ses, context: tabContext(for: id, settings: owner.settings))
   }
   func tabContext(for window: UUID, settings: SettingsNavigator) -> TabWindowContext {
     TabWindowContext(
       window: window, persistence: tabPersistence, browser: browserTabs,
-      reportCommands: { [weak self] commands in
-        let active: (@MainActor () -> TabCommandActions?)? =
-          if let commands { { settings.isPresented ? nil : commands } } else { nil }
-        self?.windowTabCommands[window] = active
+      reportCommands: { [weak self] cmds in
+        self?.windowTabCommands[window] =
+          if let cmds { { @MainActor in settings.isPresented ? nil : cmds } } else { nil }
       })
   }
   func windowClosed(_ window: UUID) {
@@ -150,18 +147,18 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   func bind() {
     let log = logger
     desktop.onIssue = { issue in
-      let message = String(describing: issue)
+      let msg = String(describing: issue)
       switch issue {
       case .consentDeclined, .awaitingWindowOpener, .acknowledgmentDeclined:
-        log.notice("Desktop: \(message, privacy: .public)")
-      default: log.error("Desktop: \(message, privacy: .public)")
+        log.notice("Desktop: \(msg, privacy: .public)")
+      default: log.error("Desktop: \(msg, privacy: .public)")
       }
     }
     desktop.router.knownServers = { [weak self] in self?.knownServers() ?? [] }
     desktop.router.rememberServer = { [weak self] in self?.recentServers.record($0) }
     DesktopSupervision.install(on: desktop)
-    if let reason = keychain.fallbackReason { log.notice("\(reason, privacy: .public)") }
-    for error in theme.readErrors { log.error("\(error.description, privacy: .public)") }
+    if let why = keychain.fallbackReason { log.notice("\(why, privacy: .public)") }
+    for err in theme.readErrors { log.error("\(err.description, privacy: .public)") }
     for entry in recentServers.rejectedEntries {
       log.error("Ignored a stored recent server that is not a URL: \(entry, privacy: .public)")
     }
@@ -187,13 +184,13 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
       .filter { seen.insert($0).inserted }
   }
   func serverDirectory() -> ServerDirectory {
-    let snapshot = managedServersSnapshot()
+    let snap = managedServersSnapshot()
     return ServerDirectory(
-      managed: snapshot?.servers.map {
+      managed: snap?.servers.map {
         ManagedServerEntry(
           url: $0.url.absoluteString, name: $0.name, origin: $0.origin.serialized,
           authority: $0.origin.authority, displayName: $0.displayName)
-      } ?? [], serversAreForced: snapshot?.serversAreForced ?? false,
+      } ?? [], serversAreForced: snap?.serversAreForced ?? false,
       recentServers: recentServers.urls.map(\.absoluteString))
   }
   func makeServerSession() -> ServerSession {
@@ -202,19 +199,19 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
         logger.error("The demo server did not load: \(String(describing: error), privacy: .public)")
       }
     }
-    let session = ServerSession.live(keychain: keychain)
-    session.connection.browserActions?.performer = agentBrowser
+    let ses = ServerSession.live(keychain: keychain)
+    ses.connection.browserActions?.performer = agentBrowser
     if agentBrowser != nil {
-      if let core = session.connection.core { observeBrowserRelaySetting(core) }
-      session.connection.browserActions?.advancedToolsEnabled = { [settings = browser.settings] in
-        settings.advancedAgentTools
+      if let core = ses.connection.core { observeBrowserRelaySetting(core) }
+      ses.connection.browserActions?.advancedToolsEnabled = { [cfg = browser.settings] in
+        cfg.advancedAgentTools
       }
-      let provider = browserProvider
-      session.connection.browserActions?.devToolsPerformer = BrowserDevToolsPerformer(
-        tabs: browserTabs, settings: browser.settings, connection: session.connection,
-        gate: { () throws(BrowserError) in try AppEdition.agentDevToolsGate(provider) })
+      let prov = browserProvider
+      ses.connection.browserActions?.devToolsPerformer = BrowserDevToolsPerformer(
+        tabs: browserTabs, settings: browser.settings, connection: ses.connection,
+        gate: { () throws(BrowserError) in try AppEdition.agentDevToolsGate(prov) })
     }
-    return session
+    return ses
   }
   private func observeBrowserRelaySetting(_ core: ClientCore) {
     withObservationTracking {
@@ -275,30 +272,24 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     defaults.set(last?.id.serverURL == nil, forKey: Self.leftAtChooserKey)
   }
   func savedWorkspace(in tabs: TabPersistence?) -> ServerWindowID? {
-    guard !defaults.bool(forKey: Self.leftAtChooserKey), let server = urls.first,
-      server.query == nil, server.fragment == nil,
-      let instance = tabs?.savedWorkspace(for: server, defaults: defaults)
+    guard !defaults.bool(forKey: Self.leftAtChooserKey), let srv = urls.first, srv.query == nil,
+      srv.fragment == nil, let inst = tabs?.savedWorkspace(for: srv, defaults: defaults)
     else { return nil }
-    let id = ServerWindowID(instance: instance, serverURL: server)
+    let id = ServerWindowID(instance: inst, serverURL: srv)
     return (try? id.origin) == nil ? nil : id
   }
   private func save() { defaults.set(urls.map(\.absoluteString), forKey: Self.defaultsKey) }
 }
 
 @MainActor final class FloatingNewAgentHost {
-  private let (desktop, browser, theme, panel):
-    (
-      DesktopController, BrowserEnvironment, ThemePreferences, FloatingPanelController
-    )
-  private var (supporting, focusOrder, settings):
-    (
-      [UUID: ConnectionStore], [UUID], [UUID: SettingsNavigator]
-    ) = ([:], [], [:])
+  private let (desktop, browser): (DesktopController, BrowserEnvironment)
+  private let (theme, panel): (ThemePreferences, FloatingPanelController)
+  private var supporting: [UUID: ConnectionStore] = [:]
+  private var (focusOrder, settings): ([UUID], [UUID: SettingsNavigator]) = ([], [:])
   private weak var shown: ConnectionStore?
   init(desktop: DesktopController, theme: ThemePreferences, browser: BrowserEnvironment) {
-    (self.desktop, self.browser, self.theme, panel) = (
-      desktop, browser, theme, FloatingPanelController()
-    )
+    (self.desktop, self.browser) = (desktop, browser)
+    (self.theme, panel) = (theme, FloatingPanelController())
     desktop.floatingPanelShortcut.onPress = { [weak self] in self?.show() }
   }
   func announce(window: UUID, connection: ConnectionStore?, settings: SettingsNavigator? = nil) {
@@ -321,43 +312,41 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     focusOrder.reversed().first { supporting[$0] != nil } ?? supporting.keys.first
   }
   func show() {
-    guard let connection = targetWindow.flatMap({ supporting[$0] }) else { return }
-    if shown !== connection {
-      let pane = content(connection)
+    guard let conn = targetWindow.flatMap({ supporting[$0] }) else { return }
+    if shown !== conn {
+      let pane = content(conn)
       panel.replaceContent(pane)
       panel.show { pane }
     } else {
-      panel.show { content(connection) }
+      panel.show { content(conn) }
     }
-    shown = connection
+    shown = conn
   }
-  private func content(_ connection: ConnectionStore) -> NSView {
+  private func content(_ conn: ConnectionStore) -> NSView {
     let composer = FloatingNewAgentView(
-      connection: connection,
-      claimsEscape: { [weak self] in self?.panel.contentClaimsEscape = $0 },
-      opened: { [weak self, weak connection] sessionID in
-        guard let self, let connection else { return }
-        if let url = connection.supervisedServerURL.flatMap(URL.init(string:)) {
-          desktop.router.openBehind(.conversation(sessionID: sessionID), onServer: url)
+      connection: conn, claimsEscape: { [weak self] in self?.panel.contentClaimsEscape = $0 },
+      opened: { [weak self, weak conn] sid in
+        guard let self, let conn else { return }
+        if let url = conn.supervisedServerURL.flatMap(URL.init(string:)) {
+          desktop.router.openBehind(.conversation(sessionID: sid), onServer: url)
         } else {
-          desktop.onIssue(
-            .routingFailed("the panel's session \(sessionID) has no server to open on"))
+          desktop.onIssue(.routingFailed("the panel's session \(sid) has no server to open on"))
         }
         panel.hide()
-        panel.replaceContent(content(connection))
+        panel.replaceContent(content(conn))
       })
     let pane = FloatingComposerPane(frame: .zero)
     var ctx = NativeViewContext(view: pane)
     ctx.useThisMachine = desktop.localServer.useThisMachine
     ctx.remoteHostLaunching(available: desktop.localServer.capability.isAvailable, browser: browser)
-    ctx.openSettingsAt = OpenSettingsDestinationAction { [weak self] destination in
+    ctx.openSettingsAt = OpenSettingsDestinationAction { [weak self] dest in
       guard let self else { return }
-      guard let window = targetWindow, let nav = settings[window] else {
+      guard let win = targetWindow, let nav = settings[win] else {
         desktop.router.showSettings()
         return
       }
-      nav.open(destination)
-      desktop.router.showSettings(in: window)
+      nav.open(dest)
+      desktop.router.showSettings(in: win)
     }
     pane.show(composer, theme: theme, context: ctx)
     return pane
@@ -369,14 +358,14 @@ private final class FloatingComposerPane: NativeSlot {
   func show(_ composer: FloatingNewAgentView, theme: ThemePreferences, context: NativeViewContext) {
     appearanceSettings.observe { [weak self] in
       guard let self else { return }
-      var values = context
-      values.resolveAppearance(of: self)
-      values.appearanceSettings(theme)
-      values.apply(theme)
+      var vals = context
+      vals.resolveAppearance(of: self)
+      vals.appearanceSettings(theme)
+      vals.apply(theme)
       if let content {
-        composer.update(content, in: values)
+        composer.update(content, in: vals)
       } else {
-        content = composer.makeView(in: values)
+        content = composer.makeView(in: vals)
       }
     }
   }
@@ -405,15 +394,16 @@ final class AgentBrowserPerformer: BrowserActionPerforming {
 final class BrowserDevToolsPerformer: BrowserActionPerforming {
   private static let logger = Logger(subsystem: "ai.omnigent.mac", category: "agent-devtools")
   private static let emptyReply = DevToolsReply(data: DevToolsEmpty())
-  private let (tabs, settings, gate):
-    (
-      BrowserTabHost, BrowserSettings, () throws(BrowserError) -> (any BrowserAgentDevToolsGate)?
-    )
+  private let (tabs, settings): (BrowserTabHost, BrowserSettings)
+  private let gate: () throws(BrowserError) -> (any BrowserAgentDevToolsGate)?
   private weak var connection: ConnectionStore?
   init(
     tabs: BrowserTabHost, settings: BrowserSettings, connection: ConnectionStore?,
     gate: @escaping () throws(BrowserError) -> (any BrowserAgentDevToolsGate)?
-  ) { (self.tabs, self.settings, self.connection, self.gate) = (tabs, settings, connection, gate) }
+  ) {
+    (self.tabs, self.settings) = (tabs, settings)
+    (self.connection, self.gate) = (connection, gate)
+  }
   func perform(_ request: BrowserActionRequest) async throws -> Data {
     let operation = String(request.action.dropFirst(BrowserActionStore.devToolsActionPrefix.count))
     guard
@@ -430,23 +420,23 @@ final class BrowserDevToolsPerformer: BrowserActionPerforming {
         DevToolsRefusal(
           "agent_browsing_off", "Agent browsing is turned off in this Mac's browser settings."))
     }
-    let sessionID = request.sessionId
+    let sid = request.sessionId
     let stop: @MainActor () -> Void = { [weak connection] in
-      if let conv = connection?.conversation(sessionID) { Task { await conv.interrupt() } }
+      if let conv = connection?.conversation(sid) { Task { await conv.interrupt() } }
     }
     let reply: any Encodable
     do throws(BrowserError) {
       switch operation {
       case "attach":
-        reply = try await withGate(sessionID) { _, end in
+        reply = try await withGate(sid) { _, end in
           DevToolsReply(data: DevToolsAttach(port: end.port, path: end.path))
         }
       case "tunnel":
         let ticket = args["ticket"] as? String ?? ""
-        reply = try await withGate(sessionID) { core, end in
+        reply = try await withGate(sid) { core, end in
           do {
             try await BrowserDevToolsTunnel.open(
-              server: try core.browserDevtoolsTunnelRequest(sessionId: sessionID, ticket: ticket),
+              server: try core.browserDevtoolsTunnelRequest(sessionId: sid, ticket: ticket),
               gate: end)
             return Self.emptyReply
           } catch {
@@ -456,36 +446,34 @@ final class BrowserDevToolsPerformer: BrowserActionPerforming {
           }
         }
       case "tabs.list":
-        reply = DevToolsReply(
-          data: DevToolsListing(tabs: await syncScope(sessionID, gate: try gate())))
+        reply = DevToolsReply(data: DevToolsListing(tabs: await syncScope(sid, gate: try gate())))
       case "tabs.create":
         let tab = try await tabs.openDevToolsTab(
-          sessionID: sessionID, url: (args["url"] as? String).flatMap(URL.init(string:)),
-          stopTurn: stop)
-        try gate()?.addAgentDevToolsTarget(tab.targetID, scope: sessionID)
+          sessionID: sid, url: (args["url"] as? String).flatMap(URL.init(string:)), stopTurn: stop)
+        try gate()?.addAgentDevToolsTarget(tab.targetID, scope: sid)
         reply = DevToolsReply(data: tab)
       case "tabs.close":
-        try tabs.closeDevToolsTab(sessionID: sessionID, targetID: Self.target(args))
+        try tabs.closeDevToolsTab(sessionID: sid, targetID: Self.target(args))
         reply = Self.emptyReply
       case "tabs.agent_state":
         try tabs.setDevToolsAgentState(
-          sessionID: sessionID, targetID: Self.target(args),
-          state: args["state"] as? String ?? "", stopTurn: stop)
+          sessionID: sid, targetID: Self.target(args), state: args["state"] as? String ?? "",
+          stopTurn: stop)
         reply = Self.emptyReply
       default: reply = DevToolsRefusal("unknown_op", "This app does not know \(operation).")
       }
     } catch { reply = DevToolsRefusal("browser_error", String(describing: error)) }
     return try Self.encode(reply)
   }
-  private func syncScope(_ sessionID: String, gate: (any BrowserAgentDevToolsGate)?) async
+  private func syncScope(_ sid: String, gate: (any BrowserAgentDevToolsGate)?) async
     -> [BrowserDevToolsTab]
   {
-    let listing = await tabs.devToolsTabs(sessionID: sessionID)
-    gate?.setAgentDevToolsScope(sessionID, targets: Set(listing.map(\.targetID)))
+    let listing = await tabs.devToolsTabs(sessionID: sid)
+    gate?.setAgentDevToolsScope(sid, targets: Set(listing.map(\.targetID)))
     return listing
   }
   private func withGate(
-    _ sessionID: String, _ run: (ClientCore, BrowserAgentDevToolsEndpoint) async -> any Encodable
+    _ sid: String, _ run: (ClientCore, BrowserAgentDevToolsEndpoint) async -> any Encodable
   ) async throws(BrowserError) -> any Encodable {
     guard let core = connection?.core else {
       return DevToolsRefusal("not_connected", "The app has no server connection.")
@@ -502,14 +490,14 @@ final class BrowserDevToolsPerformer: BrowserActionPerforming {
     guard let gate = try gate() else {
       return DevToolsRefusal("endpoint_unavailable", "This Mac's browser has no agent DevTools.")
     }
-    _ = await syncScope(sessionID, gate: gate)
-    return await run(core, try await gate.agentDevToolsEndpoint(scope: sessionID))
+    _ = await syncScope(sid, gate: gate)
+    return await run(core, try await gate.agentDevToolsEndpoint(scope: sid))
   }
   private static func target(_ args: [String: Any]) throws(BrowserError) -> String {
-    guard let target = args["target_id"] as? String, !target.isEmpty else {
+    guard let tgt = args["target_id"] as? String, !tgt.isEmpty else {
       throw .agentActionFailed("The request names no target_id.")
     }
-    return target
+    return tgt
   }
   private static func encode(_ value: some Encodable) throws -> Data {
     try JSONEncoder().encode(value)
@@ -522,56 +510,46 @@ private struct DevToolsReply<Payload: Encodable>: Encodable {
 }
 private struct DevToolsRefusal: Encodable {
   var ok = false
-  let error: String
-  let message: String
+  let (error, message): (String, String)
   init(_ error: String, _ message: String) { (self.error, self.message) = (error, message) }
 }
 private struct DevToolsListing: Encodable { let tabs: [BrowserDevToolsTab] }
-private struct DevToolsAttach: Encodable {
-  let port: Int
-  let path: String
-}
+private struct DevToolsAttach: Encodable { let (port, path): (Int, String) }
 private struct DevToolsEmpty: Encodable {}
 
 nonisolated final class BrowserDevToolsTunnel: Sendable {
   private static let logger = Logger(subsystem: "ai.omnigent.mac", category: "agent-devtools")
   static let maximumMessageSize = 64 * 1024 * 1024
   static let openTimeout = Duration.seconds(15)
-  private let (session, server, gate):
-    (
-      URLSession, URLSessionWebSocketTask, URLSessionWebSocketTask
-    )
-  private init(
-    session: URLSession, server: URLSessionWebSocketTask, gate: URLSessionWebSocketTask
-  ) { (self.session, self.server, self.gate) = (session, server, gate) }
+  private let session: URLSession
+  private let (server, gate): (URLSessionWebSocketTask, URLSessionWebSocketTask)
+  private init(session: URLSession, server: URLSessionWebSocketTask, gate: URLSessionWebSocketTask)
+  { (self.session, self.server, self.gate) = (session, server, gate) }
   static func open(server request: HttpRequest, gate endpoint: BrowserAgentDevToolsEndpoint)
     async throws
   {
-    guard let serverURL = URL(string: request.url),
+    guard let srvURL = URL(string: request.url),
       let gateURL = URL(string: "ws://127.0.0.1:\(endpoint.port)\(endpoint.path)")
     else { throw BrowserError.agentActionFailed("The tunnel's addresses are not URLs.") }
-    var serverRequest = URLRequest(url: serverURL)
-    serverRequest.httpShouldHandleCookies = false
-    for header in request.headers {
-      serverRequest.addValue(header.value, forHTTPHeaderField: header.name)
-    }
-    let (config, unlimited) = (URLSessionConfiguration.ephemeral, TimeInterval(60 * 60 * 24 * 365))
-    (config.httpCookieStorage, config.urlCache) = (nil, nil)
-    (config.timeoutIntervalForRequest, config.timeoutIntervalForResource) = (unlimited, unlimited)
-    let session = URLSession(configuration: config)
-    let tunnel = BrowserDevToolsTunnel(
-      session: session, server: session.webSocketTask(with: serverRequest),
-      gate: session.webSocketTask(with: gateURL))
+    var srvReq = URLRequest(url: srvURL)
+    srvReq.httpShouldHandleCookies = false
+    for hdr in request.headers { srvReq.addValue(hdr.value, forHTTPHeaderField: hdr.name) }
+    let (cfg, unlimited) = (URLSessionConfiguration.ephemeral, TimeInterval(60 * 60 * 24 * 365))
+    (cfg.httpCookieStorage, cfg.urlCache) = (nil, nil)
+    (cfg.timeoutIntervalForRequest, cfg.timeoutIntervalForResource) = (unlimited, unlimited)
+    let ses = URLSession(configuration: cfg)
+    let tun = BrowserDevToolsTunnel(
+      session: ses, server: ses.webSocketTask(with: srvReq), gate: ses.webSocketTask(with: gateURL))
     do {
-      try await tunnel.openEnd(tunnel.gate)
-      try await tunnel.openEnd(tunnel.server)
+      try await tun.openEnd(tun.gate)
+      try await tun.openEnd(tun.server)
     } catch {
-      tunnel.close()
+      tun.close()
       throw error
     }
     logger.info("An agent on another machine reaches this Mac's browser through the server.")
-    Task { await tunnel.pump(from: tunnel.server, to: tunnel.gate, direction: "runner to browser") }
-    Task { await tunnel.pump(from: tunnel.gate, to: tunnel.server, direction: "browser to runner") }
+    Task { await tun.pump(from: tun.server, to: tun.gate, direction: "runner to browser") }
+    Task { await tun.pump(from: tun.gate, to: tun.server, direction: "browser to runner") }
   }
   private func openEnd(_ task: URLSessionWebSocketTask) async throws {
     task.maximumMessageSize = Self.maximumMessageSize
@@ -582,13 +560,13 @@ nonisolated final class BrowserDevToolsTunnel: Sendable {
     }
     defer { timeout.cancel() }
     try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-      task.sendPing { if let error = $0 { cont.resume(throwing: error) } else { cont.resume() } }
+      task.sendPing { if let err = $0 { cont.resume(throwing: err) } else { cont.resume() } }
     }
   }
   private func pump(
-    from source: URLSessionWebSocketTask, to sink: URLSessionWebSocketTask, direction: String
+    from src: URLSessionWebSocketTask, to sink: URLSessionWebSocketTask, direction: String
   ) async {
-    do { while true { try await sink.send(try await source.receive()) } } catch {
+    do { while true { try await sink.send(try await src.receive()) } } catch {
       Self.logger.info(
         "Agent browser tunnel ended (\(direction, privacy: .public)): \(error.localizedDescription, privacy: .public)"
       )

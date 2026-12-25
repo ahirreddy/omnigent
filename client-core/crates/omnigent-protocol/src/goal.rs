@@ -1,8 +1,6 @@
 //! Session goal reported by its native harness.
-
-use crate::wire_enum::pub_structs;
+use crate::wire_enum::{impl_fns, pub_structs};
 use serde::{Deserialize, Serialize};
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SessionGoalObservation {
@@ -16,7 +14,6 @@ pub_structs! {
         #[serde(default, deserialize_with = "crate::field::null_as_default")] time_used_seconds: u64,
     }
 }
-
 impl SessionGoalObservation {
     #[must_use]
     pub const fn newest<'a>(
@@ -30,14 +27,9 @@ impl SessionGoalObservation {
         }
     }
 }
-
-impl SessionGoal {
-    #[must_use]
-    pub fn can_pause(&self) -> bool {
-        self.status == "active"
-    }
-    #[must_use]
-    pub fn can_resume(&self) -> bool {
-        matches!(self.status.as_str(), "paused" | "blocked" | "usageLimited")
+impl_fns! {
+    SessionGoal {
+        #[must_use] pub fn can_pause(&self) -> bool => self.status == "active";
+        #[must_use] pub fn can_resume(&self) -> bool => matches!(self.status.as_str(), "paused" | "blocked" | "usageLimited");
     }
 }

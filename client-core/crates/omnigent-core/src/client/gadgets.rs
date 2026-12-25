@@ -3,11 +3,7 @@
 use serde::Deserialize;
 
 use super::requests::{malformed, resource_path, validate_identifier};
-use super::{ClientCore, SessionError};
-use crate::http::HttpTransport;
-use crate::macros::pub_structs;
 
-/// Which of the viewer's gadget directories to read.
 #[derive(Debug, Clone, Copy)]
 pub enum GadgetDirectory<'a> {
     Owned,
@@ -15,35 +11,28 @@ pub enum GadgetDirectory<'a> {
     Pinned,
     Session(&'a str),
 }
-
-pub_structs! {
-    #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetEntry => "A gadget this viewer may open." {
-        pub id: String, pub name: String, pub write_data: Option<bool>,
-        #[cfg_attr(feature = "uniffi", uniffi(default = None))] pub shared_subtitle: Option<String>,
+client_records! {
+    [PartialEq, Eq] uniffi pub struct GadgetEntry {
+        id: String, name: String, write_data: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))] shared_subtitle: Option<String>,
     }
-    #[derive(Debug)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetDirectoryPage => "One cursor page of the gadget directory." {
-        pub entries: Vec<GadgetEntry>, pub next_cursor: Option<String>,
-    }
+    [] uniffi pub struct GadgetDirectoryPage { entries: Vec<GadgetEntry>, next_cursor: Option<String> }
 }
-
 #[derive(Deserialize)]
 struct WirePage {
     items: Vec<WireEntry>,
     next_cursor: Option<String>,
 }
-
 #[derive(Deserialize)]
 struct ShelfPage {
     pinned: Vec<ShelfEntry>,
     next_cursor: Option<String>,
 }
-
 #[derive(Deserialize)]
 struct ShelfEntry {
     id: String,
     name: String,
 }
-
 #[derive(Deserialize)]
 struct WireEntry {
     id: String,
@@ -52,20 +41,13 @@ struct WireEntry {
     owner_email: Option<String>,
     shared_via: Option<String>,
 }
-
 #[derive(Deserialize)]
 struct Permissions {
     read: bool,
     write_data: bool,
 }
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// Reads a page as the connected viewer.
-    pub async fn gadget_directory(
-        &self,
-        directory: GadgetDirectory<'_>,
-        after: Option<&str>,
-    ) -> Result<GadgetDirectoryPage, SessionError> {
+client_methods! {
+    pub async fn gadget_directory(&self, directory: GadgetDirectory<'_>, after: Option<&str>) -> GadgetDirectoryPage => {
         let (path, limit) = match directory {
             GadgetDirectory::Owned => ("/v1/gadgets".to_owned(), 100),
             GadgetDirectory::Pinned => ("/v1/gadgets/shelf".to_owned(), 50),
@@ -73,63 +55,32 @@ impl<T: HttpTransport> ClientCore<T> {
             GadgetDirectory::Session(id) => (resource_path("/v1/gadgets/sessions", id, "")?, 20),
         };
         let mut query = vec![("limit", limit.to_string())];
-        if let Some(after) = after {
-            query.push(("cursor", after.to_owned()));
-        }
+        if let Some(after) = after { query.push(("cursor", after.to_owned())); }
         let response = dispatch!(self, self.get_json(&path, &query).await)?;
-        let bad = |error: serde_json::Error| malformed(&path)(error.to_string());
-        let (entries, next_cursor) = if matches!(directory, GadgetDirectory::Pinned) {
+        let bad = |e: serde_json::Error| malformed(&path)(e.to_string());
+        let (entries, next_cursor): (Vec<GadgetEntry>, _) = if matches!(directory, GadgetDirectory::Pinned) {
             let page: ShelfPage = serde_json::from_value(response).map_err(bad)?;
-            (
-                page.pinned
-                    .into_iter()
-                    .map(|row| GadgetEntry {
-                        id: row.id,
-                        name: row.name,
-                        write_data: None,
-                        shared_subtitle: None,
-                    })
-                    .collect::<Vec<_>>(),
-                page.next_cursor,
-            )
+            (page.pinned.into_iter().map(|r| GadgetEntry { id: r.id, name: r.name, write_data: None, shared_subtitle: None }).collect(), page.next_cursor)
         } else {
             let page: WirePage = serde_json::from_value(response).map_err(bad)?;
-            (
-                page.items
-                    .into_iter()
-                    .filter(|row| row.permissions.read)
-                    .map(|row| GadgetEntry {
-                        id: row.id,
-                        name: row.name,
-                        write_data: Some(row.permissions.write_data),
-                        shared_subtitle: matches!(directory, GadgetDirectory::Shared).then(|| {
-                            let owner = row.owner_email.as_deref().unwrap_or("someone");
-                            if row.shared_via.as_deref() == Some("group") {
-                                format!("Shared by {owner} with a group you’re in")
-                            } else {
-                                format!("Shared by {owner}")
-                            }
-                        }),
-                    })
-                    .collect(),
-                page.next_cursor,
-            )
+            (page.items.into_iter().filter(|r| r.permissions.read).map(|r| GadgetEntry {
+                id: r.id, name: r.name, write_data: Some(r.permissions.write_data),
+                shared_subtitle: matches!(directory, GadgetDirectory::Shared).then(|| {
+                    let owner = r.owner_email.as_deref().unwrap_or("someone");
+                    if r.shared_via.as_deref() == Some("group") { format!("Shared by {owner} with a group you’re in") }
+                    else { format!("Shared by {owner}") }
+                }),
+            }).collect(), page.next_cursor)
         };
-        for entry in &entries {
-            validate_identifier(&entry.id)?;
-        }
-        Ok(GadgetDirectoryPage {
-            entries,
-            next_cursor,
-        })
-    }
+        for entry in &entries { validate_identifier(&entry.id)?; }
+        Ok(GadgetDirectoryPage { entries, next_cursor })
+    };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::test_support::prelude::*;
-
     #[test]
     fn gadget_directory_uses_viewer_scoped_routes_and_requires_read_access() {
         let core = connected(RouteTransport::local());

@@ -57,29 +57,28 @@ public enum CreationPhase: Equatable, Sendable {
     if case .creating = phase { false } else if case .uncertain = phase { false } else { true }
   }
   /// Loads the hosts and agents.
-  public func loadCatalog() async { await loadSlot(\.catalog) { try await $0.creationCatalog() } }
+  public func loadCatalog() async { await fetch(\.catalog, Core.creationCatalog) }
   /// Reloads the catalog with what's on screen left in place until the answer arrives.
   public func refreshCatalog() async { catalog = await .fetch { try await core.creationCatalog() } }
   /// The host or agent changed: loads the host's folders and the agent's models on it.
   public func selectionChanged(_ selection: CreationSelection, sandbox: NewSandboxChoice? = nil)
     async
   {
-    selectionGeneration += 1
-    let generation = selectionGeneration
+    let gen = bump(\.selectionGeneration)
     (workspaces, models) = (.loading, .loading)
-    let folders: CreationLoad<[CreationWorkspace]> = await .fetch {
+    let folders: Load<[CreationWorkspace]> = await .fetch {
       sandbox == nil ? try await core.creationWorkspaces(hostId: selection.hostId) : []
     }
-    guard generation == selectionGeneration else { return }
+    guard gen == selectionGeneration else { return }
     workspaces = folders
-    let advertised: CreationLoad<[ModelChoice]> = await .fetch {
+    let advertised: Load<[ModelChoice]> = await .fetch {
       guard let sandbox else {
         return try await core.creationModels(agentId: selection.agentId, hostId: selection.hostId)
       }
       guard let provider = sandbox.provider, !selection.agentId.isEmpty else { return [] }
       return try await core.sandboxCreationModels(agentId: selection.agentId, provider: provider)
     }
-    if generation == selectionGeneration { models = advertised }
+    if gen == selectionGeneration { models = advertised }
   }
   /// The folder changed: loads its repository's worktrees on `hostID`.
   public func folderChanged(hostID: String, path: String) async {
@@ -88,25 +87,24 @@ public enum CreationPhase: Equatable, Sendable {
       (worktreeGeneration, worktrees) = (worktreeGeneration + 1, .idle)
       return
     }
-    await loadSlot(\.worktrees, generation: \.worktreeGeneration) {
+    await load(\.worktrees, gen: \.worktreeGeneration) {
       try await $0.hostWorktrees(hostId: hostID, path: trimmed)
     }
   }
   /// `project`'s stored new-session defaults (Project settings), to fill in the form.
   public func projectSettings(_ project: ProjectSummary) async -> Result<ProjectSettings, CoreError>
-  { await coreTry { try await $0.projectSettings(project: project) } }
+  { await tryCore { try await $0.projectSettings(project: project) } }
   private func runCreation(_ body: () async throws -> Void) async {
     guard canCreate else { return }
     phase = .creating
     do { try await body() } catch {
-      let error = coreError(error)
-      phase = error.isDeliveryUncertain ? .uncertain(error) : .failed(error)
+      let err = coreError(error)
+      phase = err.isDeliveryUncertain ? .uncertain(err) : .failed(err)
     }
   }
   private func created(_ sessionID: String, pending: String? = nil, error: CoreError? = nil) {
-    (pendingFirstMessage, phase) = (
-      pending, .created(sessionID: sessionID, firstMessageError: error)
-    )
+    pendingFirstMessage = pending
+    phase = .created(sessionID: sessionID, firstMessageError: error)
   }
   private func finishFirstMessage(sessionID: String, text: String) async {
     let store = conversation?(sessionID)
@@ -116,19 +114,18 @@ public enum CreationPhase: Equatable, Sendable {
     let pendingRow = store?.showSending(
       text, attachments: attachments.map(PendingMessages.attachment))
     do {
-      for attachment in attachments where attachments.contains(where: { $0.id == attachment.id }) {
+      for att in attachments where attachments.contains(where: { $0.id == att.id }) {
         let item =
-          try stagedItems[attachment.id]
+          try stagedItems[att.id]
           ?? core.addAttachment(
-            sessionId: sessionID, filename: attachment.filename, mediaType: attachment.mediaType,
-            data: attachment.data)
-        stagedItems[attachment.id] = item
+            sessionId: sessionID, filename: att.filename, mediaType: att.mediaType, data: att.data)
+        stagedItems[att.id] = item
         try await composer.transfer(item, firstMessage: true)
-        stagedItems[attachment.id] = nil
-        attachments.removeAll { $0.id == attachment.id }
+        stagedItems[att.id] = nil
+        attachments.removeAll { $0.id == att.id }
       }
-      let sent = try await core.sendFirstMessage(sessionId: sessionID, text: text)
-      store?.messageAccepted(pendingRow, sent)
+      store?.messageAccepted(
+        pendingRow, try await core.sendFirstMessage(sessionId: sessionID, text: text))
       created(sessionID)
     } catch {
       store?.messageNotSent(pendingRow)
@@ -149,14 +146,13 @@ public enum CreationPhase: Equatable, Sendable {
       } else if firstMessage.trimmed.isEmpty {
         created(try await calls.bare(core).sessionId)
       } else {
-        let createdSession = try await calls.andSend(core)
-        switch createdSession.firstMessage {
+        let res = try await calls.andSend(core)
+        switch res.firstMessage {
         case .sent(let sent):
-          let store = conversation?(createdSession.receipt.sessionId)
+          let store = conversation?(res.receipt.sessionId)
           store?.messageAccepted(store?.showSending(firstMessage), sent)
-          created(createdSession.receipt.sessionId)
-        case .failed(let error):
-          created(createdSession.receipt.sessionId, pending: firstMessage, error: error)
+          created(res.receipt.sessionId)
+        case .failed(let err): created(res.receipt.sessionId, pending: firstMessage, error: err)
         }
       }
     }
@@ -166,11 +162,13 @@ public enum CreationPhase: Equatable, Sendable {
     _ selection: CreationSelection, target: SandboxTarget, title: String, firstMessage: String = ""
   ) async {
     await createThenSend(firstMessage: firstMessage) {
-      (
-        try await $0.createSandboxSession(selection: selection, target: target, title: title)
-          .sessionId, nil
-      )
+      try await $0.createSandboxSession(selection: selection, target: target, title: title)
     }
+  }
+  private func createThenSend(
+    firstMessage: String, _ create: (ClientCore) async throws -> CreationReceipt
+  ) async {
+    await createThenSend(firstMessage: firstMessage) { (try await create($0).sessionId, nil) }
   }
   func createThenSend(
     firstMessage: String,
@@ -178,20 +176,14 @@ public enum CreationPhase: Equatable, Sendable {
   ) async {
     await runCreation {
       let (sessionID, startError) = try await create(core)
-      if let startError {
-        created(sessionID, pending: firstMessage, error: startError)
-        return
-      }
-      guard !firstMessage.trimmed.isEmpty else {
-        created(sessionID)
-        return
-      }
+      if let startError { return created(sessionID, pending: firstMessage, error: startError) }
+      guard !firstMessage.trimmed.isEmpty else { return created(sessionID) }
       let store = conversation?(sessionID)
       let pendingRow = store?.showSending(firstMessage)
       created(sessionID, pending: firstMessage)
       do {
-        let sent = try await core.sendFirstMessage(sessionId: sessionID, text: firstMessage)
-        store?.messageAccepted(pendingRow, sent)
+        store?.messageAccepted(
+          pendingRow, try await core.sendFirstMessage(sessionId: sessionID, text: firstMessage))
         pendingFirstMessage = nil
       } catch {
         store?.messageNotSent(pendingRow)
@@ -201,8 +193,9 @@ public enum CreationPhase: Equatable, Sendable {
   }
   /// Sends the first message again to the session that was created. Never creates another.
   public func retryFirstMessage() async {
-    guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage
-    else { return }
+    guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage else {
+      return
+    }
     phase = .creating
     await finishFirstMessage(sessionID: sessionID, text: text)
   }
@@ -225,13 +218,13 @@ public enum CreationPhase: Equatable, Sendable {
   public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
     -> UUID?
   {
-    let mebibyte = 1_024 * 1_024
-    guard attachments.count < 8, !isTextPaste || data.count <= 10 * mebibyte,
-      attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mebibyte
+    let mib = 1_024 * 1_024
+    guard attachments.count < 8, !isTextPaste || data.count <= 10 * mib,
+      attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mib
     else { return nil }
-    let attachment = PendingAttachment(filename: filename, mediaType: mediaType, data: data)
-    stageAttachment(attachment)
-    return attachment.id
+    let att = PendingAttachment(filename: filename, mediaType: mediaType, data: data)
+    stageAttachment(att)
+    return att.id
   }
   /// Removes a staged file.
   public func removeAttachment(_ id: UUID) {
@@ -254,12 +247,10 @@ public enum CreationPhase: Equatable, Sendable {
   /// The directories in `path` on `hostID` (its home when `nil`), for the folder browser.
   public func directory(hostID: String, path: String?) async -> Result<
     HostDirectoryListing, CoreError
-  > {
-    await coreTry { try await $0.hostDirectory(hostId: hostID, path: path) }
-  }
+  > { await tryCore { try await $0.hostDirectory(hostId: hostID, path: path) } }
   /// The worktrees of the repository at `path` on `hostID`; empty when it isn't one.
   public func worktrees(hostID: String, path: String) async -> Result<[HostWorktree], CoreError> {
-    await coreTry { try await $0.hostWorktrees(hostId: hostID, path: path) }
+    await tryCore { try await $0.hostWorktrees(hostId: hostID, path: path) }
   }
   /// Leaves `text` in a created session's composer.
   public func leaveDraft(_ text: String, inSession sessionID: String) {
@@ -282,8 +273,8 @@ public enum CreationPhase: Equatable, Sendable {
   public func create(agent draft: AgentDraft, _ selection: CreationSelection, firstMessage: String)
     async
   {
-    await createThenSend(firstMessage: firstMessage) { core in
-      let created = try await core.createSessionWithAgent(
+    await createThenSend(firstMessage: firstMessage) {
+      let created = try await $0.createSessionWithAgent(
         draft: draft, selection: selection, title: "")
       return (created.receipt.sessionId, created.launch.failureError)
     }
@@ -294,31 +285,31 @@ public enum CreationPhase: Equatable, Sendable {
       mcpServices = .idle
       return
     }
-    await loadSlot(\.mcpServices, options: .keepExisting) { try await $0.mcpServices() }
+    await fetch(\.mcpServices, .keep, Core.mcpServices)
   }
   /// Reads the composer's source session fresh, for its title, host, folder and branch.
   public func nestedSource(_ sessionID: String) async -> Result<SessionSummary, CoreError> {
-    await coreTry { try await $0.nestedSource(sessionId: sessionID) }
+    await tryCore { try await $0.nestedSource(sessionId: sessionID) }
   }
   /// Creates a nested agent beside `source` on `selection`'s host.
   public func createNested(
     _ selection: CreationSelection, beside source: NestedSource, title: String, firstMessage: String
   ) async {
-    let request = source.request
+    let req = source.request
     await create(
       firstMessage: firstMessage,
       CreationCalls(
         forMessage: {
           try await $0.createNestedSession(
-            selection: selection, request: request, title: title, firstMessage: firstMessage)
+            selection: selection, request: req, title: title, firstMessage: firstMessage)
         },
         bare: {
           try await $0.createNestedSession(
-            selection: selection, request: request, title: title, firstMessage: nil)
+            selection: selection, request: req, title: title, firstMessage: nil)
         },
         andSend: {
           try await $0.createNestedSessionAndSend(
-            selection: selection, request: request, title: title, text: firstMessage)
+            selection: selection, request: req, title: title, text: firstMessage)
         }))
   }
   /// Creates a nested agent beside `source` on a new sandbox as `target` describes.
@@ -327,11 +318,8 @@ public enum CreationPhase: Equatable, Sendable {
     title: String, firstMessage: String
   ) async {
     await createThenSend(firstMessage: firstMessage) {
-      (
-        try await $0.createNestedSandboxSession(
-          selection: selection, target: target, request: source.request, title: title
-        ).sessionId, nil
-      )
+      try await $0.createNestedSandboxSession(
+        selection: selection, target: target, request: source.request, title: title)
     }
   }
   /// A fresh token for one nested create: 32 lowercase hex digits, as the web makes them.
@@ -358,8 +346,8 @@ public enum CreationPhase: Equatable, Sendable {
   }
   /// Shows the provisional row of the composer `key` beside `source`, or updates it.
   public func openNestedDraft(key: String, source: SessionSummary, token: String) {
-    if let index = nestedDrafts.firstIndex(where: { $0.key == key }) {
-      (nestedDrafts[index].source, nestedDrafts[index].token) = (source, token)
+    if let idx = nestedDrafts.firstIndex(where: { $0.key == key }) {
+      (nestedDrafts[idx].source, nestedDrafts[idx].token) = (source, token)
       return
     }
     nestedDrafts.append(
@@ -368,8 +356,8 @@ public enum CreationPhase: Equatable, Sendable {
   }
   /// The composer `key`'s create answered with `sessionID`: its row stands for that session now.
   public func nestedDraftCreated(key: String, sessionID: String) {
-    if let index = nestedDrafts.firstIndex(where: { $0.key == key }) {
-      nestedDrafts[index].createdSessionID = sessionID
+    if let idx = nestedDrafts.firstIndex(where: { $0.key == key }) {
+      nestedDrafts[idx].createdSessionID = sessionID
     }
   }
   /// The composer `key` left: a row whose session was never created goes with it.
@@ -378,15 +366,17 @@ public enum CreationPhase: Equatable, Sendable {
   }
   /// Drops the rows the list now shows for real.
   public func retireNestedDrafts(listed: (String) -> SessionSummary?) {
-    nestedDrafts.removeAll { draft in
-      if let created = draft.createdSessionID { return listed(created)?.family != nil }
-      return listed(draft.source.id)?.isArchived == true
+    nestedDrafts.removeAll {
+      if let created = $0.createdSessionID {
+        listed(created)?.family != nil
+      } else {
+        listed($0.source.id)?.isArchived == true
+      }
     }
   }
 }
 struct CreationCalls {
-  let forMessage: (ClientCore) async throws -> CreationReceipt
-  let bare: (ClientCore) async throws -> CreationReceipt
+  let forMessage, bare: (ClientCore) async throws -> CreationReceipt
   let andSend: (ClientCore) async throws -> CreatedSession
 }
 /// The session an Add nested agent create starts beside, and the create's own token.
@@ -402,7 +392,7 @@ public struct NestedSource: Equatable, Sendable {
     (self.sessionID, self.hostID, self.token) = (sessionID, hostID, token)
   }
   var request: NestedRequest {
-    NestedRequest(sourceId: sessionID, sourceHostId: hostID, clientToken: token)
+    .init(sourceId: sessionID, sourceHostId: hostID, clientToken: token)
   }
 }
 /// The new sandbox a session starts on, as far as reading its choices goes.
@@ -483,7 +473,7 @@ private final class ForkReceipt: ForkListener {
       source.configuration = settings
       return source
     }()
-    let result: CreationLoad<CreationCatalog> = await .fetch { try await core.creationCatalog() }
+    let result: Load<CreationCatalog> = await .fetch { try await core.creationCatalog() }
     (original, catalog) = (await session, result)
   }
   /// Loads the destination's models. The original agent may be private to its session.
@@ -497,7 +487,7 @@ private final class ForkReceipt: ForkListener {
       (modelsGeneration, models) = (modelsGeneration + 1, .idle)
       return
     }
-    await loadSlot(\.models, generation: \.modelsGeneration) {
+    await load(\.models, gen: \.modelsGeneration) {
       try await $0.forkModels(
         agent: agent, source: original?.configuration, hostId: newSandbox ? nil : hostID,
         provider: provider)
@@ -505,18 +495,16 @@ private final class ForkReceipt: ForkListener {
   }
   /// Verifies a path or resolves the host's home without listing a whole directory.
   public func probeDirectory(hostID: String, path: String?) async -> Result<String?, CoreError> {
-    await coreTry { try await $0.probeHostDirectory(hostId: hostID, path: path) }
+    await tryCore { try await $0.probeHostDirectory(hostId: hostID, path: path) }
   }
   /// The directories in `path` on `hostID` (its home when `nil`), for the folder browser.
   public func directory(hostID: String, path: String?) async -> Result<
     HostDirectoryListing, CoreError
-  > {
-    await coreTry { try await $0.hostDirectory(hostId: hostID, path: path) }
-  }
+  > { await tryCore { try await $0.hostDirectory(hostId: hostID, path: path) } }
   /// The sheet's choices for `source`, from the core.
   public func plan(for source: SessionSummary) -> ForkPlan {
-    let resolved = original.flatMap { $0.id == source.id ? $0 : nil } ?? source
-    return forkPlan(source: resolved, catalog: catalog.value)
+    forkPlan(
+      source: original.flatMap { $0.id == source.id ? $0 : nil } ?? source, catalog: catalog.value)
   }
   /// Forks, and starts the fork when `request.start` is set.
   @discardableResult public func fork(
@@ -530,8 +518,8 @@ private final class ForkReceipt: ForkListener {
       phase = .forked(sessionID: forked.receipt.sessionId, launchError: forked.launch.failureError)
       return forked.receipt.sessionId
     } catch {
-      let error = coreError(error)
-      phase = error.isDeliveryUncertain ? .uncertain(error) : .failed(error)
+      let err = coreError(error)
+      phase = err.isDeliveryUncertain ? .uncertain(err) : .failed(err)
       return nil
     }
   }
@@ -542,14 +530,8 @@ private final class ForkReceipt: ForkListener {
     if case .failed = phase { phase = .idle } else if case .forked = phase { phase = .idle }
   }
 }
-extension ConnectionStore {
-  /// A fork store for one sheet.
-  public func makeForkStore() -> ForkStore? { core.map(ForkStore.init) }
-}
 extension RunnerLaunch {
-  fileprivate var failureError: CoreError? {
-    if case .failed(let error) = self { error } else { nil }
-  }
+  fileprivate var failureError: CoreError? { if case .failed(let err) = self { err } else { nil } }
 }
 /// Harness setup on one server.
 @Observable public final class HarnessSetupStore: CoreBackedStore {
@@ -587,13 +569,13 @@ extension RunnerLaunch {
   }
   /// Reads `harness`'s MCP servers, skills and plugins on `hostID`.
   public func loadCatalog(harness: String, hostID: String) async {
-    await loadEntry(\.catalogs, for: Self.key(hostID, harness), options: .keepExisting) {
+    await load(\.catalogs, Self.key(hostID, harness), .keep) {
       try await $0.harnessCatalog(hostId: hostID, harness: harness)
     }
   }
   /// Reads a skill's contents for its page; each opening reads it again, as the web does.
   public func loadSkill(_ name: String, sourceID: String?, harness: String, hostID: String) async {
-    await loadEntry(\.skillContents, for: Self.skillKey(hostID, harness, name)) {
+    await load(\.skillContents, Self.skillKey(hostID, harness, name)) {
       try await $0.harnessSkillContent(
         hostId: hostID, harness: harness, name: name, sourceId: sourceID)
     }
@@ -603,9 +585,7 @@ extension RunnerLaunch {
     "\(hostID)/\(harness)/\(name)"
   }
   /// Reads the catalog; the hosts' readiness comes with it.
-  public func load() async {
-    await loadSlot(\.catalog, options: .keepExisting) { try await $0.harnessSetupCatalog() }
-  }
+  public func load() async { await fetch(\.catalog, .keep, Core.harnessSetupCatalog) }
   /// The selected host when its current inventory supports an online account probe.
   public func accountProbeHost(_ hostID: String?) -> String? {
     guard accountIsCurrent(), let hostID, let loaded = catalog.value, loaded.harnessInstall,
@@ -664,7 +644,7 @@ extension RunnerLaunch {
   }
   /// Installs `harness` on `hostID`, then applies the host's refreshed readiness.
   public func install(harness: String, label: String, hostID: String) async {
-    await withBusy(\.installing, key: Self.key(hostID, harness), error: \.error) { core in
+    await withBusy(\.installing, Self.key(hostID, harness), error: \.error) { core in
       (error, notice) = (nil, nil)
       let readiness = try await core.installHarness(hostId: hostID, harness: harness)
       let host = hostName(hostID)
@@ -677,7 +657,7 @@ extension RunnerLaunch {
   @discardableResult public func storeCredential(
     _ input: HarnessCredentialInput, harness: String, label: String, hostID: String
   ) async -> Bool {
-    await performSaving(busy: \.isSavingCredential, error: \.error, rejectIfBusy: true) { core in
+    await save(busy: \.isSavingCredential, error: \.error, reject: true) { core in
       notice = nil
       let readiness = try await core.storeHarnessCredential(
         hostId: hostID, harness: harness, input: input)
@@ -692,9 +672,9 @@ extension RunnerLaunch {
     _ readiness: [HarnessAvailabilityEntry], harness: String, hostID: String, readyNotice: String,
     pendingNotice: String
   ) -> Bool {
-    if let current = catalog.value {
+    if let cur = catalog.value {
       catalog = .loaded(
-        harnessSetupCatalogApplying(catalog: current, hostId: hostID, harnesses: readiness))
+        harnessSetupCatalogApplying(catalog: cur, hostId: hostID, harnesses: readiness))
     }
     let ready = readiness.first { $0.harness == harness }?.availability == .ready
     notice = ready ? readyNotice : pendingNotice
@@ -717,7 +697,7 @@ extension RunnerLaunch {
         if detected[hostID] == .loading { detected[hostID] = nil }
       }
     }
-    let result: CreationLoad<[DetectedCredential]> = await .fetch {
+    let result: Load<[DetectedCredential]> = await .fetch {
       try await core.detectedCredentials(hostId: hostID)
     }
     guard accountIsCurrent(), detectionReads[hostID] == read else { return }
@@ -729,10 +709,10 @@ extension RunnerLaunch {
   /// Applies what a sign-in, sign-out, update or refresh reported for `hostID`.
   public func apply(_ snapshot: HarnessHostSnapshot, hostID: String) {
     (accountProbes[hostID], accountErrors[hostID]) = (nil, nil)
-    guard let current = catalog.value else { return }
+    guard let cur = catalog.value else { return }
     let updated = harnessSetupCatalogApplyingSnapshot(
-      catalog: current, hostId: hostID, snapshot: snapshot)
-    if updated != current { catalog = .loaded(updated) }
+      catalog: cur, hostId: hostID, snapshot: snapshot)
+    if updated != cur { catalog = .loaded(updated) }
   }
   /// The details of `harness` on `hostID`, once the catalog loaded.
   public func detail(harness: String, name: String, hostID: String) -> HarnessDetail? {
@@ -753,7 +733,7 @@ extension RunnerLaunch {
     let key = Self.mcpToolsKey(hostID, harness, server.id)
     if case .loading = mcpTools[key] { return }
     if case .loaded(let read) = mcpTools[key], read != .busy { return }
-    await loadEntry(\.mcpTools, for: key) {
+    await load(\.mcpTools, key) {
       try await $0.mcpServerTools(
         hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
         sourceId: server.sourceId)
@@ -765,21 +745,20 @@ extension RunnerLaunch {
   ) async {
     let key = Self.mcpToolsKey(hostID, harness, server.id)
     guard mcpSwitching[key] == nil else { return }
-    (mcpSwitching[key], mcpSwitchError) = (enabled, nil)
+    mcpSwitching[key] = enabled
     defer { mcpSwitching[key] = nil }
-    do {
-      _ = try await core.setMcpServerEnabled(hostId: hostID, server: server, enabled: enabled)
+    await run(error: \.mcpSwitchError) {
+      _ = try await $0.setMcpServerEnabled(hostId: hostID, server: server, enabled: enabled)
       await loadCatalog(harness: harness, hostID: hostID)
-    } catch { mcpSwitchError = coreError(error) }
+    }
   }
 }
 /// Where fixing a harness stands, as the web's `HarnessFixDialog` phases.
 public enum HarnessFixPhase: Equatable, Sendable {
-  case idle
+  case idle, waitingForOtherSignIn
   case confirmSwitch(account: String?)
   case working(String)
   case deviceCode(HarnessLoginStart)
-  case waitingForOtherSignIn
   case runCommand(String, stillNotReady: Bool)
   case managedGateway(stillNotReady: Bool)
   case needsSetup(String)
@@ -847,8 +826,9 @@ public enum HarnessFixPhase: Equatable, Sendable {
   }
   /// Starts Codex's device sign-in and polls it until it finishes.
   public func startDeviceLogin(detail: HarnessDetail, hostID: String) async {
-    await runStep("Starting sign-in on \(detail.hostName)\u{2026}") { id in
-      let outcome = try await core.startHarnessLogin(hostId: hostID, harness: detail.harness)
+    let (name, host, kind) = (detail.name, detail.hostName, detail.harness)
+    await runStep("Starting sign-in on \(host)\u{2026}") { id in
+      let outcome = try await core.startHarnessLogin(hostId: hostID, harness: kind)
       let loginID: String
       switch outcome {
       case .started(let login):
@@ -859,16 +839,16 @@ public enum HarnessFixPhase: Equatable, Sendable {
         if id == run { phase = .waitingForOtherSignIn }
       }
       guard id == run else {
-        await cancelLogin(hostID: hostID, harness: detail.harness, loginID: loginID)
+        await cancelLogin(hostID: hostID, harness: kind, loginID: loginID)
         return
       }
-      activeLogin = (hostID, detail.harness, loginID)
+      activeLogin = (hostID, kind, loginID)
       poll = Task { [weak self] in
         while !Task.isCancelled, let self, id == run {
           do {
             try await Task.sleep(for: pollInterval)
             let status = try await core.harnessLoginStatus(
-              hostId: hostID, harness: detail.harness, loginId: loginID)
+              hostId: hostID, harness: kind, loginId: loginID)
             guard id == run else { return }
             switch status.state {
             case .pending: continue
@@ -880,15 +860,12 @@ public enum HarnessFixPhase: Equatable, Sendable {
               }
               guard id == run else { return }
               setup.apply(snapshot, hostID: hostID)
-              let identity = setup.detail(
-                harness: detail.harness, name: detail.name, hostID: hostID)?
-                .account?.identity
+              let identity = setup.detail(harness: kind, name: name, hostID: hostID)?.account?
+                .identity
               phase = .done(
-                "\(detail.name) is ready on \(detail.hostName)."
-                  + (identity.map { " Signed in as \($0)." } ?? ""))
+                "\(name) is ready on \(host)." + (identity.map { " Signed in as \($0)." } ?? ""))
             case .failed, .cancelled, .expired:
-              activeLogin = nil
-              phase = .failed(status.error ?? "The sign-in did not complete.")
+              (activeLogin, phase) = (nil, .failed(status.error ?? "The sign-in did not complete."))
             }
             return
           } catch is CancellationError { return } catch {
@@ -922,7 +899,7 @@ public enum HarnessFixPhase: Equatable, Sendable {
   public func loadStartup(harness: String, hostID: String, hostName: String) async {
     let key = "\(hostID)/\(harness)"
     guard startup[key] == nil else { return }
-    await loadEntry(\.startup, for: key) {
+    await load(\.startup, key) {
       try await $0.harnessStartup(hostId: hostID, harness: harness, hostName: hostName)
     }
   }
@@ -935,7 +912,7 @@ public enum HarnessFixPhase: Equatable, Sendable {
       activeLogin = nil
       Task { await cancelLogin(hostID: login.hostID, harness: login.harness, loginID: login.id) }
     }
-    setIfChanged(on: self, \.phase, to: .idle)
+    set(\.phase, .idle)
   }
   private func install(detail: HarnessDetail, hostID: String, updating: Bool) async {
     let working =
@@ -947,12 +924,12 @@ public enum HarnessFixPhase: Equatable, Sendable {
       guard id == run else { return }
       setup.apply(outcome.snapshot, hostID: hostID)
       if harnessSnapshotIsReady(snapshot: outcome.snapshot, harness: detail.harness) {
-        let version = outcome.version.map { " \($0)" } ?? ""
-        phase = .done("\(detail.name)\(version) is ready on \(detail.hostName).")
+        phase = .done(
+          "\(detail.name)\(outcome.version.map { " \($0)" } ?? "") is ready on \(detail.hostName).")
       } else {
+        let verb = updating ? "updated" : "installed"
         phase = .needsSetup(
-          "\(detail.name) was \(updating ? "updated" : "installed") but still needs to be set up on \(detail.hostName)."
-        )
+          "\(detail.name) was \(verb) but still needs to be set up on \(detail.hostName).")
       }
     }
   }
@@ -977,6 +954,8 @@ public enum HarnessFixPhase: Equatable, Sendable {
   private static let logger = Logger(subsystem: "ai.omnigent", category: "harness-fix")
 }
 extension ConnectionStore {
+  /// A fork store for one sheet.
+  public func makeForkStore() -> ForkStore? { core.map(ForkStore.init) }
   /// Harness setup for this server: a new store each time a setup sheet or Settings opens.
   public func harnessSetup() -> HarnessSetupStore? {
     guard let core else { return nil }

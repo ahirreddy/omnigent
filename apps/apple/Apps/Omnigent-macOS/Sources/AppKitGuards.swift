@@ -36,7 +36,7 @@ extension NSAlert {
   ) -> NSAlert {
     let alert = NSAlert()
     (alert.alertStyle, alert.messageText, alert.informativeText) = (style, title, message)
-    for label in buttons { alert.addButton(withTitle: label) }
+    for lbl in buttons { alert.addButton(withTitle: lbl) }
     return alert
   }
 }
@@ -45,31 +45,31 @@ extension NSTextField {
     _ text: String = "", wrapping: Bool = false, font: NSFont? = nil, color: NSColor? = nil,
     align: NSTextAlignment? = nil, id: String? = nil
   ) -> NSTextField {
-    let field =
+    let fld =
       wrapping ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
-    if let font { field.font = font }
-    if let color { field.textColor = color }
-    if let align { field.alignment = align }
-    if let id { field.setAccessibilityIdentifier(id) }
-    return field
+    if let font { fld.font = font }
+    if let color { fld.textColor = color }
+    if let align { fld.alignment = align }
+    if let id { fld.setAccessibilityIdentifier(id) }
+    return fld
   }
 }
 extension NSButton {
   static func make(
     _ title: String, target: AnyObject, action: Selector, key: String = "", id: String? = nil
   ) -> NSButton {
-    let button = NSButton(title: title, target: target, action: action)
-    if !key.isEmpty { button.keyEquivalent = key }
-    if let id { button.setAccessibilityIdentifier(id) }
-    return button
+    let btn = NSButton(title: title, target: target, action: action)
+    if !key.isEmpty { btn.keyEquivalent = key }
+    if let id { btn.setAccessibilityIdentifier(id) }
+    return btn
   }
 }
 extension NSProgressIndicator {
   static func smallSpinner(animating: Bool = false) -> NSProgressIndicator {
-    let spinner = NSProgressIndicator()
-    (spinner.style, spinner.controlSize) = (.spinning, .small)
-    if animating { spinner.startAnimation(nil) }
-    return spinner
+    let spn = NSProgressIndicator()
+    (spn.style, spn.controlSize) = (.spinning, .small)
+    if animating { spn.startAnimation(nil) }
+    return spn
   }
 }
 
@@ -90,8 +90,8 @@ private enum WindowsMenuState {
     unsafe held = []
     for change in pending { change() }
   }
-  nonisolated static func deferOrRun(_ action: @escaping () -> Void) {
-    if unsafe isArranging { unsafe held.append(action) } else { action() }
+  nonisolated static func deferOrRun(_ act: @escaping () -> Void) {
+    if unsafe isArranging { unsafe held.append(act) } else { act() }
   }
 }
 
@@ -106,8 +106,8 @@ extension NSMenuItem {
 extension NSTableView {
   nonisolated private var guardRowCount: Int { value(forKey: "numberOfRows") as? Int ?? 0 }
   nonisolated private func guardListed(_ rows: IndexSet, hit: Int) -> IndexSet? {
-    let count = guardRowCount
-    return (0..<count).contains(hit) ? rows.filteredIndexSet { (0..<count).contains($0) } : nil
+    let cnt = guardRowCount
+    return (0..<cnt).contains(hit) ? rows.filteredIndexSet { (0..<cnt).contains($0) } : nil
   }
   @objc nonisolated fileprivate func ogFlockedDrag(_ rows: IndexSet, hit: Int, event: NSEvent?)
     -> Bool
@@ -141,22 +141,21 @@ extension NSTextView {
     _ pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType
   ) -> Bool {
     guard value(forKey: "fieldEditor") as? Bool == true,
-      let field = value(forKey: "delegate") as? NSTextField,
-      let cell = field.value(forKey: "cell") as? NSObject,
+      let fld = value(forKey: "delegate") as? NSTextField,
+      let cell = fld.value(forKey: "cell") as? NSObject,
       cell.value(forKey: "usesSingleLineMode") as? Bool == true
         || cell.value(forKey: "scrollable") as? Bool == true,
-      let text = pasteboard.string(forType: .string),
-      let current = value(forKey: "string") as? String,
-      let selection = (value(forKey: "selectedRange") as? NSValue)?.rangeValue
+      let text = pasteboard.string(forType: .string), let cur = value(forKey: "string") as? String,
+      let sel = (value(forKey: "selectedRange") as? NSValue)?.rangeValue
     else { return ogReadSelection(pasteboard, type: type) }
-    let room = max(0, SingleLinePasteGuard.maximumLength - (current.utf16.count - selection.length))
+    let room = max(0, SingleLinePasteGuard.maximumLength - (cur.utf16.count - sel.length))
     guard text.contains(where: \.isNewline) || text.utf16.count > room else {
       return ogReadSelection(pasteboard, type: type)
     }
-    var (pasted, length) = ("", 0)
+    var (pasted, len) = ("", 0)
     for char in text.split(whereSeparator: \.isNewline).joined(separator: " ") {
-      length += char.utf16.count
-      guard length <= room else { break }
+      len += char.utf16.count
+      guard len <= room else { break }
       pasted.append(char)
     }
     _ = unsafe perform(#selector(NSResponder.insertText(_:)), with: pasted)
@@ -180,8 +179,7 @@ extension NSTextView {
 
 // Drops typing undo when NSTextStorage changes programmatically so undo cannot read stale ranges.
 @MainActor enum TextUndoGuard {
-  private static var isInstalled = false
-  private static var isUndoing = false
+  private static var (isInstalled, isUndoing) = (false, false)
   private static var changedFromCode: [ObjectIdentifier: NSTextStorage] = [:]
   private static var editedLength: [ObjectIdentifier: Int] = [:]
   static func install() {
@@ -191,18 +189,18 @@ extension NSTextView {
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil, using: body)
     }
     add(NSTextStorage.didProcessEditingNotification) { note in
-      guard Thread.isMainThread, let storage = note.object as? NSTextStorage,
-        storage.editedMask.contains(.editedCharacters)
+      guard Thread.isMainThread, let stg = note.object as? NSTextStorage,
+        stg.editedMask.contains(.editedCharacters)
       else { return }
-      nonisolated(unsafe) let changed = storage
+      nonisolated(unsafe) let changed = stg
       MainActor.assumeIsolated { unsafe noteChange(changed) }
     }
     add(NSText.didChangeNotification) { note in
-      guard Thread.isMainThread, let textView = note.object as? NSTextView else { return }
+      guard Thread.isMainThread, let view = note.object as? NSTextView else { return }
       MainActor.assumeIsolated {
-        guard let storage = unsafe textView.textStorage else { return }
-        let id = ObjectIdentifier(storage)
-        (changedFromCode[id], editedLength[id]) = (nil, storage.length)
+        guard let stg = unsafe view.textStorage else { return }
+        let id = ObjectIdentifier(stg)
+        (changedFromCode[id], editedLength[id]) = (nil, stg.length)
       }
     }
     for (name, undoing): (Notification.Name, Bool) in [
@@ -212,18 +210,18 @@ extension NSTextView {
       add(name) { _ in if Thread.isMainThread { MainActor.assumeIsolated { isUndoing = undoing } } }
     }
   }
-  private static func noteChange(_ storage: NSTextStorage) {
-    let key = ObjectIdentifier(storage)
+  private static func noteChange(_ stg: NSTextStorage) {
+    let key = ObjectIdentifier(stg)
     guard !isUndoing else {
-      editedLength[key] = storage.length
+      editedLength[key] = stg.length
       return
     }
     if changedFromCode.isEmpty {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          let storages = changedFromCode.values
+          let stgs = changedFromCode.values
           changedFromCode = [:]
-          for item in storages where editedLength[ObjectIdentifier(item)] != item.length {
+          for item in stgs where editedLength[ObjectIdentifier(item)] != item.length {
             editedLength[ObjectIdentifier(item)] = item.length
             for win in NSApp.windows {
               win.undoManager?.removeAllActions(withTarget: item)
@@ -235,7 +233,7 @@ extension NSTextView {
         }
       }
     }
-    changedFromCode[key] = storage
+    changedFromCode[key] = stg
   }
 }
 
@@ -255,18 +253,17 @@ enum UnsavedEditsAlert {
     (alert.buttons[1].hasDestructiveAction, alert.buttons[2].keyEquivalent) = (true, "\u{1b}")
     return alert
   }
-  static func choice(_ response: NSApplication.ModalResponse) -> Choice {
-    response == .alertFirstButtonReturn
-      ? .save : response == .alertSecondButtonReturn ? .discard : .cancel
+  static func choice(_ res: NSApplication.ModalResponse) -> Choice {
+    res == .alertFirstButtonReturn ? .save : res == .alertSecondButtonReturn ? .discard : .cancel
   }
-  static func showFailure(_ paths: [String], in window: NSWindow?) {
+  static func showFailure(_ paths: [String], in win: NSWindow?) {
     let alert = NSAlert.make(
       "Some files could not be saved.",
       message:
         "\(paths.joined(separator: "\n"))\n\nOpen them to see why, then save or discard the changes.",
       style: .critical)
-    if let window {
-      alert.beginSheetModal(for: window)
+    if let win {
+      alert.beginSheetModal(for: win)
     } else {
       Task { _ = await ModalLoop.run { alert.runModal() } }
     }
@@ -277,7 +274,8 @@ enum UnsavedEditsAlert {
   // Held strongly because NSWindow caches selector subscriptions for the forwarded delegate.
   nonisolated(unsafe) private var original: (any NSWindowDelegate)?
   private weak var window: NSWindow?
-  private let (unsaved, save, discard): (() -> [String], () async -> [String], () -> Void)
+  private let (unsaved, save): (() -> [String], () async -> [String])
+  private let discard: () -> Void
   convenience init(session: @escaping () -> ServerSession?) {
     self.init(
       unsaved: { session()?.unsavedFilePaths ?? [] },
@@ -288,28 +286,28 @@ enum UnsavedEditsAlert {
     unsaved: @escaping () -> [String], save: @escaping () async -> [String],
     discard: @escaping () -> Void
   ) { (self.unsaved, self.save, self.discard) = (unsaved, save, discard) }
-  func install(on window: NSWindow) {
-    if let installed = self.window, installed !== window { uninstall() }
-    guard window.delegate !== self else { return }
-    if let earlier = window.delegate as? UnsavedEditsWindowGuard {
+  func install(on win: NSWindow) {
+    if let cur = window, cur !== win { uninstall() }
+    guard win.delegate !== self else { return }
+    if let earlier = win.delegate as? UnsavedEditsWindowGuard {
       unsafe original = unsafe earlier.original
       earlier.window = nil
     } else {
-      unsafe original = window.delegate
+      unsafe original = win.delegate
     }
-    (self.window, window.delegate) = (window, self)
+    (window, win.delegate) = (win, self)
   }
   func uninstall() {
-    if let window, window.delegate === self { window.delegate = unsafe original }
+    if let win = window, win.delegate === self { win.delegate = unsafe original }
     window = nil
   }
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if unsafe original?.windowShouldClose?(sender) == false { return false }
     let paths = unsaved()
     guard !paths.isEmpty else { return true }
-    UnsavedEditsAlert.alert(for: paths).beginSheetModal(for: sender) { [weak self] response in
+    UnsavedEditsAlert.alert(for: paths).beginSheetModal(for: sender) { [weak self] res in
       guard let self else { return }
-      switch UnsavedEditsAlert.choice(response) {
+      switch UnsavedEditsAlert.choice(res) {
       case .cancel: return
       case .discard:
         discard()
@@ -327,12 +325,12 @@ enum UnsavedEditsAlert {
     }
     return false
   }
-  nonisolated override func responds(to selector: Selector?) -> Bool {
-    super.responds(to: selector) || (unsafe original?.responds(to: selector) ?? false)
+  nonisolated override func responds(to sel: Selector?) -> Bool {
+    super.responds(to: sel) || (unsafe original?.responds(to: sel) ?? false)
   }
-  nonisolated override func forwardingTarget(for selector: Selector?) -> Any? {
+  nonisolated override func forwardingTarget(for sel: Selector?) -> Any? {
     let orig = unsafe original
-    return orig?.responds(to: selector) == true ? orig : super.forwardingTarget(for: selector)
+    return orig?.responds(to: sel) == true ? orig : super.forwardingTarget(for: sel)
   }
 }
 
@@ -378,9 +376,9 @@ extension OmnigentMacAppDelegate {
       ?? proceed()
   }
   private static func swizzleGuard(
-    _ target: AnyClass, _ pairs: [(Selector, Selector)], _ missing: String
+    _ tgt: AnyClass, _ pairs: [(Selector, Selector)], _ missing: String
   ) -> AppKitGuard {
-    AppKitGuard(install: { AppKitSwizzle.exchange(target, pairs) }, missing: missing)
+    AppKitGuard(install: { AppKitSwizzle.exchange(tgt, pairs) }, missing: missing)
   }
   static var appKitGuards: [AppKitGuard] {
     let sel = NSSelectorFromString
@@ -432,10 +430,9 @@ extension OmnigentMacAppDelegate {
     #endif
     return guards
   }
-  @discardableResult
-  static func install(_ guards: [AppKitGuard], logger: Logger) -> [String] {
+  @discardableResult static func install(_ guards: [AppKitGuard], logger: Logger) -> [String] {
     let missing = guards.filter { !$0.install() }.map(\.missing)
-    for message in missing { logger.error("\(message, privacy: .public)") }
+    for msg in missing { logger.error("\(msg, privacy: .public)") }
     return missing
   }
 }

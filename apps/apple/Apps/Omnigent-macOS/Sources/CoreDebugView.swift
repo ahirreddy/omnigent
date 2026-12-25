@@ -16,13 +16,13 @@ struct HostManagerAction {
   let open: @MainActor () -> Void
   init(server: URL, in context: NativeViewContext) {
     let connect: (@MainActor () async -> String?)? =
-      if let act = context.useThisMachine { { await act(server) } } else { nil }
+      if let act = context.useThisMachine { { @MainActor in await act(server) } } else { nil }
     open = {
       context.presentSheet("Manage Hosts", size: CGSize(width: 720, height: 600), showsDone: false)
-      { sheet in
+      {
         ConnectHostSheet(
-          serverURL: server.absoluteString, useThisMachine: connect, close: sheet.dismiss
-        ).makeView(in: sheet)
+          serverURL: server.absoluteString, useThisMachine: connect, close: $0.dismiss
+        ).makeView(in: $0)
       }
     }
   }
@@ -50,26 +50,26 @@ struct DesktopMenuCommands {
   @WindowCommandValue(\.transcriptFind) private var chatFind
   @WindowCommandValue(\.tabCommands) private var tabs
   let actions: DesktopCommandActions
-  static func action(if enabled: Bool, _ perform: @escaping @MainActor () -> Void)
-    -> (@MainActor () -> Void)?
-  { enabled ? perform : nil }
+  static func action(if enabled: Bool, _ perform: @escaping @MainActor () -> Void) -> (
+    @MainActor () -> Void
+  )? { enabled ? perform : nil }
   func install(services: AppServices) {
-    let workspace = OmnigentCommands(
+    let cmds = OmnigentCommands(
       context: { [weak services] in
         guard var ctx = NativeViewContext.activeWorkspace else { return nil }
         ctx.tabCommands = services?.menuTabCommands(in: NSApp.keyWindow) ?? ctx.tabCommands
         return ctx
       }, closeWindow: { NSApp.keyWindow?.performClose(nil) })
-    var additions = OmnigentDesktopCommands.Additions()
-    additions.file = { menu in
-      workspace.append(.newTab, to: menu)
+    var adds = OmnigentDesktopCommands.Additions()
+    adds.file = { menu in
+      cmds.append(.newTab, to: menu)
       if AppEdition.current == .developerID {
         menu.desktopAction("Manage Hosts…", perform: showHostManager?.open)
       }
       menu.addItem(.separator())
-      workspace.append(.close, to: menu)
+      cmds.append(.close, to: menu)
     }
-    additions.view = { menu in
+    adds.view = { menu in
       menu.addItem(.separator())
       TranscriptCommands(textSizeShortcuts: serverWindow?.actions.zoom == nil).append(to: menu)
       let enabled =
@@ -78,8 +78,8 @@ struct DesktopMenuCommands {
       menu.desktopAction(
         "Reset Text Size", key: "0", modifiers: .control,
         perform: Self.action(if: enabled) {
-          if let terminal = TerminalSurfaceController.focusedSurface {
-            terminal.perform("reset_font_size")
+          if let term = TerminalSurfaceController.focusedSurface {
+            term.perform("reset_font_size")
           } else if let zoom = serverWindow?.actions.zoom {
             zoom.reset()
           } else {
@@ -88,33 +88,31 @@ struct DesktopMenuCommands {
         })
       menu.desktopAction(
         "Show Browser", key: "b", modifiers: [.command, .option], perform: tabs?.openBrowser)
-      workspace.append(.sessionList, to: menu)
-      workspace.append(.split, to: menu)
+      cmds.append(.sessionList, to: menu)
+      cmds.append(.split, to: menu)
     }
-    additions.menus =
+    adds.menus =
       [
         BrowserTabMenu(includesFindAndZoom: false) {
           NativeViewContext.activeWorkspace?.activeBrowserTab
-        },
-        workspace.menu("Tab", groups: [.tabs, .aliases]),
-        workspace.menu("Navigate", groups: [.navigate]),
-        workspace.menu("Conversation", groups: [.conversation]),
+        }, cmds.menu("Tab", groups: [.tabs, .aliases]), cmds.menu("Navigate", groups: [.navigate]),
+        cmds.menu("Conversation", groups: [.conversation]),
       ] + (DebugCommands.isEnabled ? [DebugCommands().menu()] : [])
     OmnigentDesktopCommands(
       actions: actions,
       find: {
-        if let table = DataTableFindActions.active(in: NSApp.keyWindow) {
-          return ServerWindowRoot.find(table)
+        if let tbl = DataTableFindActions.active(in: NSApp.keyWindow) {
+          return ServerWindowRoot.find(tbl)
         }
-        guard let search = chatFind else { return nil }
+        guard let srch = chatFind else { return nil }
         return ServerWindowActions.Find(
-          show: { search.show(selection: ServerWindowActions.Find.selectedText) },
-          next: { search.step(forward: true) }, previous: { search.step(forward: false) },
+          show: { srch.show(selection: ServerWindowActions.Find.selectedText) },
+          next: { srch.step(forward: true) }, previous: { srch.step(forward: false) },
           useSelection: {
-            if let text = ServerWindowActions.Find.selectedText { search.show(selection: text) }
+            if let txt = ServerWindowActions.Find.selectedText { srch.show(selection: txt) }
           })
       }
-    ).install(including: additions)
+    ).install(including: adds)
   }
 }
 
@@ -160,27 +158,28 @@ final class CoreDebugView: DebugStackView {
     NativeObservation(), NativeObservation(), NativeObservation()
   )
   private var (selection, syncingSessions): (String?, Bool) = (nil, false)
-  private var (visibleByID, rowsByID): ([String: OmnigentCoreFFI.SessionSummary], [String: OmnigentCoreFFI.Row]) = ([:], [:])
+  private var visibleByID: [String: OmnigentCoreFFI.SessionSummary] = [:]
+  private var rowsByID: [String: OmnigentCoreFFI.Row] = [:]
   init(connection store: ConnectionStore) {
     self.store = store
     super.init()
     status.heading.setAccessibilityIdentifier("debug.phase")
     current.subtitle.setAccessibilityIdentifier("debug.conversation.status")
     func setup(
-      _ table: NativeListView<Int, String>, _ id: String, _ empty: NSView,
+      _ tbl: NativeListView<Int, String>, _ id: String, _ empty: NSView,
       _ update: @escaping (CoreDebugRow, String) -> Void
     ) {
-      table.tableView.setAccessibilityIdentifier(id)
-      table.scrollView?.borderType = .lineBorder
-      (table.emptyView, table.makeRow) = (empty, { _ in CoreDebugRow() })
-      table.configureRow = { view, id, _ in if let row = view as? CoreDebugRow { update(row, id) } }
+      tbl.tableView.setAccessibilityIdentifier(id)
+      tbl.scrollView?.borderType = .lineBorder
+      (tbl.emptyView, tbl.makeRow) = (empty, { _ in CoreDebugRow() })
+      tbl.configureRow = { view, id, _ in if let row = view as? CoreDebugRow { update(row, id) } }
     }
     setup(sessions, "debug.sessions", sessionsEmpty) { [weak self] row, id in
       if let item = self?.visibleByID[id] { row.update(item) }
     }
     sessions.selectionMode = .single(allowsEmpty: true)
-    sessions.onSelectionChanged = { [weak self] selected in
-      if let self, !syncingSessions, selected.first != selection { select(selected.first) }
+    sessions.onSelectionChanged = { [weak self] sel in
+      if let self, !syncingSessions, sel.first != selection { select(sel.first) }
     }
     setup(transcript, "debug.rows", transcriptEmpty) { [weak self] row, id in
       if let item = self?.rowsByID[id] { row.update(item) }
@@ -254,8 +253,8 @@ final class CoreDebugView: DebugStackView {
     case .signingIn(let url): "signing in to \(url)"
     case .awaitingBrowserLogin(let url, _): "waiting for browser sign-in at \(url)"
     case .connecting(let url): "connecting to \(url)"
-    case .connected(let server): "connected to \(server.baseUrl) as \(server.userId)"
-    case .failed(let url, let error): "failed \(url): \(error.message)"
+    case .connected(let srv): "connected to \(srv.baseUrl) as \(srv.userId)"
+    case .failed(let url, let err): "failed \(url): \(err.message)"
     }
   }
   static func describe(_ state: LinkState) -> String {
@@ -263,11 +262,11 @@ final class CoreDebugView: DebugStackView {
     case .idle: "idle"
     case .connecting: "connecting"
     case .live: "live"
-    case .reconnecting(let reason, let failures, let delay):
-      "reconnecting in \(delay) ms after \(failures) failures: \(reason.message)"
+    case .reconnecting(let why, let cnt, let delay):
+      "reconnecting in \(delay) ms after \(cnt) failures: \(why.message)"
     case .closed: "closed"
     case .stopped: "stopped"
-    case .failed(let error): "failed: \(error.message)"
+    case .failed(let err): "failed: \(err.message)"
     }
   }
 }
@@ -280,7 +279,7 @@ private final class DebugStatus: DebugStackView {
     wrapping: true, font: .preferredFont(forTextStyle: .caption1), color: .systemRed)
   init() {
     super.init(spacing: 3, insets: ContentInsets(8))
-    for label in [heading, subtitle, issues] { content.append(label) }
+    for lbl in [heading, subtitle, issues] { content.append(lbl) }
   }
   func show(_ title: String, subtitle: String, issues: [String]) {
     (heading.stringValue, self.subtitle.stringValue, self.issues.stringValue) = (
@@ -293,10 +292,10 @@ private final class DebugStatus: DebugStackView {
 }
 
 private final class DebugEmptyView: NativeLayoutView {
-  private let (info, progress, overlay) = (
-    NSTextField.make(color: .secondaryLabelColor), NSProgressIndicator.smallSpinner(),
-    NativeStack(.horizontal, spacing: 8)
+  private let (info, progress) = (
+    NSTextField.make(color: .secondaryLabelColor), NSProgressIndicator.smallSpinner()
   )
+  private let overlay = NativeStack(.horizontal, spacing: 8)
   override init(frame: NSRect) {
     super.init(frame: frame)
     overlay.append(progress, fixed: 16)
@@ -349,10 +348,10 @@ final class CoreDebugRow: DebugStackView {
         NSAttributedString(
           string: "  streaming", attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
     }
-    (heading.attributedStringValue, detail.stringValue, detail.maximumNumberOfLines) = (
-      title, row.text, 8
-    )
-    detail.isSelectable = true
+    (
+      heading.attributedStringValue, detail.stringValue, detail.maximumNumberOfLines,
+      detail.isSelectable
+    ) = (title, row.text, 8, true)
     content.needsLayout = true
   }
 }

@@ -93,12 +93,13 @@ public struct TabGroupState {
   public func savedTabs(
     session sessionID: String, server: String, for window: UUID, viewerID: String? = nil
   ) -> TabWindowSnapshot? {
-    let key = Self.key(server, viewerID: viewerID)
+    let (key, scope) = (
+      Self.key(server, viewerID: viewerID), "\(Self.key(server, viewerID: viewerID))/\(sessionID)"
+    )
     let stored = load(key, server: server)
     guard stored?.unavailable[sessionID] == nil else { return nil }
-    var newest: (snapshot: TabWindowSnapshot?, date: Date)? = [
-      mergedAt["\(key)/\(sessionID)"], removedAt["\(key)/\(sessionID)"],
-    ].compactMap(\.self).max().map { (nil, $0) }
+    var newest: (snapshot: TabWindowSnapshot?, date: Date)? = [mergedAt[scope], removedAt[scope]]
+      .compactMap(\.self).max().map { (nil, $0) }
     if var file = stored, let record = file.sessions[sessionID],
       record.savedAt >= newest?.date ?? .distantPast
     {
@@ -155,8 +156,9 @@ public struct TabGroupState {
     pending[key]?.task.cancel()
     let debounce = debounce
     let task = Task { [weak self] in
-      guard (try? await Task.sleep(for: debounce)) != nil, let self, !Task.isCancelled
-      else { return }
+      guard (try? await Task.sleep(for: debounce)) != nil, let self, !Task.isCancelled else {
+        return
+      }
       guard let snapshot = snapshotForWrite(key, server: server) else {
         pending[key] = nil
         return
@@ -183,9 +185,7 @@ public struct TabGroupState {
   }
   /// Writes every pending change now, for example when the app quits or moves to the background.
   public func flush() {
-    for (key, server) in failedWrites.merging(
-      pending.mapValues(\.server), uniquingKeysWith: { $1 })
-    {
+    for (key, server) in failedWrites.merging(pending.mapValues(\.server), uniquingKeysWith: { $1 }) {
       write(key, server: server)
     }
   }
@@ -259,9 +259,7 @@ public struct TabGroupState {
     _ records: inout [String: TabGroupRecord], limit: Int, onDrop: (String) -> Void = { _ in }
   ) {
     guard records.count > limit else { return }
-    for id in records.sorted(by: { $0.value.savedAt > $1.value.savedAt }).dropFirst(limit).map(
-      \.key)
-    {
+    for id in records.sorted(by: { $0.value.savedAt > $1.value.savedAt }).dropFirst(limit).map(\.key) {
       records[id] = nil
       onDrop(id)
     }
@@ -317,15 +315,15 @@ public struct TabGroupState {
     public func savedWorkspace(for server: URL, defaults: UserDefaults) -> UUID? {
       let address = server.absoluteString
       guard let user = RememberedAccounts(defaults: defaults).user(for: address), !user.isEmpty,
-        let file = load(Self.key(address, viewerID: user), server: address),
-        file.server == address, file.windows.count == 1, let record = file.windows.first,
-        record.launch != launch
+        let file = load(Self.key(address, viewerID: user), server: address), file.server == address,
+        file.windows.count == 1, let record = file.windows.first, record.launch != launch
       else { return nil }
       return record.window
     }
   #endif
-  @discardableResult
-  func adoptSingleUserHistory(server: String, viewerID: String, confirmed: Bool) -> Bool {
+  @discardableResult func adoptSingleUserHistory(server: String, viewerID: String, confirmed: Bool)
+    -> Bool
+  {
     guard confirmed, viewerID == "local" else { return false }
     let (key, legacyKey) = (Self.key(server, viewerID: viewerID), Self.key(server))
     guard FileManager.default.fileExists(atPath: fileURL(legacyKey).path),
@@ -334,12 +332,14 @@ public struct TabGroupState {
     else { return false }
     owned.sessions.merge(legacy.sessions) { existing, _ in existing }
     let known = Set(owned.windows.map(\.window))
-    (owned.windows, owned.adoptedLegacy) = (
-      owned.windows + legacy.windows.filter { !known.contains($0.window) }, true
-    )
-    files[key] = owned
-    scheduleSave(server: server, viewerID: viewerID)
+    owned.windows += legacy.windows.filter { !known.contains($0.window) }
+    owned.adoptedLegacy = true
+    save(owned, for: key, server: server, viewerID: viewerID)
     return true
+  }
+  private func save(_ file: TabFile, for key: String, server: String, viewerID: String?) {
+    files[key] = file
+    scheduleSave(server: server, viewerID: viewerID)
   }
   /// Forgets sessions' tabs: the sessions were archived or deleted.
   public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
@@ -386,12 +386,11 @@ public struct TabGroupState {
       }
       if file.unavailable[id] != nil { changed = true }
     }
-    guard changed else { return }
-    files[key] = file
-    scheduleSave(server: server, viewerID: viewerID)
+    if changed { save(file, for: key, server: server, viewerID: viewerID) }
   }
-  @discardableResult
-  func reconcileUnavailable(_ listed: [String: Bool], server: String, viewerID: String) -> Bool {
+  @discardableResult func reconcileUnavailable(
+    _ listed: [String: Bool], server: String, viewerID: String
+  ) -> Bool {
     let key = Self.key(server, viewerID: viewerID)
     guard var file = load(key, server: server), !file.unavailable.isEmpty else { return false }
     var changed = false
@@ -405,10 +404,7 @@ public struct TabGroupState {
       }
       changed = true
     }
-    if changed {
-      files[key] = file
-      scheduleSave(server: server, viewerID: viewerID)
-    }
+    if changed { save(file, for: key, server: server, viewerID: viewerID) }
     return changed
   }
   static func key(_ server: String, viewerID: String? = nil) -> String {
@@ -435,22 +431,19 @@ nonisolated struct TabFile: Codable, Sendable {
   }
   init(version: Int, server: String) { (self.version, self.server) = (version, server) }
   init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    adoptedLegacy = try container.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
-    (version, server) = (
-      try container.decode(Int.self, forKey: .version),
-      try container.decode(String.self, forKey: .server)
-    )
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    adoptedLegacy = try box.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
+    version = try box.decode(Int.self, forKey: .version)
+    server = try box.decode(String.self, forKey: .server)
     guard version >= 2 else {
       (windows, sessions) = TabMigration.migrate(
-        try container.decode([LegacyWindowRecord].self, forKey: .windows))
+        try box.decode([LegacyWindowRecord].self, forKey: .windows))
       return
     }
     unavailable =
-      try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .unavailable) ?? [:]
-    windows = try container.decodeIfPresent([TabWindowRecord].self, forKey: .windows) ?? []
-    sessions =
-      try container.decodeIfPresent([String: TabGroupRecord].self, forKey: .sessions) ?? [:]
+      try box.decodeIfPresent([String: TabGroupRecord].self, forKey: .unavailable) ?? [:]
+    windows = try box.decodeIfPresent([TabWindowRecord].self, forKey: .windows) ?? []
+    sessions = try box.decodeIfPresent([String: TabGroupRecord].self, forKey: .sessions) ?? [:]
   }
   func write(to url: URL) throws {
     try FileManager.default.createDirectory(
@@ -459,8 +452,7 @@ nonisolated struct TabFile: Codable, Sendable {
   }
 }
 nonisolated struct TabWindowRecord: Codable, Sendable, Equatable {
-  var window: UUID
-  var launch: UUID
+  var window, launch: UUID
   var savedAt: Date
   var page: AppTabContent?
   var views: [String: TabWindowView] = [:]
@@ -469,17 +461,16 @@ nonisolated struct TabWindowRecord: Codable, Sendable, Equatable {
     window: UUID, launch: UUID, savedAt: Date, page: AppTabContent?,
     views: [String: TabWindowView] = [:]
   ) {
-    (self.window, self.launch, self.savedAt, self.page, self.views) = (
-      window, launch, savedAt, page, views
-    )
+    (self.window, self.launch, self.savedAt) = (window, launch, savedAt)
+    (self.page, self.views) = (page, views)
   }
   init(from decoder: any Decoder) throws {
-    let data = try decoder.container(keyedBy: CodingKeys.self)
-    window = try data.decode(UUID.self, forKey: .window)
-    launch = try data.decode(UUID.self, forKey: .launch)
-    savedAt = try data.decode(Date.self, forKey: .savedAt)
-    page = try data.decodeIfPresent(AppTabContent.self, forKey: .page)
-    views = (try? data.decode([String: TabWindowView].self, forKey: .views)) ?? [:]
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    window = try box.decode(UUID.self, forKey: .window)
+    launch = try box.decode(UUID.self, forKey: .launch)
+    savedAt = try box.decode(Date.self, forKey: .savedAt)
+    page = try box.decodeIfPresent(AppTabContent.self, forKey: .page)
+    views = (try? box.decode([String: TabWindowView].self, forKey: .views)) ?? [:]
   }
 }
 nonisolated struct TabWindowView: Equatable, Codable, Sendable {
@@ -493,26 +484,24 @@ nonisolated struct TabWindowView: Equatable, Codable, Sendable {
     var title: String?
     var state: Data?
   }
-  init(_ snapshot: TabWindowSnapshot) {
-    (selectedID, split, layout, alternatePanes) = (
-      snapshot.selectedID, snapshot.split, snapshot.layout, snapshot.alternatePanes
-    )
-    for tab in snapshot.tabs {
+  init(_ snap: TabWindowSnapshot) {
+    (selectedID, split, layout) = (snap.selectedID, snap.split, snap.layout)
+    alternatePanes = snap.alternatePanes
+    for tab in snap.tabs {
       if case .browser(let id) = tab.content {
         pages[tab.id] = BrowserPage(id: id, title: tab.title, state: tab.browserState)
       }
     }
   }
-  func restore(into snapshot: inout TabWindowSnapshot) {
-    (snapshot.selectedID, snapshot.split, snapshot.layout, snapshot.alternatePanes) = (
-      selectedID, split, layout, alternatePanes
-    )
-    for index in snapshot.tabs.indices {
-      guard case .browser = snapshot.tabs[index].content, let page = pages[snapshot.tabs[index].id]
-      else { continue }
-      (
-        snapshot.tabs[index].content, snapshot.tabs[index].title, snapshot.tabs[index].browserState
-      ) = (.browser(browserID: page.id), page.title, page.state)
+  func restore(into snap: inout TabWindowSnapshot) {
+    (snap.selectedID, snap.split, snap.layout) = (selectedID, split, layout)
+    snap.alternatePanes = alternatePanes
+    for idx in snap.tabs.indices {
+      guard case .browser = snap.tabs[idx].content, let page = pages[snap.tabs[idx].id] else {
+        continue
+      }
+      snap.tabs[idx].content = .browser(browserID: page.id)
+      (snap.tabs[idx].title, snap.tabs[idx].browserState) = (page.title, page.state)
     }
   }
 }
@@ -535,17 +524,16 @@ nonisolated struct TabGroupRecord: Codable, Sendable {
   }
 }
 nonisolated struct LegacyWindowRecord: Decodable, Sendable {
-  var window: UUID
-  var launch: UUID
+  var window, launch: UUID
   var savedAt: Date
   var snapshot: TabWindowSnapshot
   var skipped: [String] = []
   private enum CodingKeys: String, CodingKey { case window, launch, savedAt }
   init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    window = try container.decode(UUID.self, forKey: .window)
-    launch = try container.decode(UUID.self, forKey: .launch)
-    savedAt = try container.decode(Date.self, forKey: .savedAt)
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    window = try box.decode(UUID.self, forKey: .window)
+    launch = try box.decode(UUID.self, forKey: .launch)
+    savedAt = try box.decode(Date.self, forKey: .savedAt)
     (snapshot, skipped) = try LenientSnapshot.decode(from: decoder)
   }
 }
@@ -554,32 +542,31 @@ nonisolated enum LenientSnapshot {
     case selectedID, tabs, closed, split, layout, alternatePanes, dismissedSideChats
   }
   static func decode(from decoder: any Decoder) throws -> (TabWindowSnapshot, [String]) {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    let tabs = try container.decode([LenientTab].self, forKey: .tabs)
-    let closed = try container.decodeIfPresent([LenientTab].self, forKey: .closed) ?? []
-    let split = try container.decodeIfPresent(LenientSplit.self, forKey: .split)
-    var snapshot = TabWindowSnapshot(
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    let tabs = try box.decode([LenientTab].self, forKey: .tabs)
+    let closed = try box.decodeIfPresent([LenientTab].self, forKey: .closed) ?? []
+    let split = try box.decodeIfPresent(LenientSplit.self, forKey: .split)
+    var snap = TabWindowSnapshot(
       tabs: tabs.compactMap(\.tab),
-      selectedID: try container.decodeIfPresent(String.self, forKey: .selectedID),
+      selectedID: try box.decodeIfPresent(String.self, forKey: .selectedID),
       closed: closed.compactMap(\.tab), split: split?.split,
-      layout: try? container.decode(PaneLayout<String>.self, forKey: .layout),
-      dismissedSideChats: try container.decodeIfPresent(
-        Set<String>.self, forKey: .dismissedSideChats)
+      layout: try? box.decode(PaneLayout<String>.self, forKey: .layout),
+      dismissedSideChats: try box.decodeIfPresent(Set<String>.self, forKey: .dismissedSideChats)
         ?? Set(closed.compactMap { $0.tab?.content.discoverableChildID }))
-    snapshot.alternatePanes = try? container.decode(SavedTabPanes.self, forKey: .alternatePanes)
-    return (snapshot, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap(\.self))
+    snap.alternatePanes = try? box.decode(SavedTabPanes.self, forKey: .alternatePanes)
+    return (snap, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap(\.self))
   }
-  static func encode(_ snapshot: TabWindowSnapshot, to encoder: any Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(snapshot.tabs, forKey: .tabs)
-    try container.encodeIfPresent(snapshot.selectedID, forKey: .selectedID)
-    try container.encode(snapshot.closed, forKey: .closed)
-    if !snapshot.dismissedSideChats.isEmpty {
-      try container.encode(snapshot.dismissedSideChats, forKey: .dismissedSideChats)
+  static func encode(_ snap: TabWindowSnapshot, to encoder: any Encoder) throws {
+    var box = encoder.container(keyedBy: CodingKeys.self)
+    try box.encode(snap.tabs, forKey: .tabs)
+    try box.encodeIfPresent(snap.selectedID, forKey: .selectedID)
+    try box.encode(snap.closed, forKey: .closed)
+    if !snap.dismissedSideChats.isEmpty {
+      try box.encode(snap.dismissedSideChats, forKey: .dismissedSideChats)
     }
-    try container.encodeIfPresent(snapshot.alternatePanes, forKey: .alternatePanes)
-    try container.encodeIfPresent(snapshot.layout, forKey: .layout)
-    try container.encodeIfPresent(snapshot.split, forKey: .split)
+    try box.encodeIfPresent(snap.alternatePanes, forKey: .alternatePanes)
+    try box.encodeIfPresent(snap.layout, forKey: .layout)
+    try box.encodeIfPresent(snap.split, forKey: .split)
   }
 }
 nonisolated struct LenientSplit: Decodable {
@@ -616,11 +603,9 @@ nonisolated private struct LenientTab: Decodable {
 }
 nonisolated extension JSONEncoder {
   static var tabs: JSONEncoder {
-    let encoder = JSONEncoder()
-    (encoder.outputFormatting, encoder.dateEncodingStrategy) = (
-      [.prettyPrinted, .sortedKeys], .iso8601
-    )
-    return encoder
+    let enc = JSONEncoder()
+    (enc.outputFormatting, enc.dateEncodingStrategy) = ([.prettyPrinted, .sortedKeys], .iso8601)
+    return enc
   }
 }
 extension JSONDecoder {
@@ -700,13 +685,11 @@ nonisolated enum TabMigration {
   }
 }
 struct SharedTabChange {
-  var removed: Set<String>
-  var positioned: Set<String>
+  var removed, positioned, dismissed: Set<String>
   var order: [String]
   var content: [String: AppTab]
   var pins: [String: Bool]
   var closed: [AppTab]
-  var dismissed: Set<String>
   init?(from before: TabWindowSnapshot, to after: TabWindowSnapshot) {
     let stackChanged = before.closed != after.closed
     let dismissalChanged = before.dismissedSideChats != after.dismissedSideChats
@@ -715,9 +698,8 @@ struct SharedTabChange {
     let previous = before.tabs.keyed(by: \.id)
     order = after.tabs.map(\.id)
     let (beforeIDs, remaining) = (before.tabs.map(\.id), Set(order))
-    (removed, positioned) = (
-      Set(beforeIDs).subtracting(remaining), remaining.subtracting(previous.keys)
-    )
+    removed = Set(beforeIDs).subtracting(remaining)
+    positioned = remaining.subtracting(previous.keys)
     // Changing panes regroups the local strip. Only explicit order edits move existing peers.
     let common = remaining.intersection(previous.keys)
     let oldTrailing = Set(before.split?.trailingIDs ?? []).intersection(common)

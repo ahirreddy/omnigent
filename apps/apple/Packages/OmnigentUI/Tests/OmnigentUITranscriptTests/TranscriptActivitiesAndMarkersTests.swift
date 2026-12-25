@@ -10,17 +10,21 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  @Suite("Transcript messages, errors, receipts and activities", .serialized)
-  @MainActor struct TranscriptMessagesAndErrorsTests {
-    init() { SystemSideEffects.reset() }
+  private typealias AnsCell = MacAnsweredDecisionCell
+  private typealias DiscCell = MacActivityDisclosureCell
+  private typealias MarkCell = MacActivityMarkerCell
+  @Suite("Transcript messages, errors, receipts and activities", .serialized) @MainActor
+  struct TranscriptMessagesAndErrorsTests {
+    init() { Side.reset() }
     private func errRow(
       code: String? = nil, rem: String? = nil, extra: [DetailSection] = [],
       rec: FailureRecovery? = nil, status: String? = nil
     ) -> Row {
       let dets =
         extra
-        + [code.map { det("code", $0) }, rem.map { det("remediation", $0) }].compactMap(\.self)
-        + [det("cause", "The cause")]
+        + [code.map { det("code", $0) }, rem.map { det("remediation", $0) }].compactMap(\.self) + [
+          det("cause", "The cause")
+        ]
       return Fix.activityRow(
         .error, title: "Turn failed", summary: "The message", status: status, details: dets,
         isFailure: true, recovery: rec)
@@ -42,7 +46,7 @@
         MessageRowView(row: row, decoration: .init()).makeView(in: ctx(convActs))
       }
       try await withSlot(rowV(ans("a", "Body"))) { win in
-        let menu = try req(try win.firstContextMenu())
+        let menu = try req(win.firstContextMenu())
         let titles = ["Copy", "Fork from Here\u{2026}", "Copy Link", "Share", "Copy Message ID"]
         let titlesOK = menu.titles == titles
         for item in titles.prefix(3) { try win.choose(item, in: menu) }
@@ -52,7 +56,7 @@
         refused.forkUnavailableReason = "Only the owner"
         try await win.drive(
           .show(rowV(Fix.questionReply("u"))),
-          .act { try $0.choose("Edit and Resend", in: try req(try $0.firstContextMenu())) },
+          .act { try $0.choose("Edit and Resend", in: req($0.firstContextMenu())) },
           .show(rowV(ans("a"), refused)),
           .exp(
             menuOK && log.take() == ["edit:\u{21AA} Re: Color?\nBlue\n\nLarge"]
@@ -77,26 +81,22 @@
         let expLbl = UserPrompt.expandTitle(longTxt)
         try await win.drive(
           .show(rowV(unk)), .see(["Audio \u{00B7} not shown in this app"], hidden: ["Inner text"]),
-          .act { _ = $0.focus(nil) }, .tick, .lastCtl, .run(), .has("Inner text"),
-          .resz(win.host.bounds.width, 4_000),
-          .show(AttachmentStrip(attachments: [file]).makeView(in: ctx(acts))),
-          .ctl(0), .exp(log.take() == ["attach:f"]),
-          .show(UserPromptBody(text: longTxt).makeView(in: .init())),
+          .blur, .tick, .lastCtl, .run(), .has("Inner text"), .resz(win.host.bounds.width, 4_000),
+          .show(AttachmentStrip(attachments: [file]).makeView(in: ctx(acts))), .ctl(0),
+          log.got(["attach:f"]), .show(UserPromptBody(text: longTxt).makeView(in: .init())),
           .has(expLbl), .ctl(0), .has("Collapse prompt"), .ctl(0), .has(expLbl))
       }
     }
     @Test func flashReasoningScrollCatchupAndReceipts() async throws {
       let (focus, disc) = (TFocus(), TDisc())
-      focus.flashDuration = .milliseconds(30)
-      focus.flash("one")
+      (focus.flashDuration, _) = (.milliseconds(30), focus.flash("one"))
       for _ in 0..<200 where focus.flashedRowID != nil {
         try await Task.sleep(for: .milliseconds(5))
       }
       let cleared = focus.flashedRowID == nil
       focus.flash("two")
       focus.flashDuration = .seconds(60)
-      focus.flash("three")
-      try await Task.sleep(for: .milliseconds(60))
+      _ = (focus.flash("three"), try await Task.sleep(for: .milliseconds(60)))
       var thought = Fix.activityRow(.reasoning, isStreaming: true)
       typealias RState = TranscriptReasoningState
       var (liveSt, setSt) = (RState(disclosures: disc), RState(disclosures: disc))
@@ -104,9 +104,8 @@
       thought.isStreaming = false
       let reusedDur = also({ _ = (setSt.show(thought), liveSt.show(thought)) }, liveSt.duration)
       _ = (disc.reset(), liveSt.show(thought))
-      #expect(
-        cleared && focus.flashedRowID == "three" && liveDur == nil && setSt.duration != nil
-          && reusedDur == setSt.duration && liveSt.duration == nil)
+      chk(cleared, focus.flashedRowID == "three", liveDur == nil, setSt.duration != nil)
+      chk(reusedDur == setSt.duration, liveSt.duration == nil)
       let catchup = Live.of((0..<10).flatMap { [usr("u\($0)"), ans("a\($0)")] })
       try await withWindow(
         TableTranscriptHost(conversation: catchup, actions: .init()).makeView(), width: 500,
@@ -117,21 +116,19 @@
         let (scroll, reading) = (try req(drv.scrollView), drv.offset)
         try await win.drive(
           .act { $0.liveScroll(scroll, began: true) },
-          .act { _ in catchup.append(ans("late", "One more line")) },
-          .run(200), .exp(drv.offset == reading),
-          .act { $0.liveScroll(scroll, began: false) }, .evn { _ in drv.offset > reading + 10 })
+          .run { catchup.append(ans("late", "One more line")) }, .run(200),
+          .exp(drv.offset == reading), .act { $0.liveScroll(scroll, began: false) },
+          .til(drv.offset > reading + 10))
       }
       var streamRec = receipt([det("question-0", "After review")])
       streamRec.isStreaming = true
       let setConv = Live.of([streamRec])
-      try await withSizedTable(setConv, textCellWidth, 720) { drv, ctrl in
+      try await withTable(setConv, height: 720) { drv, ctrl in
         let idx = try ctrl.idx(streamRec.id)
         let hosted = ctrl.realizedCell(at: idx)?.kind == .hosted(.activity)
-        (setConv.state.rows[0].isStreaming, setConv.state.revision) = (
-          false, setConv.state.revision + 1
-        )
-        let becameCell = await drv.win.waitUntil { ctrl.realizedCell(at: idx) is MacAnsweredDecisionCell }
-        #expect(hosted && becameCell)
+        setConv.state.rows[0].isStreaming = false
+        setConv.state.revision += 1
+        chk(hosted, await drv.win.waitUntil { ctrl.realizedCell(at: idx) is AnsCell })
       }
       let sess = AnswerSession(id: "child", title: "Review", isSubagent: true)
       let planRow = receipt(
@@ -144,17 +141,16 @@
         ], title: "Plan approved")
       let opened = HostLog()
       try await withRows([planRow], acts: .init(openSession: { opened.add($0) })) { win, ctrl in
-        let card = try ctrl.cell(planRow.id, as: MacAnsweredDecisionCell.self)
+        let card = try ctrl.cell(planRow.id, as: AnsCell.self)
         let (btn, closed) = (try win.button("answered-plan-\(planRow.id)"), card.idealHeight)
         try await win.drive(
           .clk(btn), .evn { try $0.shows("Restore session") && card.idealHeight > closed },
           .exp(btn.axPress()), .tick, .not("Restore session"),
           .act { scr in
             let (bnds, bRect) = (card.frameIn(scr.host), btn.frameIn(scr.host))
-            try scr.click(
-              try req(
-                scr.controlFrames.first { bnds.contains($0.center) && !bRect.contains($0.center) }
-              ).center)
+            let target = try req(
+              scr.controlFrames.first { bnds.contains($0.center) && !bRect.contains($0.center) })
+            try scr.click(target.center)
           }, .exp(card.idealHeight == closed && opened.entries == [sess.id]))
       }
     }
@@ -166,13 +162,13 @@
       row.text = "Raw failure"
       try await withRows([row], acts: acts) { win, ctrl in
         let idx = try ctrl.idx(row.id)
-        let closed = try ctrl.cell(row.id, as: MacActivityDisclosureCell.self).idealHeight
+        let closed = try ctrl.cell(row.id, as: DiscCell.self).idealHeight
         let diag = try win.button("error-diagnostics-row")
         try await win.drive(
           .btnID("error-retry-row"), .btnID("error-fork-row"), .btnID("error-copy-recovery-row"),
-          .exp(retried == [row] && forks == [true] && copiedText() == "recover"),
-          .clk(diag), .evn { _ in ctrl.rowH(idx) > closed }, .has("Frame one"),
-          .exp(diag.axPress()), .evn { _ in ctrl.rowH(idx) == closed })
+          .exp(retried == [row] && forks == [true] && copiedText() == "recover"), .clk(diag),
+          .til(ctrl.rowH(idx) > closed), .has("Frame one"), .exp(diag.axPress()),
+          .til(ctrl.rowH(idx) == closed))
       }
       var outcomes: [SignInOutcome] = [.opened(code: "ABCD"), .notPending]
       var pending: CheckedContinuation<SignInOutcome, Never>?
@@ -187,15 +183,13 @@
         [errRow(code: "databricks_sign_in_pending", rec: .continue)], acts: signActs
       ) { win, _ in
         let card = try win.first(MacErrorActivity.self)
-        let (link, copy) = (
-          try win.button("error-sign-in-row"), try win.button("error-sign-in-code-row")
-        )
+        let link = try win.button("error-sign-in-row")
+        let copy = try win.button("error-sign-in-code-row")
         try await win.drive(
-          .clk(link), .evn { _ in !copy.isHidden && link.isEnabled },
-          .clk(copy), .exp(copiedText() == "ABCD"),
-          .clk(link), .evn { _ in copy.isHidden && link.isEnabled },
-          .exp(link.axPress()), .evn { _ in pending != nil },
-          .act { _ in
+          .clk(link), .til(!copy.isHidden && link.isEnabled), .clk(copy),
+          .exp(copiedText() == "ABCD"), .clk(link), .til(copy.isHidden && link.isEnabled),
+          .exp(link.axPress()), .til(pending != nil),
+          .run {
             let cont = try req(pending)
             pending = nil
             card.show(
@@ -204,7 +198,7 @@
                 activity: errRow(code: "databricks_sign_in_pending", status: "info").activity),
               width: 380)
             cont.resume(returning: .opened(code: "OLD"))
-          }, .evn { _ in done }, .exp(link.isEnabled && copy.isHidden))
+          }, .til(done), .exp(link.isEnabled && copy.isHidden))
       }
     }
     @Test func activitiesDetailsAndSubmittedTags() async throws {
@@ -230,18 +224,16 @@
         kind: .form(fields: [
           .init(key: "next", title: "Next", kind: .multipleChoice),
           .init(key: "secret", title: "Private", kind: .text, isSecret: true),
-        ]),
-        phase: "claude_question")
+        ]), phase: "claude_question")
       let qResp = DecisionResponse.formWithNotes(
         values: [
           "next": .textList(values: ["Test", enc]), "secret": .text(value: "private answer"),
         ], notes: [:])
-      #expect(
-        TranscriptLayout.items(for: [ansRow]).first?.isTurnBoundary == true
-          && ErrorRowView.isWorkspaceMissing(eAct) && !ErrorRowView.isNeutral(eAct)
-          && ErrorRowView.diagnostics(for: eAct).map(\.id) == ["code", "trace"]
-          && ErrorRowView.isNeutral(Activity(kind: .error, title: "Budget", status: "info"))
-          && AnswerSessionTag.splitSubmitted(child.marker) == [.text(child.marker)])
+      chk(TranscriptLayout.items(for: [ansRow]).first?.isTurnBoundary == true)
+      chk(ErrorRowView.isWorkspaceMissing(eAct), !ErrorRowView.isNeutral(eAct))
+      chk(ErrorRowView.diagnostics(for: eAct).map(\.id) == ["code", "trace"])
+      chk(ErrorRowView.isNeutral(Activity(kind: .error, title: "Budget", status: "info")))
+      chk(AnswerSessionTag.splitSubmitted(child.marker) == [.text(child.marker)])
       try await withSlot(ActivityRowView(row: ansRow).makeView(in: .init())) { win in
         try win.expectShows("Questions answered", "Which region?", "West", "Claude Code")
         let noCtrls = win.controlFrames.isEmpty
@@ -270,8 +262,8 @@
         ]
         for (row, shown, hid, rev) in cases {
           try await win.drive(
-            .show(ActivityRowView(row: row).makeView(in: .init())),
-            .see([shown], hidden: [hid]), .ctl(0), .see(rev, hidden: []), .ctl(0), .not(hid))
+            .show(ActivityRowView(row: row).makeView(in: .init())), .see([shown], hidden: [hid]),
+            .ctl(0), .see(rev, hidden: []), .ctl(0), .not(hid))
         }
         try await win.drive(
           .show(
@@ -300,15 +292,14 @@
       let st1 = (!spin.isHidden, cell.axLbl)
       let st2 = also({ showR("r1", "Retried", "Attempt 1", false, 1) }, (spin.isHidden, cell.axLbl))
       showR("r2", "Retrying", "", true)
-      #expect(
-        st1 == (true, "Retrying, Attempt 1") && st2 == (true, "Retried, Attempt 1")
-          && !spin.isHidden && cell.axLbl == "Retrying")
+      chk(st1 == (true, "Retrying, Attempt 1"), st2 == (true, "Retried, Attempt 1"))
+      chk(!spin.isHidden, cell.axLbl == "Retrying")
       let rConv = Live.of([
         tCall("tool"),
         Fix.activityRow(
           .retry, id: "retry", title: "Retrying", summary: "Attempt 2", isStreaming: true),
       ])
-      try await withSizedTable(rConv, 420, 720) { drv, ctrl in
+      try await withTable(rConv, width: 420, height: 720) { drv, ctrl in
         let (_, fold) = try ctrl.workedFold()
         let inline = try req(fold.itemsView as? TranscriptWorkedContent).firstSubview(
           MacRetryCell.self)
@@ -317,7 +308,7 @@
         try await rConv.sync(drv.win) {
           ($0.rows[1].isStreaming, $0.header.status) = (false, .running)
         }
-        #expect(wasOn && inline.isDescendant(of: fold) && iSpin.isHidden)
+        chk(wasOn, inline.isDescendant(of: fold), iSpin.isHidden)
       }
       let aDets = [
         det("question", "Which **task**?"),
@@ -327,49 +318,43 @@
       ]
       let aside = actRow(.sidechat, "aside", sum: "Unused", dets: aDets)
       var (opened, links, aActs): ([Row], HostLog, Acts) = ([], HostLog(), .init())
-      (aActs.openSideChat, aActs.openURL) = (
-        { opened.append($0) }, { links.add($0.absoluteString) }
-      )
+      aActs.openSideChat = { opened.append($0) }
+      aActs.openURL = { links.add($0.absoluteString) }
       try await withRows([usr("q"), tCall("call"), aside, ans("a", "Done.")], acts: aActs) {
         win, ctrl in
         let card = try req(
-          try ctrl.cell(aside.id, as: MacActivityDisclosureCell.self).content
-            as? MacSideQuestionActivity)
+          ctrl.cell(aside.id, as: DiscCell.self).content as? MacSideQuestionActivity)
         let txt = try card.firstSubview(MacSentMessageBody.self).firstSubview(
           MessageTextContentView.self)
         try await win.drive(
           .clk(try card.firstSubview(MacPressButton.self)),
           .act {
-            try $0.click(
-              txt.textView.convert(try req(txt.linkRects.first).rect.center, to: $0.host))
-          },
-          .exp(opened == [aside] && links.entries == ["https://example.com/notes"]))
+            let ctr = try req(txt.linkRects.first).rect.center
+            try $0.click(txt.textView.convert(ctr, to: $0.host))
+          }, .exp(opened == [aside] && links.entries == ["https://example.com/notes"]))
       }
       let pConv = Live.of([actRow(.sidechat, "pending", sum: "Working")])
-      try await withSizedTable(pConv, 700, 500) { drv, ctrl in
-        let (idx, initH) = (
-          try ctrl.idx("pending"),
-          try ctrl.cell("pending", as: MacActivityDisclosureCell.self).idealHeight
-        )
+      try await withTable(pConv, width: 700, height: 500) { drv, ctrl in
+        let idx = try ctrl.idx("pending")
+        let initH = try ctrl.cell("pending", as: DiscCell.self).idealHeight
         pConv.state.rows[0].activity?.details = [
           det("question", "Why?"), det("answer", "First **reason**.\n\nAnother."),
         ]
         pConv.state.revision += 1
-        #expect(await drv.win.waitUntil { ctrl.rowH(idx) > initH })
+        chk(await drv.win.waitUntil { ctrl.rowH(idx) > initH })
       }
     }
   }
-
-  @Suite("Transcript markers, worked folds, diffs and tools", .serialized)
-  @MainActor struct TranscriptMarkersAndWorkedTests {
-    init() { SystemSideEffects.reset() }
+  @Suite("Transcript markers, worked folds, diffs and tools", .serialized) @MainActor
+  struct TranscriptMarkersAndWorkedTests {
+    init() { Side.reset() }
     private func thought(_ txt: String = "Read **example** source.", live: Bool = false) -> Row {
       Fix.activityRow(
         .reasoning, id: "thought", summary: "Inspecting", details: [det("summary", txt)],
         isStreaming: live)
     }
     @Test func markersIncomingAndNotices() async throws {
-      let (peer, log) = (EditedValue<String?>("Peer review"), HostLog())
+      let (peer, log) = (Val<String?>("Peer review"), HostLog())
       var acts = Acts()
       (acts.sessionTitle, acts.openSession) = ({ _ in peer.value }, { log.add($0) })
       let origRow = Row(
@@ -381,12 +366,12 @@
           .clk(hdr.sender),
           .exp(
             log.entries == ["sess-peer"] && cell.message?.originFold == .collapsed
-              && win.focus(hdr.disclosure)),
-          .act { try $0.press(keyCode: 49, characters: " ") }, .run(),
+              && win.focus(hdr.disclosure)), .act { try $0.press(keyCode: 49, characters: " ") },
+          .run(),
           .exp(
             cell.message?.originFold == .expanded && !cell.runs.isEmpty && hdr.disclosure.axPress()),
           .run(), .exp(cell.message?.originFold == .collapsed && cell.runs.isEmpty),
-          .act { _ in peer.value = nil }, .run(),
+          .run { peer.value = nil }, .run(),
           .exp(!hdr.sender.axPress() && log.take() == ["sess-peer"]))
       }
       var subActs = Acts()
@@ -401,19 +386,17 @@
         let opened = fold.button.axPress()
         try await letTasksRun(win)
         let worked = try req(fold.itemsView as? TranscriptWorkedContent)
-        try win.click(
-          try worked.firstSubview(MacActivityMarkerCell.self).firstSubview(NSButton.self))
-        let lastBtn = try ctrl.cell("last", as: MacActivityMarkerCell.self).firstSubview(
-          NSButton.self)
+        try win.click(worked.firstSubview(MarkCell.self).firstSubview(NSButton.self))
+        let lastBtn = try ctrl.cell("last", as: MarkCell.self).firstSubview(NSButton.self)
         subActs.openChild = nil
         ctrl.environment.values?.conversationActions = subActs
-        #expect(opened && lastBtn.axPress() && log.take() == ["child nested", "session last"])
+        chk(opened, lastBtn.axPress(), log.take() == ["child nested", "session last"])
       }
       let nRow = Fix.activityRow(
         .systemNotice, id: "timer", title: "Timer fired", status: "timer_fired",
         details: [det("body", "Check build")])
       let nConv = Live.of([nRow])
-      try await withSizedTable(nConv, 380, 720) { drv, ctrl in
+      try await withTable(nConv, width: 380, height: 720) { drv, ctrl in
         let (win, idx) = (drv.win, try ctrl.idx("timer"))
         let cell = try ctrl.cell("timer", as: MacSystemNoticeCell.self)
         let (tog, closed) = (try cell.firstSubview(NSButton.self), ctrl.rowH(idx))
@@ -424,26 +407,21 @@
         let upd =
           tog.axLbl == "System: Timer completed" && (unsafe detail.superview === cell)
           && tog.axPress()
-        try await letTasksRun(win)
-        let ok = opened && upd && ctrl.rowH(idx) == closed
-        #expect(ok)
+        _ = (try await letTasksRun(win), chk(opened, upd, ctrl.rowH(idx) == closed))
       }
       let reused = MacSystemNoticeCell(style: textCellStyle(), folds: TranscriptTableFolds())
       func showN(_ id: String, _ txt: String) {
-        reused.show(
-          segRow(
-            .item(.activity(actRow(.systemNotice, id, title: "Notice", dets: [det("body", txt)])))),
-          version: 0, width: 300)
+        let row = actRow(.systemNotice, id, title: "Notice", dets: [det("body", txt)])
+        reused.show(segRow(.item(.activity(row))), version: 0, width: 300)
       }
       showN("first", "Details")
       let rTog = try reused.firstSubview(NSButton.self)
       _ = (rTog.performClick(nil), showN("other", "  \n "))
       let hidOther = rTog.isHidden && !rTog.isEnabled
-      showN("first", "Details")
-      #expect(hidOther && rTog.axVal == "Expanded")
+      _ = (showN("first", "Details"), chk(hidOther, rTog.axVal == "Expanded"))
     }
     @Test func taskMarkerLinksAndHelpers() async throws {
-      let (log, list) = (HostLog(), EditedValue(ListedTasks.shown(["test"])))
+      let (log, list) = (HostLog(), Val(ListedTasks.shown(["test"])))
       let links = TaskMarkerLinks(listed: { list.value }, open: { log.add($0 ?? "plan") })
       let plan = Fix.activityRow(.taskMarker, id: "plan", title: "Made a plan", status: "plan")
       let task = Fix.activityRow(
@@ -451,19 +429,18 @@
         details: [
           det("task", "test", code: true), det("text", "All green"), det("list", "The plan"),
         ])
-      try await withRows([plan, task], env: Ctx().setting(\.taskMarkerLinks, links)) { win, ctrl in
-        let tCell = try ctrl.cell("m1", as: MacActivityMarkerCell.self)
+      try await withRows([plan, task], env: ctx(\.taskMarkerLinks, links)) { win, ctrl in
+        let tCell = try ctrl.cell("m1", as: MarkCell.self)
         let tBtn = try tCell.firstSubview(NSButton.self)
-        let pBtn = try ctrl.cell("plan", as: MacActivityMarkerCell.self).firstSubview(NSButton.self)
+        let pBtn = try ctrl.cell("plan", as: MarkCell.self).firstSubview(NSButton.self)
         try await win.drive(
-          .clk(tBtn), .act { _ in list.value = .shown([]) }, .run(),
-          .exp(tBtn.isHidden && !tBtn.isEnabled && pBtn.axPress()),
-          .act { _ in list.value = .hidden }, .run(),
-          .exp(pBtn.isHidden && !pBtn.axPress()),
-          .act { _ in list.value = .shown(["test"]) }, .run(),
+          .clk(tBtn), .run { list.value = .shown([]) }, .run(),
+          .exp(tBtn.isHidden && !tBtn.isEnabled && pBtn.axPress()), .run { list.value = .hidden },
+          .run(), .exp(pBtn.isHidden && !pBtn.axPress()), .run { list.value = .shown(["test"]) },
+          .run(),
           .exp(
-            (try ctrl.cell("m1", as: MacActivityMarkerCell.self)) === tCell
-              && tBtn.axPress() && log.take() == ["test", "plan", "test"]))
+            (try ctrl.cell("m1", as: MarkCell.self)) === tCell && tBtn.axPress()
+              && log.take() == ["test", "plan", "test"]))
       }
       let syms: [(String?, String)] = [
         ("task_completed", "checkmark.circle"), ("task_failed", "exclamationmark.circle"),
@@ -486,17 +463,15 @@
         .init(kind: .systemNotice, title: "N", details: [det("body", body)])
       }
       typealias Mark = TranscriptMarker
-      #expect(
-        syms.allSatisfy { Mark.noticeSymbol($0.0) == $0.1 } && Mark.noticeBody(note(" \n ")) == nil
-          && Mark.noticeBody(note("Done")) == "Done" && Mark.waitsForReader(waiting)
-          && !Mark.waitsForReader(planAct) && Mark.isPlanLine(planAct)
-          && Mark.task(taskAct) == "lint"
-          && Mark.droppedNote(taskAct) == "Clean \u{00B7} No longer in the task list"
-          && Mark.droppedNote(planTask) == "No longer in the plan"
-          && Mark.tasksAction(
-            taskAct, rowID: "t1", links: .init(listed: { .hidden }, open: { _ in })) == nil
-          && Mark.tasksAction(planTask, rowID: "t2", links: listed) == nil
-          && log.take() == ["lint", "plan"])
+      chk(
+        syms.allSatisfy { Mark.noticeSymbol($0.0) == $0.1 }, Mark.noticeBody(note(" \n ")) == nil,
+        Mark.noticeBody(note("Done")) == "Done", Mark.waitsForReader(waiting),
+        !Mark.waitsForReader(planAct), Mark.isPlanLine(planAct), Mark.task(taskAct) == "lint",
+        Mark.droppedNote(taskAct) == "Clean \u{00B7} No longer in the task list",
+        Mark.droppedNote(planTask) == "No longer in the plan",
+        Mark.tasksAction(taskAct, rowID: "t1", links: .init(listed: { .hidden }, open: { _ in }))
+          == nil, Mark.tasksAction(planTask, rowID: "t2", links: listed) == nil,
+        log.take() == ["lint", "plan"])
     }
     @Test func workedFoldsAndLiveReasoning() async throws {
       let rows = [
@@ -519,19 +494,17 @@
         let sel = also({ editor.selectAll(nil) }, editor.selectedRange())
         _ = (grp.header.toggle.performClick(nil), win.settle())
         try req(
-          try grp.firstSubview(TranscriptToolGroupChildren.self).cards.first
-            as? TranscriptToolChildCard
+          grp.firstSubview(TranscriptToolGroupChildren.self).cards.first as? TranscriptToolChildCard
         ).header.toggle.performClick(nil)
         win.settle()
-        #expect(
-          openFold && editor.selectedRange() == sel
-            && ctrl.rowRect(foldIdx).height == fold.idealHeight
-            && fold.button.axPress() && fold.itemsView == nil && fold.button.axPress()
-            && ctrl.disclosures.madeChoice("tool-first") == true)
+        chk(
+          openFold, editor.selectedRange() == sel, ctrl.rowRect(foldIdx).height == fold.idealHeight,
+          fold.button.axPress(), fold.itemsView == nil, fold.button.axPress(),
+          ctrl.disclosures.madeChoice("tool-first") == true)
       }
       let live = Live(
         conv([usr("q"), thought("First.\n\nInspect **source**.", live: true)], status: .running))
-      try await withSizedTable(live, textCellWidth, 720) { drv, _ in
+      try await withTable(live, height: 720) { drv, _ in
         let (win, reason) = (drv.win, try drv.win.first(MacWorkedReasoning.self))
         let prose = try reason.firstSubview(MessageTextContentView.self)
         prose.textView.setSelectedRange(rng(0, 5))
@@ -545,12 +518,9 @@
         try win.click(reason.toggle)
         let closedNow = !prose.isDescendant(of: reason)
         try await live.sync(win) { $0.rows[1] = thought("Later", live: true) }
-        let ok = expOK && closedNow && reason.toggle.axVal == "Collapsed"
-        #expect(ok)
+        chk(expOK, closedNow, reason.toggle.axVal == "Collapsed")
       }
-      let (turnLive, item) = (
-        EditedValue(true), TranscriptItem.activity(actRow(.error, title: "A step"))
-      )
+      let (turnLive, item) = (Val(true), TranscriptItem.activity(actRow(.error, title: "A step")))
       try await withTranscript { base in
         let vals = base.setting(\.transcriptDisclosures, TDisc())
         return ObservedContent(
@@ -561,10 +531,9 @@
           })
       } run: { win in
         try await win.drive(
-          .has("A step"), .act { _ in turnLive.value = false }, .evn { try !$0.shows("A step") },
-          .ctl(0), .evn { try $0.shows("A step") },
-          .act { _ in turnLive.value = true }, .wait,
-          .act { _ in turnLive.value = false }, .run(400), .has("A step"))
+          .has("A step"), .run { turnLive.value = false }, .evn { try !$0.shows("A step") },
+          .ctl(0), .sees("A step"), .run { turnLive.value = true }, .wait,
+          .run { turnLive.value = false }, .run(400), .has("A step"))
       }
     }
     @Test func diffViewToolRowAndSubagent() async throws {
@@ -583,41 +552,34 @@
         let foc = win.focus(dTxt)
         dTxt.setSelectedRange(range)
         let wrote =
-          dTxt.writeSelection(to: SystemSideEffects.pasteboard, types: dTxt.writablePasteboardTypes)
+          dTxt.writeSelection(to: Side.pasteboard, types: dTxt.writablePasteboardTypes)
           && copiedText() == "-old 🧪\n+new"
-        _ = (
-          panel.apply(
-            DiffView(diff: diff, maxLines: 4, codeFont: .systemFont(ofSize: 21), wrapsLines: true),
-            in: .init()), win.settle()
-        )
+        panel.apply(
+          DiffView(diff: diff, maxLines: 4, codeFont: .systemFont(ofSize: 21), wrapsLines: true),
+          in: .init())
+        win.settle()
         let pressed = try win.withAccessibilityTree {
-          try req(try win.accessibilityElement("copy-diff") as? NSButtonCell)
+          try req(win.accessibilityElement("copy-diff") as? NSButtonCell)
             .accessibilityPerformPress()
         }
         try await win.drive(
           .exp(
             foc && wrote && dTxt.selectedRange() == range && pressed
-              && copiedText() == lines.map(\.text).joined(separator: "\n")),
-          .resz(700, 900),
+              && copiedText() == lines.map(\.text).joined(separator: "\n")), .resz(700, 900),
           .show(
             ToolRowView(entry: toolEntry("call", args: "ls", out: "file.txt")).makeView(in: .init())
-          ),
-          .not("file.txt"), .ctl(0), .has("file.txt"),
-          .exp(win.views(MacCodeBlock.Panel.self).map(\.textView.string).contains("ls")),
-          .ctl(0), .evn { try !$0.shows("file.txt") },
+          ), .not("file.txt"), .ctl(0), .has("file.txt"),
+          .exp(win.views(MacCodeBlock.Panel.self).map(\.textView.string).contains("ls")), .ctl(0),
+          .evn { try !$0.shows("file.txt") },
           .show(
-            TranscriptView(
-              state: PreviewData.subagentConversation, actions: .init(respond: { _, _ in })
-            ).makeView()),
-          .slp(0.3), .has("migrate --check"))
+            TranscriptView(state: PData.subagentConversation, actions: .init(respond: { _, _ in }))
+              .makeView()), .slp(0.3), .has("migrate --check"))
       }
     }
     @Test func toolDetailsShellAndWorkedReuse() throws {
       let (style, disc, log) = (textCellStyle(), TDisc(), HostLog())
-      let (detV, shell) = (
-        MacToolDetails(style: style, disclosures: disc),
-        TranscriptTableShellCell(style: style, folds: .init())
-      )
+      let detV = MacToolDetails(style: style, disclosures: disc)
+      let shell = TranscriptTableShellCell(style: style, folds: .init())
       func showDet(_ ent: ToolEntry) { detV.show(ent, width: 340, styleSerial: 0) }
       func showSh(_ ent: ToolEntry, _ id: String = "shell-1", _ ver: Int = 1) {
         shell.show(ent, as: .init(id: "tool:\(id)", version: ver, width: 340))
@@ -656,17 +618,13 @@
       let shown1 = worked.show([tItem, grp], id: "w1", version: 0, width: 340)
       let reason1 = try worked.firstSubview(MacWorkedReasoning.self)
       let sum1 = try worked.firstSubview(TranscriptToolSummaryCell.self)
-      #expect(
-        initPick && disc.madeChoice("tool-raw-read-call") == true && hidPlain
-          && !detV.picker.isHidden
-          && detV.picker.selectedSegment == 1 && liveMenu && expOK && copies == ["echo ok", "ok"]
-          && colTwo && shell.header.expanded && shown1
-          && worked.show([grp, tItem], id: "w1", version: 1, width: 340)
-          && (try? worked.firstSubview(MacWorkedReasoning.self)) === reason1
-          && (try? worked.firstSubview(TranscriptToolSummaryCell.self)) === sum1
-          && !worked.show(
-            [tItem, .message(ans("a1", "Unsupported"))], id: "w1", version: 2, width: 340)
-      )
+      chk(
+        initPick, disc.madeChoice("tool-raw-read-call") == true, hidPlain, !detV.picker.isHidden,
+        detV.picker.selectedSegment == 1, liveMenu, expOK, copies == ["echo ok", "ok"], colTwo,
+        shell.header.expanded, shown1, worked.show([grp, tItem], id: "w1", version: 1, width: 340),
+        (try? worked.firstSubview(MacWorkedReasoning.self)) === reason1,
+        (try? worked.firstSubview(TranscriptToolSummaryCell.self)) === sum1,
+        !worked.show([tItem, .message(ans("a1", "Unsupported"))], id: "w1", version: 2, width: 340))
     }
   }
 #endif

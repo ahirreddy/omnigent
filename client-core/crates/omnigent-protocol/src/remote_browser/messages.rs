@@ -208,51 +208,44 @@ fn split(text: &str) -> Result<(String, Map<String, Value>), MessageError> {
     else {
         return Err(MessageError::NoType);
     };
-    let message_type = map
+    let mt = map
         .get("type")
         .and_then(Value::as_str)
         .ok_or(MessageError::NoType)?
         .to_owned();
-    Ok((message_type, map))
+    Ok((mt, map))
 }
-
-fn body<T: DeserializeOwned>(
-    message_type: &str,
-    map: &Map<String, Value>,
-) -> Result<T, MessageError> {
+fn body<T: DeserializeOwned>(mt: &str, map: &Map<String, Value>) -> Result<T, MessageError> {
     serde_json::from_value(Value::Object(map.clone())).map_err(|e| MessageError::Invalid {
-        message_type: message_type.to_owned(),
+        message_type: mt.to_owned(),
         message: e.to_string(),
     })
 }
-
 fn field<T: DeserializeOwned>(
-    message_type: &str,
+    mt: &str,
     map: &Map<String, Value>,
     name: &str,
 ) -> Result<T, MessageError> {
     serde_json::from_value(map.get(name).cloned().unwrap_or(Value::Null)).map_err(|e| {
         MessageError::Invalid {
-            message_type: message_type.to_owned(),
+            message_type: mt.to_owned(),
             message: format!("field {name}: {e}"),
         }
     })
 }
-
-fn encode_with_type(message_type: &str, body: Value) -> Result<String, MessageError> {
+fn encode_with_type(mt: &str, body: Value) -> Result<String, MessageError> {
     let mut map = match body {
         Value::Object(map) => map,
         Value::Null => Map::new(),
         other => {
             return Err(MessageError::Encode {
-                message: format!("{message_type} body is not an object: {other}"),
+                message: format!("{mt} body is not an object: {other}"),
             });
         }
     };
-    map.insert("type".to_owned(), Value::String(message_type.to_owned()));
+    map.insert("type".to_owned(), Value::String(mt.to_owned()));
     Ok(Value::Object(map).to_string())
 }
-
 fn to_value(value: &impl Serialize) -> Result<Value, MessageError> {
     serde_json::to_value(value).map_err(|e| MessageError::Encode {
         message: e.to_string(),
@@ -346,13 +339,9 @@ mod tests {
             encode_with_type("ping", Value::Null).unwrap(),
             r#"{"type":"ping"}"#
         );
-        assert!(matches!(
-            encode_with_type("ping", Value::Bool(true)),
-            Err(MessageError::Encode { message }) if message.contains("not an object")
-        ));
-        assert!(matches!(
-            to_value(&Refusing),
-            Err(MessageError::Encode { message }) if message.contains("refused")
-        ));
+        crate::test_support::chk! {
+            encode_with_type("ping", Value::Bool(true)) => Err(MessageError::Encode { message }) if message.contains("not an object");
+            to_value(&Refusing) => Err(MessageError::Encode { message }) if message.contains("refused");
+        }
     }
 }

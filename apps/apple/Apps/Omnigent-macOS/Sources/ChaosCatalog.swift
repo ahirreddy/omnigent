@@ -2,7 +2,8 @@
   import AppKit
 
   nonisolated struct ChaosKey: Sendable {
-    let (characters, unmodified, code, isFunction): (String, String, UInt16, Bool)
+    let (characters, unmodified): (String, String)
+    let (code, isFunction): (UInt16, Bool)
     private init(_ text: String, _ code: UInt16, raw: String? = nil, fnKey: Bool = false) {
       (characters, unmodified, self.code, isFunction) = (text, raw ?? text, code, fnKey)
     }
@@ -49,22 +50,27 @@
   }
 
   @MainActor enum ChaosInput {
-    typealias ScrollStep = (phase: Int64, momentum: Int64, scale: CGFloat)
+    nonisolated struct ScrollStep {
+      let (phase, momentum): (Int64, Int64)
+      let scale: CGFloat
+      init(_ phase: Int64, _ momentum: Int64, _ scale: CGFloat) {
+        (self.phase, self.momentum, self.scale) = (phase, momentum, scale)
+      }
+    }
     private static var eventNumber = 0
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-
     static func after(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) {
       DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     static func press(_ key: ChaosKey, _ mods: NSEvent.ModifierFlags = [], in win: NSWindow?) {
       let flags = key.isFunction ? mods.union([.function, .numericPad]) : mods
-      for type in [NSEvent.EventType.keyDown, .keyUp] {
-        if let event = NSEvent.keyEvent(
-          with: type, location: .zero, modifierFlags: flags, timestamp: now,
+      for kind in [NSEvent.EventType.keyDown, .keyUp] {
+        if let evt = NSEvent.keyEvent(
+          with: kind, location: .zero, modifierFlags: flags, timestamp: now,
           windowNumber: win?.windowNumber ?? 0, context: nil, characters: key.characters,
           charactersIgnoringModifiers: key.unmodified, isARepeat: false, keyCode: key.code)
         {
-          NSApp.postEvent(event, atStart: false)
+          NSApp.postEvent(evt, atStart: false)
         }
       }
     }
@@ -78,10 +84,10 @@
       at point: CGPoint, in win: NSWindow, right: Bool = false, count: Int = 1,
       modifiers: NSEvent.ModifierFlags = []
     ) {
-      let events: [NSEvent.EventType] =
+      let kinds: [NSEvent.EventType] =
         right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
       for num in 1...max(1, count) {
-        for kind in events { mouse(kind, at: point, in: win, clicks: num, mods: modifiers) }
+        for kind in kinds { mouse(kind, at: point, in: win, clicks: num, mods: modifiers) }
       }
     }
     static func drag(from start: CGPoint, to end: CGPoint, steps: Int, in win: NSWindow) {
@@ -97,9 +103,9 @@
       }
     }
     private static func path(from start: CGPoint, to end: CGPoint, steps: Int) -> [CGPoint] {
-      let count = max(1, steps)
-      return (1...count).map {
-        let frac = CGFloat($0) / CGFloat(count)
+      let cnt = max(1, steps)
+      return (1...cnt).map {
+        let frac = CGFloat($0) / CGFloat(cnt)
         return CGPoint(x: start.x + (end.x - start.x) * frac, y: start.y + (end.y - start.y) * frac)
       }
     }
@@ -107,27 +113,25 @@
     static func compose(_ text: String, abandons: Bool, pause: TimeInterval, in win: NSWindow)
       -> Bool
     {
-      guard let client = win.firstResponder as? (any NSTextInputClient) else { return false }
-      let nowhere = NSRange(location: NSNotFound, length: 0)
+      guard let cli = win.firstResponder as? (any NSTextInputClient) else { return false }
+      let none = NSRange(location: NSNotFound, length: 0)
       var (stages, marked): ([@MainActor () -> Void], String) = ([], "")
       for char in text {
         marked.append(char)
-        let stage = marked
+        let stg = marked
         stages.append {
-          client.setMarkedText(
-            stage, selectedRange: NSRange(location: stage.utf16.count, length: 0),
-            replacementRange: nowhere)
+          cli.setMarkedText(
+            stg, selectedRange: NSRange(location: stg.utf16.count, length: 0),
+            replacementRange: none)
         }
       }
-      if abandons {
-        stages.append {
-          client.setMarkedText("", selectedRange: NSRange(), replacementRange: nowhere)
-          client.unmarkText()
-        }
-      } else {
-        stages.append { client.insertText(text, replacementRange: nowhere) }
-      }
-      for (idx, stage) in stages.enumerated() { after(pause * Double(idx), stage) }
+      stages.append(
+        abandons
+          ? {
+            cli.setMarkedText("", selectedRange: NSRange(), replacementRange: none)
+            cli.unmarkText()
+          } : { cli.insertText(text, replacementRange: none) })
+      for (idx, stg) in stages.enumerated() { after(pause * Double(idx), stg) }
       return true
     }
     private static func mouse(
@@ -136,12 +140,12 @@
     ) {
       eventNumber += 1
       let down = type == .leftMouseDown || type == .rightMouseDown || type == .leftMouseDragged
-      if let event = NSEvent.mouseEvent(
+      if let evt = NSEvent.mouseEvent(
         with: type, location: point, modifierFlags: mods, timestamp: now,
         windowNumber: win.windowNumber, context: nil, eventNumber: eventNumber, clickCount: clicks,
         pressure: down ? 1 : 0)
       {
-        NSApp.postEvent(event, atStart: false)
+        NSApp.postEvent(evt, atStart: false)
       }
     }
     @discardableResult
@@ -149,36 +153,44 @@
       at point: CGPoint, by delta: CGVector, ticks: Int, momentum: Bool = false, in win: NSWindow
     ) -> Bool {
       guard let view = win.contentView?.hitTest(point) else { return false }
-      let screen = win.convertPoint(toScreen: point)
-      let loc = CGPoint(x: screen.x, y: (NSScreen.screens.first?.frame.height ?? 0) - screen.y)
+      let scr = win.convertPoint(toScreen: point)
+      let loc = CGPoint(x: scr.x, y: (NSScreen.screens.first?.frame.height ?? 0) - scr.y)
       for (idx, step) in scrollSteps(ticks: ticks, momentum: momentum).enumerated() {
         after(0.016 * Double(idx)) {
           guard
-            let cgEvent = CGEvent(
+            let cgEvt = CGEvent(
               scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
               wheel1: Int32(delta.dy * step.scale), wheel2: Int32(delta.dx * step.scale), wheel3: 0)
           else { return }
-          cgEvent.location = loc
-          cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-          cgEvent.setIntegerValueField(.scrollWheelEventScrollPhase, value: step.phase)
-          cgEvent.setIntegerValueField(.scrollWheelEventMomentumPhase, value: step.momentum)
-          if let event = NSEvent(cgEvent: cgEvent) { view.scrollWheel(with: event) }
+          cgEvt.location = loc
+          cgEvt.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+          cgEvt.setIntegerValueField(.scrollWheelEventScrollPhase, value: step.phase)
+          cgEvt.setIntegerValueField(.scrollWheelEventMomentumPhase, value: step.momentum)
+          if let evt = NSEvent(cgEvent: cgEvt) { view.scrollWheel(with: evt) }
         }
       }
       return true
     }
     nonisolated static func scrollSteps(ticks: Int, momentum: Bool) -> [ScrollStep] {
-      let base: [ScrollStep] =
-        [(1, 0, 0)] + Array(repeating: (2, 0, 1), count: max(1, ticks)) + [(4, 0, 0)]
+      let base =
+        [ScrollStep(1, 0, 0)] + Array(repeating: ScrollStep(2, 0, 1), count: max(1, ticks))
+        + [ScrollStep(4, 0, 0)]
       guard momentum else { return base }
-      return base + [(0, 1, 0.9)] + (1...12).map { (0, 2, pow(0.75, CGFloat($0))) } + [(0, 3, 0)]
+      return base + [ScrollStep(0, 1, 0.9)]
+        + (1...12).map { ScrollStep(0, 2, pow(0.75, CGFloat($0))) } + [ScrollStep(0, 3, 0)]
     }
   }
 
   @MainActor enum ChaosMenu {
     typealias Mods = NSEvent.ModifierFlags
-    typealias Item = (path: String, menu: NSMenu, index: Int)
-    typealias Shortcut = (name: String, key: ChaosKey, modifiers: Mods)
+    struct Item {
+      let path: String
+      let (menu, index): (NSMenu, Int)
+    }
+    struct Shortcut {
+      let name: String
+      let (key, modifiers): (ChaosKey, Mods)
+    }
     private static let blocked = [
       "Quit", "Hide", "Services", "Check for Updates", "Sign Out", "Log Out", "Dictation",
       "Emoji", "Print", "Help", "Debug", "Open…", "Open...", "Export", "Import", "Save As",
@@ -192,12 +204,12 @@
         menu.update()
         for (idx, item) in menu.items.enumerated()
         where !item.isSeparatorItem && !item.isHidden && !item.title.isEmpty {
-          let itemPath = "\(path) > \(item.title)"
-          if blocked.contains(where: { itemPath.localizedCaseInsensitiveContains($0) }) { continue }
+          let pth = "\(path) > \(item.title)"
+          if blocked.contains(where: { pth.localizedCaseInsensitiveContains($0) }) { continue }
           if let sub = item.submenu {
-            if depth < 3 { collect(sub, path: itemPath, depth: depth + 1) }
+            if depth < 3 { collect(sub, path: pth, depth: depth + 1) }
           } else if item.isEnabled {
-            found.append((itemPath, menu, idx))
+            found.append(Item(path: pth, menu: menu, index: idx))
           }
         }
       }
@@ -209,12 +221,11 @@
       return found
     }
     static let shortcuts: [Shortcut] = {
-      let (cmd, opt, shf, ctl): (Mods, Mods, Mods, Mods) = (
-        .command, [.command, .option], [.command, .shift], .control
-      )
+      let (cmd, opt): (Mods, Mods) = (.command, [.command, .option])
+      let (shf, ctl): (Mods, Mods) = ([.command, .shift], .control)
       let all: Mods = [.command, .option, .shift]
-      let chars: [(String, Character, Mods)] = [
-        ("palette", "k", cmd), ("find session", "s", opt), ("shortcuts", "/", cmd),
+      let chars = [
+        ("palette", Character("k"), cmd), ("find session", "s", opt), ("shortcuts", "/", cmd),
         ("previous session", "[", cmd), ("next session", "]", cmd), ("stop", ".", cmd),
         ("rename", "r", opt), ("view mode", "\\", opt), ("inspector", "i", opt),
         ("right panel", "]", opt), ("sidebar", "s", [.command, .control]),
@@ -233,17 +244,19 @@
       ]
       let digits: [Shortcut] = (1...9).flatMap { num in
         [("tab", cmd), ("right panel tab", opt), ("pinned", [.command, .control] as Mods)].map {
-          ("\($0.0) \(num)", .shortcut(Character("\(num)")), $0.1)
+          Shortcut(name: "\($0.0) \(num)", key: .shortcut(Character("\(num)")), modifiers: $0.1)
         }
       }
-      let keys: [Shortcut] = [
-        ("send", .returnKey, cmd), ("send alternative", .returnKey, opt),
-        ("jump to latest", .downArrow, cmd), ("jump to first", .upArrow, cmd),
-        ("previous message", .upArrow, opt), ("next message", .downArrow, opt),
-        ("left pane", .leftArrow, opt), ("right pane", .rightArrow, opt),
-        ("next tab", .tab, ctl), ("previous tab", .tab, [.control, .shift]),
+      let add = { Shortcut(name: $0, key: $1, modifiers: $2) }
+      let keys = [
+        add("send", .returnKey, cmd), add("send alternative", .returnKey, opt),
+        add("jump to latest", .downArrow, cmd), add("jump to first", .upArrow, cmd),
+        add("previous message", .upArrow, opt), add("next message", .downArrow, opt),
+        add("left pane", .leftArrow, opt), add("right pane", .rightArrow, opt),
+        add("next tab", .tab, ctl), add("previous tab", .tab, [.control, .shift]),
       ]
-      return chars.map { ($0.0, .shortcut($0.1), $0.2) } + digits + keys
+      return chars.map { Shortcut(name: $0.0, key: .shortcut($0.1), modifiers: $0.2) } + digits
+        + keys
     }()
   }
 
@@ -263,14 +276,16 @@
   }
 
   @MainActor enum ChaosTargets {
-    typealias Control = (point: CGPoint, name: String, element: any NSAccessibilityProtocol)
+    struct Control {
+      let (point, name): (CGPoint, String)
+      let element: any NSAccessibilityProtocol
+    }
     private static let roles: Set<NSAccessibility.Role> = [
       .button, .link, .checkBox, .radioButton, .popUpButton, .menuButton, .row, .cell,
       .textField, .textArea, .slider, .disclosureTriangle, .incrementor, .comboBox, .tabGroup,
       .image, .staticText, .scrollBar, .splitter,
     ]
     private static var isTreeBuilt = false
-
     static func controls(in win: NSWindow, limit: Int = 4000) -> [Control] {
       if !isTreeBuilt {
         isTreeBuilt = true
@@ -282,12 +297,15 @@
       let bounds = win.contentView?.bounds ?? .zero
       _ = walk(win, limit: limit) { _, elem in
         guard let elem, let role = elem.accessibilityRole(), roles.contains(role) else { return }
-        let frame = elem.accessibilityFrame()
-        let mid = win.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
-        guard frame.width > 1, frame.height > 1, bounds.contains(mid) else { return }
-        let (ident, label) = (elem.accessibilityIdentifier() ?? "", elem.accessibilityLabel() ?? "")
+        let frm = elem.accessibilityFrame()
+        let mid = win.convertPoint(fromScreen: CGPoint(x: frm.midX, y: frm.midY))
+        guard frm.width > 1, frm.height > 1, bounds.contains(mid) else { return }
+        let (ident, lbl) = (elem.accessibilityIdentifier() ?? "", elem.accessibilityLabel() ?? "")
         found.append(
-          (mid, "\(role.rawValue) \(ident.isEmpty ? "" : "#\(ident) ")\(label.prefix(40))", elem))
+          Control(
+            point: mid,
+            name: "\(role.rawValue) \(ident.isEmpty ? "" : "#\(ident) ")\(lbl.prefix(40))",
+            element: elem))
       }
       return found
     }
@@ -310,7 +328,7 @@
         let item = queue[visited]
         visited += 1
         let elem = ChaosLegacyElement.element(item)
-        if let children = elem?.accessibilityChildren() { queue += children }
+        if let kids = elem?.accessibilityChildren() { queue += kids }
         visit(item, elem)
       }
       return visited
@@ -319,47 +337,46 @@
 
   @MainActor enum ChaosAccessibility {
     static func act(in win: NSWindow, pick: (Int) -> Int, log: (String) -> Void) {
-      let controls = ChaosTargets.controls(in: win)
-      guard !controls.isEmpty else {
+      let ctls = ChaosTargets.controls(in: win)
+      guard !ctls.isEmpty else {
         log(
           "accessibility: no controls in \(ChaosLog.describe(win)), visible \(win.isVisible), \(ChaosTargets.census(of: win))"
         )
         return
       }
       for _ in 0..<10 {
-        let control = controls[pick(controls.count)]
-        let elem = control.element
+        let ctl = ctls[pick(ctls.count)]
+        let elem = ctl.element
         guard let obj = elem as? NSObject else { continue }
         var offered: [(String, @MainActor () -> Void)] = []
+        func offer(_ name: String, _ run: @escaping @MainActor () -> Void) {
+          offered.append((name, run))
+        }
         if obj.responds(to: NSSelectorFromString("accessibilityPerformPress")),
           (elem as? ChaosLegacyElement)?.offersPress != false
         {
-          offered.append(("press", { _ = elem.accessibilityPerformPress() }))
+          offer("press") { _ = elem.accessibilityPerformPress() }
         }
         if let role = elem.accessibilityRole(), [.slider, .incrementor, .scrollBar].contains(role) {
-          offered.append(("increment", { _ = elem.accessibilityPerformIncrement() }))
-          offered.append(("decrement", { _ = elem.accessibilityPerformDecrement() }))
+          offer("increment") { _ = elem.accessibilityPerformIncrement() }
+          offer("decrement") { _ = elem.accessibilityPerformDecrement() }
         }
         if obj.responds(to: NSSelectorFromString("accessibilityCustomActions")) {
           for custom in elem.accessibilityCustomActions() ?? [] {
-            offered.append(
-              (
-                "custom \"\(custom.name)\"",
-                {
-                  if let handler = custom.handler {
-                    _ = handler()
-                  } else if let target = custom.target as? NSObject, let sel = custom.selector,
-                    target.responds(to: sel)
-                  {
-                    _ = unsafe target.perform(sel, with: custom)
-                  }
-                }
-              ))
+            offer("custom \"\(custom.name)\"") {
+              if let handler = custom.handler {
+                _ = handler()
+              } else if let tgt = custom.target as? NSObject, let sel = custom.selector,
+                tgt.responds(to: sel)
+              {
+                _ = unsafe tgt.perform(sel, with: custom)
+              }
+            }
           }
         }
         guard !offered.isEmpty else { continue }
         let (name, perform) = offered[pick(offered.count)]
-        log("accessibility \(name) on \(control.name) in \(ChaosLog.describe(win))")
+        log("accessibility \(name) on \(ctl.name) in \(ChaosLog.describe(win))")
         DispatchQueue.main.async { perform() }
         return
       }
@@ -373,7 +390,6 @@
     private static let namesSel = NSSelectorFromString("accessibilityActionNames")
     private static let performSel = NSSelectorFromString("accessibilityPerformAction:")
     private let object: NSObject
-
     static func element(_ item: Any) -> (any NSAccessibilityProtocol)? {
       if let elem = item as? any NSAccessibilityProtocol { return elem }
       guard let obj = item as? NSObject,

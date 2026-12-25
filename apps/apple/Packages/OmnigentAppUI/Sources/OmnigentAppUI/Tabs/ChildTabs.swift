@@ -16,11 +16,10 @@ import OmnigentWorkspaceUI
 #endif
 // Sub-agents and forked side chats live in tabs of their parent session's strip, never top-level.
 nonisolated struct ListedChild: Hashable, Sendable {
-  let id: String
-  let name: String
+  let id, name: String
   let isSideChat: Bool
 }
-extension ConversationStore {
+extension ChatStore {
   var listedChildren: [ListedChild] {
     sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
@@ -34,7 +33,7 @@ struct KnownChildren {
   private(set) var parents: [String: String] = [:]
   private(set) var names: [String: String] = [:]
   private(set) var sideChats: Set<String> = []
-  init(_ conversations: [ConversationStore]) {
+  init(_ conversations: [ChatStore]) {
     for conversation in conversations {
       for child in conversation.listedChildren {
         (parents[child.id], names[child.id]) = (conversation.sessionID, child.name)
@@ -48,8 +47,7 @@ struct KnownChildren {
     }
   }
   static func nameRequesters(
-    _ cards: inout [OmnigentUIComponents.DecisionCard], in ancestor: String,
-    connection: ConnectionStore
+    _ cards: inout [UIDecision], in ancestor: String, connection: ConnectionStore
   ) {
     guard cards.contains(where: { $0.isMirrored && $0.carryingSessionId == ancestor }) else {
       return
@@ -61,8 +59,7 @@ struct KnownChildren {
         known.runs(card.targetSessionId, under: ancestor, listedParent: list.parent(of:))
       else { continue }
       cards[index].requesterName =
-        known.names[card.targetSessionId]
-        ?? list.sessionWithoutActivity(card.targetSessionId)?.title
+        known.names[card.targetSessionId] ?? list.title(of: card.targetSessionId)
     }
   }
   func runs(_ sessionID: String, under ancestorID: String, listedParent: (String) -> String?)
@@ -79,13 +76,12 @@ struct KnownChildren {
 }
 final class ForkedSideChats {
   typealias WaitID = UUID
-  typealias Withdraw = @MainActor () -> Void
+  typealias Withdraw = VoidAction
   private struct Wait {
     let id: WaitID
     let before: Set<String>
-    let forked: @MainActor (String) -> Void
-    let late: @MainActor () -> Void
-    let gaveUp: @MainActor () -> Void
+    let forked: IDAction
+    let late, gaveUp: VoidAction
     let timeout: Task<Void, Never>
     var isLate = false
   }
@@ -97,13 +93,12 @@ final class ForkedSideChats {
   private var parents: [String: Parent] = [:]
   var patience: Duration = .seconds(60)
   @discardableResult func awaitFork(
-    of conversation: ConversationStore, late: @escaping @MainActor () -> Void = {},
-    gaveUp: @escaping @MainActor () -> Void, forked: @escaping @MainActor (String) -> Void
+    of conversation: ChatStore, late: @escaping VoidAction = {}, gaveUp: @escaping VoidAction,
+    forked: @escaping IDAction
   ) -> WaitID {
     let (parentID, id, patience) = (conversation.sessionID, WaitID(), patience)
     let timeout = Task { [weak self] in
-      guard (try? await Task.sleep(for: patience)) != nil, let self,
-        var parent = parents[parentID],
+      guard (try? await Task.sleep(for: patience)) != nil, let self, var parent = parents[parentID],
         let index = parent.waits.firstIndex(where: { $0.id == id })
       else { return }
       parent.waits[index].isLate = true
@@ -169,28 +164,27 @@ extension WindowTabs {
     groups.show(.session(ownerID))
   }
   func openChild(
-    _ childID: String, from sourceID: String, in ownerID: String,
-    apart: (@MainActor (String) -> Void)? = nil
+    _ childID: String, from sourceID: String, in ownerID: String, apart: IDAction? = nil
   ) {
     let known = knownChildren(of: ownerID, and: sourceID)
     let isSideChat = known.sideChats.contains(childID)
-    let isShown = groups.group(ownerID).tabs.contains { $0.content.conversationID == childID }
-    if let apart, !isSideChat, !isShown {
+    if let apart, !isSideChat,
+      !groups.group(ownerID).tabs.contains(where: { $0.content.conversationID == childID })
+    {
       apart(childID)
       return
     }
     groups.openChild(childID, in: ownerID, isSideChat: isSideChat, name: known.names[childID])
     groups.show(.session(ownerID))
   }
-  func moveToNewWindow(_ id: String, from store: TabStore) -> (@MainActor () -> Void)? {
+  func moveToNewWindow(_ id: String, from store: TabStore) -> VoidAction? {
     guard let openInNewWindow, let childID = store.tab(id)?.content.ownWindowSessionID else {
       return nil
     }
     return { if store.detach(id) != nil { openInNewWindow(childID) } }
   }
   func openSession(
-    _ sessionID: String, from sourceID: String, in ownerID: String,
-    openChild: @MainActor (String) -> Void
+    _ sessionID: String, from sourceID: String, in ownerID: String, openChild: IDAction
   ) {
     if sessionID == ownerID {
       groups.showChat(ownerID)
@@ -242,11 +236,11 @@ extension SessionTabGroups {
       if select { group.select(shown.id) }
       return shown
     }
-    let content: AppTabContent =
+    return group.open(
       isSideChat
-      ? .sideChatSession(parentID: ownerID, childID: childID)
-      : .subagent(parentID: ownerID, childID: childID)
-    return group.open(content, select: select, title: isSideChat ? nil : name)
+        ? .sideChatSession(parentID: ownerID, childID: childID)
+        : .subagent(parentID: ownerID, childID: childID), select: select,
+      title: isSideChat ? nil : name)
   }
   func bindSideChat(_ tabID: String, to childID: String, of parentID: String) {
     guard let (ownerID, _) = tab(tabID) else {
@@ -268,42 +262,33 @@ struct SessionChatPage: PageContent {
   let session: ServerSession
   let ownerID: String
   let source: String?
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let (surface, stack) = (ChatSurface(content: nil), NativeStack())
-    stack.append(surface.discovery, fixed: 0)
-    stack.append(surface.chatSlot, share: 1)
-    surface.content = stack
-    let drop = SessionGridDropView(content: surface)
+  func makeView(in context: ViewContext) -> NativeView {
+    let drop = SessionGridDropView(content: HeaderBodySlot(fixedHeader: 0))
     update(drop, in: context)
     return drop
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let drop = view as? SessionGridDropView, let surface = drop.content as? ChatSurface
+  func update(_ view: NativeView, in context: ViewContext) {
+    guard let drop = view as? SessionGridDropView, let surface = drop.content as? HeaderBodySlot
     else { return }
     let target = chat.conversation.sessionID
     drop.configure(account: session.tabs.gridAccount) { [tabs = session.tabs] in
       tabs.gridSplit($0, beside: target, edge: $1)
     }
-    if surface.conversation !== chat.conversation {
-      (surface.conversation, surface.chatSlot.content) = (chat.conversation, nil)
+    if surface.owner !== chat.conversation {
+      (surface.owner, surface.body.content) = (chat.conversation, nil)
     }
-    surface.chatSlot.mount(chat, in: context)
+    surface.body.mount(chat, in: context)
     let discovery = DiscoverSideChats(
       session: session, conversation: chat.conversation, ownerID: ownerID)
-    let background = source != nil ? context.setting(\.isTabContentHidden, true) : context
-    if surface.discovery.content != nil || source == nil {
-      surface.discovery.mount(discovery, in: background)
+    if surface.header.content != nil || source == nil {
+      surface.header.mount(
+        discovery, in: source != nil ? context.setting(\.isTabContentHidden, true) : context)
     }
-  }
-  private final class ChatSurface: NativeSlot {
-    let chatSlot = NativeSlot(content: nil)
-    let discovery = NativeSlot(content: nil)
-    weak var conversation: ConversationStore?
   }
 }
 struct DiscoverSideChats: PageAdapter {
   let session: ServerSession
-  let conversation: ConversationStore
+  let conversation: ChatStore
   let ownerID: String
   private var scope: [AnyHashable]? {
     guard session.tabs.page == .session(ownerID), let server = session.connection.connectedServer,
@@ -319,9 +304,9 @@ struct DiscoverSideChats: PageAdapter {
       else { return }
       do {
         let ids = try await core.listSideChats(sessionId: conversation.sessionID)
-        guard !Task.isCancelled, self.scope == scope, group === session.tabs.groups[ownerID]
-        else { return }
-        group.restoreSideChats(ids, ownerID: ownerID)
+        if !Task.isCancelled, self.scope == scope, group === session.tabs.groups[ownerID] {
+          group.restoreSideChats(ids, ownerID: ownerID)
+        }
       } catch  where !Task.isCancelled {
         Logger(subsystem: "ai.omnigent.app", category: "side-chats").debug(
           "Side chat discovery failed: \(String(describing: error), privacy: .private)")
@@ -342,11 +327,9 @@ extension TabStore {
 extension ServerSession {
   private typealias ChildPlacement = (ownerID: String, isSideChat: Bool, name: String?)
   /// Shows the session a deep link or notification names, its chat in front.
-  @discardableResult
-  public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
-    show(sessionID, placement: await childPlacement(of: sessionID))
-  }
-  private func show(_ sessionID: String, placement: ChildPlacement?) -> SidebarDestination {
+  @discardableResult public func showLinkedSession(_ sessionID: String) async -> SidebarDestination
+  { show(sessionID, placement: await childPlacement(of: sessionID)) }
+  private func show(_ sessionID: String, placement: ChildPlacement?) -> NavTarget {
     guard let placement else {
       tabs.showChat(sessionID)
       return .session(sessionID)
@@ -421,11 +404,9 @@ extension PendingSideChatView: PageContent {}
   struct Draft: Equatable {
     var text = ""
     var isStarting = false
-    var failure: String?
-    var asked: String?
+    var failure, asked: String?
     var isLate = false
-    var model: String?
-    var effort: String?
+    var model, effort: String?
     mutating func giveBack(_ reason: String) {
       if let asked { text = text.isEmpty ? asked : "\(asked)\n\n\(text)" }
       (asked, isStarting, isLate, failure) = (nil, false, false, reason)
@@ -454,9 +435,8 @@ struct SideChatNumbers {
 }
 struct PendingSideChatTab: PageAdapter {
   let session: ServerSession
-  let tabID: String
-  let parentID: String
-  let fail: @MainActor (String) -> Void
+  let tabID, parentID: String
+  let fail: IDAction
   var identity: AnyHashable { TabPageOwner(session, parentID, tabID) }
   func render(in page: PageAdapterContent<Self>) {
     let (drafts, tabID) = (session.sideChatDrafts, tabID)
@@ -467,8 +447,7 @@ struct PendingSideChatTab: PageAdapter {
           get: { drafts.draft(tabID).text },
           set: { text in drafts.update(tabID) { $0.text = text } }),
         parent: CreatingSession(
-          id: parentID,
-          title: session.connection.sessionList.sessionWithoutActivity(parentID)?.title),
+          id: parentID, title: session.connection.sessionList.title(of: parentID)),
         isStarting: draft.isStarting, failure: draft.failure, asked: draft.asked,
         isLate: draft.isLate,
         send: { Self.start(session: session, tabID: tabID, parentID: parentID, fail: fail) },
@@ -479,8 +458,7 @@ struct PendingSideChatTab: PageAdapter {
         }))
   }
   static func start(
-    session: ServerSession, tabID: String, parentID: String,
-    fail: @escaping @MainActor (String) -> Void
+    session: ServerSession, tabID: String, parentID: String, fail: @escaping IDAction
   ) {
     let drafts = session.sideChatDrafts
     let text = drafts.draft(tabID).text
@@ -536,7 +514,7 @@ struct PendingSideChatTab: PageAdapter {
     }
   }
   static func settings(
-    parent: ConversationStore, draft: SideChatDrafts.Draft,
+    parent: ChatStore, draft: SideChatDrafts.Draft,
     update: @escaping @MainActor ((inout SideChatDrafts.Draft) -> Void) -> Void
   ) -> PendingSideChatSettings? {
     let harness = parent.header?.settings?.harness
@@ -547,9 +525,8 @@ struct PendingSideChatTab: PageAdapter {
       : ComposerAdapter.configuration(parent.composer)
     guard var configuration = inherited, !configuration.modelOptions.isEmpty else { return nil }
     (configuration.harnessChoices, configuration.smartRouting) = ([], .unavailable)
-    (configuration.errorMessage, configuration.busyReason, configuration.isApplying) = (
-      nil, nil, draft.isStarting
-    )
+    (configuration.errorMessage, configuration.busyReason) = (nil, nil)
+    configuration.isApplying = draft.isStarting
     if let model = draft.model { configuration.selectedModelId = model }
     if let effort = draft.effort { configuration.selectedEffort = effort }
     let options = configuration.modelOptions
@@ -696,9 +673,8 @@ nonisolated public struct AppTab: Hashable, Sendable, Codable, Identifiable {
     id: String = UUID().uuidString, content: AppTabContent, isPinned: Bool = false,
     title: String? = nil, browserState: Data? = nil
   ) {
-    (self.id, self.content, self.isPinned, self.title, self.browserState) = (
-      id, content, isPinned, title, browserState
-    )
+    (self.id, self.content, self.isPinned) = (id, content, isPinned)
+    (self.title, self.browserState) = (title, browserState)
   }
 }
 /// A window's tabs as they are saved.
@@ -726,9 +702,8 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
     split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil,
     dismissedSideChats: Set<String> = []
   ) {
-    (self.tabs, self.selectedID, self.closed, self.dismissedSideChats, self.split, self.layout) = (
-      tabs, selectedID, closed, dismissedSideChats, split, layout
-    )
+    (self.tabs, self.selectedID, self.closed) = (tabs, selectedID, closed)
+    (self.dismissedSideChats, self.split, self.layout) = (dismissedSideChats, split, layout)
   }
 }
 /// A window's Back and Forward over the pages it showed.
@@ -765,11 +740,11 @@ public struct PageHistory: Hashable, Sendable {
   }
   /// Forgets pages of sessions that left, and the repeats that leaves side by side.
   public mutating func remove(sessions sessionIDs: Set<String>, grids: Set<String> = []) {
-    let gone: (SidebarDestination) -> Bool = {
+    let gone: (NavTarget) -> Bool = {
       if case .grid(let id) = $0 { return grids.contains(id) }
       return $0.sessionID.map(sessionIDs.contains) ?? false
     }
-    let collapse: ([SidebarDestination]) -> [SidebarDestination] = {
+    let collapse: ([NavTarget]) -> [NavTarget] = {
       $0.filter { !gone($0) }.reduce(into: []) { if $0.last != $1 { $0.append($1) } }
     }
     (back, forward) = (collapse(back), collapse(forward))
@@ -800,9 +775,8 @@ nonisolated public struct BrowserTabStatus: Hashable, Sendable {
     agentControl: TabAgentControl? = nil
   ) {
     (self.title, self.url, self.isLoading, self.isAudible) = (title, url, isLoading, isAudible)
-    (self.hasError, self.favicon, self.profileColor, self.agentControl) = (
-      hasError, favicon, profileColor, agentControl
-    )
+    (self.hasError, self.favicon, self.profileColor) = (hasError, favicon, profileColor)
+    self.agentControl = agentControl
   }
 }
 /// Controls a browser page shows beside its address field when the app's navigation bar is hidden.
@@ -861,7 +835,7 @@ struct SessionlessNewTab: PageAdapter {
       page.dismissSheet()
       return
     }
-    let dismiss: @MainActor () -> Void = { isPresented.value = false }
+    let dismiss: VoidAction = { isPresented.value = false }
     page.present(
       SessionlessNewTabPage(tabs: tabs, close: dismiss), id: identity,
       title: String(localized: "New Tab", locale: page.context.locale),
@@ -869,13 +843,10 @@ struct SessionlessNewTab: PageAdapter {
   }
 }
 struct SessionlessTabOption: Equatable, Identifiable {
-  let id: String
-  let title: String
-  let workspace: String
+  let id, title, workspace: String
   func matches(_ search: String) -> Bool {
-    search.isEmpty || title.localizedCaseInsensitiveContains(search)
-      || workspace.localizedCaseInsensitiveContains(search)
-      || id.localizedCaseInsensitiveContains(search)
+    search.isEmpty
+      || [title, workspace, id].contains { $0.localizedCaseInsensitiveContains(search) }
   }
 }
 extension WindowTabs {
@@ -893,38 +864,34 @@ extension WindowTabs {
 }
 private struct SessionlessNewTabPage: PageContent {
   let tabs: WindowTabs
-  let close: @MainActor () -> Void
-  func makeView(in context: NativeViewContext) -> NativeView {
+  let close: VoidAction
+  func makeView(in context: ViewContext) -> NativeView {
     let picker = SessionlessPicker(in: context)
     picker.show(self, in: context)
     return picker
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {
+  func update(_ view: NativeView, in context: ViewContext) {
     (view as? SessionlessPicker)?.show(self, in: context)
   }
 }
 private final class SessionlessPicker: NativeSlot {
-  private let heading: NativeLabel
-  private let done = NativeButton("Done")
-  private let newSession = NativeButton("New Session", symbol: "square.and.pencil")
-  private let browser: NativeLabel
-  private let instruction: NativeLabel
-  private let search = NativeSearchField("", id: "newtab-session-search")
-  private let list = NativeListView<Int, String>(style: .plain, rowHeight: .fixed(46))
-  private let emptyLabel: NativeLabel
+  private let heading, browser, instruction, emptyLabel: NativeLabel
+  private let (done, newSession) = (
+    NativeButton("Done"), NativeButton("New Session", symbol: "square.and.pencil")
+  )
+  private let (search, list) = (
+    NativeSearchField("", id: "newtab-session-search"),
+    NativeListView<Int, String>(style: .plain, rowHeight: .fixed(46))
+  )
   private let empty: NativeStack
   private var options: [SessionlessTabOption] = []
   private var filtered: [SessionlessTabOption] = []
   private var filteredByID: [String: SessionlessTabOption] = [:]
-  private var query = ""
-  private var locale = Locale.current
-  private var hasShown = false
+  private var (query, locale, hasShown) = ("", Locale.current, false)
   private var screen: SessionlessNewTabPage?
-  init(in context: NativeViewContext) {
-    (heading, browser) = (
-      NativeLabel("", font: context.font(.title2), lines: 1),
-      NativeLabel("", font: context.font(.headline), lines: 1)
-    )
+  init(in context: ViewContext) {
+    heading = NativeLabel("", font: context.font(.title2), lines: 1)
+    browser = NativeLabel("", font: context.font(.headline), lines: 1)
     instruction = NativeLabel("", font: context.font(.callout), secondary: true)
     emptyLabel = NativeLabel("", font: context.font(.callout), secondary: true)
     emptyLabel.align(.center)
@@ -946,42 +913,37 @@ private final class SessionlessPicker: NativeSlot {
     }
     search.onEscape = { [weak self] in self?.screen?.close() }
     search.onMoveSelection = { [weak self] down in
-      guard let self, list.isEnabled, !filtered.isEmpty else { return }
-      _ = list.moveSelection(by: list.selection.isEmpty ? 1 : (down ? 1 : -1))
+      if let self, list.isEnabled, !filtered.isEmpty {
+        _ = list.moveSelection(by: list.selection.isEmpty ? 1 : (down ? 1 : -1))
+      }
     }
     search.onSubmit = { [weak self] in
-      guard let self,
+      if let self,
         let target = filtered.first(where: { list.selection.contains($0.id) })?.id
           ?? filtered.first?.id
-      else { return }
-      activate(target)
+      {
+        activate(target)
+      }
     }
-    (list.intercellSpacing, list.selectionMode, list.activationPolicy) = (
-      CGSize(width: 0, height: 2), .single(allowsEmpty: true), .singleClick
-    )
+    list.intercellSpacing = CGSize(width: 0, height: 2)
+    (list.selectionMode, list.activationPolicy) = (.single(allowsEmpty: true), .singleClick)
     (list.activatesOnReturn, list.activatesOnSpace, list.emptyView) = (true, true, empty)
     list.dismissKeyboardOnDrag()
     list.makeRow = { _ in SessionlessRowView(titleFont: titleFont, pathFont: pathFont) }
     list.onActivate = { [weak self] id, _ in self?.activate(id) }
     list.configureRow = { [weak self] view, id, state in
-      guard let self, let option = filteredByID[id], let row = view as? SessionlessRowView
-      else { return }
-      row.show(option, enabled: state.isEnabled, locale: locale)
+      if let self, let option = filteredByID[id], let row = view as? SessionlessRowView {
+        row.show(option, enabled: state.isEnabled, locale: locale)
+      }
     }
-    let header = NativeStack(.horizontal, spacing: 8, alignment: .center)
-    header.append(heading, share: 1)
-    header.append(done)
-    let column = NativeStack(
+    let header = NativeStack.filling(.horizontal, spacing: 8, fill: heading, tail: [done])
+    let browserRow = NativeStack(
+      .horizontal, spacing: 6,
+      views: [NativeIcon(symbol: TabKind.remoteBrowser.systemImage, pointSize: 16), browser])
+    content = NativeStack.filling(
       spacing: 12, insets: .init(16),
-      views: [
-        header, newSession, NativeRule(.horizontal),
-        NativeStack(
-          .horizontal, spacing: 6, alignment: .center,
-          views: [NativeIcon(symbol: TabKind.remoteBrowser.systemImage, pointSize: 16), browser]),
-        instruction, search,
-      ])
-    column.append(list, share: 1)
-    content = column
+      head: [header, newSession, NativeRule(.horizontal), browserRow, instruction, search],
+      fill: list)
     if AppPlatform.isMac {
       attachmentDidChange = { [weak self] attached in if attached { self?.search.focus() } }
     }
@@ -989,7 +951,7 @@ private final class SessionlessPicker: NativeSlot {
   private func loc(_ key: String.LocalizationValue) -> String {
     String(localized: key, locale: locale)
   }
-  func show(_ source: SessionlessNewTabPage, in context: NativeViewContext) {
+  func show(_ source: SessionlessNewTabPage, in context: ViewContext) {
     screen = source
     let (issue, localeChanged) = (
       source.tabs.session.remoteBrowserLaunchIssue, !hasShown || locale != context.locale
@@ -1018,9 +980,9 @@ private final class SessionlessPicker: NativeSlot {
     filtered = query.isEmpty ? options : options.filter { $0.matches(query) }
     filteredByID = filtered.keyed(by: \.id)
     let kept = list.selection.filter { filteredByID[$0] != nil }
-    emptyLabel.value =
+    emptyLabel.value = loc(
       query.isEmpty
-      ? loc("Open or create a session to use its remote browser.") : loc("No matching sessions.")
+        ? "Open or create a session to use its remote browser." : "No matching sessions.")
     empty.requestLayout()
     list.apply(rows: filtered.map(\.id))
     list.setSelection(kept)
@@ -1033,13 +995,10 @@ private final class SessionlessPicker: NativeSlot {
   }
 }
 private final class SessionlessRowView: NativeSlot {
-  private let name: NativeLabel
-  private let path: NativeLabel
+  private let name, path: NativeLabel
   init(titleFont: NativeFont, pathFont: NativeFont) {
-    (name, path) = (
-      NativeLabel("", font: titleFont, lines: 1),
-      NativeLabel("", font: pathFont, secondary: true, lines: 1)
-    )
+    name = NativeLabel("", font: titleFont, lines: 1)
+    path = NativeLabel("", font: pathFont, secondary: true, lines: 1)
     super.init(frame: .zero)
     for label in [name, path] { label.configureAccessibility(isElement: false) }
     content = NativeStack(
@@ -1047,10 +1006,9 @@ private final class SessionlessRowView: NativeSlot {
     configureAccessibility(role: .button, isElement: true)
   }
   func show(_ option: SessionlessTabOption, enabled: Bool, locale: Locale) {
-    (name.value, path.value) = (
-      option.title.isEmpty ? String(localized: "Untitled session", locale: locale) : option.title,
-      option.workspace.isEmpty ? option.id : option.workspace
-    )
+    name.value =
+      option.title.isEmpty ? String(localized: "Untitled session", locale: locale) : option.title
+    path.value = option.workspace.isEmpty ? option.id : option.workspace
     setOpacity(enabled ? 1 : 0.45)
     configureAccessibility(
       id: "newtab-remote-session/" + option.id, label: "\(name.value), \(path.value)")

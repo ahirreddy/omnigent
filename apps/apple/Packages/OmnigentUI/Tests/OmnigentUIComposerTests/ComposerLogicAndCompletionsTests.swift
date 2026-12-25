@@ -19,9 +19,8 @@ private typealias Rules = HostMoveRules
 private typealias Cfg = ComposerConfiguration
 private typealias Intent = ComposerSendIntent
 private typealias Tok = ComposerTokens
-
-@Suite("Composer rules, configuration & liveness")
-@MainActor struct ComposerRulesAndConfigurationTests {
+@Suite("Composer rules, configuration & liveness") @MainActor
+struct ComposerRulesAndConfigurationTests {
   private func rul(
     _ state: CState, _ draft: String, que: Bool = true, lay: ComposerLayoutStyle = .platformDefault
   ) -> ComposerSendRules {
@@ -33,25 +32,20 @@ private typealias Tok = ComposerTokens
   private func cmd(_ name: String, _ pfx: String = "/", skill: Bool = false) -> SlashCommand {
     SlashCommand(name: name, prefix: pfx, isSkill: skill)
   }
-
   @Test func sendRulesModesAndConfig() {
     let refusal = "Shell commands can't include @mentions; remove them or drop the leading `!`."
-    var (start, sess, shell, quick) = (
-      CState(purpose: .start), CState(purpose: .session), CState(purpose: .session),
-      CState(purpose: .session)
-    )
-    (start.availability, sess.availability, shell.shellHint, quick.quickAnswer) = (
-      .unavailable(reason: "Configure this harness on the host."), .unavailable(reason: "x"),
-      ComposerShellHint(refusal: nil), ComposerQuickAnswer(question: "w", answer: "b")
-    )
+    var (start, sess) = (CState(purpose: .start), CState(purpose: .session))
+    var (shell, quick) = (CState(purpose: .session), CState(purpose: .session))
+    start.availability = .unavailable(reason: "Configure this harness on the host.")
+    sess.availability = .unavailable(reason: "x")
+    shell.shellHint = ComposerShellHint(refusal: nil)
+    quick.quickAnswer = ComposerQuickAnswer(question: "w", answer: "b")
     var shellRef = shell
-    (shellRef.shellHint, quick.slashCommands) = (
-      ComposerShellHint(refusal: refusal), [cmd("mcp"), cmd("mcp-builder", skill: true)]
-    )
-    let (refused, hadMCP, codexModes) = (
-      rul(shellRef, "!ls", lay: .card),
-      !Comps.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty, Samp.codexModes()
-    )
+    shellRef.shellHint = ComposerShellHint(refusal: refusal)
+    quick.slashCommands = [cmd("mcp"), cmd("mcp-builder", skill: true)]
+    let refused = rul(shellRef, "!ls", lay: .card)
+    let hadMCP = !Comps.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty
+    let codexModes = Samp.codexModes()
     quick.mcpPanel = McpServersPanelState()
     var modes = Samp.claudeModes()
     modes.options.append(
@@ -67,42 +61,38 @@ private typealias Tok = ComposerTokens
     func alt(_ itn: Intent, _ steer: Bool) -> Intent? {
       itn.alternative(canSteer: steer, canQueue: true)
     }
-    #expect(
-      start.isEditable && blk(start, "hi", false) == "Configure this harness on the host."
-        && !sess.isEditable && shell.shellHint?.text == "Shell command" && blk(shell, "!ls") == nil
-        && shellRef.shellHint?.text == refusal && refused.blockedReason(for: .send) == refusal
-        && refused.blockedReason(for: .queue) == refusal
-        && blk(quick, "hi", false) == "Close the quick answer to send." && hadMCP
-        && Comps.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty
-        && McpServersPanelState.isRequested(by: " /mcp ")
-        && !McpServersPanelState.isRequested(by: "/mcp all")
-        && codexModes.selected?.label == "Auto-approve"
-        && codexModes.options.map(\.risk).max() == .fullAccess
-        && ApprovalRisk.allCases.allSatisfy { $0.systemImage.contains("shield") }
-        && nextDef == "default" && nextByp == nil && modes.next == nil && modes.selected == nil
-        && [
-          (false, true, false, true, Intent.send), (true, true, false, true, .steer),
-          (true, false, false, true, .queue), (true, true, true, true, .queue),
-          (true, true, false, false, .queue),
-        ].allSatisfy {
-          Intent.resolve(
-            isRunning: $0.0, canSteer: $0.1, hasQueue: $0.2, canQueue: true, prefersSteer: $0.3)
-            == $0.4
-        } && alt(.steer, true) == .queue && alt(.queue, true) == .steer && alt(.queue, false) == nil
-    )
+    chk(
+      start.isEditable, blk(start, "hi", false) == "Configure this harness on the host.",
+      !sess.isEditable, shell.shellHint?.text == "Shell command", blk(shell, "!ls") == nil,
+      shellRef.shellHint?.text == refusal, refused.blockedReason(for: .send) == refusal,
+      refused.blockedReason(for: .queue) == refusal,
+      blk(quick, "hi", false) == "Close the quick answer to send.", hadMCP,
+      Comps.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty,
+      McpServersPanelState.isRequested(by: " /mcp "),
+      !McpServersPanelState.isRequested(by: "/mcp all"),
+      codexModes.selected?.label == "Auto-approve",
+      codexModes.options.map(\.risk).max() == .fullAccess,
+      ApprovalRisk.allCases.allSatisfy { $0.systemImage.contains("shield") }, nextDef == "default",
+      nextByp == nil, modes.next == nil, modes.selected == nil,
+      [
+        (false, true, false, true, Intent.send), (true, true, false, true, .steer),
+        (true, false, false, true, .queue), (true, true, true, true, .queue),
+        (true, true, false, false, .queue),
+      ].allSatisfy {
+        Intent.resolve(
+          isRunning: $0.0, canSteer: $0.1, hasQueue: $0.2, canQueue: true, prefersSteer: $0.3)
+          == $0.4
+      }, alt(.steer, true) == .queue, alt(.queue, true) == .steer, alt(.queue, false) == nil)
   }
-
   @Test func blockedSendsConfigurationAndNames() {
-    var (run, quote, send, noQ, cfg, nat) = (
-      Samp.running, Samp.idle, Samp.idle, CState(isRunning: true), Samp.codexConfiguration,
-      Samp.running
-    )
+    var (run, quote, send) = (Samp.running, Samp.idle, Samp.idle)
+    var (noQ, cfg, nat) = (CState(isRunning: true), Samp.codexConfiguration, Samp.running)
     (run.queue, run.attachments) = ([], [.init(id: "a", title: "a", kind: .file)])
     let ready = rul(run, "see")
-    (
-      run.attachments[0].state, quote.quotes, send.delivery, noQ.canQueueWhileRunning,
-      noQ.prefersSteer
-    ) = (.uploading(progress: nil), [.init(text: "q")], .sending, false, false)
+    (run.attachments[0].state, quote.quotes, send.delivery) = (
+      .uploading(progress: nil), [.init(text: "q")], .sending
+    )
+    (noQ.canQueueWhileRunning, noQ.prefersSteer) = (false, false)
     let awaiting = rul(noQ, "d")
     noQ.canSteer = true
     let steerOnly = rul(noQ, "d")
@@ -126,54 +116,51 @@ private typealias Tok = ComposerTokens
     (nat.queue, nat.prefersSteer, nat.canSteer, nat.configuration) = (
       [], true, true, Cfg(harness: "codex-native")
     )
-    #expect(
-      ready.intent == .steer && ready.blockedReason(for: .steer) == nil
-        && rul(run, "see").blockedReason(for: .queue) == "Waiting for attachments to upload."
-        && rul(quote, "").sendBlockedReason == nil && rul(send, "n").sendBlockedReason == nil
-        && rul(send, "n", que: false).sendBlockedReason == "Sending"
-        && !DeliveryState.uncertain(message: "x").acceptsSend(canQueue: true)
-        && awaiting.intent == .send && awaiting.blockedReason(for: .queue) != nil
-        && steerOnly.intent == .steer && steerOnly.alternative == nil && cfgOK && minOK
-        && cfg.validated.selectedModelId == nil && cfg.validated.selectedEffort == nil
-        && cfg.harnessChoices.first { $0.id == "agent_pi" }?.unavailableReason != nil
-        && unrouted == ("fast", "fast") && routed.modelTitle == "Smart Routing"
-        && routed.effortTitle == nil && !routed.isModelInherited
-        && Samp.context.summary() == "Codex \u{00B7} Mac Studio \u{00B7} omnigent / auth-refresh"
-        && ExecutionContext().summary() == "Execution context"
-        && ["", " \t", "\u{00A0}"].allSatisfy { spc in
-          rul(nat, spc).sendBlockedReason == "Type a message."
-            && rul(nat, spc + "/goal x").intent == .send
-            && rul(nat, spc + "/goal x").sendBlockedReason == nil
-            && rul(nat, spc + "see /goal").intent == .steer
-            && rul(nat, spc + "see /goal").sendBlockedReason == nil
-        }
-        && [
-          ("Team" as String?, "http://127.0.0.1:6767", "This Mac" as String?, "Team"),
-          (nil, "http://127.0.0.1:6767", "This Mac", "This Mac"),
-          (nil, "http://127.0.0.1:6767", nil, "127.0.0.1:6767"),
-          (nil, "https://omni.example.com:8443/x", "This Mac", "omni.example.com:8443"),
-        ].allSatisfy {
-          ExecutionContext.serverDisplayName(name: $0.0, baseURL: $0.1, loopbackName: $0.2) == $0.3
-        })
+    chk(
+      ready.intent == .steer, ready.blockedReason(for: .steer) == nil,
+      rul(run, "see").blockedReason(for: .queue) == "Waiting for attachments to upload.",
+      rul(quote, "").sendBlockedReason == nil, rul(send, "n").sendBlockedReason == nil,
+      rul(send, "n", que: false).sendBlockedReason == "Sending",
+      !DeliveryState.uncertain(message: "x").acceptsSend(canQueue: true), awaiting.intent == .send,
+      awaiting.blockedReason(for: .queue) != nil, steerOnly.intent == .steer,
+      steerOnly.alternative == nil, cfgOK, minOK, cfg.validated.selectedModelId == nil,
+      cfg.validated.selectedEffort == nil,
+      cfg.harnessChoices.first { $0.id == "agent_pi" }?.unavailableReason != nil,
+      unrouted == ("fast", "fast"), routed.modelTitle == "Smart Routing", routed.effortTitle == nil,
+      !routed.isModelInherited,
+      Samp.context.summary() == "Codex · Mac Studio · omnigent / auth-refresh",
+      ExecutionContext().summary() == "Execution context",
+      ["", " \t", "\u{00A0}"].allSatisfy { spc in
+        rul(nat, spc).sendBlockedReason == "Type a message."
+          && rul(nat, spc + "/goal x").intent == .send
+          && rul(nat, spc + "/goal x").sendBlockedReason == nil
+          && rul(nat, spc + "see /goal").intent == .steer
+          && rul(nat, spc + "see /goal").sendBlockedReason == nil
+      },
+      [
+        ("Team" as String?, "http://127.0.0.1:6767", "This Mac" as String?, "Team"),
+        (nil, "http://127.0.0.1:6767", "This Mac", "This Mac"),
+        (nil, "http://127.0.0.1:6767", nil, "127.0.0.1:6767"),
+        (nil, "https://omni.example.com:8443/x", "This Mac", "omni.example.com:8443"),
+      ].allSatisfy {
+        ExecutionContext.serverDisplayName(name: $0.0, baseURL: $0.1, loopbackName: $0.2) == $0.3
+      })
   }
-
   @Test func completionsCachePerformAndTokens() {
     let cmds = [
       cmd("compact"), cmd("context"), cmd("triage", skill: true), cmd("commit", skill: true),
     ]
-    let (full, mid, paths) = (
-      comp("/", cmds + (0..<12).map { cmd("skill\($0)", skill: true) }),
-      comp("please run /co", cmds), ["src/", "docs/", "README.md", "src/main.swift"]
-    )
+    let full = comp("/", cmds + (0..<12).map { cmd("skill\($0)", skill: true) })
+    let mid = comp("please run /co", cmds)
+    let paths = ["src/", "docs/", "README.md", "src/main.swift"]
     let (root, inside, flt, cache) = (
       comp("see @", [], paths), comp("@src/", [], paths), comp("@src/ma", [], paths),
       ComposerCompletionCache()
     )
-    var (shared, mntOnly, sent, queued) = (
-      CState(
-        slashCommands: [cmd("help"), cmd("context")],
-        mentionCandidates: ["Sources/App.swift", "Sources/"]), CState(), 0, 0
-    )
+    var shared = CState(
+      slashCommands: [cmd("help"), cmd("context")],
+      mentionCandidates: ["Sources/App.swift", "Sources/"])
+    var (mntOnly, sent, queued) = (CState(), 0, 0)
     (shared.slashCommandsNote, shared.mentionsNote, mntOnly.mentions) = (
       "Skills load", "File search failed", ["Sources/App.swift"]
     )
@@ -194,45 +181,42 @@ private typealias Tok = ComposerTokens
       acts.perform(itn, rules: rul(state, txt))
     }
     func run(_ itn: Intent, _ txt: String) -> Bool { run(itn, CState(), txt) }
-    #expect(
+    chk(
       full.items.count == 16 && full.items.first?.section == "Commands"
-        && full.items[2].section == "Skills" && full.items[2].title == "/triage"
-        && full.items.count { $0.section != nil } == 2 && mid.items.map(\.title) == ["/commit"]
-        && mid.applying(mid.items[0]) == "please run /commit "
-        && comp("a /usr/bin", cmds).items.isEmpty && comp("/co ", cmds).items.isEmpty
-        && comp("/co", cmds).items.count == 3 && root.mentionFolder?.isEmpty == true
-        && root.items.map(\.title) == paths && root.items[0].isFolder
-        && root.applying(root.items[0]) == "see @src/" && root.removingToken() == "see "
-        && inside.mentionFolder == "src" && inside.items.map(\.title) == ["src/main.swift"]
-        && flt.applying(flt.items[0]) == "@src/main.swift "
-        && comp("@", [], (0..<80).map { "f\($0).txt" }).items.count == Comps.mentionLimit
-        && hit("/", [cmd("first")]) == ["/first"] && hit("/").isEmpty
-        && hit("@", [], ["a.swift"]) == ["a.swift"] && hit("@", [], ["b.swift"]) == ["b.swift"]
-        && off("/").count == 2 && off("/", "/").isEmpty && off("/c", "/") == ["/context"]
-        && Comps.note(draft: "/", state: shared) == "Skills load"
-        && Comps.failedMentionNote(draft: "@zzz", dismissed: nil, state: shared)
-          == "File search failed"
-        && Comps.failedMentionNote(draft: "@zzz", dismissed: "@zzz", state: shared) == nil
-        && !run(.send, " ") && run(.send, "hi") && run(.send, mntOnly, "")
-        && run(.queue, CState(isRunning: true), "n") && sent == 2 && queued == 1
-        && ([
-          ("/review x", false, [], [tok(.command, 0..<7)]),
-          ("/REVIEW x", false, [], [tok(.command, 0..<7)]), ("/Deploy-notes", false, [], []),
-          ("hi /review", false, [], []), ("!git status", false, [], []),
-          ("$lint src", false, [], [tok(.command, 0..<5)]),
-          ("!git status", true, [], [tok(.shell, 0..<1)]),
-          (
-            "/review @src/app.swift:3-9, and @README.md.", false, mPaths,
-            [tok(.command, 0..<7), tok(.mention, 8..<26), tok(.mention, 32..<42)]
-          ), ("x@README.md", false, mPaths, []), ("@README.mdx", false, mPaths, []),
-        ] as [(String, Bool, [String], [Tok.Token])]).allSatisfy {
-          Tok(draft: $0.0, source: .init(commands: tokCmds, isShell: $0.1, mentions: $0.2)).tokens
-            == $0.3
-        })
+        && full.items[2].section == "Skills" && full.items[2].title == "/triage",
+      full.items.count { $0.section != nil } == 2,
+      mid.items.map(\.title) == ["/commit"] && mid.applying(mid.items[0]) == "please run /commit ",
+      comp("a /usr/bin", cmds).items.isEmpty, comp("/co ", cmds).items.isEmpty,
+      comp("/co", cmds).items.count == 3, root.mentionFolder?.isEmpty == true,
+      root.items.map(\.title) == paths && root.items[0].isFolder
+        && root.applying(root.items[0]) == "see @src/", root.removingToken() == "see ",
+      inside.mentionFolder == "src", inside.items.map(\.title) == ["src/main.swift"],
+      !flt.items.isEmpty && flt.applying(flt.items[0]) == "@src/main.swift ",
+      comp("@", [], (0..<80).map { "f\($0).txt" }).items.count == Comps.mentionLimit,
+      hit("/", [cmd("first")]) == ["/first"], hit("/").isEmpty,
+      hit("@", [], ["a.swift"]) == ["a.swift"], hit("@", [], ["b.swift"]) == ["b.swift"],
+      off("/").count == 2, off("/", "/").isEmpty, off("/c", "/") == ["/context"],
+      Comps.note(draft: "/", state: shared) == "Skills load",
+      Comps.failedMentionNote(draft: "@zzz", dismissed: nil, state: shared) == "File search failed",
+      Comps.failedMentionNote(draft: "@zzz", dismissed: "@zzz", state: shared) == nil,
+      !run(.send, " "), run(.send, "hi"), run(.send, mntOnly, ""),
+      run(.queue, CState(isRunning: true), "n"), sent == 2, queued == 1,
+      ([
+        ("/review x", false, [], [tok(.command, 0..<7)]),
+        ("/REVIEW x", false, [], [tok(.command, 0..<7)]), ("/Deploy-notes", false, [], []),
+        ("hi /review", false, [], []), ("!git status", false, [], []),
+        ("$lint src", false, [], [tok(.command, 0..<5)]),
+        ("!git status", true, [], [tok(.shell, 0..<1)]),
+        (
+          "/review @src/app.swift:3-9, and @README.md.", false, mPaths,
+          [tok(.command, 0..<7), tok(.mention, 8..<26), tok(.mention, 32..<42)]
+        ), ("x@README.md", false, mPaths, []), ("@README.mdx", false, mPaths, []),
+      ] as [(String, Bool, [String], [Tok.Token])]).allSatisfy {
+        Tok(draft: $0.0, source: .init(commands: tokCmds, isShell: $0.1, mentions: $0.2)).tokens
+          == $0.3
+      })
   }
-
   @Observable fileprivate final class DraftModel { var text = "" }
-
   @Test func draftRecallCreatorsAndHarnessMenus() throws {
     let model = DraftModel()
     let changes = Mutex(0)
@@ -242,9 +226,7 @@ private typealias Tok = ComposerTokens
       changes.withLock { $0 += 1 }
     }
     model.text = "typed"
-    let (binding, pasted) = (
-      draft.binding, String(repeating: "Cafe\u{301} ☕️\r\n👩‍💻\t確認\n", count: 64)
-    )
+    let (binding, pasted) = (draft.binding, rep("Cafe\u{301} ☕️\r\n👩‍💻\t確認\n", 64))
     let typedVal = binding.wrappedValue
     binding.wrappedValue = "edited"
     let storage = NSMutableAttributedString(string: pasted)
@@ -284,41 +266,39 @@ private typealias Tok = ComposerTokens
       configuration: Cfg(
         modelOptions: [.init(id: "m", supportedReasoningEfforts: ["low", "high"])],
         selectedModelId: "m", selectedEffort: "high"), approvalModes: Samp.codexModes())
-    let menus = try #require(SessionHarnessMenus(state: state, actions: acts))
+    let menus = try req(SessionHarnessMenus(state: state, actions: acts))
     menus.configuration?.actions.selectModel?(nil)
     menus.configuration?.actions.selectEffort?("low")
     menus.approval?.choose("approve-for-me")
     state.approvalModes = Samp.claudeModes()
     state.configuration?.smartRouting = .enabled
-    let next = try #require(SessionHarnessMenus(state: state, actions: acts))
+    let next = try req(SessionHarnessMenus(state: state, actions: acts))
     next.approval?.choose("acceptEdits")
     state.isReadOnly = true
     let roMenus = SessionHarnessMenus(state: state, actions: acts)
     (state.isReadOnly, state.availability) = (false, .unavailable(reason: "x"))
     let hasT = ComposerDraftText.hasText
-    #expect(
-      recallOK
-        && [
-          ("claude-opus-4", nil as String?, "anthropic"),
-          ("us.anthropic.claude-sonnet", nil, "anthropic"),
-          ("databricks-kimi-k2", nil, "moonshotai"), ("openrouter/meta-llama/llama-3", nil, "meta"),
-          ("o3-mini", nil, "openai"), ("house-model", "Gemini 2.5", "google"),
-        ].allSatisfy { ModelCreator.of(id: $0.0, model: nil, displayName: $0.1).id == $0.2 }
-        && changes.withLock { $0 } == 0 && typedVal == "typed" && model.text == "edited"
-        && !hasT("") && !hasT(" \n\t") && hasT(" a ") && snap.isContiguousUTF8
-        && snap.utf8.elementsEqual(pasted.utf8) && recall.isBrowsing("third")
-        && !recall.isBrowsing("third, edited")
-        && recall.newer(draft: "third, edited", prompts: prompts) == nil
-        && recall.older(draft: "third, edited", prompts: prompts) == nil && firstNext == "a"
-        && midCycle == ("b", "high") && cycle.nextEffort == "low"
-        && Cfg(modelOptions: [.init(id: "only")]).nextModelID == nil
-        && ModelCreator.groups(long.map { ModelOption(id: $0) }).map(\.creator.id) == [
-          "anthropic", "openai", "google", "other",
-        ] && menus.offersModel && menus.offersEffort && next.offersModel && !next.offersEffort
-        && sels == ["defM", "low", "approve-for-me", "acceptEdits"] && roMenus == nil
-        && SessionHarnessMenus(state: state, actions: acts) == nil)
+    chk(
+      recallOK,
+      [
+        ("claude-opus-4", nil as String?, "anthropic"),
+        ("us.anthropic.claude-sonnet", nil, "anthropic"), ("databricks-kimi-k2", nil, "moonshotai"),
+        ("openrouter/meta-llama/llama-3", nil, "meta"), ("o3-mini", nil, "openai"),
+        ("house-model", "Gemini 2.5", "google"),
+      ].allSatisfy { ModelCreator.of(id: $0.0, model: nil, displayName: $0.1).id == $0.2 },
+      changes.withLock { $0 } == 0, typedVal == "typed", model.text == "edited", !hasT(""),
+      !hasT(" \n\t"), hasT(" a "), snap.isContiguousUTF8, snap.utf8.elementsEqual(pasted.utf8),
+      recall.isBrowsing("third"), !recall.isBrowsing("third, edited"),
+      recall.newer(draft: "third, edited", prompts: prompts) == nil,
+      recall.older(draft: "third, edited", prompts: prompts) == nil, firstNext == "a",
+      midCycle == ("b", "high"), cycle.nextEffort == "low",
+      Cfg(modelOptions: [.init(id: "only")]).nextModelID == nil,
+      ModelCreator.groups(long.map { ModelOption(id: $0) }).map(\.creator.id) == [
+        "anthropic", "openai", "google", "other",
+      ], menus.offersModel, menus.offersEffort, next.offersModel, !next.offersEffort,
+      sels == ["defM", "low", "approve-for-me", "acceptEdits"], roMenus == nil,
+      SessionHarnessMenus(state: state, actions: acts) == nil)
   }
-
   @Test func livenessIndicatorsAndHostMove() {
     typealias Sig = SessionLiveness.Signals
     func drv(
@@ -346,69 +326,55 @@ private typealias Tok = ComposerTokens
       chd("a", .working), chd("b", .needsYou), chd("c", .launching), chd("d", .disconnected),
       chd("e", .failed),
     ])
-    let (hosts, online) = (
-      [hst("old", false), hst("here"), hst("lab")], [hst("old"), hst("here"), hst("lab")]
-    )
-    let (swK, resK) = (
-      HostMoveKind.switchHost(currentHostID: "old"),
-      HostMoveKind.resume(preferredHostID: "lab", workspace: nil)
-    )
+    let hosts = [hst("old", false), hst("here"), hst("lab")]
+    let online = [hst("old"), hst("here"), hst("lab")]
+    let swK = HostMoveKind.switchHost(currentHostID: "old")
+    let resK = HostMoveKind.resume(preferredHostID: "lab", workspace: nil)
     let withSbx = online + [.sandbox("modal", name: "Modal")]
-    let (sbxTgt, resTgt) = (
-      Rules.targets(withSbx, kind: swK, stranded: false),
-      Rules.targets(withSbx, kind: resK, stranded: false)
-    )
-    let (opened, gone) = (
-      ErrorSignInActions.display(.opened(code: "ABCD-1234"), previousCode: nil),
-      ErrorSignInActions.display(.notPending, previousCode: "ABCD-1234")
-    )
+    let sbxTgt = Rules.targets(withSbx, kind: swK, stranded: false)
+    let resTgt = Rules.targets(withSbx, kind: resK, stranded: false)
+    let opened = ErrorSignInActions.display(.opened(code: "ABCD-1234"), previousCode: nil)
+    let gone = ErrorSignInActions.display(.notPending, previousCode: "ABCD-1234")
     let noHost = Sig(runnerOnline: false, hostOnline: nil, hostID: nil)
-    #expect(
-      drv(Sig(runnerOnline: true, hostOnline: false, hostID: "h")) == .online
-        && drv { $0.hostResumable = true } == .asleep
-        && drv { ($0.hostResumable, $0.isTurnActive) = (true, true) } == .starting
-        && drv(Sig(runnerOnline: nil, hostOnline: false, hostID: "h"))
-          == .hostOffline(isOwner: true)
-        && drv { $0.isOwner = false } == .hostOffline(isOwner: false) && drv(noHost) == .stranded
-        && drv(noHost) { $0.isSubagent = true } == .asleep
-        && ntc(.hostOffline(isOwner: true), "http://127.0.0.1:6767")
-          == "omnigent host \\\n  --server http://127.0.0.1:6767"
-        && ntc(.stranded, "https://a.b/x y", "codex-native-ui", "codex-native")
-          == "omnigent codex \\\n  --resume s1 \\\n  --server 'https://a.b/x y'"
-        && ind.subagentSummary
-          == "5 sub-agents: 2 active, 1 awaiting input, 1 disconnected, 1 needs attention"
-        && ind.subagentAlert == .failed
-        && ComposerTaskIndicators(subagents: [chd("a", .needsYou)]).subagentAlert == .needsYou
-        && ComposerTaskIndicators(subagents: [chd("a", .working)]).subagentAlert == nil
-        && ComposerTaskIndicators().isEmpty
-        && ComposerGoal.usage(tokensUsed: 1_200, tokenBudget: 40_000, seconds: 125)
-          == "1,200 / 40,000 tokens \u{00B7} 2 min"
-        && Rules.targets(online, kind: swK, stranded: false).map(\.id) == ["here", "lab"]
-        && Rules.targets(online, kind: swK, stranded: true).map(\.id) == ["old", "here", "lab"]
-        && Rules.defaultHost(Rules.targets(hosts, kind: swK, stranded: false), kind: swK) == "here"
-        && sbxTgt.map(\.id) == ["__sandbox__:modal", "here", "lab"]
-        && Rules.defaultHost(sbxTgt, kind: swK) == "here"
-        && resTgt.map(\.id) == ["old", "here", "lab"]
-        && Rules.defaultHost(resTgt, kind: resK) == "lab" && opened.0 == "ABCD-1234"
-        && opened.1 == nil && gone.0 == nil && gone.1?.hasPrefix("No sign-in is pending") == true
-        && [
-          (" /work/app/ ", nil as String?, "/work/app" as String?),
-          ("~/src", "/Users/me/", "/Users/me/src"), ("~/src", nil, nil), ("src", "/Users/me", nil),
-        ].allSatisfy { Rules.resolvedWorkspace($0.0, home: $0.1) == $0.2 })
+    chk(
+      drv(Sig(runnerOnline: true, hostOnline: false, hostID: "h")) == .online,
+      drv { $0.hostResumable = true } == .asleep,
+      drv { ($0.hostResumable, $0.isTurnActive) = (true, true) } == .starting,
+      drv(Sig(runnerOnline: nil, hostOnline: false, hostID: "h")) == .hostOffline(isOwner: true),
+      drv { $0.isOwner = false } == .hostOffline(isOwner: false), drv(noHost) == .stranded,
+      drv(noHost) { $0.isSubagent = true } == .asleep,
+      ntc(.hostOffline(isOwner: true), "http://127.0.0.1:6767")
+        == "omnigent host \\\n  --server http://127.0.0.1:6767",
+      ntc(.stranded, "https://a.b/x y", "codex-native-ui", "codex-native")
+        == "omnigent codex \\\n  --resume s1 \\\n  --server 'https://a.b/x y'",
+      ind.subagentSummary
+        == "5 sub-agents: 2 active, 1 awaiting input, 1 disconnected, 1 needs attention",
+      ind.subagentAlert == .failed,
+      ComposerTaskIndicators(subagents: [chd("a", .needsYou)]).subagentAlert == .needsYou,
+      ComposerTaskIndicators(subagents: [chd("a", .working)]).subagentAlert == nil,
+      ComposerTaskIndicators().isEmpty,
+      ComposerGoal.usage(tokensUsed: 1_200, tokenBudget: 40_000, seconds: 125)
+        == "1,200 / 40,000 tokens · 2 min",
+      Rules.targets(online, kind: swK, stranded: false).map(\.id) == ["here", "lab"],
+      Rules.targets(online, kind: swK, stranded: true).map(\.id) == ["old", "here", "lab"],
+      Rules.defaultHost(Rules.targets(hosts, kind: swK, stranded: false), kind: swK) == "here",
+      sbxTgt.map(\.id) == ["__sandbox__:modal", "here", "lab"],
+      Rules.defaultHost(sbxTgt, kind: swK) == "here", resTgt.map(\.id) == ["old", "here", "lab"],
+      Rules.defaultHost(resTgt, kind: resK) == "lab", opened.0 == "ABCD-1234", opened.1 == nil,
+      gone.0 == nil, gone.1?.hasPrefix("No sign-in is pending") == true,
+      [
+        (" /work/app/ ", nil as String?, "/work/app" as String?),
+        ("~/src", "/Users/me/", "/Users/me/src"), ("~/src", nil, nil), ("src", "/Users/me", nil),
+      ].allSatisfy { Rules.resolvedWorkspace($0.0, home: $0.1) == $0.2 })
   }
-
   @Test func attachmentsAndPastedImages() async throws {
     let bytes = Data([1, 2, 3])
     var (reads, failed) = ([] as [String], 0)
-    let previews = AttachmentPreviews {
-      reads.append($0)
-      return bytes
-    }
+    let previews = AttachmentPreviews { id in also({ reads.append(id) }, bytes) }
     async let first = previews.data(for: "f1")
     async let second = previews.data(for: "f1")
     let (dat1, dat2) = try await (first, second)
-    _ = try await previews.data(for: "f1")
-    previews.invalidate()
+    _ = (try await previews.data(for: "f1"), previews.invalidate())
     await #expect(throws: CancellationError.self) { try await previews.data(for: "f1") }
     struct Offline: Error {}
     let failing = AttachmentPreviews { _ in
@@ -416,14 +382,12 @@ private typealias Tok = ComposerTokens
       throw Offline()
     }
     for _ in 0..<2 { await #expect(throws: Offline.self) { try await failing.data(for: "f1") } }
-    let (sig, pixel) = (
-      Data([0x89, 0x50, 0x4E, 0x47]),
-      try #require(
-        Data(
-          base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
-        ))
-    )
+    let sig = Data([0x89, 0x50, 0x4E, 0x47])
+    let pixel = try req(
+      Data(
+        base64Encoded:
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+      ))
     func enc(_ type: UTType) -> Data? {
       guard let src = CGImageSourceCreateWithData(pixel as CFData, nil),
         let img = CGImageSourceCreateImageAtIndex(src, 0, nil)
@@ -437,21 +401,21 @@ private typealias Tok = ComposerTokens
     func att(
       _ id: String, _ kind: AttachmentKind = .image, _ ref: String? = nil, _ emb: Bool = false
     ) -> Attachment { Attachment(id: id, kind: kind, title: id, reference: ref, isEmbedded: emb) }
-    let png = try #require(enc(.png))
+    let png = try req(enc(.png))
     let kept = try PastedImage.normalized(png, type: .png)
-    #expect(
-      dat1 == bytes && dat2 == bytes && reads == ["f1"] && failed == 2
-        && [
-          (att("a", .image, "f1"), "f1" as String?), (att("b", .image, nil, true), nil),
-          (att("d", .image, "message-image/msg_a/2", true), "message-image/msg_a/2"),
-          (att("c", .file, "f2"), nil),
-        ].allSatisfy { $0.0.previewableImage == $0.1 }
-        && PastedImage.readingOrder([.tiff, .plainText, .jpeg, .heic, .png]) == [
-          .jpeg, .png, .tiff, .heic,
-        ] && kept.data == png && kept.type == .png)
+    chk(
+      dat1 == bytes, dat2 == bytes, reads == ["f1"], failed == 2,
+      [
+        (att("a", .image, "f1"), "f1" as String?), (att("b", .image, nil, true), nil),
+        (att("d", .image, "message-image/msg_a/2", true), "message-image/msg_a/2"),
+        (att("c", .file, "f2"), nil),
+      ].allSatisfy { $0.0.previewableImage == $0.1 },
+      PastedImage.readingOrder([.tiff, .plainText, .jpeg, .heic, .png]) == [
+        .jpeg, .png, .tiff, .heic,
+      ], kept.data == png, kept.type == .png)
     for type in [UTType.tiff, .heic] {
-      let conv = try PastedImage.normalized(try #require(enc(type)), type: type)
-      #expect(conv.type == .png && conv.data.prefix(4) == sig)
+      let conv = try PastedImage.normalized(req(enc(type)), type: type)
+      chk(conv.type == .png, conv.data.prefix(4) == sig)
     }
     #expect(throws: PastedImage.ConversionError.self) {
       try PastedImage.normalized(Data("bad".utf8), type: .tiff)
@@ -470,7 +434,7 @@ private typealias Tok = ComposerTokens
       }
       return item
     }
-    let tiff = try #require(enc(.tiff))
+    let tiff = try req(enc(.tiff))
     guard
       case .data(let data, let name, let type) = try await ItemProviderLoader.load(
         prov([.png, .tiff], fail: [.png]) { _ in tiff }, index: 0)
@@ -478,15 +442,14 @@ private typealias Tok = ComposerTokens
       Issue.record("expected image data")
       return
     }
-    #expect(type == .png && name == "Pasted item 1.png" && data.prefix(4) == sig)
+    chk(type == .png, name == "Pasted item 1.png", data.prefix(4) == sig)
     do {
       _ = try await ItemProviderLoader.load(
         prov([.png, .jpeg], fail: [.png, .jpeg]) { _ in Data() }, index: 2)
       Issue.record("expected failure")
     } catch {
-      #expect(
-        error.localizedDescription.hasPrefix("Pasted item 3 could not be read as an image")
-          && error.localizedDescription.components(separatedBy: ";").count == 3)
+      chk(error.localizedDescription.hasPrefix("Pasted item 3 could not be read as an image"))
+      chk(error.localizedDescription.components(separatedBy: ";").count == 3)
     }
   }
 }

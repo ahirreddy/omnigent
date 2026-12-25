@@ -261,23 +261,31 @@ public final class TerminalSurfaceController {
     let cellPx = Double(unsafe ghostty_surface_size(surf).cell_height_px)
     guard cellPx > 0 else { return false }
     let deltaPx = -Double(deltaPointsY) * Double(max(1, scale))
-    for _ in 0..<2 {
-      var sb = ghostty_surface_scrollbar_s()
-      guard unsafe ghostty_surface_scrollbar(surf, &sb) else { return false }
+    var sb = ghostty_surface_scrollbar_s()
+    guard unsafe ghostty_surface_scrollbar(surf, &sb) else { return false }
+    for _ in 0..<6 {
       let maxRow = sb.total > sb.len ? sb.total - sb.len : 0
       guard maxRow > 0 else {
         (smoothRow, smoothPixelOffset, smoothRevision) = (sb.offset, 0, sb.row_space_revision)
         return true
       }
-      let currentPixel = (sb.offset == smoothRow && sb.row_space_revision == smoothRevision) ? Double(smoothPixelOffset) : 0
+      // Keep the fractional offset across output ticks while the viewport row has not moved.
+      let currentPixel = (sb.offset == smoothRow && sb.offset < maxRow) ? Double(smoothPixelOffset) : 0
       let clamped = min(max(0, Double(sb.offset) * cellPx + currentPixel + deltaPx), Double(maxRow) * cellPx)
       let nextRow = min(maxRow, UInt64(floor(clamped / cellPx)))
       let nextPixel = nextRow == maxRow ? Float(0) : Float(clamped - Double(nextRow) * cellPx)
       var updated = ghostty_surface_scrollbar_s()
       if unsafe ghostty_surface_scroll_to_row_pixel_if_revision(surf, nextRow, nextPixel, sb.row_space_revision, &updated) {
-        (smoothRow, smoothPixelOffset, smoothRevision) = (updated.offset, nextPixel, updated.row_space_revision)
+        let updatedMax = updated.total > updated.len ? updated.total - updated.len : 0
+        let appliedPixel = updated.offset >= updatedMax ? Float(0) : nextPixel
+        (smoothRow, smoothPixelOffset, smoothRevision) = (updated.offset, appliedPixel, updated.row_space_revision)
         view.requestRender()
         return true
+      }
+      if updated.total > 0 || updated.row_space_revision != sb.row_space_revision {
+        sb = updated
+      } else if !(unsafe ghostty_surface_scrollbar(surf, &sb)) {
+        return false
       }
     }
     return true
@@ -285,9 +293,8 @@ public final class TerminalSurfaceController {
   func activeSmoothScrollOffsetPoints(scale: CGFloat) -> CGFloat {
     guard smoothPixelOffset != 0, let surf = unsafe surface else { return 0 }
     var sb = ghostty_surface_scrollbar_s()
-    guard unsafe ghostty_surface_scrollbar(surf, &sb),
-      sb.offset == smoothRow && sb.row_space_revision == smoothRevision
-    else {
+    let maxRow = (unsafe ghostty_surface_scrollbar(surf, &sb)) && sb.total > sb.len ? sb.total - sb.len : 0
+    guard maxRow > 0, sb.offset == smoothRow, sb.offset < maxRow else {
       smoothPixelOffset = 0
       return 0
     }

@@ -57,11 +57,11 @@ extension SessionPanelStore {
   static let commentDestinationKey = "omnigent.pullRequestCommentDestination"
   /// The open pull request's view.
   public var changesView: PullRequestChangesTabState {
-    openPullRequest.flatMap { changesViews[$0] } ?? PullRequestChangesTabState()
+    openPullRequest.flatMap { changesViews[$0] } ?? .init()
   }
   func updateChangesView(_ change: (inout PullRequestChangesTabState) -> Void) {
     guard let url = openPullRequest else { return }
-    var view = changesViews[url] ?? PullRequestChangesTabState()
+    var view = changesViews[url] ?? .init()
     change(&view)
     if changesViews[url] != view { changesViews[url] = view }
   }
@@ -127,8 +127,9 @@ extension SessionPanelStore {
   private var viewedKey:
     (scope: PullRequestViewedScope, identity: PullRequestViewedIdentity, head: String)?
   {
-    guard let scope = viewedScope?(), let identity = viewedIdentity, let head = renderedHead
-    else { return nil }
+    guard let scope = viewedScope?(), let identity = viewedIdentity, let head = renderedHead else {
+      return nil
+    }
     return (scope, identity, head)
   }
   /// Whether viewed marks can be read and set now.
@@ -143,7 +144,7 @@ extension SessionPanelStore {
   public var viewedState: PullRequestViewedState {
     viewedKey.map {
       viewedMarks.state($0.scope, $0.identity, fingerprint: fingerprint(head: $0.head))
-    } ?? PullRequestViewedState()
+    } ?? .init()
   }
   /// Marks a file viewed (collapsing it) or not.
   public func toggleViewed(_ path: String) {
@@ -165,9 +166,8 @@ extension SessionPanelStore {
       view.markCollapsed = viewed.filter {
         !view.collapsed.contains($0) || view.markCollapsed.contains($0)
       }
-      (view.collapsed, view.seededHead) = (
-        view.collapsed.subtracting(view.markCollapsed).union(viewed), head
-      )
+      view.collapsed = view.collapsed.subtracting(view.markCollapsed).union(viewed)
+      view.seededHead = head
     }
   }
   /// Hides the "lost their viewed marks" notice for the rendered head.
@@ -197,9 +197,7 @@ extension SessionPanelStore {
   public func toggleAllCollapsed(_ paths: [String]) {
     setCollapsed(paths, collapsed: !paths.allSatisfy { isCollapsed($0) })
   }
-  private func updateCommitScope(
-    _ change: (inout PullRequestChangesTabState, String?) -> Void
-  ) {
+  private func updateCommitScope(_ change: (inout PullRequestChangesTabState, String?) -> Void) {
     let key = patchKey
     updateChangesView { view in
       if let key, view.commitKey != key {
@@ -302,10 +300,9 @@ extension SessionPanelStore {
           previousPath: listedFiles.first { $0.path == path }?.renamedFrom,
           baseSha: pullRequest.baseSha, headSha: head)
         guard openPullRequest == url, filesHead == head else { return }
-        (state.text, state.isLoading) = (
-          DiffContextText(
-            lines: DiffContextState.lines(of: contents.after ?? contents.before ?? "")), false
-        )
+        state.text = DiffContextText(
+          lines: DiffContextState.lines(of: contents.after ?? contents.before ?? ""))
+        state.isLoading = false
         fileContext[path] = state
       } catch {
         if openPullRequest == url {
@@ -319,8 +316,7 @@ extension SessionPanelStore {
     let refreshed =
       gap.count == nil
       ? DiffContext.gaps(
-        listedFiles.first { $0.path == path }?.diff ?? OmnigentWorkspaceUI.FileDiff.empty,
-        lineCount: state.text?.lines.count
+        listedFiles.first { $0.path == path }?.diff ?? .empty, lineCount: state.text?.lines.count
       ).first { $0.index == gap.index } ?? gap : gap
     fileContext[path] = state.expanding(refreshed, expansion)
   }
@@ -355,8 +351,7 @@ extension SessionPanelStore {
   /// The query's matches in the visible files, and in the files the filters hide.
   public var findResults: (visible: DiffFindResult, hidden: DiffFindResult) {
     let view = changesView
-    guard view.find.isOpen, changesMode != .commits
-    else { return (DiffFindResult(), DiffFindResult()) }
+    guard view.find.isOpen, changesMode != .commits else { return (.init(), .init()) }
     let (visible, shown) = (visibleFiles, Set(visibleFiles.map(\.path)))
     let search: ([StackedDiffFile]) -> DiffFindResult = {
       DiffFind.matches(
@@ -417,14 +412,14 @@ extension SessionPanelStore {
   }
   /// The preceding provider-ordered stack member, when the order and both revisions are known.
   public var stackDiffBasis: PullRequestStackDiffBasis? {
-    guard servesPullRequestMethod("ComparePullRequestRange"), let scope = stackScope,
-      let pullRequest = detail.value?.pullRequest, pullRequest.url == openPullRequest,
-      let head = pullRequest.headSha, !head.isEmpty, let base = pullRequest.baseSha, !base.isEmpty,
-      case .loaded(let stack?) = pullRequestStack, stack.native, !stack.partial,
-      let index = stack.members.firstIndex(where: { $0.url == pullRequest.url }), index > 0,
-      stack.members[index].headSha == head, let parentHead = stack.members[index - 1].headSha
+    guard serves("ComparePullRequestRange"), let scope = stackScope, let pullRequest = currentPR,
+      pullRequest.url == openPullRequest, let head = pullRequest.headSha, !head.isEmpty,
+      let base = pullRequest.baseSha, !base.isEmpty, case .loaded(let stack?) = pullRequestStack,
+      stack.native, !stack.partial,
+      let idx = stack.members.firstIndex(where: { $0.url == pullRequest.url }), idx > 0,
+      stack.members[idx].headSha == head, let parentHead = stack.members[idx - 1].headSha
     else { return nil }
-    let parent = stack.members[index - 1]
+    let parent = stack.members[idx - 1]
     let baseIsParent =
       pullRequest.baseRef != nil && pullRequest.baseRef == parent.head
       && parent.headRepository != nil
@@ -436,8 +431,8 @@ extension SessionPanelStore {
   }
   private static let stackChoicesKey = "omnigent.pullRequest.stackDiffBases.v1"
   private var stackChoiceKey: String? {
-    guard let viewer = viewedScope?(), let pullRequest = openPullRequest else { return nil }
-    return PullRequestWriteHolds.key(scope: viewer, sessionID: "", url: pullRequest)
+    guard let viewer = viewedScope?(), let url = openPullRequest else { return nil }
+    return PullRequestWriteHolds.key(scope: viewer, sessionID: "", url: url)
   }
   /// The saved choice on this device, scoped to the signed-in viewer and PR.
   public var stackDiffChoice: PullRequestStackDiffChoice {
@@ -470,10 +465,10 @@ extension SessionPanelStore {
   }
   /// A previous comparison for this PR was invalidated by a revision or stack edit.
   public var staleStackDiff: Bool {
-    guard let wanted = desiredStackDiff, wanted.parentOpen, let previous = comparedStackBasis,
-      wanted.scope == previous.scope
+    guard let wanted = desiredStackDiff, wanted.parentOpen, let prev = comparedStackBasis,
+      wanted.scope == prev.scope
     else { return false }
-    return wanted != previous && comparedStackPatch.value != nil
+    return wanted != prev && comparedStackPatch.value != nil
   }
   /// The read-only diff to display. A failed comparison falls back to the ordinary PR diff.
   public var activeStackPatch: CreationLoad<PullRequestFiles>? {
@@ -490,12 +485,12 @@ extension SessionPanelStore {
     let parent = "#\(basis.parentNumber)"
     if !basis.parentOpen { return "\(parent) was closed. Showing all changes." }
     guard comparedStackBasis == basis,
-      let message = comparedStackPatch.error?.message ?? comparedStackPatch.value?.unavailable
+      let msg = comparedStackPatch.error?.message ?? comparedStackPatch.value?.unavailable
     else { return nil }
-    if message.localizedCaseInsensitiveContains("not part of the selected pull request") {
+    if msg.localizedCaseInsensitiveContains("not part of the selected pull request") {
       return "\(parent) changed after this PR was pushed. Showing all changes."
     }
-    if message.localizedCaseInsensitiveContains("pull request changed") {
+    if msg.localizedCaseInsensitiveContains("pull request changed") {
       return "This stack changed since it was compared. Reload to compare the new revision."
     }
     return "Couldn’t compare this PR with \(parent). Showing all changes."
@@ -510,8 +505,7 @@ extension SessionPanelStore {
     if !reload, staleStackDiff || comparedStackBasis == basis && comparedStackPatch != .idle {
       return
     }
-    comparingStackGeneration += 1
-    let generation = comparingStackGeneration
+    let gen = bump(\.comparingStackGeneration)
     (comparedStackBasis, comparedStackPatch) = (basis, .loading)
     let result: CreationLoad<PullRequestFiles> = await .fetch {
       let patch = try await core.pullRequestCompareDiff(
@@ -521,7 +515,7 @@ extension SessionPanelStore {
       }
       return try PullRequestFiles.parse(patch)
     }
-    guard generation == comparingStackGeneration, comparedStackBasis == basis else { return }
+    guard gen == comparingStackGeneration, comparedStackBasis == basis else { return }
     guard desiredStackDiff == basis else {
       (comparedStackBasis, comparedStackPatch) = (nil, .idle)
       return
@@ -547,17 +541,12 @@ nonisolated public enum PullRequestStackDiffChoice: String, CaseIterable, Sendab
 }
 /// The exact provider revision on which a previous-member comparison depends.
 nonisolated public struct PullRequestStackDiffBasis: Equatable, Hashable, Sendable {
-  let scope: String
-  let url: String
-  let head: String
-  let base: String
-  let body: String
+  let scope, url, head, base, body: String
   /// Repository and commit of the previous pull request's head.
   public let parentRepository: String?
   /// The previous member’s commit.
   public let parentHead: String
   /// The pull request shown in the base menu.
   public let parentNumber: UInt64
-  let parentOpen: Bool
-  let baseIsParent: Bool
+  let parentOpen, baseIsParent: Bool
 }

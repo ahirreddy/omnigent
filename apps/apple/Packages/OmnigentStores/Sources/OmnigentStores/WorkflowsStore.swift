@@ -68,22 +68,28 @@ public import OmnigentCoreFFI
     (owned, ownedCursor, shared, sharedCursor) = (.idle, nil, .idle, nil)
     (details, busyIDs, actionError, planErrors) = ([:], [], nil, [:])
     (sourcePositions, requestedWorkflowID, runs, runCursors) = ([:], nil, [:], [:])
-    (moreDescendants, descendantCursors, stoppingRuns, sessionRuns, grants) = (
-      [:], [:], [], [:], [:]
-    )
+    (moreDescendants, descendantCursors, stoppingRuns) = ([:], [:], [])
+    (sessionRuns, grants) = ([:], [:])
   }
   /// The caller's workflow or one shared with them, from the lists.
   public func listed(_ id: String) -> SavedWorkflow? {
     owned.value?.first { $0.id == id } ?? shared.value?.first { $0.id == id }
   }
   private var ownedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
-    PagedSlot(
+    .init(
       items: \.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned, error: \.actionError)
   }
   private var sharedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
-    PagedSlot(
+    .init(
       items: \.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared, error: \.actionError)
   }
+  private func loadWorkflows(
+    _ slot: PagedSlot<WorkflowsStore, SavedWorkflow>, _ fetch: (Core) async throws -> WorkflowPage
+  ) async { await loadPage(slot, items: \.workflows, cursor: \.nextCursor, fetch) }
+  private func loadMoreWorkflows(
+    _ slot: PagedSlot<WorkflowsStore, SavedWorkflow>,
+    _ fetch: (Core, String) async throws -> WorkflowPage
+  ) async { await loadMore(slot, id: \.id, items: \.workflows, cursor: \.nextCursor, fetch) }
   /// Reads the first page of the caller's workflows and.
   public func loadLists(sharing: Bool) async {
     await loadOwned()
@@ -91,37 +97,27 @@ public import OmnigentCoreFFI
   }
   /// Reads the first page of the caller's workflows.
   public func loadOwned() async {
-    await loadFirstPage(ownedSlot, items: \.workflows, cursor: \.nextCursor) {
-      try await $0.workflows(after: nil)
-    }
+    await loadWorkflows(ownedSlot) { try await $0.workflows(after: nil) }
   }
   /// Reads the next page of the caller's workflows; a failure keeps the rows read.
   public func loadMoreOwned() async {
-    await loadNextPage(ownedSlot, id: \.id, items: \.workflows, cursor: \.nextCursor) {
-      try await $0.workflows(after: $1)
-    }
+    await loadMoreWorkflows(ownedSlot) { try await $0.workflows(after: $1) }
   }
   /// Reads the first page of the workflows shared with the caller.
   public func loadShared() async {
-    await loadFirstPage(sharedSlot, items: \.workflows, cursor: \.nextCursor) {
-      try await $0.sharedWorkflows(after: nil)
-    }
+    await loadWorkflows(sharedSlot) { try await $0.sharedWorkflows(after: nil) }
   }
   /// Reads the next page of shared workflows; a failure keeps the rows read.
   public func loadMoreShared() async {
-    await loadNextPage(sharedSlot, id: \.id, items: \.workflows, cursor: \.nextCursor) {
-      try await $0.sharedWorkflows(after: $1)
-    }
+    await loadMoreWorkflows(sharedSlot) { try await $0.sharedWorkflows(after: $1) }
   }
   /// Reads a workflow with its steps; a reload keeps it on screen until it lands.
-  public func loadDetail(_ id: String) async {
-    await loadEntry(\.details, for: id, options: .keepExisting) { try await $0.workflow(id: id) }
-  }
+  public func loadDetail(_ id: String) async { await fetch(\.details, id, .keep, Core.workflow) }
   /// Saves a draft and asks the page to open it.
   public func createDraft(name: String, description: String) async -> Result<
     WorkflowDetail, CoreError
   > {
-    await coreTry {
+    await tryCore {
       let draft = try await $0.createWorkflowDraft(name: name, description: description)
       saved(draft)
       requestedWorkflowID = draft.workflow.id
@@ -130,7 +126,7 @@ public import OmnigentCoreFFI
   }
   /// Copies a workflow's saved plan into a new one and asks the page to open it.
   @discardableResult public func clone(_ id: String) async -> WorkflowDetail? {
-    await performSaving(busy: \.isCloning, error: \.actionError, rejectIfBusy: true) {
+    await save(busy: \.isCloning, error: \.actionError, reject: true) {
       let copy = try await $0.cloneWorkflow(id: id)
       saved(copy)
       requestedWorkflowID = copy.workflow.id
@@ -149,7 +145,7 @@ public import OmnigentCoreFFI
   @discardableResult public func savePlan(
     _ id: String, steps: [PlanStep], description: DescriptionWrite?
   ) async -> Bool {
-    await withBusy(\.busyIDs, key: id) { core in
+    await withBusy(\.busyIDs, id) { core in
       planErrors[id] = nil
       do {
         saved(try await core.saveWorkflowPlan(id: id, steps: steps, description: description))
@@ -177,16 +173,18 @@ public import OmnigentCoreFFI
   public func placeSource(sessionID: String, entryID: String) async {
     guard sourcePositions[entryID] == nil else { return }
     do {
-      let position = try await core.journalEntryPosition(sessionId: sessionID, entryId: entryID)
-      sourcePositions[entryID] = position.map { .at(position: $0) } ?? .elsewhere
+      sourcePositions[entryID] =
+        try await core.journalEntryPosition(sessionId: sessionID, entryId: entryID).map {
+          .at(position: $0)
+        } ?? .elsewhere
     } catch {}
   }
   func saved(_ detail: WorkflowDetail) {
     details[detail.workflow.id] = .loaded(detail)
     let summary = detail.workflow
     guard case .loaded(var rows) = owned else { return }
-    if let index = rows.firstIndex(where: { $0.id == summary.id }) {
-      rows[index] = summary
+    if let idx = rows.firstIndex(where: { $0.id == summary.id }) {
+      rows[idx] = summary
     } else {
       rows.append(summary)
       rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -194,13 +192,13 @@ public import OmnigentCoreFFI
     owned = .loaded(rows)
   }
   func write(_ id: String, _ body: (ClientCore) async throws -> Void) async -> Bool {
-    await withBusy(\.busyIDs, key: id, error: \.actionError, body) != nil
+    await withBusy(\.busyIDs, id, error: \.actionError, body) != nil
   }
   /// How often an open workflow page reads its runs again.
   public static let runsRefresh: Duration = .seconds(10)
   /// Reads the newest page of a workflow's runs, keeping the older pages read.
   public func loadRuns(_ workflowID: String) async {
-    await loadEntry(\.runs, for: workflowID, options: .keepExisting) { core in
+    await load(\.runs, workflowID, .keep) { core in
       let page = try await core.workflowRuns(id: workflowID, before: nil, sessionId: nil)
       let kept =
         runCursors[workflowID] == nil
@@ -216,7 +214,7 @@ public import OmnigentCoreFFI
   /// Reads the next page of a workflow's runs; a failure keeps the runs read.
   public func loadMoreRuns(_ workflowID: String) async {
     guard let cursor = runCursors[workflowID] else { return }
-    await withBusy(\.loadingMoreRuns, key: workflowID, error: \.actionError) { core in
+    await withBusy(\.loadingMoreRuns, workflowID, error: \.actionError) { core in
       let page = try await core.workflowRuns(id: workflowID, before: cursor, sessionId: nil)
       runs[workflowID] = .loaded(
         (runs[workflowID]?.value ?? []).appendingUnseen(page.runs, by: \.id))
@@ -246,7 +244,7 @@ public import OmnigentCoreFFI
   /// Reads the next page of the runs below `run` of `workflowID`; a failure keeps those read.
   public func loadMoreDescendants(of run: WorkflowRun, workflowID: String) async {
     guard let cursor = descendantCursors[run.id] ?? run.descendantRunsCursor else { return }
-    await withBusy(\.loadingDescendants, key: run.id, error: \.actionError) { core in
+    await withBusy(\.loadingDescendants, run.id, error: \.actionError) { core in
       let page = try await core.workflowRunDescendants(
         workflowId: run.workflowId.isEmpty ? workflowID : run.workflowId, runId: run.id,
         sessionId: run.sessionId, after: cursor)
@@ -278,14 +276,14 @@ public import OmnigentCoreFFI
     return await message(run, text, workflowID: workflowID)
   }
   private func message(_ run: WorkflowRun, _ text: String, workflowID: String?) async -> Bool {
-    await withBusy(\.runActions, key: run.id) { core in
-      let result = await coreResult {
+    await withBusy(\.runActions, run.id) { core in
+      let res = await coreResult {
         try await core.sendWorkflowRunMessage(
           sessionId: run.sessionId, workflowRunId: run.id, text: text)
       }
-      if case .failure(let error) = result { actionError = error }
+      if case .failure(let err) = res { actionError = err }
       if let workflowID { await loadRuns(workflowID) }
-      return (try? result.get()) != nil
+      return (try? res.get()) != nil
     } ?? false
   }
   private func settleStops(_ listed: [WorkflowRun]) {
@@ -295,9 +293,7 @@ public import OmnigentCoreFFI
   }
   /// Reads who a workflow is shared with.
   public func loadGrants(_ id: String) async {
-    await loadEntry(\.grants, for: id, options: .keepExisting) {
-      try await $0.workflowGrants(id: id)
-    }
+    await fetch(\.grants, id, .keep, Core.workflowGrants)
   }
   /// Shares a workflow with `userID` at read access; a failure is in ``grantError``.
   @discardableResult public func grant(_ id: String, to userID: String) async -> Bool {
@@ -310,7 +306,7 @@ public import OmnigentCoreFFI
   /// Forgets the last share failure, as the sheet closes.
   public func dismissGrantError() { grantError = nil }
   private func changeGrant(_ id: String, _ body: (ClientCore) async throws -> Void) async -> Bool {
-    await performSaving(busy: \.isSavingGrant, error: \.grantError, rejectIfBusy: true) {
+    await save(busy: \.isSavingGrant, error: \.grantError, reject: true) {
       try await body($0)
       await loadGrants(id)
       return true
@@ -382,10 +378,10 @@ public enum WorkflowLaunch: Hashable, Sendable {
     (self.core, archiveProjects) = (core, ArchivedProjectsStore(core: core))
   }
   /// Reads what the server offers and the caller may manage.
-  public func loadInfo() async { await loadSlot(\.info) { try await $0.serverSettingsInfo() } }
+  public func loadInfo() async { await fetch(\.info, Core.serverSettingsInfo) }
   /// Reads the caller's title instructions.
   public func loadTitleInstructions() async {
-    await loadSlot(\.titleInstructions) { try await $0.sessionTitleInstructions() }
+    await fetch(\.titleInstructions, Core.sessionTitleInstructions)
   }
   /// Saves the caller's title instructions; `nil` or blank clears them.
   @discardableResult public func saveTitleInstructions(_ instructions: String?) async -> Bool {
@@ -398,12 +394,12 @@ public enum WorkflowLaunch: Hashable, Sendable {
     return true
   }
   /// Reads the accounts.
-  public func loadMembers() async { await loadSlot(\.members) { try await $0.serverMembers() } }
+  public func loadMembers() async { await fetch(\.members, Core.serverMembers) }
   /// Reads the default policies.
-  public func loadPolicies() async { await loadSlot(\.policies) { try await $0.defaultPolicies() } }
+  public func loadPolicies() async { await fetch(\.policies, Core.defaultPolicies) }
   /// Reads the policy registry, unless it is loaded.
   public func loadPolicyRegistry() async {
-    await loadSlot(\.policyRegistry, options: .skipIfLoaded) { try await $0.policyRegistry() }
+    await fetch(\.policyRegistry, .skip, Core.policyRegistry)
   }
   /// Adds a default policy from the registry, then reloads the list.
   @discardableResult public func addPolicy(
@@ -418,14 +414,12 @@ public enum WorkflowLaunch: Hashable, Sendable {
     await write { try await $0.inviteMember(isAdmin: isAdmin) }
   }
   /// Reads sharing.
-  public func loadSharing() async { await loadSlot(\.sharing) { try await $0.sharingSettings() } }
+  public func loadSharing() async { await fetch(\.sharing, Core.sharingSettings) }
   /// Reads the MCP registry.
-  public func loadMCPServices() async {
-    await loadSlot(\.mcpServices) { try await $0.mcpServices() }
-  }
+  public func loadMCPServices() async { await fetch(\.mcpServices, Core.mcpServices) }
   /// Reads each provider connection the server offers.
   public func loadConnections(_ providers: [String]) async {
-    await loadSlot(\.connections) { core in
+    await load(\.connections) { core in
       var rows: [ProviderConnectionRecord] = []
       for provider in providers {
         rows.append(try await core.providerConnection(provider: provider))
@@ -434,9 +428,7 @@ public enum WorkflowLaunch: Hashable, Sendable {
     }
   }
   /// Reads the hosts that can import.
-  public func loadImportHosts() async {
-    await loadSlot(\.importHosts) { try await $0.importHosts() }
-  }
+  public func loadImportHosts() async { await fetch(\.importHosts, Core.importHosts) }
   /// Removes an account, then reloads the list.
   public func removeMember(_ userID: String) async {
     await writeAndReload(loadMembers) { try await $0.removeServerMember(userId: userID) }
@@ -483,12 +475,13 @@ public enum WorkflowLaunch: Hashable, Sendable {
   }
   /// Checks an MCP service over the caller's account.
   public func testMCPService(_ serviceID: String) async throws(CoreError) -> [String] {
-    try await coreCall { try await $0.testMcpService(serviceId: serviceID) }
+    try await call { try await $0.testMcpService(serviceId: serviceID) }
   }
   /// Removes the caller's account connection to `provider`, then reloads the connections.
   public func disconnectProvider(_ provider: String) async {
-    guard await write({ try await $0.disconnectProvider(provider: provider) }) != nil
-    else { return }
+    guard await write({ try await $0.disconnectProvider(provider: provider) }) != nil else {
+      return
+    }
     await loadConnections(connections.value?.map(\.provider) ?? [provider])
   }
   /// Imports recent local sessions from a host, or one session by its harness id.
@@ -512,23 +505,22 @@ public enum WorkflowLaunch: Hashable, Sendable {
     await bulk(sessionIDs, verb: "delete") { try await $0.deleteSession(sessionId: $1) }
   }
   private func bulk(
-    _ sessionIDs: [String], verb: String, _ operation: (ClientCore, String) async throws -> Void
+    _ sessionIDs: [String], verb: String, _ body: (ClientCore, String) async throws -> Void
   ) async {
     (isSaving, error) = (true, nil)
     defer { isSaving = false }
-    var (done, failures): (Set<String>, [CoreError]) = ([], [])
+    var (done, failures) = (Set<String>(), [CoreError]())
     for id in sessionIDs {
       do {
-        try await operation(core, id)
+        try await body(core, id)
         done.insert(id)
       } catch { failures.append(coreError(error)) }
     }
     if !done.isEmpty {
       archiveProjects.invalidate()
       if let rows = archived.value {
-        (archivedRequest, readingArchivedPage, archived) = (
-          UUID(), false, .loaded(rows.filter { !done.contains($0.id) })
-        )
+        (archivedRequest, readingArchivedPage) = (UUID(), false)
+        archived = .loaded(rows.filter { !done.contains($0.id) })
       } else if case .loading = archived {
         await loadArchived()
       }
@@ -542,13 +534,13 @@ public enum WorkflowLaunch: Hashable, Sendable {
             "Could not \(verb) \(failures.count) of \(sessionIDs.count) sessions: \(first.message)")
     }
   }
-  @discardableResult private func write<Value>(_ operation: (ClientCore) async throws -> Value)
-    async -> Value?
-  { await performSaving(busy: \.isSaving, error: \.error, operation) }
+  @discardableResult private func write<Value>(_ body: (ClientCore) async throws -> Value) async
+    -> Value?
+  { await save(busy: \.isSaving, error: \.error, body) }
   @discardableResult private func writeAndReload(
-    _ reload: () async -> Void, _ operation: (ClientCore) async throws -> Void
+    _ reload: () async -> Void, _ body: (ClientCore) async throws -> Void
   ) async -> Bool {
-    guard await write(operation) != nil else { return false }
+    guard await write(body) != nil else { return false }
     await reload()
     return true
   }
@@ -587,10 +579,8 @@ public enum WorkflowLaunch: Hashable, Sendable {
             project: project, after: cursor, limit: Self.archivedPageSize)
         } else { try await core.archivedSessions(after: cursor, limit: Self.archivedPageSize) }
       guard request == archivedRequest, !Task.isCancelled else { return }
-      (archived, archivedCursor, hasMoreArchived) = (
-        .loaded(loaded.appendingUnseen(page.sessions, by: \.id)), page.nextCursor,
-        page.nextCursor != nil
-      )
+      archived = .loaded(loaded.appendingUnseen(page.sessions, by: \.id))
+      (archivedCursor, hasMoreArchived) = (page.nextCursor, page.nextCursor != nil)
     } catch {
       guard request == archivedRequest, !Task.isCancelled else { return }
       if cursor == nil {
@@ -619,7 +609,7 @@ public enum WorkflowLaunch: Hashable, Sendable {
     let request = UUID()
     (scan, error) = (request, nil)
     do {
-      var (ids, labels, cursors): (Set<String>, Set<String>, Set<String>) = ([], [], [])
+      var (ids, labels, cursors) = (Set<String>(), Set<String>(), Set<String>())
       var cursor: String?
       repeat {
         guard scan == request, !Task.isCancelled else { return false }
@@ -637,10 +627,10 @@ public enum WorkflowLaunch: Hashable, Sendable {
       var projects = directory.filter { $0.id.map(ids.contains) == true }
       labels.subtract(projects.map(\.name))
       projects += labels.map { ProjectSummary(id: nil, name: $0, icon: nil) }
-      (choices, completed) = (
-        .loaded(projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }),
-        .now
-      )
+      let sorted = projects.sorted {
+        $0.name.localizedStandardCompare($1.name) == .orderedAscending
+      }
+      (choices, completed) = (.loaded(sorted), .now)
       return true
     } catch {
       if scan == request, !Task.isCancelled { self.error = coreError(error) }

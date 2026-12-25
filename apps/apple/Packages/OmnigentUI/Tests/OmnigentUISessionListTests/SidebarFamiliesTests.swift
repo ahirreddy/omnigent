@@ -12,7 +12,6 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  private typealias Win = OffscreenWindow<NSView>
   private typealias Fam = FamilyFixture
   private typealias Fix = SidebarFixture
   private typealias Nav = SidebarNavigationOrder
@@ -20,41 +19,31 @@
   private typealias Drag = SidebarDragItem
   private typealias GSort = SessionGroupSort
   private typealias PMod = ProjectMove
-
+  private typealias SGrp = SessionGroup
+  private typealias SSt = SidebarViewState
+  private typealias SActs = SidebarActions
+  private typealias RowInf = SessionRowInfo
+  private typealias PSSt = ProjectSettingsViewState
+  private typealias PSDraft = ProjectSettingsDraft
   extension OffscreenWindow where Content == NSView {
-    fileprivate var barBtns: [SidebarBarButton] {
-      views(SidebarBarButton.self).filter { !$0.isHiddenOrHasHiddenAncestor }
-    }
+    fileprivate var barBtns: [SidebarBarButton] { views(SidebarBarButton.self).filter { $0.isVis } }
     fileprivate func barBtn(_ id: String) throws -> SidebarBarButton {
-      try #require(barBtns.first { $0.accessibilityIdentifier() == id })
+      try req(barBtns.first { $0.axID == id })
     }
   }
   extension UIStep {
     fileprivate static func bar(_ ids: String...) -> Self {
-      Self { for id in ids { try $0.click(try $0.barBtn(id)) } }
+      Self { for id in ids { try $0.click($0.barBtn(id)) } }
     }
     fileprivate static func list(_ id: String) -> Self { Self { try $0.clickListElement(id) } }
     fileprivate static func pickRow(_ title: String, _ row: Int) -> Self {
-      Self { try $0.choose(title, in: try $0.rowMenu(row)) }
-    }
-    fileprivate static func run(_ body: @escaping @MainActor () throws -> Void) -> Self {
-      Self { _ in try body() }
+      Self { try $0.choose(title, in: $0.rowMenu(row)) }
     }
   }
-  extension SidebarSpy {
-    fileprivate func got(_ want: [String], loc: SourceLocation = #_sourceLocation) -> UIStep {
-      .exp(self.take() == want, loc: loc)
-    }
-    fileprivate func none(loc: SourceLocation = #_sourceLocation) -> UIStep {
-      .exp(self.calls.isEmpty, loc: loc)
-    }
-  }
-
-  @Suite("Sidebar UI: sort, families, dialogs, menus & projects", .serialized)
-  @MainActor struct SidebarFamiliesAndMenusTests {
-    private static let (work, home) = (
-      proj("work", "Work", ["w1", "w2", "w3"]), proj("home", "Home", ["h1"])
-    )
+  @Suite("Sidebar UI: sort, families, dialogs, menus & projects", .serialized) @MainActor
+  struct SidebarFamiliesAndMenusTests {
+    private static let work = proj("work", "Work", ["w1", "w2", "w3"])
+    private static let home = proj("home", "Home", ["h1"])
     private static let team = SessionFamilyInfo(
       id: "team", representativeID: "lead", representativeTitle: "Team lead")
     private static var lead: SessionSummary {
@@ -63,13 +52,12 @@
     private static var helper: SessionSummary {
       Fam.member("helper", "Helper", updatedAt: 800, family: team)
     }
-
     private func withSidebar(
-      _ spy: SidebarSpy, actions: SidebarActions? = nil, width: CGFloat = 320,
-      height: CGFloat = 800, in ctx: NativeViewContext = .init(), _ body: (Win) async throws -> Void
+      _ spy: SidebarSpy, actions: SActs? = nil, width: CGFloat = 320, height: CGFloat = 800,
+      in env: Ctx = .init(), _ body: (Win) async throws -> Void
     ) async throws {
       try await withWindow(
-        SidebarHarness(spy: spy, actions: actions, in: ctx), width: width, height: height, body)
+        SidebarHarness(spy: spy, actions: actions, in: env), width: width, height: height, body)
     }
     private func bulkBar(_ items: [SessionSummary], _ spy: SidebarSpy) -> NSView {
       BulkActionBar(
@@ -78,38 +66,35 @@
         confirmDelete: { spy.calls.append("confirm \($0.map(\.id).joined(separator: ","))") }
       ).bar.makeView()
     }
-    private func groupSortSpy(_ edit: (inout SidebarViewState) -> Void = { _ in }) -> SidebarSpy {
-      let all = [
-        ("p1", "Cherry", true), ("p2", "Apple", true), ("p3", "Banana", true),
-        ("w1", "Walnut", false), ("w2", "Almond", false), ("w3", "Pecan", false),
-        ("h1", "Hazel", false), ("loose", "Loose", false),
-      ].map { sum($0.0, $0.1, pinned: $0.2) }
-      var state = side(all)
+    private func groupSortSpy(_ edit: (inout SSt) -> Void = { _ in }) -> SidebarSpy {
+      var state = side(
+        [
+          ("p1", "Cherry", true), ("p2", "Apple", true), ("p3", "Banana", true),
+          ("w1", "Walnut", false), ("w2", "Almond", false), ("w3", "Pecan", false),
+          ("h1", "Hazel", false), ("loose", "Loose", false),
+        ].map { sum($0.0, $0.1, pinned: $0.2) })
       state.projects = [Self.work, Self.home]
-      edit(&state)
-      UserDefaults.standard.set("work", forKey: Nav.expandedProjectsKey)
+      _ = (edit(&state), stdDefs.set("work", forKey: Nav.expandedProjectsKey))
       return SidebarSpy(state)
     }
-
     @Test func groupSortUIAndDrag() async throws {
       let dropSpy = groupSortSpy()
       let handler = DropH(state: dropSpy.state, actions: dropSpy.actions)
-      let workMove = try #require(handler.move(in: .project("work")))
-      #expect(
-        handler.drop(.session("p3"), on: .pinSlot("p1"))
-          && handler.drop(.session("w3"), on: .projectSlot(Self.work, "w1"))
-          && !handler.drop(.session("w1"), on: .projectSlot(Self.work, "w1"))
-          && handler.drop(.session("loose"), on: .pinSlot("p2"))
-          && handler.drop(.session("h1"), on: .projectSlot(Self.work, "w1"))
-          && dropSpy.calls == [
-            "order pinned p3,p1,p2", "order project:work w3,w1,w2",
-            "drop loose pin(slotOf: Optional(\"p2\"))",
-            "drop h1 \(SidebarDropAction.move(to: Self.work, unpin: false))",
-          ] && workMove.rows().map(\.id) == ["w1", "w2", "w3"]
-          && handler.move(in: .project("home")) == nil)
-      let (pinKey, workKey, homeKey) = (
-        SessionGroup.pinned.key, SessionGroup.project("work").key, SessionGroup.project("home").key
-      )
+      let workMove = try req(handler.move(in: .project("work")))
+      chk(
+        handler.drop(.session("p3"), on: .pinSlot("p1")),
+        handler.drop(.session("w3"), on: .projectSlot(Self.work, "w1")),
+        !handler.drop(.session("w1"), on: .projectSlot(Self.work, "w1")),
+        handler.drop(.session("loose"), on: .pinSlot("p2")),
+        handler.drop(.session("h1"), on: .projectSlot(Self.work, "w1")),
+        dropSpy.calls == [
+          "order pinned p3,p1,p2", "order project:work w3,w1,w2",
+          "drop loose pin(slotOf: Optional(\"p2\"))",
+          "drop h1 \(SidebarDropAction.move(to: Self.work, unpin: false))",
+        ], workMove.rows().map(\.id) == ["w1", "w2", "w3"],
+        handler.move(in: .project("home")) == nil)
+      let pinKey = SGrp.pinned.key
+      let (workKey, homeKey) = (SGrp.project("work").key, SGrp.project("home").key)
       let spy = groupSortSpy {
         $0.groupSorts = SessionGroupSorts(
           chosen: [pinKey: .custom, workKey: .custom, homeKey: .name],
@@ -117,90 +102,82 @@
       }
       func asked() -> [String] { spy.take().filter { !$0.hasPrefix("load project") } }
       try await withSidebar(spy, height: 900) { win in
-        let (titles, list) = (
-          ["Cherry", "Apple", "Banana", "Walnut", "Almond", "Pecan"], try #require(win.list)
-        )
+        let titles = ["Cherry", "Apple", "Banana", "Walnut", "Almond", "Pecan"]
+        let list = try req(win.list)
         @MainActor func shown() throws -> [String?] {
           try [6, 7, 8, 11, 12, 13].map {
-            try win.shownText(under: try #require(list.rowView(atRow: $0, makeIfNecessary: false)))
-              .first(where: titles.contains)
+            try win.shownText(under: req(list.rowView(atRow: $0, makeIfNecessary: false))).first(
+              where: titles.contains)
           }
         }
         let pinMenu = try win.openMenu(
-          try #require(
+          req(
             win.views(MacSidebarHeadingButton.self).first {
-              $0.accessibilityIdentifier() == "sidebar-sort-pinned" && list.row(for: $0) == 5
+              $0.axID == "sidebar-sort-pinned" && list.row(for: $0) == 5
             }))
         let checksOK = GSort.allCases.allSatisfy {
           pinMenu.item(named: $0.title)?.state == ($0 == .custom ? .on : .off)
         }
         try await win.drive(
           .exp(try shown() == ["Cherry", "Apple", "Banana", "Pecan", "Walnut", "Almond"]),
-          .act { try $0.choose(GSort.name.title, in: pinMenu) },
-          .exp(checksOK && asked() == ["sort pinned name"]),
+          .chs(GSort.name.title, pinMenu), .exp(checksOK && asked() == ["sort pinned name"]),
           .act {
-            let sorts = try #require(try $0.rowMenu(10).item(named: "Sort sessions by")?.submenu)
-            #expect(sorts.item(named: GSort.custom.title)?.state == .on)
+            let sorts = try req($0.rowMenu(10).item(named: "Sort sessions by")?.submenu)
+            chk(sorts.item(named: GSort.custom.title)?.state == .on)
             try $0.choose(GSort.recent.title, in: sorts)
           }, .exp(asked() == ["sort project:work recent"]),
           .act {
             let rowMenu = try $0.rowMenu(6)
-            let reorder = try #require(rowMenu.item(named: "Reorder")?.submenu)
-            rowMenu.update()
-            reorder.update()
-            #expect(reorder.item(named: PMod.upOne.title)?.isEnabled == false)
+            let reorder = try req(rowMenu.item(named: "Reorder")?.submenu)
+            _ = (rowMenu.update(), reorder.update())
+            chk(reorder.item(named: PMod.upOne.title)?.isEnabled == false)
             try $0.choose(PMod.downOne.title, in: reorder)
           }, .exp(asked() == ["order pinned p2,p1,p3"]),
           .exp(try win.rowMenu(16).item(named: "Reorder") == nil),
           .act {
             for (sid, row) in [("p3", 6), ("w2", 11)] {
-              try await $0.drop(Drag.session(sid).payload, at: try $0.center(ofRow: row))
+              try await $0.drop(Drag.session(sid).payload, at: $0.center(ofRow: row))
             }
           }, .exp(asked() == ["order pinned p3,p1,p2", "order project:work w2,w1,w3"]),
           .run { spy.state.groupSorts.chosen = [pinKey: .name, workKey: .name] }, .tick,
           .exp(try shown() == ["Apple", "Banana", "Cherry", "Almond", "Pecan", "Walnut"]),
           .list("toggle-selection-mode"),
           .exp(
-            win.views(MacSidebarHeadingButton.self).first {
-              $0.accessibilityIdentifier() == "sidebar-sort-pinned"
-            } == nil))
+            !win.views(MacSidebarHeadingButton.self).contains { $0.axID == "sidebar-sort-pinned" }))
       }
     }
-
     @Test func nestsDragsAndMenus() throws {
-      func nestActs(_ spy: SidebarSpy, canJoin: Bool, search: Bool = false) -> SidebarActions {
+      func nestActs(_ spy: SidebarSpy, canJoin: Bool, search: Bool = false) -> SActs {
         var acts = spy.actions
-        (acts.sessions.moveToNest, acts.sessions.canJoinNests) = (
-          { spy.calls.append("nest \($0.id) \($1?.id ?? "none")") }, canJoin
-        )
+        acts.sessions.moveToNest = { spy.calls.append("nest \($0.id) \($1?.id ?? "none")") }
+        acts.sessions.canJoinNests = canJoin
         if search { acts.sessions.searchNests = { spy.calls.append("search \($0.id)") } }
         return acts
       }
       let theirs = sum("theirs", "Theirs", family: SessionFamilyInfo(id: "theirs"))
       var nestSt = Fam.state([Self.lead, Self.helper, Fam.solo, theirs])
-      nestSt.rowInfo = ["theirs": SessionRowInfo(isShared: true)]
+      nestSt.rowInfo = ["theirs": RowInf(isShared: true)]
       let dragSpy = SidebarSpy(nestSt)
       let handler = DropH(state: nestSt, actions: nestActs(dragSpy, canJoin: true))
-      #expect(
-        handler.rowDrag(Self.lead, movesWithFamily: false).joinsNest
-          && handler.rowDrag(theirs, movesWithFamily: true).payload == nil
-          && handler.drop(.session("solo"), on: .nest(Self.lead))
-          && !handler.drop(.session("helper"), on: .nest(Self.lead))
-          && handler.drop(.session("helper"), on: .leaveNest)
-          && handler.rowDrop(.session("helper"), on: Fam.solo, zone: .row, target: .sessions)
-          && handler.rowDrop(.session("solo"), on: Self.lead, zone: .nest, target: .sessions)
-          && dragSpy.calls == [
-            "nest solo lead", "nest helper none", "nest helper none", "nest solo lead",
-          ]
-          && !DropH(state: nestSt, actions: nestActs(dragSpy, canJoin: false)).drop(
-            .session("solo"), on: .nest(Self.lead))
-      )
+      chk(
+        handler.rowDrag(Self.lead, movesWithFamily: false).joinsNest,
+        handler.rowDrag(theirs, movesWithFamily: true).payload == nil,
+        handler.drop(.session("solo"), on: .nest(Self.lead)),
+        !handler.drop(.session("helper"), on: .nest(Self.lead)),
+        handler.drop(.session("helper"), on: .leaveNest),
+        handler.rowDrop(.session("helper"), on: Fam.solo, zone: .row, target: .sessions),
+        handler.rowDrop(.session("solo"), on: Self.lead, zone: .nest, target: .sessions),
+        dragSpy.calls == [
+          "nest solo lead", "nest helper none", "nest helper none", "nest solo lead",
+        ],
+        !DropH(state: nestSt, actions: nestActs(dragSpy, canJoin: false)).drop(
+          .session("solo"), on: .nest(Self.lead)))
       try withSlot(width: 300, height: 700) { win in
         for canJoin in [true, false] {
           let spy = SidebarSpy(
             Fam.state([Fam.coordinator, Fam.implementation, Self.lead, Self.helper, Fam.solo]))
           win.show(SidebarHarness(spy: spy, actions: nestActs(spy, canJoin: canJoin, search: true)))
-          let list = try #require(win.list)
+          let list = try req(win.list)
           @MainActor func findNests(_ pred: (NSMenu) -> Bool) throws -> NSMenu {
             for row in 0..<list.numberOfRows {
               if let nests = try win.menu(ofRow: row)?.item(named: "Move session")?.submenu?.item(
@@ -214,41 +191,36 @@
           if canJoin {
             let soloMenu = try findNests { $0.item(named: "Remove from nest") == nil }
             try win.choose("Team lead", in: soloMenu)
-            try win.choose("Search Nests\u{2026}", in: soloMenu)
+            try win.choose("Search Nests…", in: soloMenu)
             let nested = try findNests { $0.item(named: "Coordinator") != nil }
             try win.choose("Remove from nest", in: nested)
-            #expect(
-              nested.item(named: "Team lead") == nil
-                && spy.calls.prefix(2) == ["nest solo lead", "search solo"]
-                && ["nest lead none", "nest helper none"].contains(spy.calls.last ?? ""))
+            chk(nested.item(named: "Team lead") == nil)
+            chk(spy.calls.prefix(2) == ["nest solo lead", "search solo"])
+            chk(["nest lead none", "nest helper none"].contains(spy.calls.last ?? ""))
           } else {
             let leave = try findNests { $0.item(named: "Remove from nest") != nil }
             try win.choose("Remove from nest", in: leave)
-            #expect(
-              leave.item(named: "Coordinator") == nil
-                && leave.item(named: "Search Nests\u{2026}") == nil
-                && spy.calls.last?.hasSuffix(" none") == true)
+            chk(
+              leave.item(named: "Coordinator") == nil, leave.item(named: "Search Nests…") == nil,
+              spy.calls.last?.hasSuffix(" none") == true)
           }
         }
       }
     }
-
     @Test func familyChevronsScopesAndAutomationFolder() async throws {
-      var (famSt, scopedSt, autoFolder) = (
-        Fam.state(), Fam.state(), proj("runs", "Omnigent Automation", ["solo"])
-      )
-      (famSt.projects, scopedSt.projects, autoFolder.isPlaceholder) = (
-        [proj("home", "Home")], [proj("work", "Work", ["impl", "coord", "review"])], true
-      )
-      let (famSpy, scopedSpy, autoSpy, bulkSpy) = (
-        SidebarSpy(famSt), SidebarSpy(scopedSt), SidebarSpy(Fam.state()), SidebarSpy(famSt)
-      )
+      var (famSt, scopedSt) = (Fam.state(), Fam.state())
+      var autoFolder = proj("runs", "Omnigent Automation", ["solo"])
+      famSt.projects = [proj("home", "Home")]
+      scopedSt.projects = [proj("work", "Work", ["impl", "coord", "review"])]
+      autoFolder.isPlaceholder = true
+      let (famSpy, scopedSpy) = (SidebarSpy(famSt), SidebarSpy(scopedSt))
+      let (autoSpy, bulkSpy) = (SidebarSpy(Fam.state()), SidebarSpy(famSt))
       (famSpy.selection, autoSpy.state.projects, autoSpy.selection) = (
         .session("coord"), [autoFolder], .session("coord")
       )
-      let autoDefs = try makeScratchDefaults("sidebar-auto")
+      let autoDefs = try makeDefs("sidebar-auto")
       try await withSlot(SidebarHarness(spy: famSpy), width: 320, height: 850) { win in
-        let tbl = try #require(win.list as? MacSidebarListView)
+        let tbl = try req(win.list as? MacSidebarListView)
         let expanded = tbl.numberOfRows
         try await win.drive(
           .list("session-family-toggle-coord"), .wait,
@@ -261,13 +233,10 @@
             try win.listElementFrame("sidebar-project-home")
           )
         }
-        let (headMenu, memMenu) = (
-          try #require(try win.contextMenu(at: headFrm.center)),
-          try #require(try win.contextMenu(at: memFrm.center))
-        )
-        #expect(
-          headMenu.titles.contains("Pin") && headMenu.titles.contains("Add to project")
-            && !memMenu.titles.contains("Pin") && !memMenu.titles.contains("Add to project"))
+        let headMenu = try req(win.contextMenu(at: headFrm.center))
+        let memMenu = try req(win.contextMenu(at: memFrm.center))
+        chk(headMenu.titles.contains("Pin"), headMenu.titles.contains("Add to project"))
+        chk(!memMenu.titles.contains("Pin"), !memMenu.titles.contains("Add to project"))
         try await win.drop(Drag.session("impl").payload, at: folder.center)
         let ignImpl = famSpy.calls.isEmpty
         try await win.drop(Drag.session("coord").payload, at: folder.center)
@@ -276,18 +245,14 @@
             ignImpl
               && famSpy.calls == [
                 "drop coord \(SidebarDropAction.move(to: famSt.projects[0], unpin: false))"
-              ]), .run { UserDefaults.standard.set("work", forKey: Nav.expandedProjectsKey) },
+              ]), .run { stdDefs.set("work", forKey: Nav.expandedProjectsKey) },
           .show(SidebarHarness(spy: scopedSpy)), .list("session-family-toggle-coord"), .wait,
           .exp(
             scopedSpy.state.collapsedFamilies == [
               SidebarFamilyScope.project("work").key(family: "coord")
             ]), .see(["Coordinator", "Solo"], hidden: ["Implementation"]),
-          .act {
-            await $0.showAsync(
-              SidebarHarness(
-                spy: autoSpy, in: NativeViewContext().setting(\.settingsDefaults, autoDefs)))
-          })
-        let coord = try #require(
+          .showA(SidebarHarness(spy: autoSpy, in: ctx(\.settingsDefaults, autoDefs))))
+        let coord = try req(
           (win.list as? MacSidebarListView)?.delegate as? MacSidebarTable.Coordinator)
         try await win.drive(
           .run {
@@ -297,34 +262,32 @@
           .btnID("sidebar-project-toggle-runs"), .wait,
           .exp(
             coord.outline.destinations.contains(.session("new-run"))
-              && autoSpy.selection == .session("coord")),
-          .act { $0.window.setContentSize(NSSize(width: 320, height: 60)) },
+              && autoSpy.selection == .session("coord")), .resz(320, 60),
           .show(bulkBar([Fam.implementation], bulkSpy)),
           .exp(try !win.barBtn("bulk-move-to-project").isEnabled),
           .show(bulkBar([Fam.coordinator, Fam.implementation, Fam.solo], bulkSpy)),
-          .act {
-            try $0.choose("Home", in: try $0.openMenu(try $0.barBtn("bulk-move-to-project")))
-          }, bulkSpy.got(["move many coord,impl,solo home", "exit"]))
+          .act { try $0.choose("Home", in: $0.openMenu($0.barBtn("bulk-move-to-project"))) },
+          bulkSpy.got(["move many coord,impl,solo home", "exit"]))
       }
     }
-
     @Test func bulkUndoAccountAndSearchBars() async throws {
-      let (one, two, done) = (
-        sum("one", "One"), sum("two", "Two"), sum("done", "Done", archived: true)
-      )
+      let (one, two) = (sum("one", "One"), sum("two", "Two"))
+      let done = sum("done", "Done", archived: true)
       var (mutedOne, mutedTwo, unreadSt, sharedSt) = (one, two, Fix.state, Fix.state)
-      (
-        mutedOne.isMuted, mutedTwo.isMuted, unreadSt.list.unreadIds, sharedSt.rowInfo,
-        sharedSt.projects
-      ) = (true, true, ["one"], ["two": SessionRowInfo(isShared: true)], [proj("p", "Work")])
-      let (spy, unreadSpy, mutedSpy, sharedSpy, accSpy) = (
-        SidebarSpy(Fix.state), SidebarSpy(unreadSt), SidebarSpy(Fix.state), SidebarSpy(sharedSt),
-        SidebarSpy(Fix.state)
+      (mutedOne.isMuted, mutedTwo.isMuted, unreadSt.list.unreadIds) = (true, true, ["one"])
+      sharedSt.rowInfo = ["two": RowInf(isShared: true)]
+      sharedSt.projects = [proj("p", "Work")]
+      let (spy, unreadSpy, mutedSpy) = (
+        SidebarSpy(Fix.state), SidebarSpy(unreadSt), SidebarSpy(Fix.state)
       )
+      let (sharedSpy, accSpy) = (SidebarSpy(sharedSt), SidebarSpy(Fix.state))
       accSpy.state.account = SignedInAccount(
         baseUrl: "https://omnigent.example.com", serverName: "Example Agents", userId: "ada",
         accountId: "a1", mode: .oidc)
-      let searchText = NativeValue.local("")
+      let searchText = nval("")
+      func undoBar(_ bnr: UndoBanner) -> NSView {
+        UndoBar(banner: bnr, actions: spy.actions).bar.makeView()
+      }
       try await withSlot(bulkBar([one, two], spy), width: 320, height: 90) { win in
         try await win.drive(
           .exp(win.barBtns.count == 4), .has("2 selected"), .bar("bulk-exit", "bulk-archive"),
@@ -336,53 +299,40 @@
           .show(bulkBar([mutedOne, mutedTwo], mutedSpy)),
           .exp(try !win.barBtn("bulk-mark-unread").isEnabled),
           .show(bulkBar([one, two], sharedSpy)),
-          .exp(try win.barBtn("bulk-delete").accessibilityLabel() == "Delete 1"),
-          .bar("bulk-delete"),
-          .act {
-            try $0.choose("Work", in: try $0.openMenu(try $0.barBtn("bulk-move-to-project")))
-          }, sharedSpy.got(["confirm one", "move many one p", "exit"]),
+          .exp(try win.barBtn("bulk-delete").axLbl == "Delete 1"), .bar("bulk-delete"),
+          .act { try $0.choose("Work", in: $0.openMenu($0.barBtn("bulk-move-to-project"))) },
+          sharedSpy.got(["confirm one", "move many one p", "exit"]),
           .show(
-            UndoBar(
-              banner: UndoBanner(id: "u", kind: .archived(count: 1), note: "Keeps the worktree"),
-              actions: spy.actions
-            ).bar.makeView()), .has("Keeps the worktree"),
-          .bar("undo-view-archived", "undo-action", "undo-dismiss"),
-          spy.got(["view archived", "undo u", "dismiss undo"]),
-          .act { try $0.press(keyCode: 6, characters: "z", modifiers: .command) },
-          .show(
-            UndoBar(banner: UndoBanner(id: "u", kind: .pinned), actions: spy.actions).bar.makeView()
-          ), spy.got(["undo u"]), .exp(win.barBtns.count == 2),
-          .show(SidebarSearchBox(text: searchText).makeView()),
+            undoBar(UndoBanner(id: "u", kind: .archived(count: 1), note: "Keeps the worktree"))),
+          .has("Keeps the worktree"), .bar("undo-view-archived", "undo-action", "undo-dismiss"),
+          spy.got(["view archived", "undo u", "dismiss undo"]), .key(6, "z", .command),
+          .show(undoBar(UndoBanner(id: "u", kind: .pinned))), spy.got(["undo u"]),
+          .exp(win.barBtns.count == 2), .show(SidebarSearchBox(text: searchText).makeView()),
           .act {
             let box = try $0.firstSearch()
-            try $0.click(box)
-            try $0.type("zeta")
-            #expect(box.placeholderString == "Search sessions" && searchText.value == "zeta")
-            let cell = try #require(box.cell as? NSSearchFieldCell)
+            _ = (try $0.click(box), try $0.type("zeta"))
+            chk(box.placeholderString == "Search sessions", searchText.value == "zeta")
+            let cell = try req(box.cell as? NSSearchFieldCell)
             try $0.click(
               box.convert(cell.cancelButtonRect(forBounds: box.bounds), to: $0.host).center)
-            #expect(searchText.value.isEmpty && box.stringValue.isEmpty)
-          }, .act { $0.window.setContentSize(NSSize(width: 300, height: 600)) },
-          .show(SidebarHarness(spy: accSpy)), .has("ada", "Example Agents"),
+            chk(searchText.value.isEmpty, box.stringValue.isEmpty)
+          }, .resz(300, 600), .show(SidebarHarness(spy: accSpy)), .has("ada", "Example Agents"),
           .act {
-            let menu = try $0.openMenu(try #require($0.controlFrames.last).center)
-            #expect(menu.items.map(\.title).contains("Signed in as ada"))
+            let menu = try $0.openMenu(req($0.controlFrames.last).center)
+            chk(menu.items.map(\.title).contains("Signed in as ada"))
             try $0.choose("Sign Out", in: menu)
           }, accSpy.got(["sign out"]))
       }
     }
-
     @Test func filterAutoloadScrollPagingAndDisclosureRestart() async throws {
-      var (emptyRun, scrollSt) = (
-        side(), side((0..<80).map { sum("s\($0)", "Session \($0)", updatedAt: Int64(1_000 - $0)) })
-      )
-      (
-        emptyRun.quickFilter, emptyRun.display.groupBy, emptyRun.paging.hasMore,
-        emptyRun.paging.loadedCount, scrollSt.paging.hasMore, scrollSt.paging.loadedCount
-      ) = (.running, .harness, true, 50, true, 80)
-      let (pageSpy, sAllSpy, scrollSpy, presenter) = (
-        SidebarSpy(emptyRun), SidebarSpy(side()), SidebarSpy(scrollSt), PalettePresenter()
-      )
+      var emptyRun = side()
+      var scrollSt = side(
+        (0..<80).map { sum("s\($0)", "Session \($0)", updatedAt: Int64(1_000 - $0)) })
+      (emptyRun.quickFilter, emptyRun.display.groupBy) = (.running, .harness)
+      (emptyRun.paging.hasMore, emptyRun.paging.loadedCount) = (true, 50)
+      (scrollSt.paging.hasMore, scrollSt.paging.loadedCount) = (true, 80)
+      let (pageSpy, sAllSpy) = (SidebarSpy(emptyRun), SidebarSpy(side()))
+      let (scrollSpy, presenter) = (SidebarSpy(scrollSt), PalettePresenter())
       var searched: [String] = []
       (sAllSpy.search, presenter.open) = ("old message", { searched.append($0) })
       try await withSlot(SidebarHarness(spy: pageSpy), width: 360, height: 740) { win in
@@ -395,50 +345,41 @@
           .show(
             SidebarHarness(
               spy: sAllSpy,
-              in: NativeViewContext().setting(
-                \.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)))),
+              in: ctx(\.openCommandPalette, OpenCommandPaletteAction(presenter: presenter)))),
           .list("sidebar-search-all"),
-          .exp(searched == ["old message"] && sAllSpy.selection == nil),
-          .act {
-            $0.window.setContentSize(NSSize(width: 300, height: 580))
-            await $0.showAsync(SidebarHarness(spy: scrollSpy))
-          })
-        let tbl = try #require(win.list as? MacSidebarListView)
-        let coord = try #require(tbl.delegate as? MacSidebarTable.Coordinator)
-        let footer = try #require(coord.outline.ids.firstIndex(of: .paging))
-        #expect(scrollSpy.calls.isEmpty)
-        tbl.scrollRowToVisible(footer)
-        #expect(await win.waitUntil { scrollSpy.calls == ["load more"] })
-        try win.selectRow(try #require(coord.outline.destinations.firstIndex(of: .session("s77"))))
+          .exp(searched == ["old message"] && sAllSpy.selection == nil), .resz(300, 580),
+          .showA(SidebarHarness(spy: scrollSpy)))
+        let tbl = try req(win.list as? MacSidebarListView)
+        let coord = try req(tbl.delegate as? MacSidebarTable.Coordinator)
+        let footer = try req(coord.outline.ids.firstIndex(of: .paging))
+        _ = (chk(scrollSpy.calls.isEmpty), tbl.scrollRowToVisible(footer))
+        chk(await win.waitUntil { scrollSpy.calls == ["load more"] })
+        try win.selectRow(req(coord.outline.destinations.firstIndex(of: .session("s77"))))
         let anchor = coord.outline.ids[tbl.rows(in: tbl.visibleRect).location]
         scrollSpy.state.list.sessions += (0..<20).map {
           sum("older\($0)", "Older \($0)", updatedAt: Int64(100 - $0))
         }
         scrollSpy.state.paging.loadedCount += 20
-        #expect(
-          await win.waitUntil { coord.outline.ids.lastIndex(of: .paging) == footer + 20 }
-            && coord.outline.ids[tbl.rows(in: tbl.visibleRect).location] == anchor
-            && coord.outline.destinations[tbl.selectedRow] == .session("s77"))
-        try await withScratchDefaults("disc") { defs in
+        let shifted = await win.waitUntil {
+          coord.outline.ids.lastIndex(of: .paging) == footer + 20
+        }
+        chk(shifted, coord.outline.ids[tbl.rows(in: tbl.visibleRect).location] == anchor)
+        chk(coord.outline.destinations[tbl.selectedRow] == .session("s77"))
+        try await withDefs("disc") { defs in
           let account = "https://example.test\nviewer"
           var (disc, autoProj, emptyAcc) = (Fix.state, proj("runs", "Automation", ["beta"]), side())
           autoProj.isPlaceholder = true
           (disc.disclosureAccount, disc.grids, disc.projects, emptyAcc.disclosureAccount) = (
             account, [.init(id: "grid", title: "Grid")], [autoProj], account
           )
-          let (ctx, restSpy) = (
-            NativeViewContext().setting(\.settingsDefaults, defs), SidebarSpy(emptyAcc)
-          )
+          let (env, restSpy) = (ctx(\.settingsDefaults, defs), SidebarSpy(emptyAcc))
           try await win.drive(
-            .act { $0.window.setContentSize(NSSize(width: 320, height: 850)) },
-            .show(SidebarHarness(spy: SidebarSpy(disc), in: ctx)))
+            .resz(320, 850), .show(SidebarHarness(spy: SidebarSpy(disc), in: env)))
           for id in [
             "sidebar-project-toggle-runs", "sidebar-disclosure-Pinned", "sidebar-disclosure-Grids",
-          ] {
-            try await win.drive(.act { try $0.button(id).performClick(nil) }, .wait)
-          }
-          win.show(SidebarHarness(spy: restSpy, in: ctx))
-          let rCoord = try #require(win.list?.delegate as? MacSidebarTable.Coordinator)
+          ] { try await win.drive(.act { try $0.button(id).performClick(nil) }, .wait) }
+          win.show(SidebarHarness(spy: restSpy, in: env))
+          let rCoord = try req(win.list?.delegate as? MacSidebarTable.Coordinator)
           try await win.drive(
             .run { restSpy.state = disc }, .wait,
             .exp(
@@ -451,7 +392,7 @@
                 && rCoord.outline.destinations.contains(.session("pinned"))))
         }
       }
-      try withScratchDefaults("disc-legacy") { defs in
+      try withDefs("disc-legacy") { defs in
         defs.set("Pinned\nProjects", forKey: Nav.collapsedSectionsKey)
         defs.set("one", forKey: Nav.expandedProjectsKey)
         ProjectShowAll.set("one", true, in: defs)
@@ -465,18 +406,17 @@
           && Nav.pinnedIDs(legSt, defaults: defs).isEmpty
         legSt.projects = [proj("two", "Work", ["beta"])]
         _ = Nav.reveal("beta", in: legSt, defaults: defs)
-        #expect(legOK && Nav.sessionIDs(legSt, defaults: defs).contains("beta"))
+        chk(legOK, Nav.sessionIDs(legSt, defaults: defs).contains("beta"))
       }
     }
-
     @Test func deleteArchiveDialogsAndRowMenus() async throws {
       let (beta, gamma, dSpy) = (Fix.beta, Fix.gamma, SidebarSpy(Fix.state))
-      let delSlot = LiveSlot<([SessionSummary], [String: String])>(([beta], [:])) { pair, ctx in
+      let delSlot = LiveSlot<([SessionSummary], [String: String])>(([beta], [:])) { pair, env in
         DeleteSessionsSheet(
           sessions: pair.0, branches: pair.1,
           delete: { dSpy.calls.append("delete \($0.sorted().joined(separator: ","))") },
           cancel: { dSpy.calls.append("cancel") }
-        ).makeView(in: ctx)
+        ).makeView(in: env)
       }
       try await withWindow(delSlot, width: 480, height: 500) { win in
         try await win.drive(
@@ -485,33 +425,29 @@
           .ret, .exp(dSpy.calls.last == "delete beta,gamma"), .ctl(1), .ret,
           .exp(dSpy.calls.last == "delete gamma"), .ctl(0, 0), .ret,
           .exp(dSpy.calls.last == "delete "))
-        let (promptSpy, req) = (
-          SidebarSpy(Fix.state),
-          ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
-        )
+        let promptSpy = SidebarSpy(Fix.state)
+        let archReq = ArchiveWorktreeRequest(sessionIDs: ["a"], worktreeSessionIDs: ["a"])
         for (ans, want) in [
-          (NSApplication.ModalResponse.alertFirstButtonReturn, [#"choose ["a"] true true"#]),
+          (ModalResp.alertFirstButtonReturn, [#"choose ["a"] true true"#]),
           (.alertThirdButtonReturn, []),
         ] {
-          SystemSideEffects.answer(alert: ans, ticksSuppression: true)
-          let ok = NativeViewContext(view: win.host).archiveWorktreePrompt(.local(req)) {
-            promptSpy.calls.append("choose \($0.sessionIDs) \($1) \($2)")
-          }
-          #expect(ok && promptSpy.take() == want)
+          Side.answer(alert: ans, ticksSuppression: true)
+          chk(
+            Ctx(view: win.host).archiveWorktreePrompt(.local(archReq)) {
+              promptSpy.calls.append("choose \($0.sessionIDs) \($1) \($2)")
+            }, promptSpy.take() == want)
         }
         var forkActs = promptSpy.sessionActions
         forkActs.forkUnavailableReason = { _ in "Busy" }
-        let forkItem = try #require(
+        let forkItem = try req(
           SessionRowMenu(
             session: beta, isUnread: false, isShared: false, pinLimitReached: false, projects: [],
             actions: forkActs, rename: {}, confirmDelete: {}, confirmLeave: {}, confirmStop: {}
           ).nativeMenu(in: .init()).item(named: "Fork"))
-        #expect(!forkItem.isEnabled && forkItem.subtitle == "Busy")
+        chk(!forkItem.isEnabled, forkItem.subtitle == "Busy")
       }
       var (wtSt, menuSt) = (Fix.state, Fix.state)
-      (wtSt.rowInfo, menuSt.list.unreadIds) = (
-        ["beta": SessionRowInfo(branch: "feature/b")], ["gamma"]
-      )
+      (wtSt.rowInfo, menuSt.list.unreadIds) = (["beta": RowInf(branch: "feature/b")], ["gamma"])
       let (wtSpy, menuSpy) = (SidebarSpy(wtSt), SidebarSpy(menuSt))
       var wtActs = wtSpy.actions
       wtActs.sessions.deleteWithBranch = { wtSpy.calls.append("delete \($0.id) branch \($1)") }
@@ -519,24 +455,20 @@
         win in
         let menu = try win.rowMenu(Fix.betaRow)
         try await win.drive(
-          .act { try $0.choose("Delete\u{2026}", in: menu) }, .exp(win.window.attachedSheet != nil),
-          wtSpy.none(), .ctl(1), wtSpy.none(), .exp(win.window.attachedSheet == nil),
-          .act { try $0.choose("Delete\u{2026}", in: menu) }, .ctl(0), .ret,
+          .chs("Delete…", menu), .exp(win.sheet != nil), wtSpy.none(), .ctl(1), wtSpy.none(),
+          .exp(win.sheet == nil), .chs("Delete…", menu), .ctl(0), .ret,
           wtSpy.got(["delete beta branch true"]), .show(SidebarHarness(spy: menuSpy)),
           .exp(
             try win.rowMenu(Fix.betaRow).titles == [
-              "Pin", "Share", "Fork", "Rename\u{2026}", "Mark as unread", "Add to project",
-              "Archive", "Delete\u{2026}", "Open in New Window", "Open in Split View", "Copy Link",
-              "Copy Session ID",
+              "Pin", "Share", "Fork", "Rename…", "Mark as unread", "Add to project", "Archive",
+              "Delete…", "Open in New Window", "Open in Split View", "Copy Link", "Copy Session ID",
             ]))
         for (title, row) in [
           ("Pin", Fix.betaRow), ("Unpin", Fix.pinnedRow), ("Archive", Fix.betaRow),
           ("Fork", Fix.betaRow), ("Share", Fix.betaRow), ("Mark as unread", Fix.betaRow),
           ("Mark as read", Fix.gammaRow), ("Open in New Window", Fix.betaRow),
           ("Open in Split View", Fix.betaRow),
-        ] {
-          try win.choose(title, in: try win.rowMenu(row))
-        }
+        ] { try win.choose(title, in: win.rowMenu(row)) }
         try await win.drive(
           menuSpy.got([
             "pin beta true", "pin pinned false", "archive beta true", "fork beta", "share beta",
@@ -545,59 +477,52 @@
           .pickRow("Copy Link", Fix.betaRow), .exp(copiedText() == "https://example.test/s/beta"))
       }
     }
-
     @Test func muteConfirmationsArchivedAndProjectFolders() async throws {
-      var (muteSt, confSt, archSt) = (
-        Fix.state, Fix.state, side([sum("old", "Old", archived: true)])
-      )
-      (
-        muteSt.list.sessions[1].isMuted, muteSt.list.sessions[2].isMutedByProject, confSt.pinLimit,
-        confSt.list.sessions[1].canStop, confSt.list.sessions[1].automationSourceID,
-        confSt.rowInfo["gamma"], archSt.display.show
-      ) = (true, true, 1, true, "task_1", SessionRowInfo(isShared: true), .archived)
+      var (muteSt, confSt) = (Fix.state, Fix.state)
+      var archSt = side([sum("old", "Old", archived: true)])
+      (muteSt.list.sessions[1].isMuted, muteSt.list.sessions[2].isMutedByProject) = (true, true)
+      (confSt.pinLimit, confSt.list.sessions[1].canStop) = (1, true)
+      confSt.list.sessions[1].automationSourceId = "task_1"
+      confSt.rowInfo["gamma"] = RowInf(isShared: true)
+      archSt.display.show = .archived
       let (muteSpy, confSpy, archSpy) = (SidebarSpy(muteSt), SidebarSpy(confSt), SidebarSpy(archSt))
       (muteSpy.offersMute, muteSpy.mutedUnseen, confSpy.deletesSourceAutomations) = (
         true, ["beta"], true
       )
       try await withSlot(SidebarHarness(spy: muteSpy), width: 300, height: 700) { win in
         let (bMenu, gMenu) = (try win.rowMenu(Fix.betaRow), try win.rowMenu(Fix.gammaRow))
-        try win.choose("Mark as read", in: bMenu)
-        try win.choose("Unmute", in: bMenu)
-        #expect(
-          bMenu.item(named: "Unmute") != nil && bMenu.item(named: "Mark as unread") == nil
-            && gMenu.item(named: "Muted with project")?.isEnabled == false
-            && muteSpy.calls == ["unread beta false", "mute beta false"])
-        SystemSideEffects.reset()
-        win.show(SidebarHarness(spy: confSpy))
+        _ = (try win.choose("Mark as read", in: bMenu), try win.choose("Unmute", in: bMenu))
+        chk(bMenu.item(named: "Unmute") != nil, bMenu.item(named: "Mark as unread") == nil)
+        chk(gMenu.item(named: "Muted with project")?.isEnabled == false)
+        chk(muteSpy.calls == ["unread beta false", "mute beta false"])
+        _ = (Side.reset(), win.show(SidebarHarness(spy: confSpy)))
         let (betaRow, pinMenu, sharedMenu) = (12, try win.rowMenu(12), try win.rowMenu(10))
-        #expect(
-          pinMenu.item(named: "Pin")?.isEnabled == false
-            && ["Delete\u{2026}", "Share", "Add to project"].allSatisfy {
-              sharedMenu.item(named: $0) == nil
-            })
+        chk(
+          pinMenu.item(named: "Pin")?.isEnabled == false,
+          ["Delete…", "Share", "Add to project"].allSatisfy { sharedMenu.item(named: $0) == nil })
         let confirms = [
-          ("Delete\u{2026}", betaRow), ("Rename\u{2026}", betaRow), ("Stop session", betaRow),
-          ("Leave session\u{2026}", 10),
+          ("Delete…", betaRow), ("Rename…", betaRow), ("Stop session", betaRow),
+          ("Leave session…", 10),
         ]
         for (ans, want) in [
-          (NSApplication.ModalResponse.alertSecondButtonReturn, [] as [String]),
+          (ModalResp.alertSecondButtonReturn, [] as [String]),
           (
             .alertFirstButtonReturn,
             ["delete beta", "rename beta Beta", "stop beta", "leave gamma"]
           ),
         ] {
-          SystemSideEffects.answer(alert: ans)
-          for (title, row) in confirms { try win.choose(title, in: try win.rowMenu(row)) }
+          Side.answer(alert: ans)
+          for (title, row) in confirms { try win.choose(title, in: win.rowMenu(row)) }
           if want.isEmpty {
-            #expect(
-              SystemSideEffects.record.alertMessages == [
+            chk(
+              Side.record.alertMessages == [
                 "Delete session and automation?", "Rename Session", "Stop session?",
                 "Leave this session?",
               ])
           }
-          #expect(confSpy.calls == want)
+          chk(confSpy.calls == want)
         }
-        let cell = try #require(
+        let cell = try req(
           win.list?.view(atColumn: 0, row: betaRow, makeIfNecessary: true) as? MacSidebarSessionCell
         )
         confSpy.state.pinLimit = 2
@@ -607,13 +532,11 @@
         win.show(SidebarHarness(spy: archSpy))
         let archMenu = try win.rowMenu(8)
         try win.choose("Unarchive", in: archMenu)
-        #expect(
-          canPin && archMenu.item(named: "Pin") == nil
-            && archMenu.item(named: "Open in Split View") == nil
-            && archSpy.calls == ["archive old false"])
+        chk(
+          canPin, archMenu.item(named: "Pin") == nil,
+          archMenu.item(named: "Open in Split View") == nil, archSpy.calls == ["archive old false"])
       }
     }
-
     @Test func projectFolderMenusAndGrids() async throws {
       var projSt = Fix.state
       projSt.projects = [
@@ -632,51 +555,42 @@
       try await withSidebar(pSpy, actions: pActs, width: 350, height: 820) { win in
         await win.settleTasks()
         let fMenu = try win.rowMenu(8)
-        for item in ["Mute project", "New session", "Project settings\u{2026}"] {
+        for item in ["Mute project", "New session", "Project settings…"] {
           try win.choose(item, in: fMenu)
         }
-        let move = try #require(fMenu.item(named: "Move")?.submenu)
-        fMenu.update()
-        move.update()
+        let move = try req(fMenu.item(named: "Move")?.submenu)
+        _ = (fMenu.update(), move.update())
         try await win.drive(
-          .alr(.alertFirstButtonReturn),
-          .exp(move.item(named: PMod.upOne.title)?.isEnabled == false),
-          .act { try $0.choose(PMod.downOne.title, in: move) },
-          .act { try $0.choose("Delete project\u{2026}", in: fMenu) },
+          .alr1, .exp(move.item(named: PMod.upOne.title)?.isEnabled == false),
+          .chs(PMod.downOne.title, move), .chs("Delete project…", fMenu),
           .exp(
             pSpy.calls == [
               "mute p1 true", "new in p1", "project settings p1", "reorder p2,p1",
               "delete project p1",
             ]))
-        let cell = try #require(
+        let cell = try req(
           win.list?.view(atColumn: 0, row: 8, makeIfNecessary: false) as? MacSidebarProjectCell)
-        cell.mouseEntered(with: NSEvent())
-        win.settle()
+        _ = (cell.mouseEntered(with: NSEvent()), win.settle())
         try win.click(
-          try #require(
-            cell.subviews.compactMap { $0 as? NSButton }.first {
-              $0.accessibilityIdentifier() == "project-new-session"
-            }))
+          req(cell.subviewsOf(NSButton.self).first { $0.axID == "project-new-session" }))
         let hoverHit = pSpy.calls.last == "new in p1"
-        let coord = try #require(win.list?.delegate as? MacSidebarTable.Coordinator)
-        let gRow = try #require(coord.outline.ids.firstIndex(of: .session("gamma")))
+        let coord = try req(win.list?.delegate as? MacSidebarTable.Coordinator)
+        let gRow = try req(coord.outline.ids.firstIndex(of: .session("gamma")))
         let gMenu = try win.rowMenu(gRow)
-        let firstGrid = try #require(gMenu.item(named: "First grid")?.submenu)
+        let firstGrid = try req(gMenu.item(named: "First grid")?.submenu)
         gridDest = SidebarGrid(id: "second", title: "Second grid")
         let nextMenu = try win.rowMenu(gRow)
-        try win.choose("Home", in: gMenu)
-        firstGrid.performActionForItem(at: 0)
-        let rowsBefore = try #require(win.list).numberOfRows
+        _ = (try win.choose("Home", in: gMenu), firstGrid.performActionForItem(at: 0))
+        let rowsBefore = try req(win.list).numberOfRows
         try await win.drive(
           .exp(
             hoverHit && nextMenu.item(named: "First grid") == nil
               && nextMenu.item(named: "Second grid") != nil && pSpy.calls.contains("move gamma p2")
               && pSpy.calls.contains("open gamma first")), .list("sidebar-project-toggle-p1"),
-          .exp(MainLoop.settle(until: { win.list?.numberOfRows == rowsBefore + 1 })),
+          .exp(settled { win.list?.numberOfRows == rowsBefore + 1 }),
           .list("sidebar-project-toggle-p1"))
       }
     }
-
     @Test func projectShowAllAndSettingsSheet() async throws {
       let projOne = SessionProject(id: "p1", name: "Work", sessionIds: ["beta"], icon: "\u{1F680}")
       defer { ProjectShowAll.set("p1", false) }
@@ -690,32 +604,26 @@
       }
       makePages().setShowsAll(true)
       let kept = makePages()
-      #expect(
-        shownCalls == [ProjectFolderPaging.all] && loads == 1 && kept.showsAll
-          && kept.visibleCount == pSessions.count)
-      var loaded = ProjectSettingsViewState(projectName: "Work", phase: .loaded)
-      (
-        loaded.hosts, loaded.agents, loaded.models, loaded.efforts, loaded.showsModel,
-        loaded.showsEffort, loaded.hostTakesFolder
-      ) = (
-        [.init(id: "mac", title: "My Mac")],
-        [
-          .init(id: "a", title: "Agent A"),
-          .init(id: "b", title: "Agent B (Needs sign-in)", isDisabled: true),
-        ], [.init(id: "m", title: "Model M")], [.init(id: "high", title: "High")], true, true, true
-      )
+      chk(shownCalls == [ProjectFolderPaging.all], loads == 1, kept.showsAll)
+      chk(kept.visibleCount == pSessions.count)
+      var loaded = PSSt(projectName: "Work", phase: .loaded)
+      loaded.hosts = [.init(id: "mac", title: "My Mac")]
+      loaded.agents = [
+        .init(id: "a", title: "Agent A"),
+        .init(id: "b", title: "Agent B (Needs sign-in)", isDisabled: true),
+      ]
+      loaded.models = [.init(id: "m", title: "Model M")]
+      loaded.efforts = [.init(id: "high", title: "High")]
+      (loaded.showsModel, loaded.showsEffort, loaded.hostTakesFolder) = (true, true, true)
       var (saving, full, slot) = (loaded, loaded, ViewSlot(NSView()))
       (saving.isSaving, full.saveError) = (true, "Couldn't save")
       try await withWindow(NSView(), width: 700, height: 700) { win in
-        #expect(
-          NativeViewContext(view: win.host).presentSheet(
-            "Project Settings", size: CGSize(width: 540, height: 620), showsDone: false
+        chk(
+          Ctx(view: win.host).presentSheet(
+            "Project Settings", size: dim(540, 620), showsDone: false
           ) { _ in slot } != nil)
         win.settle()
-        @MainActor func showSheet(
-          _ state: ProjectSettingsViewState, _ draft: EditedValue<ProjectSettingsDraft>,
-          _ calls: ActionLog
-        ) {
+        @MainActor func showSheet(_ state: PSSt, _ draft: Val<PSDraft>, _ calls: ActionLog) {
           slot.show(
             ProjectSettingsSheet(
               state: state, draft: draft.binding,
@@ -723,35 +631,26 @@
             ).makeView(in: .init()), on: win)
         }
         for sheetSt in [
-          ProjectSettingsViewState(projectName: "Work", phase: .loading),
+          PSSt(projectName: "Work", phase: .loading),
           .init(projectName: "Work", phase: .failed("boom")), saving,
         ] {
           let log = ActionLog()
-          showSheet(sheetSt, EditedValue(ProjectSettingsDraft()), log)
+          showSheet(sheetSt, Val(PSDraft()), log)
           let enabled = try win.button("project-settings-save", visibleOnly: true).isEnabled
-          try win.click(
-            try #require(
-              win.views(NSButton.self).first {
-                !$0.isHiddenOrHasHiddenAncestor && $0.title == "Cancel"
-              }))
-          #expect(!enabled && log.entries == ["cancel"])
+          try win.click(req(win.views(NSButton.self).first { $0.isVis && $0.title == "Cancel" }))
+          chk(!enabled, log.entries == ["cancel"])
         }
-        let (draft, sLog) = (EditedValue(ProjectSettingsDraft()), ActionLog())
+        let (draft, sLog) = (Val(PSDraft()), ActionLog())
         showSheet(full, draft, sLog)
-        let (hostMenu, agentMenu) = (
-          try win.openMenu(win.popUps[0]), try win.openMenu(win.popUps[1])
-        )
+        let hostMenu = try win.openMenu(win.popUps[0])
+        let agentMenu = try win.openMenu(win.popUps[1])
         try await win.drive(
-          .has("Couldn't save"),
+          .has("Couldn't save"), .chs("My Mac", hostMenu), .chs("Agent A", agentMenu),
           .act {
-            try $0.choose("My Mac", in: hostMenu)
-            try $0.choose("Agent A", in: agentMenu)
             try $0.choose("Model M", inPopUp: $0.popUps[2])
             try $0.choose("High", inPopUp: $0.popUps[3])
-            try $0.typeIntoField("/repo")
-          }, .btnID("project-settings-worktree", visibleOnly: true), .wait,
-          .act { try $0.click(try #require($0.fields.last)) }, .type("main"),
-          .btnID("project-settings-save", visibleOnly: true),
+          }, .fldIn("/repo"), .vis("project-settings-worktree"), .wait,
+          .act { try $0.click(req($0.fields.last)) }, .type("main"), .vis("project-settings-save"),
           .exp(
             win.popUps.count == 4 && hostMenu.titles == ["No default", "My Mac"]
               && agentMenu.item(named: "Agent B (Needs sign-in)")?.isEnabled == false

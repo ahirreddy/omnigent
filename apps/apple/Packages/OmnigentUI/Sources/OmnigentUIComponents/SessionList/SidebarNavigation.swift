@@ -27,24 +27,17 @@ enum SidebarNavigationItem: Hashable {
     var identifier: String
   }
   var labelInfo: LabelInfo? {
-    switch self {
-    case .newSession:
-      .init(
-        title: String(localized: "New session"), symbol: "plus.bubble",
-        identifier: "sidebar-new-session")
-    case .automations:
-      .init(
-        title: String(localized: "Automations"), symbol: "clock", identifier: "sidebar-automations")
-    case .workflows:
-      .init(
-        title: String(localized: "Workflows"), symbol: "flowchart", identifier: "sidebar-workflows")
-    case .inbox:
-      .init(title: String(localized: "Inbox"), symbol: "tray", identifier: "sidebar-inbox")
-    case .canvas:
-      .init(
-        title: String(localized: "Canvas"), symbol: "square.grid.2x2", identifier: "sidebar-canvas")
-    case .usage:
-      .init(title: String(localized: "Usage"), symbol: "creditcard", identifier: "sidebar-usage")
+    func loc(_ key: String.LocalizationValue, _ sym: String, _ id: String) -> LabelInfo {
+      .init(title: sloc(key), symbol: sym, identifier: "sidebar-\(id)")
+    }
+    return switch self {
+    case .newSession: loc("New session", "plus.bubble", "new-session")
+    case .automations: loc("Automations", "clock", "automations")
+    case .workflows: loc("Workflows", "flowchart", "workflows")
+    case .inbox: loc("Inbox", "tray", "inbox")
+    case .canvas: loc("Canvas", "square.grid.2x2", "canvas")
+    case .usage: loc("Usage", "creditcard", "usage")
+    case .gadgets: loc("Gadgets", "rectangle.3.group", "gadgets")
     case .grid(let grid): grid.labelInfo
     case .extensionPage(let entry):
       .init(
@@ -53,10 +46,6 @@ enum SidebarNavigationItem: Hashable {
       .init(
         title: filter.title, symbol: filter.systemImage,
         identifier: "quick-filter-\(filter.rawValue)")
-    case .gadgets:
-      .init(
-        title: String(localized: "Gadgets"), symbol: "rectangle.3.group",
-        identifier: "sidebar-gadgets")
     case .gadget(let pin):
       .init(title: pin.name, symbol: "pin", identifier: "sidebar-gadget-" + pin.id)
     case .pagesFailure: nil
@@ -90,16 +79,14 @@ nonisolated extension SessionFilter {
   }
 }
 struct SidebarNavigationSource {
-  let item: SidebarNavigationItem
-  let label: SidebarNavigationItem.LabelInfo
-  let selected: Bool
+  let (item, label, selected): (SidebarNavigationItem, SidebarNavigationItem.LabelInfo, Bool)
   var snapshotBadge: String?
+  var help: String?
+  var hint: String?
   var liveBadge: (@MainActor () -> String?)?
   var refreshPins: (@MainActor () -> Void)?
   var toggle: (@MainActor () -> Void)?
   var deleteGrid: (@MainActor () -> Void)?
-  var help: String?
-  var hint: String?
   private static func badgeText(_ count: Int?) -> String? {
     count.flatMap { $0 > 0 ? String($0) : nil }
   }
@@ -114,8 +101,7 @@ struct SidebarNavigationSource {
     switch item {
     case .gadgets:
       guard let gadgets else { return nil }
-      toggle = { gadgets.action(nil) }
-      refreshPins = gadgets.action.refresh
+      (toggle, refreshPins) = ({ gadgets.action(nil) }, gadgets.action.refresh)
       (help, hint) = (gadgets.snapshot.failure, gadgets.snapshot.failure)
     case .gadget(let pin):
       guard let gadgets else { return nil }
@@ -157,19 +143,17 @@ public enum SidebarNavigationOrder {
     defaults.set(account, forKey: owner)
   }
   /// Saved expanded project folder IDs for `account`.
-  public static func expandedProjects(account: String? = nil, defaults: UserDefaults = .standard)
-    -> Set<String>
-  { lines(defaults.string(forKey: scoped(expandedProjectsKey, account: account))) }
+  public static func expandedProjects(
+    account: String? = nil, defaults: UserDefaults = .standard
+  ) -> Set<String> { lines(defaults.string(forKey: scoped(expandedProjectsKey, account: account))) }
   /// Visible session IDs top to bottom across open sections and expanded projects.
   @MainActor public static func sessionIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
-    sessionIDs(
-      state,
-      collapsed: lines(
-        defaults.string(forKey: scoped(collapsedSectionsKey, account: state.disclosureAccount))),
-      expandedProjects: expandedProjects(account: state.disclosureAccount, defaults: defaults),
-      defaults: defaults)
+    let key = scoped(collapsedSectionsKey, account: state.disclosureAccount)
+    let collapsed = lines(defaults.string(forKey: key))
+    let expanded = expandedProjects(account: state.disclosureAccount, defaults: defaults)
+    return sessionIDs(state, collapsed: collapsed, expandedProjects: expanded, defaults: defaults)
   }
   /// First ten unique non-draft visible session IDs for numbered keyboard shortcuts.
   @MainActor public static func numberedIDs(
@@ -185,10 +169,9 @@ public enum SidebarNavigationOrder {
   @MainActor public static func pinnedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
-    let collapsed = lines(
-      defaults.string(forKey: scoped(collapsedSectionsKey, account: state.disclosureAccount)))
+    let key = scoped(collapsedSectionsKey, account: state.disclosureAccount)
     guard let pinned = SidebarSections.sections(state).first(where: \.isPinned),
-      !collapsed.contains(pinned.title)
+      !lines(defaults.string(forKey: key)).contains(pinned.title)
     else { return [] }
     return state.visibleRows(pinned.sessions, in: .section(pinned.title)).map(\.id)
   }
@@ -199,10 +182,10 @@ public enum SidebarNavigationOrder {
   /// Returns the session `offset` rows from `current`, wrapping at the ends.
   public static func step(from current: String?, by offset: Int, in ids: [String]) -> String? {
     guard !ids.isEmpty else { return nil }
-    guard let current, let index = ids.firstIndex(of: current) else {
+    guard let current, let idx = ids.firstIndex(of: current) else {
       return offset > 0 ? ids.first : ids.last
     }
-    let next = ids[((index + offset) % ids.count + ids.count) % ids.count]
+    let next = ids[((idx + offset) % ids.count + ids.count) % ids.count]
     return next == current ? nil : next
   }
   /// Expands any collapsed section, project folder, or family hiding `sessionID`.
@@ -210,9 +193,8 @@ public enum SidebarNavigationOrder {
     _ sessionID: String, in state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> Set<String> {
     let family = state.list.sessions.first { $0.id == sessionID }?.family?.id ?? sessionID
-    let (sections, folder) = (
-      SidebarSections.sections(state), state.projects.first { $0.sessionIds.contains(sessionID) }
-    )
+    let sections = SidebarSections.sections(state)
+    let folder = state.projects.first { $0.sessionIds.contains(sessionID) }
     let scopes =
       sections.map { SidebarFamilyScope.section($0.title) }
       + state.projects.map { SidebarFamilyScope.project($0.id) }
@@ -220,18 +202,13 @@ public enum SidebarNavigationOrder {
       folder != nil
       ? sections.first(where: \.isProjects)
       : sections.first { $0.sessions.contains { $0.id == sessionID } }
-    if let section {
-      let key = scoped(collapsedSectionsKey, account: state.disclosureAccount)
-      defaults.set(
-        lines(defaults.string(forKey: key)).subtracting([section.title]).sorted().joined(
-          separator: "\n"), forKey: key)
+    func update(_ base: String, _ transform: (Set<String>) -> Set<String>) {
+      let key = scoped(base, account: state.disclosureAccount)
+      let next = transform(lines(defaults.string(forKey: key))).sorted().joined(separator: "\n")
+      defaults.set(next, forKey: key)
     }
-    if let folder {
-      let key = scoped(expandedProjectsKey, account: state.disclosureAccount)
-      defaults.set(
-        lines(defaults.string(forKey: key)).union([folder.id]).sorted().joined(separator: "\n"),
-        forKey: key)
-    }
+    if let section { update(collapsedSectionsKey) { $0.subtracting([section.title]) } }
+    if let folder { update(expandedProjectsKey) { $0.union([folder.id]) } }
     return state.collapsedFamilies.subtracting(scopes.map { $0.key(family: family) })
   }
   static func sessionIDs(
@@ -246,11 +223,11 @@ public enum SidebarNavigationOrder {
         }
         return state.projects.filter { expandedProjects.contains($0.id) }.flatMap { project in
           let members = SidebarSections.sessions(of: project, in: state, index: index)
+          let shown =
+            shownInProject[project.id]
+            ?? ProjectShowAll.shown(project.id, account: state.disclosureAccount, in: defaults)
           let count = ProjectFolderPaging.visibleCount(
-            count: members.count,
-            shown: shownInProject[project.id]
-              ?? ProjectShowAll.shown(project.id, account: state.disclosureAccount, in: defaults),
-            selectedIndex: nil)
+            count: members.count, shown: shown, selectedIndex: nil)
           return state.visibleRows(members.prefix(count), in: .project(project.id)).map(\.id)
         }
       }
@@ -267,9 +244,9 @@ nonisolated extension SidebarViewState {
   public func destination(of session: SessionSummary) -> SidebarDestination {
     nestedDrafts[session.id].map { .nestedSession(sourceID: $0) } ?? .session(session.id)
   }
-  @MainActor func rowActions(_ session: SessionSummary, _ actions: SessionListActions)
-    -> SessionListActions
-  {
+  @MainActor func rowActions(
+    _ session: SessionSummary, _ actions: SessionListActions
+  ) -> SessionListActions {
     guard nestedDrafts[session.id] != nil else {
       var sessionActions = actions
       sessionActions.deleteNestedDraft = nil
@@ -282,29 +259,27 @@ nonisolated extension SidebarViewState {
 }
 /// Tracks rows whose sidebar placement depends on draft marks in status grouping or filters.
 nonisolated public struct SidebarDraftRows {
-  private let index: SidebarFamilies.Index
-  private let families: [String: [SessionSummary]]
-  private let filters: SidebarSessionFilters
-  private let projectIDs: [String: String]
+  private let (index, families, filters, projectIDs):
+    (SidebarFamilies.Index, [String: [SessionSummary]], SidebarSessionFilters, [String: String])
   /// Builds a lookup when the current grouping or saved filter uses a session's status.
   public init?(_ state: SidebarViewState, filters: SidebarSessionFilters) {
     guard state.display.groupBy == .status || filters.status != nil else { return nil }
-    (index, self.filters, projectIDs) = (
-      SidebarFamilies.Index(state.list.sessions), filters, filters.projectIDs(in: state)
-    )
-    var families: [String: [SessionSummary]] = [:]
+    index = SidebarFamilies.Index(state.list.sessions)
+    self.filters = filters
+    projectIDs = filters.projectIDs(in: state)
+    var grouped: [String: [SessionSummary]] = [:]
     if state.display.groupBy == .status {
       for row in state.list.sessions where !index.pinnedIDs.contains(row.id) {
-        if let family = row.family { families[family.id, default: []].append(row) }
+        if let fam = row.family { grouped[fam.id, default: []].append(row) }
       }
     }
-    self.families = families
+    families = grouped
   }
   /// Whether changed draft marks moved a visible row or changed its filter membership.
-  public func moved(_ ids: Set<String>, from previous: SidebarViewState, to next: SidebarViewState)
-    -> Bool
-  {
-    var checkedFamilies = Set<String>()
+  public func moved(
+    _ ids: Set<String>, from previous: SidebarViewState, to next: SidebarViewState
+  ) -> Bool {
+    var checked = Set<String>()
     for id in ids {
       guard let row = index.loaded[id],
         SidebarSections.statusTitle(row, state: previous)
@@ -317,8 +292,8 @@ nonisolated public struct SidebarDraftRows {
         return true
       }
       guard next.display.groupBy == .status, !index.pinnedIDs.contains(id) else { continue }
-      guard let family = row.family?.id, let members = families[family] else { return true }
-      if checkedFamilies.insert(family).inserted,
+      guard let fam = row.family?.id, let members = families[fam] else { return true }
+      if checked.insert(fam).inserted,
         status(of: members, in: previous) != status(of: members, in: next)
       {
         return true
@@ -377,26 +352,24 @@ nonisolated enum SidebarSections {
       case .harness: harnessSections(rest, state: state)
       case .created, .updated: dateSections(rest, state: state, calendar: calendar)
       }
-    return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)])
-      + groups
+    let head = pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)]
+    return head + groups
   }
   private static func order(
     _ sessions: [SessionSummary], by sort: SessionGroupSort, custom: [String] = [],
     state: SidebarViewState
   ) -> [SessionSummary] { sort.ordered(sessions, createdAt: state.createdAt, custom: custom) }
-  private static func families(_ sessions: [SessionSummary], state: SidebarViewState)
-    -> [SessionSummary]
-  { SidebarFamilies.ordered(sessions, createdAt: state.createdAt) }
+  private static func families(
+    _ sessions: [SessionSummary], state: SidebarViewState
+  ) -> [SessionSummary] { SidebarFamilies.ordered(sessions, createdAt: state.createdAt) }
   static func pinned(_ state: SidebarViewState) -> [SessionSummary] {
     pinned(state, pinnedIDs: SidebarFamilies.pinnedIDs(state.list.sessions))
   }
   private static func pinned(_ state: SidebarViewState, pinnedIDs: Set<String>) -> [SessionSummary]
   {
     guard !pinnedIDs.isEmpty else { return [] }
-    return families(
-      order(
-        state.list.sessions.filter { pinnedIDs.contains($0.id) }, by: state.sort(of: .pinned),
-        state: state), state: state)
+    let rows = state.list.sessions.filter { pinnedIDs.contains($0.id) }
+    return families(order(rows, by: state.sort(of: .pinned), state: state), state: state)
   }
   static func sessions(of project: SessionProject, in state: SidebarViewState) -> [SessionSummary] {
     sessions(of: project, in: state, index: SidebarFamilies.Index(state.list.sessions))
@@ -405,18 +378,16 @@ nonisolated enum SidebarSections {
     of project: SessionProject, in state: SidebarViewState, index: SidebarFamilies.Index,
     ordered: Bool = true
   ) -> [SessionSummary] {
-    let sessions = project.sessionIds.compactMap {
+    let rows = project.sessionIds.compactMap {
       index.pinnedIDs.contains($0) ? nil : index.loaded[$0]
     }
-    guard ordered else { return sessions }
-    let group = SessionGroup.project(project.id)
-    let sort = state.sort(of: group)
-    return sort == .recent
-      ? families(sessions, state: state)
-      : families(
-        order(
-          sessions, by: sort, custom: state.groupSorts.customOrder[group.key] ?? [], state: state),
-        state: state)
+    guard ordered else { return rows }
+    let (group, sort) = (SessionGroup.project(project.id), state.sort(of: .project(project.id)))
+    let sorted =
+      sort == .recent
+      ? rows
+      : order(rows, by: sort, custom: state.groupSorts.customOrder[group.key] ?? [], state: state)
+    return families(sorted, state: state)
   }
   static func rows(of group: SessionGroup, in state: SidebarViewState) -> [SessionSummary] {
     switch group {
@@ -430,27 +401,22 @@ nonisolated enum SidebarSections {
   ) -> [Section] {
     let inProject = Set(state.projects.flatMap(\.sessionIds))
     var (shared, rest) = ([SessionSummary](), [SessionSummary]())
-    for session in sessions where !inProject.contains(session.id) {
-      if state.rowInfo[session.id]?.isShared == true {
-        shared.append(session)
-      } else {
-        rest.append(session)
-      }
+    for row in sessions where !inProject.contains(row.id) {
+      if state.rowInfo[row.id]?.isShared == true { shared.append(row) } else { rest.append(row) }
     }
-    return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)]) + [
-      Section(title: "Projects", sessions: [], isProjects: true)
-    ] + (shared.isEmpty ? [] : [Section(title: "Shared", sessions: shared)]) + [
-      Section(title: "Sessions", sessions: families(rest, state: state), showsDisplayMenu: true)
-    ]
+    return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)])
+      + [Section(title: "Projects", sessions: [], isProjects: true)]
+      + (shared.isEmpty ? [] : [Section(title: "Shared", sessions: shared)])
+      + [Section(title: "Sessions", sessions: families(rest, state: state), showsDisplayMenu: true)]
   }
-  private static func statusSections(_ sessions: [SessionSummary], state: SidebarViewState)
-    -> [Section]
-  {
-    let buckets = buckets(sessions, rule: .earliest(order: statusTitles), state: state) {
+  private static func statusSections(
+    _ sessions: [SessionSummary], state: SidebarViewState
+  ) -> [Section] {
+    let grouped = buckets(sessions, rule: .earliest(order: statusTitles), state: state) {
       statusTitle($0, state: state)
     }
-    return withMenu(
-      statusTitles.map { Section(title: $0, sessions: buckets[$0] ?? []) }, keepEmpty: "Working")
+    let list = statusTitles.map { Section(title: $0, sessions: grouped[$0] ?? []) }
+    return withMenu(list, keepEmpty: "Working")
   }
   private static func buckets(
     _ sessions: [SessionSummary], rule: SidebarFamilies.GroupRule, state: SidebarViewState,
@@ -458,11 +424,9 @@ nonisolated enum SidebarSections {
   ) -> [String: [SessionSummary]] {
     let titles = SidebarFamilies.groupTitles(
       sessions, rule: rule, createdAt: state.createdAt, title: title)
-    var buckets: [String: [SessionSummary]] = [:]
-    for session in sessions {
-      buckets[titles[session.id] ?? title(session), default: []].append(session)
-    }
-    return buckets.mapValues { families($0, state: state) }
+    var grouped: [String: [SessionSummary]] = [:]
+    for row in sessions { grouped[titles[row.id] ?? title(row), default: []].append(row) }
+    return grouped.mapValues { families($0, state: state) }
   }
   static func statusTitle(_ session: SessionSummary, state: SidebarViewState) -> String {
     switch session.attention {
@@ -473,45 +437,37 @@ nonisolated enum SidebarSections {
         ? "Unread" : (state.rowInfo[session.id]?.hasDraft == true ? "Draft" : "Done")
     }
   }
-  private static func harnessSections(_ sessions: [SessionSummary], state: SidebarViewState)
-    -> [Section]
-  {
-    let buckets = buckets(sessions, rule: .head, state: state) {
+  private static func harnessSections(
+    _ sessions: [SessionSummary], state: SidebarViewState
+  ) -> [Section] {
+    let grouped = buckets(sessions, rule: .head, state: state) {
       HarnessAppearance(harness: state.rowInfo[$0.id]?.harness).label
     }
-    let order = buckets.keys.sorted { $0.localizedCompare($1) == .orderedAscending }
-    return withMenu(order.map { Section(title: $0, sessions: buckets[$0] ?? []) })
+    let order = grouped.keys.sorted { $0.localizedCompare($1) == .orderedAscending }
+    return withMenu(order.map { Section(title: $0, sessions: grouped[$0] ?? []) })
   }
   private static func dateSections(
     _ sessions: [SessionSummary], state: SidebarViewState, calendar: Calendar
   ) -> [Section] {
-    let (dates, prefix, isCreated) = (
-      DateBuckets(now: state.list.now ?? Date(), calendar: calendar), state.display.groupBy.title,
-      state.display.groupBy == .created
-    )
-    let buckets = buckets(sessions, rule: isCreated ? .head : .first, state: state) { session in
-      dates.bucket(
-        for: Date(
-          timeIntervalSince1970: TimeInterval(
-            isCreated ? state.createdAt(session) : session.updatedAt)))
+    let dates = DateBuckets(now: state.list.now ?? Date(), calendar: calendar)
+    let (prefix, isCreated) = (state.display.groupBy.title, state.display.groupBy == .created)
+    let grouped = buckets(sessions, rule: isCreated ? .head : .first, state: state) { row in
+      let stamp = isCreated ? state.createdAt(row) : row.updatedAt
+      return dates.bucket(for: Date(timeIntervalSince1970: TimeInterval(stamp)))
     }
     return withMenu(
       dateBuckets.compactMap { bucket in
-        buckets[bucket].map { Section(title: "\(prefix) \(bucket)", sessions: $0) }
+        grouped[bucket].map { Section(title: "\(prefix) \(bucket)", sessions: $0) }
       })
   }
   struct DateBuckets {
-    private let today: Date
-    private let yesterday: Date
-    private let week: Date
-    private let month: Date
+    private let (today, yesterday, week, month): (Date, Date, Date, Date)
     init(now: Date, calendar: Calendar) {
       let midnight = calendar.startOfDay(for: now)
-      (today, yesterday, week, month) = (
-        midnight, calendar.date(byAdding: .day, value: -1, to: midnight) ?? now,
-        calendar.date(byAdding: .day, value: -7, to: midnight) ?? now,
-        calendar.date(byAdding: .day, value: -30, to: midnight) ?? now
-      )
+      today = midnight
+      yesterday = calendar.date(byAdding: .day, value: -1, to: midnight) ?? now
+      week = calendar.date(byAdding: .day, value: -7, to: midnight) ?? now
+      month = calendar.date(byAdding: .day, value: -30, to: midnight) ?? now
     }
     func bucket(for date: Date) -> String {
       if date >= today { return "today" }

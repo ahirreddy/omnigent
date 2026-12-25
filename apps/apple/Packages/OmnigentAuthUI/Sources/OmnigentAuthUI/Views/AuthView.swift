@@ -86,9 +86,9 @@ struct AuthLayout {
     #endif
   }
 }
-struct SyncedFieldDraft {
+final class SyncedFieldDraft {
   var synced, pending: String?
-  @discardableResult mutating func sync(_ value: String, in field: NativeTextField, force: Bool = false) -> Bool {
+  @discardableResult func sync(_ value: String, in field: NativeTextField, force: Bool = false) -> Bool {
     guard force || synced != value else { return false }
     synced = value
     if !force, field.hasMarkedText {
@@ -99,7 +99,7 @@ struct SyncedFieldDraft {
     field.replace(value)
     return true
   }
-  mutating func flush(into field: NativeTextField) {
+  func flush(into field: NativeTextField) {
     guard let next = pending, !field.hasMarkedText else { return }
     pending = nil
     field.replace(next)

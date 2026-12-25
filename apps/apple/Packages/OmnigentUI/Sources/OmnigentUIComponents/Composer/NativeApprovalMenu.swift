@@ -34,90 +34,75 @@ extension ApprovalRisk {
     }
   }
 }
-struct ApprovalModeHUD {
-  let option: ApprovalModeOption
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
-    line.backdrop = ThemeBackdrop(.glass(), in: context, radius: 22)
-    line.append(
-      contentIcon(option.risk.systemImage, size: 15, color: option.risk.tint.resolve(in: context)))
-    line.append(
-      contentLabel(option.label, font: context.font(.callout, weight: .semibold), lines: 1))
-    if let detail = option.detail {
-      line.append(
-        contentLabel(detail, font: context.font(.callout), color: .secondaryText, lines: 1))
-    }
-    return line.named("composer-approval-mode-hud")
-  }
+@MainActor func composerApprovalModeHUD(_ option: ApprovalModeOption, in ctx: NativeViewContext)
+  -> NativeView
+{
+  let items: [NativeView?] = [
+    contentIcon(option.risk.systemImage, size: 15, color: ctx.tint(option.risk.tint)),
+    ctx.text(option.label, style: .callout, weight: .semibold, lines: 1),
+    option.detail.map { ctx.muted($0, lines: 1) },
+  ]
+  return hRow(Gap.small, insets: .edges(Gap.medium, Gap.small), items)
+    .backdropGlass(ctx, radius: 22).named("composer-approval-mode-hud")
 }
-struct ComposerPickerRequests {
+final class ComposerPickerRequests {
   private var lastApproval: Int?
   private var lastModel: Int?
-  private struct ChoiceRow {
-    let id: String
-    let title: String
-    let symbol: String?
-    let run: @MainActor () -> Void
-  }
+  private typealias ChoiceRow = (
+    id: String, title: String, symbol: String?, run: @MainActor () -> Void
+  )
   private func presentChoices(
     title: String, size: CGSize, note: String?, enabled: Bool = true, rows: [ChoiceRow],
-    in context: NativeViewContext
+    in ctx: NativeViewContext
   ) {
-    context.presentSheet(title, size: size) { sheet in
-      let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+    ctx.presentSheet(title, size: size) { sheet in
       let values = sheet.setting(\.isEnabled, enabled)
-      if let note { choices.append(sheet.formDetail(note)) }
-      for row in rows {
-        choices.append(
-          ContentAction(row.title, symbol: row.symbol, in: values) {
+      let items: [NativeView?] =
+        [note.map { sheet.formDetail($0) }]
+        + rows.map { row in
+          values.actionButton(row.title, symbol: row.symbol, id: row.id) {
             sheet.dismiss()
             row.run()
-          }.named(row.id))
-      }
-      return NativeScrollPane(content: choices)
+          }
+        }
+      return NativeScrollPane(content: vCol(Gap.small, insets: .init(Gap.large), items))
     }
   }
-  mutating func apply(
-    _ state: ComposerViewState, actions: ComposerActions, in context: NativeViewContext
+  func apply(
+    _ state: ComposerViewState, actions: ComposerActions, in ctx: NativeViewContext
   ) {
     defer { (lastApproval, lastModel) = (state.approvalPickerRequest, state.modelPickerRequest) }
-    guard context.isEnabled, !context.isTabContentHidden else { return }
+    guard ctx.isEnabled, !ctx.isTabContentHidden else { return }
     if let lastApproval, state.approvalPickerRequest != lastApproval,
       let modes = state.approvalModes, let select = actions.extras.selectApprovalMode
     {
-      let rows = modes.options.filter(\.isSwitchable).map { option in
-        ChoiceRow(
-          id: "composer-approval-picker-\(option.id)",
-          title: option.id == modes.selectedID ? "\(option.label) (current)" : option.label,
-          symbol: option.risk.systemImage
-        ) { select(option) }
+      let rows: [ChoiceRow] = modes.options.filter(\.isSwitchable).map { opt in
+        let title = opt.id == modes.selectedID ? "\(opt.label) (current)" : opt.label
+        return ("composer-approval-picker-\(opt.id)", title, opt.risk.systemImage, { select(opt) })
       }
+      let note = "Shift-Tab also switches modes. The sandbox and model are separate."
       presentChoices(
-        title: modes.title, size: CGSize(width: 410, height: 380),
-        note: "Shift-Tab also switches modes. The sandbox and model are separate.", rows: rows,
-        in: context)
+        title: modes.title, size: .init(width: 410, height: 380), note: note, rows: rows, in: ctx)
     } else if let lastModel, state.modelPickerRequest != lastModel,
-      let configuration = state.configuration, let select = actions.selectModel,
-      !configuration.visibleModels.isEmpty
+      let config = state.configuration, let select = actions.selectModel,
+      !config.visibleModels.isEmpty
     {
-      let rows =
+      let rows: [ChoiceRow] =
         [
-          ChoiceRow(
-            id: "composer-model-picker-default", title: configuration.defaultModelTitle, symbol: nil
-          ) { select(nil) }
+          (
+            "composer-model-picker-default", config.defaultModelTitle, nil,
+            { @MainActor in select(nil) }
+          )
         ]
-        + configuration.visibleModels.map { model in
-          ChoiceRow(
-            id: "composer-model-picker-\(model.id)",
-            title: model.id == configuration.pickedModelId
-              ? "\(model.label) (current)" : model.label, symbol: nil
-          ) { select(model.id) }
+        + config.visibleModels.map { model in
+          let title = model.id == config.pickedModelId ? "\(model.label) (current)" : model.label
+          return (
+            "composer-model-picker-\(model.id)", title, nil, { @MainActor in select(model.id) }
+          )
         }
       presentChoices(
-        title: "Model", size: CGSize(width: 420, height: 500), note: configuration.busyReason,
-        enabled: configuration.acceptsChanges, rows: rows, in: context)
+        title: "Model", size: .init(width: 420, height: 500), note: config.busyReason,
+        enabled: config.acceptsChanges, rows: rows, in: ctx)
     }
   }
 }
@@ -139,67 +124,51 @@ struct NativeApprovalMenu {
     option.isSwitchable || (!style.isStatusLine && modes.selectedID == option.id)
   }
   func choose(_ id: String) {
-    if let current = modes.options.first(where: { $0.id == id }), canSelect(current) {
-      select?(current)
-    }
+    if let cur = modes.options.first(where: { $0.id == id }), canSelect(cur) { select?(cur) }
   }
   func note(_ locale: Locale) -> String {
     String(
       localized: "Shift-Tab switches modes. The sandbox and model are separate.", locale: locale)
   }
   struct Face: Equatable {
-    let title: String
-    let label: String
-    let value: String
-    let help: String
-    let text: PlatformColor
-    let symbolColor: PlatformColor
+    let title, label, value, help: String
+    let text, symbolColor: PlatformColor
     let symbol: String?
     let font: PlatformFont
     let touch: Bool
-    init(_ source: NativeApprovalMenu, environment: NativeViewContext) {
+    init(_ source: NativeApprovalMenu, environment env: NativeViewContext) {
       let mode = source.modes.selected
-      let name = mode?.label ?? String(localized: "Approvals", locale: environment.locale)
+      let name = mode?.label ?? env.locale.loc("Approvals")
       let (risk, style) = (mode?.risk ?? .ask, source.style)
       touch = style.isTouchChip
-      title =
-        style == .touch(compact: true)
-        ? (name.split(separator: " ").first.map(String.init) ?? name) : name
+      let short = name.split(separator: " ").first.map(String.init) ?? name
+      title = style == .touch(compact: true) ? short : name
       label =
         style.isStatusLine
         ? "\(source.modes.title), \(name)"
-        : String(localized: "Approval mode, \(name)", locale: environment.locale)
+        : env.locale.loc("Approval mode, \(name)")
       value = mode?.risk.accessibilityDescription ?? "not reported"
-      var description = String(localized: "Approval mode: \(name)", locale: environment.locale)
-      if let harness = mode?.harnessLabel, harness != name { description += " (\(harness))" }
-      if let detail = mode?.detail { description += " \u{2014} \(detail)" }
-      help =
-        description + ". "
-        + String(localized: "Shift-Tab switches modes.", locale: environment.locale)
+      var desc = env.locale.loc("Approval mode: \(name)")
+      if let harness = mode?.harnessLabel, harness != name { desc += " (\(harness))" }
+      if let detail = mode?.detail { desc += " \u{2014} \(detail)" }
+      help = desc + ". " + env.locale.loc("Shift-Tab switches modes.")
       if case .statusLine(let points) = style {
-        let palette = environment.cliPalette
-        (text, font, symbol) = (
-          risk == .fullAccess ? palette.needsYou.platformColor : palette.dim.platformColor,
-          .monospacedSystemFont(ofSize: points, weight: .regular), nil
-        )
+        let palette = env.cliPalette
+        text = risk == .fullAccess ? palette.needsYou.platformColor : palette.dim.platformColor
+        (font, symbol) = (monoFont(points), nil)
       } else {
-        (text, font, symbol) = (
-          (risk == .fullAccess ? Theme.warning : ThemeColor.primary).resolve(in: environment),
-          environment.font(.callout), risk.systemImage
-        )
+        text = env.tint(risk == .fullAccess ? Theme.warning : .primary)
+        (font, symbol) = (env.font(.callout), risk.systemImage)
       }
-      let symbolTint: ThemeColor =
+      let tint: ThemeColor =
         style == .footer
         ? risk.symbolColor
         : (risk == .fullAccess ? Theme.warning : (risk <= .ask ? .secondary : .primary))
-      symbolColor = symbolTint.resolve(in: environment)
+      symbolColor = env.tint(tint)
     }
     func size(_ intrinsic: CGSize, proposal: ControlSizeLimit) -> CGSize {
-      let overflow =
-        touch
-        ? max(
-          0, ceil(title.size(withAttributes: [.font: font]).width) - ComposerBarMetrics.modeWidth)
-        : 0
+      let width = ceil(title.size(withAttributes: [.font: font]).width)
+      let overflow = touch ? max(0, width - ComposerBarMetrics.modeWidth) : 0
       return CGSize(
         width: min(proposal.width ?? .infinity, max(1, intrinsic.width - overflow)),
         height: touch ? max(Theme.Control.target, intrinsic.height) : intrinsic.height)
@@ -248,11 +217,11 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
   func show(_ next: NativeApprovalMenu.Face) {
     guard next != face else { return }
     face = next
+    let sym = next.symbol.flatMap {
+      NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
+    }
     #if os(macOS)
-      (font, imagePosition) = (next.font, next.symbol == nil ? .noImage : .imageLeading)
-      image = next.symbol.flatMap {
-        NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
-      }
+      (font, imagePosition, image) = (next.font, next.symbol == nil ? .noImage : .imageLeading, sym)
       let label = NSMutableAttributedString(
         string: next.title, attributes: [.foregroundColor: next.text, .font: next.font])
       if next.touch,
@@ -261,29 +230,24 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
             .init(textStyle: .caption2).applying(.init(paletteColors: [.secondaryLabelColor])))
       {
         label.append(NSAttributedString(string: " "))
-        let attachment = NSTextAttachment()
-        attachment.image = arrow
-        label.append(NSAttributedString(attachment: attachment))
+        let att = NSTextAttachment()
+        att.image = arrow
+        label.append(NSAttributedString(attachment: att))
       }
       attributedTitle = label
     #else
-      var config = UIButton.Configuration.plain()
-      (config.contentInsets, config.title, config.titleLineBreakMode) = (
-        .zero, next.title, .byTruncatingTail
-      )
-      config.titleTextAttributesTransformer = .init { attributes in
-        var attributes = attributes
-        attributes.font = next.font
-        return attributes
+      var cfg = UIButton.Configuration.plain()
+      cfg.contentInsets = .zero
+      (cfg.title, cfg.titleLineBreakMode) = (next.title, .byTruncatingTail)
+      cfg.titleTextAttributesTransformer = .init {
+        var out = $0
+        out.font = next.font
+        return out
       }
-      config.image = next.symbol.flatMap {
-        NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
-      }
-      (config.imagePadding, config.baseForegroundColor, config.indicator) = (
-        Theme.Spacing.extraSmall, next.text, next.touch ? .popup : .none
-      )
-      config.indicatorColorTransformer = .init { _ in .secondaryLabel }
-      configuration = config
+      (cfg.image, cfg.imagePadding) = (sym, Gap.extraSmall)
+      (cfg.baseForegroundColor, cfg.indicator) = (next.text, next.touch ? .popup : .none)
+      cfg.indicatorColorTransformer = .init { _ in .secondaryLabel }
+      configuration = cfg
     #endif
     setToolTip(next.help)
     configureAccessibility(label: next.label, value: next.value, help: next.help)
@@ -292,30 +256,29 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
     override func accessibilityPerformShowMenu() -> Bool {
       guard isEnabled, let source else { return false }
-      let menu = NSMenu()
+      let (menu, full) = (NSMenu(), !source.style.isStatusLine)
       menu.autoenablesItems = false
-      if !source.style.isStatusLine { menu.addItem(.sectionHeader(title: source.modes.title)) }
-      for option in source.options {
+      if full { menu.addItem(.sectionHeader(title: source.modes.title)) }
+      for opt in source.options {
         let item = menu.addItem(
-          withTitle: option.label, action: #selector(choose(_:)), keyEquivalent: "")
-        (item.target, item.representedObject, item.state, item.isEnabled) = (
-          self, option.id, option.id == source.modes.selectedID ? .on : .off,
-          source.canSelect(option)
-        )
-        item.setAccessibilityIdentifier("composer-approval-mode-\(option.id)")
-        if !source.style.isStatusLine {
-          item.subtitle = option.detail
+          withTitle: opt.label, action: #selector(choose(_:)), keyEquivalent: "")
+        (item.target, item.representedObject) = (self, opt.id)
+        item.state = opt.id == source.modes.selectedID ? .on : .off
+        item.isEnabled = source.canSelect(opt)
+        item.setAccessibilityIdentifier("composer-approval-mode-\(opt.id)")
+        if full {
+          item.subtitle = opt.detail
           item.image = NSImage(
-            systemSymbolName: option.risk.systemImage, accessibilityDescription: nil)
+            systemSymbolName: opt.risk.systemImage, accessibilityDescription: nil)
         }
       }
-      if !source.style.isStatusLine {
+      if full {
         menu.addItem(.separator())
-        menu.addItem(withTitle: source.note(locale), action: nil, keyEquivalent: "").isEnabled =
-          false
+        let note = menu.addItem(withTitle: source.note(locale), action: nil, keyEquivalent: "")
+        note.isEnabled = false
       }
-      return menu.popUp(
-        positioning: nil, at: CGPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY), in: self)
+      let pos = CGPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY)
+      return menu.popUp(positioning: nil, at: pos, in: self)
     }
     @objc private func choose(_ sender: NSMenuItem) {
       if isEnabled, let id = sender.representedObject as? String { source?.choose(id) }
@@ -323,23 +286,22 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
   #else
     func choices() -> [UIMenuElement] {
       guard isEnabled, let source else { return [] }
-      let actions = source.options.map { option in
-        let action = UIAction(
-          title: option.label,
-          image: source.style.isStatusLine ? nil : UIImage(systemName: option.risk.systemImage),
-          attributes: source.canSelect(option) ? [] : .disabled,
-          state: option.id == source.modes.selectedID ? .on : .off
-        ) { [weak self] _ in if let self, isEnabled { self.source?.choose(option.id) } }
-        if !source.style.isStatusLine { action.subtitle = option.detail }
-        action.accessibilityIdentifier = "composer-approval-mode-\(option.id)"
-        return action
+      let full = !source.style.isStatusLine
+      let actions = source.options.map { opt in
+        let act = UIAction(
+          title: opt.label, image: full ? UIImage(systemName: opt.risk.systemImage) : nil,
+          attributes: source.canSelect(opt) ? [] : .disabled,
+          state: opt.id == source.modes.selectedID ? .on : .off
+        ) { [weak self] _ in if let self, isEnabled { self.source?.choose(opt.id) } }
+        if full { act.subtitle = opt.detail }
+        act.accessibilityIdentifier = "composer-approval-mode-\(opt.id)"
+        return act
       }
-      return source.style.isStatusLine
-        ? actions
-        : [
+      return full
+        ? [
           UIMenu(title: source.modes.title, options: .displayInline, children: actions),
           UIAction(title: source.note(locale), attributes: .disabled) { _ in },
-        ]
+        ] : actions
     }
     override func accessibilityActivate() -> Bool {
       guard isEnabled else { return false }

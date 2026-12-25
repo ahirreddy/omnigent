@@ -35,8 +35,7 @@ struct ProjectBoardLaneDrop {
   @NativeValue var targeted: ProjectBoardLane?
   func card(_ cardID: String?) -> ProjectBoardCard? {
     guard let cardID, let card = state.card(cardID), card.lane != lane, actions.drop != nil,
-      actions.accepts(card.lane, lane)
-    else { return nil }
+      actions.accepts(card.lane, lane) else { return nil }
     return card
   }
   @discardableResult func drop(_ cardID: String?) -> Bool {
@@ -59,9 +58,7 @@ nonisolated enum ProjectBoardFocus {
       }
     }
   }
-  static func next(from current: String?, _ direction: Direction, in columns: [ProjectBoardColumn])
-    -> String?
-  {
+  static func next(from current: String?, _ direction: Direction, in columns: [ProjectBoardColumn]) -> String? {
     let lanes = columns.map { $0.cards.map(\.id) }
     guard let current, let laneIndex = lanes.firstIndex(where: { $0.contains(current) }),
       let row = lanes[laneIndex].firstIndex(of: current)
@@ -85,8 +82,7 @@ private enum ProjectBoardLayout {
   static var composerClearance: CGFloat { 180 }
   static func laneWidth(for available: CGFloat) -> CGFloat {
     let count = CGFloat(ProjectBoardLane.allCases.count)
-    let room = available - 2 * Theme.Spacing.large - (count - 1) * laneSpacing
-    return min(456, max(220, room / count))
+    return min(456, max(220, (available - 2 * Theme.Spacing.large - (count - 1) * laneSpacing) / count))
   }
 }
 final class ProjectBoardLanes: NativeLayoutView {
@@ -124,14 +120,12 @@ final class ProjectBoardLanes: NativeLayoutView {
   func refreshHighlights() { for lane in lanes { lane.highlight() } }
   func focus(_ id: String) {
     guard let board, let kind = board.state.card(id)?.lane,
-      let lane = lanes.first(where: { $0.lane == kind })
-    else { return }
+      let lane = lanes.first(where: { $0.lane == kind }) else { return }
     revealLane(lane)
     for item in lanes { item.focus(id) }
   }
   override func arrange(in rect: CGRect) {
-    let (area, inset) = (layoutPageTabs(in: rect), paged ? 0 : Theme.Spacing.large)
-    let gap = paged ? 0 : ProjectBoardLayout.laneSpacing
+    let (area, inset, gap) = (layoutPageTabs(in: rect), paged ? 0 : Theme.Spacing.large, paged ? 0 : ProjectBoardLayout.laneSpacing)
     let width = paged ? area.width : ProjectBoardLayout.laneWidth(for: area.width)
     strip.width = max(area.width, 2 * inset + CGFloat(lanes.count) * (width + gap) - gap)
     viewport.place(in: area)
@@ -139,8 +133,7 @@ final class ProjectBoardLanes: NativeLayoutView {
     let (height, rtl) = (max(0, strip.bounds.height - inset), board?.context.isRightToLeft == true)
     for (index, lane) in lanes.enumerated() {
       let leading = inset + CGFloat(index) * (width + gap)
-      lane.place(
-        x: rtl ? strip.bounds.width - leading - width : leading, y: 0, width: width, height: height)
+      lane.place(x: rtl ? strip.bounds.width - leading - width : leading, y: 0, width: width, height: height)
     }
     if lastSize != area.size {
       lastSize = area.size
@@ -149,9 +142,7 @@ final class ProjectBoardLanes: NativeLayoutView {
     scrolled()
   }
   #if os(macOS)
-    private func installPlatformLanes() {
-      viewport.scrolled = { [weak self] _ in self?.scrolled() }
-    }
+    private func installPlatformLanes() { viewport.scrolled = { [weak self] _ in self?.scrolled() } }
     private func syncPlatformPaging(_ board: ProjectBoardPane) {}
     private func layoutPageTabs(in rect: CGRect) -> CGRect { rect }
     private func revealLane(_ lane: ProjectBoardLaneView) { viewport.reveal(lane.frame) }
@@ -168,17 +159,14 @@ final class ProjectBoardLanes: NativeLayoutView {
       viewport.scrollView.delegate = self
     }
     private func syncPlatformPaging(_ board: ProjectBoardPane) {
-      tabs.isHidden = !paged
-      viewport.scrollView.isPagingEnabled = paged
-      viewport.scrollView.showsHorizontalScrollIndicator = !paged
+      (tabs.isHidden, viewport.scrollView.isPagingEnabled, viewport.scrollView.showsHorizontalScrollIndicator) = (!paged, paged, !paged)
       guard paged else { return }
       if page == nil { page = board.state.openingLane }
       updateChips(board)
     }
     private func layoutPageTabs(in rect: CGRect) -> CGRect {
       guard paged else { return rect }
-      let (bar, rest) = rect.divided(
-        atDistance: tabs.contentSizeThatFits(width: rect.width).height, from: .minYEdge)
+      let (bar, rest) = rect.divided(atDistance: tabs.contentSizeThatFits(width: rect.width).height, from: .minYEdge)
       tabs.place(in: bar)
       return rest
     }
@@ -190,27 +178,21 @@ final class ProjectBoardLanes: NativeLayoutView {
 }
 private final class ProjectBoardStrip: NativeLayoutView {
   var width: CGFloat = 0
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: width, height: limit.height ?? 0)
-  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: width, height: limit.height ?? 0) }
 }
 #if os(iOS)
   extension ProjectBoardLanes: UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) { scrolled() }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
       guard paged, let board,
-        let visible = lanes.first(where: {
-          $0.frame.contains(CGPoint(x: scrollView.bounds.midX, y: 1))
-        })
+        let visible = lanes.first(where: { $0.frame.contains(CGPoint(x: scrollView.bounds.midX, y: 1)) })
       else { return }
       page = visible.lane
       updateChips(board)
       revealChip(visible.lane)
     }
     private func revealChip(_ lane: ProjectBoardLane) {
-      if let chip = chips[lane] {
-        tabs.scrollView.scrollRectToVisible(chip.frame.insetBy(dx: -12, dy: 0), animated: false)
-      }
+      if let chip = chips[lane] { tabs.scrollView.scrollRectToVisible(chip.frame.insetBy(dx: -12, dy: 0), animated: false) }
     }
     private func select(_ lane: ProjectBoardLane, animated: Bool) {
       guard let board, let item = lanes.first(where: { $0.lane == lane }) else { return }
@@ -219,8 +201,7 @@ private final class ProjectBoardStrip: NativeLayoutView {
         updateChips(board)
       }
       viewport.scrollView.setContentOffset(
-        CGPoint(x: item.frame.minX, y: 0),
-        animated: animated && !board.context.accessibilityReduceMotion)
+        CGPoint(x: item.frame.minX, y: 0), animated: animated && !board.context.accessibilityReduceMotion)
       revealChip(lane)
     }
     private func updateChips(_ board: ProjectBoardPane) {
@@ -232,9 +213,7 @@ private final class ProjectBoardStrip: NativeLayoutView {
       for column in columns {
         let (lane, selected) = (column.lane, column.lane == page)
         if chips[lane] == nil {
-          let chip = ContentAction(lane.title, in: board.context) { [weak self] in
-            self?.select(lane, animated: true)
-          }
+          let chip = ContentAction(lane.title, in: board.context) { [weak self] in self?.select(lane, animated: true) }
           chip.identify("project-board-lane-tab-\(lane.rawValue)")
           chips[lane] = chip
           buttons.append(chip)
@@ -243,11 +222,11 @@ private final class ProjectBoardStrip: NativeLayoutView {
         let text = "\(lane.title) \(column.cards.count)"
         var style = UIButton.Configuration.filled()
         (style.cornerStyle, style.title, style.imagePadding) = (.capsule, text, 4)
-        style.image = UIImage(systemName: lane.systemImage)
-        style.baseForegroundColor = selected ? .white : .label
-        style.baseBackgroundColor = selected ? board.context.controlAccent : .quaternarySystemFill
-        (chip.configuration, chip.accessibilityLabel) = (style, text)
-        chip.accessibilityTraits = selected ? [.button, .selected] : .button
+        (style.image, style.baseForegroundColor, style.baseBackgroundColor) = (
+          UIImage(systemName: lane.systemImage), selected ? .white : .label,
+          selected ? board.context.controlAccent : .quaternarySystemFill)
+        (chip.configuration, chip.accessibilityLabel, chip.accessibilityTraits) = (
+          style, text, selected ? [.button, .selected] : .button)
       }
       buttons.invalidateMeasurement()
     }
@@ -258,15 +237,11 @@ private final class ProjectBoardLaneView: NativeLayoutView {
   private weak var board: ProjectBoardPane?
   private let header = NativeStack(
     .horizontal, spacing: Theme.Spacing.small,
-    insets: .init(
-      top: Theme.Spacing.medium, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-      trailing: Theme.Spacing.medium))
+    insets: .init(top: Theme.Spacing.medium, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium))
   private let title = contentLabel("", font: NativeViewContext().font(.callout))
-  private let count = contentLabel(
-    "", font: NativeViewContext().font(.callout), color: .secondaryText)
-  private let (icon, cards) = (NativeSlot(), ProjectBoardCards())
+  private let count = contentLabel("", font: NativeViewContext().font(.callout), color: .secondaryText)
+  private let (icon, cards, outline) = (NativeSlot(), ProjectBoardCards(), CAShapeLayer())
   private lazy var viewport = NativeScrollPane(content: cards)
-  private let outline = CAShapeLayer()
   init(lane: ProjectBoardLane) {
     self.lane = lane
     super.init(frame: .zero)
@@ -275,8 +250,7 @@ private final class ProjectBoardLaneView: NativeLayoutView {
     header.append(title, share: 1)
     header.append(count)
     addSubviews([header, viewport])
-    configureAccessibility(
-      id: "project-board-lane-\(lane.rawValue)", label: lane.title, role: .group)
+    configureAccessibility(id: "project-board-lane-\(lane.rawValue)", label: lane.title, role: .group)
     title.configureAccessibility(role: .header)
     (outline.fillColor, outline.lineWidth, outline.zPosition) = (nil, 1.5, 1)
     addSublayer(outline)
@@ -290,8 +264,7 @@ private final class ProjectBoardLaneView: NativeLayoutView {
     header.isHidden = board.isPaged
     (title.font, count.font) = (context.font(.callout, weight: .semibold), context.font(.callout))
     count.setContent(String(column.cards.count))
-    count.configureAccessibility(
-      label: column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions")
+    count.configureAccessibility(label: column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions")
     icon.content = contentIcon(lane.systemImage, color: lane.tint.resolve(in: context))
     cards.show(column, board: board)
     highlight()
@@ -299,16 +272,12 @@ private final class ProjectBoardLaneView: NativeLayoutView {
   }
   func highlight() {
     guard let board else { return }
-    let accepts =
-      board.dragging.value != nil && board.target(lane).card(board.dragging.value) != nil
-    let targeted = accepts && board.targeted.value == lane
-    let tint = lane.tint.resolve(in: board.context)
-    outline.isHidden = !accepts
-    outline.strokeColor = (targeted ? tint : NativeColor.secondaryText.applyingOpacity(0.5)).cgColor
-    outline.lineDashPattern = targeted ? nil : [5, 4]
+    let accepts = board.dragging.value != nil && board.target(lane).card(board.dragging.value) != nil
+    let (targeted, tint) = (accepts && board.targeted.value == lane, lane.tint.resolve(in: board.context))
+    (outline.isHidden, outline.strokeColor, outline.lineDashPattern) = (
+      !accepts, (targeted ? tint : NativeColor.secondaryText.applyingOpacity(0.5)).cgColor, targeted ? nil : [5, 4])
     setSurface(
-      background: targeted
-        ? tint.applyingOpacity(0.12) : NativeColor.primaryText.applyingOpacity(0.045),
+      background: targeted ? tint.applyingOpacity(0.12) : NativeColor.primaryText.applyingOpacity(0.045),
       cornerRadius: board.isPaged ? 0 : Theme.Radius.large)
     cards.refreshHighlights()
   }
@@ -320,8 +289,7 @@ private final class ProjectBoardLaneView: NativeLayoutView {
     viewport.arrange(in: viewport.bounds)
     let radius = Theme.Radius.large
     outline.path = unsafe CGPath(
-      roundedRect: rect.insetBy(dx: 1, dy: 1), cornerWidth: radius, cornerHeight: radius,
-      transform: nil)
+      roundedRect: rect.insetBy(dx: 1, dy: 1), cornerWidth: radius, cornerHeight: radius, transform: nil)
     mountCards()
   }
   @objc func mountCards() {
@@ -360,14 +328,11 @@ private final class ProjectBoardLaneView: NativeLayoutView {
       return .move
     }
     override func draggingExited(_ sender: (any NSDraggingInfo)?) { clearTarget() }
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-      drop(draggedID(sender))
-    }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { drop(draggedID(sender)) }
   #else
     private func installDropTarget() { addInteraction(UIDropInteraction(delegate: self)) }
     private func visibleCardsRect(in board: ProjectBoardPane) -> CGRect {
-      convert(bounds, to: board.lanes).intersects(board.lanes.bounds)
-        ? viewport.scrollView.bounds : .zero
+      convert(bounds, to: board.lanes).intersects(board.lanes.bounds) ? viewport.scrollView.bounds : .zero
     }
   #endif
 }
@@ -376,28 +341,20 @@ private final class ProjectBoardLaneView: NativeLayoutView {
     private func localID(_ session: any UIDropSession) -> String? {
       (session.items.first?.localObject as? String).flatMap(ProjectBoardDrag.cardID)
     }
-    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
-      -> Bool
-    { accepts(localID(session)) }
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
-    ) -> UIDropProposal {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+      accepts(localID(session))
+    }
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
       let allowed = accepts(localID(session))
       board?.highlight(allowed ? lane : nil)
       return UIDropProposal(operation: allowed ? .move : .forbidden)
     }
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) { clearTarget() }
-    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
-      _ = drop(localID(session))
-    }
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession) { clearTarget() }
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) { _ = drop(localID(session)) }
   }
 #endif
 private struct BoardCardMetrics {
-  let title: CGFloat
-  let reply: CGFloat
-  let details: CGFloat
+  let (title, reply, details): (CGFloat, CGFloat, CGFloat)
   let gap = Theme.Spacing.small
   let padding = Theme.Spacing.medium
   var height: CGFloat { 2 * padding + title + gap + reply + (details > 0 ? details + gap : 0) }
@@ -411,11 +368,9 @@ private struct BoardCardMetrics {
 private final class ProjectBoardCards: NativeLayoutView {
   private var (rows, mounted): ([ProjectBoardCard], [String: ProjectBoardCardView]) = ([], [:])
   private var spare: [ProjectBoardCardView] = []
-  private let empty = contentLabel(
-    "", font: NativeViewContext().font(.callout), color: .secondaryText)
+  private let empty = contentLabel("", font: NativeViewContext().font(.callout), color: .secondaryText)
   private var metrics = BoardCardMetrics(.init(), details: true)
-  private var (padding, revision) = (ContentInsets(), 0)
-  private var focusedID: String?
+  private var (padding, revision, focusedID): (ContentInsets, Int, String?) = (ContentInsets(), 0, nil)
   override init(frame frameRect: CGRect) {
     super.init(frame: frameRect)
     addSubview(empty)
@@ -428,30 +383,22 @@ private final class ProjectBoardCards: NativeLayoutView {
     metrics = BoardCardMetrics(
       board.context, details: !board.state.details.isEmpty || rows.contains { $0.nestedCount > 0 })
     let sides = board.isPaged ? Theme.Spacing.large : Theme.Spacing.small
-    let extra =
-      board.state.isComposerShown && !board.isPaged ? ProjectBoardLayout.composerClearance : 0
-    padding = .init(
-      top: board.isPaged ? Theme.Spacing.medium : 0, leading: sides,
-      bottom: extra + Theme.Spacing.small, trailing: sides)
+    let extra = board.state.isComposerShown && !board.isPaged ? ProjectBoardLayout.composerClearance : 0
+    padding = .init(top: board.isPaged ? Theme.Spacing.medium : 0, leading: sides, bottom: extra + Theme.Spacing.small, trailing: sides)
     revision &+= 1
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(
-      width: limit.width ?? 220, height: CGFloat(rows.count) * metrics.stride + padding.vertical)
+    CGSize(width: limit.width ?? 220, height: CGFloat(rows.count) * metrics.stride + padding.vertical)
   }
   override func arrange(in rect: CGRect) {
     guard !empty.isHidden else { return }
     let area = padding.inset(rect, rtl: false)
-    empty.place(
-      x: area.minX, y: area.minY, width: area.width,
-      height: empty.contentSizeThatFits(width: area.width).height)
+    empty.place(x: area.minX, y: area.minY, width: area.width, height: empty.contentSizeThatFits(width: area.width).height)
   }
   func frame(for id: String) -> CGRect? { rows.firstIndex { $0.id == id }.map(frame(at:)) }
   private func frame(at index: Int) -> CGRect {
-    CGRect(
-      x: padding.leading, y: CGFloat(index) * metrics.stride + padding.top,
-      width: max(0, bounds.width - padding.horizontal), height: metrics.height)
+    CGRect(x: padding.leading, y: CGFloat(index) * metrics.stride + padding.top, width: max(0, bounds.width - padding.horizontal), height: metrics.height)
   }
   func mount(_ visible: CGRect, board: ProjectBoardPane) {
     let first = max(0, Int(floor((visible.minY - padding.top) / metrics.stride)))
@@ -492,16 +439,13 @@ private final class ProjectBoardCardView: NativeLayoutView {
   private(set) var card: ProjectBoardCard?
   private var metrics = BoardCardMetrics(.init(), details: true)
   private let title = contentLabel("", font: NativeViewContext().font(.body), lines: 1)
-  private let summary = contentLabel(
-    "", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 2)
+  private let summary = contentLabel("", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 2)
   private let detail = NativeLabel("", secondary: true, lines: 2)
-  private let (harness, badge) = (NativeSlot(), NativeSlot())
+  private let (harness, badge, spinner) = (NativeSlot(), NativeSlot(), NativeSpinner(size: .small, spinning: false))
   let more = ContentAction("Session actions", symbol: "ellipsis", iconOnly: true, in: .init()) {}
   let peek = ContentAction("Quick view", symbol: "sidebar.right", iconOnly: true, in: .init()) {}
   private var hovered = false
-  private var previewKey: ProjectBoardCardMeta.PreviewKey?
-  private var preview: Task<Void, Never>?
-  private let spinner = NativeSpinner(size: .small, spinning: false)
+  private var (previewKey, preview): (ProjectBoardCardMeta.PreviewKey?, Task<Void, Never>?) = (nil, nil)
   var isCardFocused = false { didSet { if oldValue != isCardFocused { refreshHighlights() } } }
   var rowMenu: SessionRowMenu? {
     guard let board, let card else { return nil }
@@ -509,15 +453,12 @@ private final class ProjectBoardCardView: NativeLayoutView {
   }
   override init(frame frameRect: CGRect) {
     super.init(frame: frameRect)
-    for child in [harness, title, summary, detail, badge, spinner] as [NativeView] {
-      addSubview(child)
-    }
+    addSubviews([harness, title, summary, detail, badge, spinner])
     spinner.isHidden = true
     installPlatformCard()
     onHover { [weak self] in self?.setHover($0) }
     addSubviews([more, peek])
-    peek.invoke = { [weak self] in self?.openQuickView() }
-    more.invoke = { [weak self] in self?.showActions() }
+    (peek.invoke, more.invoke) = ({ [weak self] in self?.openQuickView() }, { [weak self] in self?.showActions() })
   }
   isolated deinit { preview?.cancel() }
   func recycle() {
@@ -526,28 +467,22 @@ private final class ProjectBoardCardView: NativeLayoutView {
     (revision, board, card, hovered, isCardFocused, previewKey) = (-1, nil, nil, false, false, nil)
     (spinner.isHidden, spinner.isSpinning) = (true, false)
   }
-  func show(
-    _ card: ProjectBoardCard, board: ProjectBoardPane, metrics: BoardCardMetrics, revision: Int
-  ) {
+  func show(_ card: ProjectBoardCard, board: ProjectBoardPane, metrics: BoardCardMetrics, revision: Int) {
     (self.card, self.board, self.revision, self.metrics) = (card, board, revision, metrics)
     let (context, session) = (board.context, card.session)
+    let working = session.attention == .working
     title.font = context.font(.body, weight: card.isUnread ? .semibold : .medium)
     title.setContent(session.title)
     summary.font = context.font(.callout)
-    let working = session.attention == .working
     summary.setContent(working ? "" : card.preview ?? "")
     (spinner.isHidden, spinner.isSpinning) = (!working, working)
     spinner.configureAccessibility(id: "project-board-working-\(card.id)", label: "Working")
     detail.attributedText = ProjectBoardCardMeta.line(card, board: board)
     setToolTip(session.title)
-    let style = board.state.harnessIcon.resolved(
-      isActive: SessionRow.isActive(session, info: card.info))
-    harness.content =
-      style == .hidden
-      ? nil : HarnessIcon(harness: card.info.harness, style: style).makeView(in: context)
+    let style = board.state.harnessIcon.resolved(isActive: SessionRow.isActive(session, info: card.info))
+    harness.content = style == .hidden ? nil : HarnessIcon(harness: card.info.harness, style: style).makeView(in: context)
     badge.content = marker(card).map { SidebarMarkerView(marker: $0).makeView(in: context) }
-    badge.explain(
-      session.attention == .failed ? session.failureMessage.map { "Failed: \($0)" } : nil)
+    badge.explain(session.attention == .failed ? session.failureMessage.map { "Failed: \($0)" } : nil)
     more.identify("project-board-menu-\(card.id)")
     peek.identify("project-board-peek-\(card.id)")
     (more.isEnabled, peek.isEnabled) = (context.isEnabled, context.isEnabled)
@@ -576,17 +511,12 @@ private final class ProjectBoardCardView: NativeLayoutView {
     guard let card, let board else { return }
     let (context, selected) = (board.context, board.state.quickViewID == card.id && !board.isPaged)
     let arriving = board.state.arrivals.contains(card.id)
-    let border =
-      hovered
-      ? NativeColor.secondaryText.applyingOpacity(0.35) : ThemeColor.border.resolve(in: context)
-    let color =
-      isCardFocused
-      ? Theme.focus.resolve(in: context) : selected || arriving ? context.controlAccent : border
+    let border = hovered ? NativeColor.secondaryText.applyingOpacity(0.35) : ThemeColor.border.resolve(in: context)
+    let color = isCardFocused ? Theme.focus.resolve(in: context) : selected || arriving ? context.controlAccent : border
     setOpacity(board.dragging.value == card.id ? 0.4 : 1)
     setSurface(
       background: ThemeColor.surface.resolve(in: context), border: color,
-      borderWidth: isCardFocused || arriving ? 2 : selected ? 1.5 : 1,
-      cornerRadius: Theme.Radius.medium)
+      borderWidth: isCardFocused || arriving ? 2 : selected ? 1.5 : 1, cornerRadius: Theme.Radius.medium)
     peek.setTintColor(selected ? context.controlAccent : .secondaryLabel)
     setLayerShadow(opacity: hovered ? 0.12 : 0.06, radius: hovered ? 6 : 2)
     peek.isHidden = board.isPaged || board.actions.quickView == nil || (!hovered && !selected)
@@ -596,28 +526,20 @@ private final class ProjectBoardCardView: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) {
     let rtl = board?.context.isRightToLeft == true
-    let content = ContentInsets(metrics.padding).inset(rect, rtl: rtl)
-    let (top, rest) = content.divided(atDistance: metrics.title, from: .minYEdge)
+    let (top, rest) = ContentInsets(metrics.padding).inset(rect, rtl: rtl).divided(atDistance: metrics.title, from: .minYEdge)
     let size = badge.contentSizeThatFits()
     let endWidth = more.isHidden ? min(top.width * 0.6, size.width) : Theme.Control.icon
-    let mark = harness.content == nil ? 0 : 16 + metrics.gap
-    let (start, end): (CGRectEdge, CGRectEdge) =
-      rtl ? (.maxXEdge, .minXEdge) : (.minXEdge, .maxXEdge)
-    let endBox = top.divided(atDistance: endWidth, from: end).slice
-    let icon = top.divided(atDistance: 16, from: start).slice
+    let (start, end): (CGRectEdge, CGRectEdge) = rtl ? (.maxXEdge, .minXEdge) : (.minXEdge, .maxXEdge)
+    let (endBox, icon) = (top.divided(atDistance: endWidth, from: end).slice, top.divided(atDistance: 16, from: start).slice)
     harness.place(x: icon.minX, y: icon.midY - 8, width: 16, height: 16)
-    title.place(
-      in: ContentInsets(leading: mark, trailing: endWidth + metrics.gap).inset(top, rtl: rtl))
+    title.place(in: ContentInsets(leading: harness.content == nil ? 0 : 16 + metrics.gap, trailing: endWidth + metrics.gap).inset(top, rtl: rtl))
     more.place(in: endBox)
-    badge.place(
-      x: endBox.minX, y: endBox.midY - size.height / 2, width: endBox.width, height: size.height)
-    let reply = CGRect(
-      x: rest.minX, y: rest.minY + metrics.gap, width: rest.width, height: metrics.reply)
+    badge.place(x: endBox.minX, y: endBox.midY - size.height / 2, width: endBox.width, height: size.height)
+    let reply = CGRect(x: rest.minX, y: rest.minY + metrics.gap, width: rest.width, height: metrics.reply)
     summary.place(in: reply)
     spinner.place(x: rtl ? reply.maxX - 16 : reply.minX, y: reply.midY - 8, width: 16, height: 16)
     let details = rest.divided(atDistance: metrics.details, from: .maxYEdge).slice
-    let trailing = board?.actions.quickView == nil ? 0 : Theme.Control.icon + metrics.gap
-    detail.place(in: ContentInsets(trailing: trailing).inset(details, rtl: rtl))
+    detail.place(in: ContentInsets(trailing: board?.actions.quickView == nil ? 0 : Theme.Control.icon + metrics.gap).inset(details, rtl: rtl))
     layoutPlatformSurface(in: rect)
     let square = rect.divided(atDistance: Theme.Control.icon + 2 * metrics.gap, from: end).slice
     peek.place(in: square.divided(atDistance: square.width, from: .maxYEdge).slice)
@@ -638,8 +560,7 @@ private final class ProjectBoardCardView: NativeLayoutView {
   }
   func configureCardAccessibility(_ card: ProjectBoardCard, target: NativeView) {
     let id = card.id
-    target.configureAccessibility(
-      id: "project-board-card-\(id)", label: ProjectBoardCardMeta.label(card))
+    target.configureAccessibility(id: "project-board-card-\(id)", label: ProjectBoardCardMeta.label(card))
     more.configureAccessibility(label: "Actions for \(card.session.title)")
     peek.configureAccessibility(label: "Quick view \(card.session.title)")
     var actions = (rowMenu?.accessibleActions ?? []).filter(\.enabled)
@@ -648,14 +569,11 @@ private final class ProjectBoardCardView: NativeLayoutView {
     }
     target.setCustomAccessibilityActions(
       actions.map { action in
-        (
-          action.title,
-          { @MainActor @Sendable [weak self] in
-            guard self?.card?.id == id, self?.board?.context.isEnabled == true else { return false }
-            action.perform()
-            return true
-          }
-        )
+        (action.title, { @MainActor @Sendable [weak self] in
+          guard self?.card?.id == id, self?.board?.context.isEnabled == true else { return false }
+          action.perform()
+          return true
+        })
       })
   }
   #if os(macOS)
@@ -663,9 +581,7 @@ private final class ProjectBoardCardView: NativeLayoutView {
     private func installPlatformCard() { configureAccessibility(role: .button, isElement: true) }
     private func resetPlatformCard() { start = nil }
     private func layoutPlatformSurface(in rect: CGRect) {}
-    func updateAccessibility(_ card: ProjectBoardCard) {
-      configureCardAccessibility(card, target: self)
-    }
+    func updateAccessibility(_ card: ProjectBoardCard) { configureCardAccessibility(card, target: self) }
     override func accessibilityPerformPress() -> Bool { open() }
     override func menu(for event: NSEvent) -> NSMenu? {
       board.flatMap { rowMenu?.nativeMenu(in: $0.context, includesGadgets: false) }
@@ -691,9 +607,7 @@ private final class ProjectBoardCardView: NativeLayoutView {
     }
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
-      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let board, let card else {
-        return
-      }
+      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let board, let card else { return }
       self.start = nil
       let pasteboard = NSPasteboardItem()
       pasteboard.setString(ProjectBoardDrag.payload(card.id), forType: .string)
@@ -731,40 +645,29 @@ private final class ProjectBoardCardView: NativeLayoutView {
       surface.isEnabled = board?.context.isEnabled == true
       showActions()
     }
-    func showActions() {
-      more.menu = .deferred { [weak self] in self?.actionsMenu()?.children ?? [] }
-    }
+    func showActions() { more.menu = .deferred { [weak self] in self?.actionsMenu()?.children ?? [] } }
     fileprivate func actionsMenu() -> UIMenu? {
       guard let board, let card else { return nil }
-      return rowMenu?.nativeMenu(in: board.context, includesGadgets: false) { [weak self] in
-        self?.card?.id == card.id
-      }
+      return rowMenu?.nativeMenu(in: board.context, includesGadgets: false) { [weak self] in self?.card?.id == card.id }
     }
   #endif
 }
 #if os(macOS)
   extension ProjectBoardCardView: NSDraggingSource {
-    func draggingSession(
-      _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-    ) -> NSDragOperation { context == .withinApplication ? .move : [] }
-    func draggingSession(
-      _ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation
-    ) { board?.finishDrag() }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+      context == .withinApplication ? .move : []
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) { board?.finishDrag() }
   }
 #else
   extension ProjectBoardCardView: UIDragInteractionDelegate, UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? { .menu { [weak self] in self?.actionsMenu() } }
-    func dragInteraction(
-      _ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession
-    ) -> [UIDragItem] {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+      .menu { [weak self] in self?.actionsMenu() }
+    }
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
       guard let card, let board, board.context.isEnabled else { return [] }
-      let payload = ProjectBoardDrag.payload(card.id)
-      let provider = NSItemProvider()
-      provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess
-      ) { completion in
+      let (payload, provider) = (ProjectBoardDrag.payload(card.id), NSItemProvider())
+      provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess) { completion in
         completion(Data(payload.utf8), nil)
         return nil
       }
@@ -773,10 +676,9 @@ private final class ProjectBoardCardView: NativeLayoutView {
       board.drag(card.id)
       return [item]
     }
-    func dragInteraction(
-      _ interaction: UIDragInteraction, session: any UIDragSession,
-      didEndWith operation: UIDropOperation
-    ) { board?.finishDrag() }
+    func dragInteraction(_ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation) {
+      board?.finishDrag()
+    }
   }
 #endif
 private enum ProjectBoardCardMeta {
@@ -784,17 +686,11 @@ private enum ProjectBoardCardMeta {
     let id: String
     let updatedAt: Int64
     let isWorking: Bool
-    init(_ card: ProjectBoardCard) {
-      (id, updatedAt, isWorking) = (
-        card.id, card.session.updatedAt, card.session.attention == .working
-      )
-    }
+    init(_ card: ProjectBoardCard) { (id, updatedAt, isWorking) = (card.id, card.session.updatedAt, card.session.attention == .working) }
   }
   static func line(_ card: ProjectBoardCard, board: ProjectBoardPane) -> NSAttributedString {
     let font = NativeFont.monospacedDigit(size: board.context.font(.caption1).pointSize)
-    let attrs: [NSAttributedString.Key: Any] = [
-      .font: font, .foregroundColor: NativeColor.secondaryText,
-    ]
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NativeColor.secondaryText]
     let line = NSMutableAttributedString()
     for (symbol, raw) in parts(card, in: board.state) {
       if line.length != 0 { line.append(NSAttributedString(string: " · ", attributes: attrs)) }
@@ -810,22 +706,14 @@ private enum ProjectBoardCardMeta {
     }
     return line
   }
-  private static func parts(_ card: ProjectBoardCard, in state: ProjectBoardViewState) -> [(
-    String?, String
-  )] {
+  private static func parts(_ card: ProjectBoardCard, in state: ProjectBoardViewState) -> [(String?, String)] {
     let details = state.details
     var items: [(String?, String)] = []
-    if details.contains(.updated) {
-      items.append((nil, RelativeTime.short(card.session.updatedDate, now: state.now ?? Date())))
-    }
+    if details.contains(.updated) { items.append((nil, RelativeTime.short(card.session.updatedDate, now: state.now ?? Date()))) }
     if card.nestedCount > 0 { items.append(("square.stack", "\(card.nestedCount) nested")) }
-    if details.contains(.environment), let environment = card.info.environment {
-      items.append(("laptopcomputer", environment))
-    }
+    if details.contains(.environment), let environment = card.info.environment { items.append(("laptopcomputer", environment)) }
     if details.contains(.repo), let repo = card.info.repo { items.append(("folder", repo)) }
-    if details.contains(.branch), let branch = card.info.branch {
-      items.append(("arrow.triangle.branch", branch))
-    }
+    if details.contains(.branch), let branch = card.info.branch { items.append(("arrow.triangle.branch", branch)) }
     return items
   }
   static func label(_ card: ProjectBoardCard) -> String {

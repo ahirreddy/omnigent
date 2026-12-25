@@ -20,130 +20,65 @@ use super::{
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::server_url;
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, lut, methods, pub_consts, pub_enums, pub_structs};
 pub use omnigent_protocol::manifest::IOS_NATIVE_REDIRECT_URI;
-
-/// Longest session lifetime accepted from the server: the 400-day cookie cap of RFC 6265bis.
-pub const MAX_SESSION_LIFETIME_MS: u64 = 400 * 24 * 3_600_000;
-/// Version of the stored grant record.
-pub const GRANT_RECORD_VERSION: u64 = 1;
-
+pub_consts! {
+    pub const MAX_SESSION_LIFETIME_MS: u64 = 400 * 24 * 3_600_000 => "Longest session lifetime accepted from the server: the 400-day cookie cap of RFC 6265bis.";
+    pub const GRANT_RECORD_VERSION: u64 = 1 => "Version of the stored grant record.";
+}
 pub_structs! {
     /// A server URL resolved to its credential origin, host label and mount-aware endpoints.
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcServer { url: Url, origin: String, host: String }
-    /// A redirect URI the native sign-in delivers its code to: a private-use scheme (`ai.omnigent.ios:/oauth/callback`) or an RFC 8252 loopback URI.
+    /// A redirect URI the native sign-in delivers its code to.
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeRedirect { uri: String, url: Url }
     /// One sign-in in progress. `Debug` is redacted: the state and verifier are secrets.
     #[derive(Clone, PartialEq, Eq)] pub struct OidcSignInAttempt { server: OidcServer, redirect: NativeRedirect, state: SecretString, pkce: PkcePair, authorize_url: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcSession { pub token: SecretString, pub expires_at_ms: Option<u64> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcGrant { pub refresh_token: SecretString, pub user_id: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignedIn { pub session: OidcSession, pub user_id: Option<String>, pub stale_grant_error: Option<SecureStoreError> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingRevocation { server: OidcServer, grant: OidcGrant }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForgottenGrant { pub revocation: Option<PendingRevocation>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignOutReport { pub revocation: Option<RevokeOutcome>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
+    /// The OIDC credential manager for every server, over the host transport and secure store.
+    #[derive(Debug)] pub struct OidcCredentials<T, S> { transport: T, store: S, flights: Mutex<HashMap<String, Arc<Flight>>>, next_flight: AtomicU64, sign_outs: Mutex<SignOutGenerations> }
+    #[derive(Debug)] struct Flight { id: u64, cancelled: AtomicBool, state: Mutex<FlightState> }
 }
-
 impl OidcServer {
-    /// Parses a normalized server URL (see [`server_url::normalize`]).
-    /// # Errors
-    /// [`OidcError::InvalidServerUrl`] for anything but an http(s) URL with a host.
-    pub fn new(server_url: &str) -> Result<Self, OidcError> {
-        Self::from_url(Url::parse(server_url).map_err(|_| OidcError::InvalidServerUrl)?)
-    }
-
-    /// See [`OidcServer::new`].
-    /// # Errors
-    /// [`OidcError::InvalidServerUrl`].
-    pub fn from_url(url: Url) -> Result<Self, OidcError> {
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
-            return Err(OidcError::InvalidServerUrl);
+    methods! {
+        pub fn new(server_url: &str) -> Result<Self, OidcError> => "Parses a normalized server URL.\n# Errors\n[`OidcError::InvalidServerUrl`]." {
+            Self::from_url(Url::parse(server_url).map_err(|_| OidcError::InvalidServerUrl)?)
         }
-        Ok(Self {
-            origin: server_url::origin(&url),
-            host: server_url::host_label(&url),
-            url,
-        })
-    }
-
-    /// The server URL as given.
-    #[must_use]
-    pub const fn url(&self) -> &Url {
-        &self.url
-    }
-
-    /// `scheme://host[:port]`, lower-cased: the key for grants and refresh flights.
-    #[must_use]
-    pub fn origin(&self) -> &str {
-        &self.origin
-    }
-
-    /// `host[:port]`, for messages.
-    #[must_use]
-    pub fn host(&self) -> &str {
-        &self.host
-    }
-
-    /// Whether the server is https (its session cookie is `__Host-` and `Secure`).
-    #[must_use]
-    pub fn is_https(&self) -> bool {
-        self.url.scheme() == "https"
-    }
-
-    /// `route` under the server's mount.
-    /// # Errors
-    /// [`OidcError::InvalidServerUrl`] for a relative route.
-    pub fn endpoint(&self, route: &str) -> Result<Url, OidcError> {
-        server_url::endpoint(&self.url, route).ok_or(OidcError::InvalidServerUrl)
-    }
-
-    /// Where this server's refresh grant is stored.
-    #[must_use]
-    pub fn grant_key(&self) -> SecureStoreKey {
-        SecureStoreKey::new(SecureStoreKey::OIDC_NAMESPACE, self.origin.clone())
+        pub fn from_url(url: Url) -> Result<Self, OidcError> => "See [`OidcServer::new`].\n# Errors\n[`OidcError::InvalidServerUrl`]." {
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) { return Err(OidcError::InvalidServerUrl); }
+            Ok(Self { origin: server_url::origin(&url), host: server_url::host_label(&url), url })
+        }
+        #[must_use] pub const fn url(&self) -> &Url => "The server URL as given." { &self.url }
+        #[must_use] pub fn origin(&self) -> &str => "`scheme://host[:port]`, lower-cased." { &self.origin }
+        #[must_use] pub fn host(&self) -> &str => "`host[:port]`, for messages." { &self.host }
+        #[must_use] pub fn is_https(&self) -> bool => "Whether the server is https." { self.url.scheme() == "https" }
+        pub fn endpoint(&self, route: &str) -> Result<Url, OidcError> => "`route` under the server's mount.\n# Errors\n[`OidcError::InvalidServerUrl`] for a relative route." {
+            server_url::endpoint(&self.url, route).ok_or(OidcError::InvalidServerUrl)
+        }
+        #[must_use] pub fn grant_key(&self) -> SecureStoreKey => "Where this server's refresh grant is stored." { SecureStoreKey::new(SecureStoreKey::OIDC_NAMESPACE, self.origin.clone()) }
     }
 }
-
 impl NativeRedirect {
-    /// Validates `uri`'s shape.
-    #[must_use]
-    pub fn parse(uri: &str) -> Option<Self> {
-        let url = Url::parse(uri).ok()?;
-        let loopback = omnigent_protocol::manifest::is_loopback_redirect_uri(uri);
-        let private_use = !matches!(url.scheme(), "http" | "https")
-            && url.scheme().contains('.')
-            && url.host().is_none()
-            && url.path().starts_with('/');
-        if !(loopback || private_use)
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !url.username().is_empty()
-        {
-            return None;
+    methods! {
+        #[must_use] pub fn parse(uri: &str) -> Option<Self> => "Validates `uri`'s shape." {
+            let url = Url::parse(uri).ok()?;
+            let loopback = omnigent_protocol::manifest::is_loopback_redirect_uri(uri);
+            let private_use = !matches!(url.scheme(), "http" | "https") && url.scheme().contains('.') && url.host().is_none() && url.path().starts_with('/');
+            if !(loopback || private_use) || url.query().is_some() || url.fragment().is_some() || !url.username().is_empty() { return None; }
+            Some(Self { uri: uri.to_owned(), url })
         }
-        Some(Self {
-            uri: uri.to_owned(),
-            url,
-        })
-    }
-
-    /// The URI exactly as registered.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.uri
-    }
-
-    /// The callback scheme to hand `ASWebAuthenticationSession` (`ai.omnigent.ios`), or `http`.
-    #[must_use]
-    pub fn scheme(&self) -> &str {
-        self.url.scheme()
-    }
-
-    /// Whether `callback` was delivered to this redirect: same scheme, host, port and path, no userinfo.
-    #[must_use]
-    pub fn matches(&self, callback: &Url) -> bool {
-        callback.scheme() == self.url.scheme()
-            && callback.host() == self.url.host()
-            && callback.port() == self.url.port()
-            && callback.path() == self.url.path()
-            && callback.username().is_empty()
-            && callback.password().is_none()
+        #[must_use] pub fn as_str(&self) -> &str => "The URI exactly as registered." { &self.uri }
+        #[must_use] pub fn scheme(&self) -> &str => "The callback scheme to hand `ASWebAuthenticationSession`, or `http`." { self.url.scheme() }
+        #[must_use] pub fn matches(&self, callback: &Url) -> bool => "Whether `callback` was delivered to this redirect." {
+            callback.scheme() == self.url.scheme() && callback.host() == self.url.host() && callback.port() == self.url.port()
+                && callback.path() == self.url.path() && callback.username().is_empty() && callback.password().is_none()
+        }
     }
 }
-
 impl std::fmt::Debug for OidcSignInAttempt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OidcSignInAttempt")
@@ -152,227 +87,96 @@ impl std::fmt::Debug for OidcSignInAttempt {
             .finish_non_exhaustive()
     }
 }
-
-/// Starts a sign-in to `server` that delivers its code to `redirect_uri`.
-/// # Errors
-/// [`OidcError::RedirectNotAccepted`] for a malformed redirect URI, and [`OidcError::BrowserUnavailable`] when the host cannot supply randomness.
-pub fn begin_sign_in(
-    server: &OidcServer,
-    redirect_uri: &str,
-    entropy: &dyn EntropySource,
-) -> Result<OidcSignInAttempt, OidcError> {
-    let redirect =
-        NativeRedirect::parse(redirect_uri).ok_or_else(|| OidcError::RedirectNotAccepted {
-            host: server.host.clone(),
-        })?;
-    let unavailable = |_| OidcError::BrowserUnavailable {
-        host: server.host.clone(),
-    };
-    let pkce = PkcePair::generate(entropy).map_err(unavailable)?;
-    let state = SecretString::new(pkce::random_value(entropy).map_err(unavailable)?);
-    let mut login = server.endpoint("/auth/login")?;
-    login
-        .query_pairs_mut()
-        .append_pair("native_redirect_uri", redirect.as_str())
-        .append_pair("native_state", state.expose())
-        .append_pair("code_challenge", &pkce.challenge)
-        .append_pair("code_challenge_method", CODE_CHALLENGE_METHOD);
-    Ok(OidcSignInAttempt {
-        server: server.clone(),
-        redirect,
-        state,
-        pkce,
-        authorize_url: login.into(),
-    })
+methods! {
+    pub fn begin_sign_in(server: &OidcServer, redirect_uri: &str, entropy: &dyn EntropySource) -> Result<OidcSignInAttempt, OidcError> => "Starts a sign-in to `server`.\n# Errors\n[`OidcError::RedirectNotAccepted`] or [`OidcError::BrowserUnavailable`]." {
+        let redirect = NativeRedirect::parse(redirect_uri).ok_or_else(|| OidcError::RedirectNotAccepted { host: server.host.clone() })?;
+        let unavailable = |_| OidcError::BrowserUnavailable { host: server.host.clone() };
+        let pkce = PkcePair::generate(entropy).map_err(unavailable)?;
+        let state = SecretString::new(pkce::random_value(entropy).map_err(unavailable)?);
+        let mut login = server.endpoint("/auth/login")?;
+        login.query_pairs_mut()
+            .append_pair("native_redirect_uri", redirect.as_str()).append_pair("native_state", state.expose())
+            .append_pair("code_challenge", &pkce.challenge).append_pair("code_challenge_method", CODE_CHALLENGE_METHOD);
+        Ok(build! { OidcSignInAttempt { server: server.clone(), redirect, state, pkce, authorize_url: login.into() } })
+    }
+    #[must_use] pub fn form_items(query: Option<&str>) -> Option<Vec<(String, Option<String>)>> => "A query decoded as `application/x-www-form-urlencoded`." {
+        let Some(query) = query.filter(|q| !q.is_empty()) else { return Some(Vec::new()); };
+        query.split('&').filter(|p| !p.is_empty()).map(|pair| {
+            let (name, value) = pair.split_once('=').map_or((pair, None), |(n, v)| (n, Some(v)));
+            let decoded = if let Some(v) = value { Some(form_decode(v)?) } else { None };
+            Some((form_decode(name)?, decoded))
+        }).collect()
+    }
+    fn form_decode(raw: &str) -> Option<String> {
+        let (mut bytes, mut input) = (Vec::with_capacity(raw.len()), raw.bytes());
+        while let Some(b) = input.next() {
+            lut! { b; b'+' => bytes.push(b' '); b'%' => bytes.push((crate::deeplink::hex_value(input.next()?)? << 4) | crate::deeplink::hex_value(input.next()?)?); o => bytes.push(o); }
+        }
+        String::from_utf8(bytes).ok()
+    }
+    fn form_post(server: &OidcServer, route: &str, fields: &[(&str, &str)]) -> Result<HttpRequest, OidcError> {
+        Ok(build! { HttpRequest { method: "POST".into(), url: server.endpoint(route)?.into(), headers: vec![HttpHeader::new("Content-Type", "application/x-www-form-urlencoded"), HttpHeader::new("Accept", "application/json")], body: Some(pkce::form_body(fields)) } })
+    }
+    fn network(server: &OidcServer, cause: NetworkCause) -> OidcError { OidcError::Network { host: server.host.clone(), cause } }
+    fn store_error(server: &OidcServer, error: SecureStoreError) -> OidcError { OidcError::Store { host: server.host.clone(), error } }
+    fn json_body(response: &HttpResponse) -> Option<Map<String, Value>> { lut! { serde_json::from_slice(&response.body); Ok(Value::Object(o)) => Some(o); _ => None; } }
+    fn session_from(body: Option<&Map<String, Value>>, key: &str, requested_at_ms: u64) -> Option<OidcSession> {
+        let body = body?;
+        let token = body.get(key).and_then(Value::as_str).filter(|t| is_header_safe_token(t))?;
+        let expires_at_ms = body.get("expires_in").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| requested_at_ms.saturating_add(super::accounts::seconds_to_ms(s).min(MAX_SESSION_LIFETIME_MS)));
+        Some(OidcSession { token: SecretString::new(token), expires_at_ms })
+    }
+    fn string_field(body: Option<&Map<String, Value>>, key: &str) -> Option<String> { body?.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned) }
 }
-
 impl OidcSignInAttempt {
-    /// The page to open in the sign-in sheet.
-    #[must_use]
-    pub fn authorize_url(&self) -> &str {
-        &self.authorize_url
-    }
-
-    /// The server.
-    #[must_use]
-    pub const fn server(&self) -> &OidcServer {
-        &self.server
-    }
-
-    /// The redirect the sheet must capture.
-    #[must_use]
-    pub const fn redirect(&self) -> &NativeRedirect {
-        &self.redirect
-    }
-
-    /// The code in a callback for this sign-in's redirect URI and exact `state`.
-    /// # Errors
-    /// [`OidcError::InvalidCallback`] for another URI, a missing, repeated or different `state`, a malformed query, or no single non-empty `code`; [`OidcError::SignInRefused`] with the server's `error_description` when the callback carries `error`.
-    pub fn authorization_code(&self, callback: &str) -> Result<SecretString, OidcError> {
-        let invalid = || OidcError::InvalidCallback {
-            host: self.server.host.clone(),
-        };
-        let url = Url::parse(callback).map_err(|_| invalid())?;
-        if !self.redirect.matches(&url) || url.fragment().is_some() {
-            return Err(invalid());
-        }
-        let items = form_items(url.query()).ok_or_else(invalid)?;
-        let states: Vec<_> = items.iter().filter(|(name, _)| name == "state").collect();
-        if states.len() != 1
-            || states.first().and_then(|(_, value)| value.as_deref()) != Some(self.state.expose())
-        {
-            return Err(invalid());
-        }
-        if items.iter().any(|(name, _)| name == "error") {
-            let description = items
-                .iter()
-                .find(|(name, _)| name == "error_description")
-                .and_then(|(_, value)| value.clone());
-            return Err(OidcError::SignInRefused {
-                host: self.server.host.clone(),
-                description,
-            });
-        }
-        let codes: Vec<_> = items.iter().filter(|(name, _)| name == "code").collect();
-        match codes.as_slice() {
-            [(_, Some(code))] if !code.is_empty() => Ok(SecretString::new(code.clone())),
-            _ => Err(invalid()),
-        }
-    }
-
-    /// `POST /auth/native-token` with the code, verifier and redirect URI.
-    /// # Errors
-    /// [`OidcError::InvalidServerUrl`].
-    pub fn exchange_request(&self, code: &SecretString) -> Result<HttpRequest, OidcError> {
-        form_post(
-            &self.server,
-            "/auth/native-token",
-            &[
-                ("code", code.expose()),
-                ("code_verifier", self.pkce.verifier.expose()),
-                ("redirect_uri", self.redirect.as_str()),
-            ],
-        )
-    }
-}
-
-/// A query decoded as `application/x-www-form-urlencoded`.
-#[must_use]
-pub fn form_items(query: Option<&str>) -> Option<Vec<(String, Option<String>)>> {
-    let Some(query) = query.filter(|query| !query.is_empty()) else {
-        return Some(Vec::new());
-    };
-    let mut items = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = match pair.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
-            None => (pair, None),
-        };
-        let name = form_decode(name)?;
-        let value = match value {
-            Some(value) => Some(form_decode(value)?),
-            None => None,
-        };
-        items.push((name, value));
-    }
-    Some(items)
-}
-
-fn form_decode(raw: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut input = raw.bytes();
-    while let Some(byte) = input.next() {
-        match byte {
-            b'+' => bytes.push(b' '),
-            b'%' => {
-                let high = crate::deeplink::hex_value(input.next()?)?;
-                let low = crate::deeplink::hex_value(input.next()?)?;
-                bytes.push((high << 4) | low);
+    methods! {
+        #[must_use] pub fn authorize_url(&self) -> &str => "The page to open in the sign-in sheet." { &self.authorize_url }
+        #[must_use] pub const fn server(&self) -> &OidcServer => "The server." { &self.server }
+        #[must_use] pub const fn redirect(&self) -> &NativeRedirect => "The redirect the sheet must capture." { &self.redirect }
+        pub fn authorization_code(&self, callback: &str) -> Result<SecretString, OidcError> => "The code in a callback for this sign-in.\n# Errors\n[`OidcError::InvalidCallback`] or [`OidcError::SignInRefused`]." {
+            let invalid = || OidcError::InvalidCallback { host: self.server.host.clone() };
+            let url = Url::parse(callback).map_err(|_| invalid())?;
+            if !self.redirect.matches(&url) || url.fragment().is_some() { return Err(invalid()); }
+            let items = form_items(url.query()).ok_or_else(invalid)?;
+            let states: Vec<_> = items.iter().filter(|(n, _)| n == "state").collect();
+            if states.len() != 1 || states.first().and_then(|(_, v)| v.as_deref()) != Some(self.state.expose()) { return Err(invalid()); }
+            if items.iter().any(|(n, _)| n == "error") {
+                let description = items.iter().find(|(n, _)| n == "error_description").and_then(|(_, v)| v.clone());
+                return Err(OidcError::SignInRefused { host: self.server.host.clone(), description });
             }
-            other => bytes.push(other),
+            let codes: Vec<_> = items.iter().filter(|(n, _)| n == "code").collect();
+            lut! { codes.as_slice(); [(_, Some(code))] if !code.is_empty() => Ok(SecretString::new(code.clone())); _ => Err(invalid()); }
+        }
+        pub fn exchange_request(&self, code: &SecretString) -> Result<HttpRequest, OidcError> => "`POST /auth/native-token` with the code, verifier and redirect URI.\n# Errors\n[`OidcError::InvalidServerUrl`]." {
+            form_post(&self.server, "/auth/native-token", &[("code", code.expose()), ("code_verifier", self.pkce.verifier.expose()), ("redirect_uri", self.redirect.as_str())])
         }
     }
-    String::from_utf8(bytes).ok()
 }
-
-fn form_post(
-    server: &OidcServer,
-    route: &str,
-    fields: &[(&str, &str)],
-) -> Result<HttpRequest, OidcError> {
-    Ok(HttpRequest {
-        method: "POST".into(),
-        url: server.endpoint(route)?.into(),
-        headers: vec![
-            HttpHeader::new("Content-Type", "application/x-www-form-urlencoded"),
-            HttpHeader::new("Accept", "application/json"),
-        ],
-        body: Some(pkce::form_body(fields)),
-    })
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcSession { pub token: SecretString, pub expires_at_ms: Option<u64> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcGrant { pub refresh_token: SecretString, pub user_id: Option<String> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignedIn { pub session: OidcSession, pub user_id: Option<String>, pub stale_grant_error: Option<SecureStoreError> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingRevocation { server: OidcServer, grant: OidcGrant }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForgottenGrant { pub revocation: Option<PendingRevocation>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignOutReport { pub revocation: Option<RevokeOutcome>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
-}
-
 impl OidcSession {
-    /// Renewal delay per [`super::renewal_delay_ms`], or `None` if expiry is unknown.
-    #[must_use]
-    pub fn renewal_delay_ms(&self, now_ms: u64) -> Option<u64> {
-        self.expires_at_ms
-            .map(|expires_at| super::renewal_delay_ms(expires_at, now_ms))
-    }
+    methods! { #[must_use] pub fn renewal_delay_ms(&self, now_ms: u64) -> Option<u64> => "Renewal delay per [`super::renewal_delay_ms`], or `None` if expiry is unknown." { self.expires_at_ms.map(|e| super::renewal_delay_ms(e, now_ms)) } }
 }
-
 impl OidcGrant {
-    /// Encodes the versioned JSON grant record.
-    #[must_use]
-    pub fn to_record(&self) -> Vec<u8> {
-        let mut record = Map::new();
-        record.insert("version".into(), json!(GRANT_RECORD_VERSION));
-        record.insert("refreshToken".into(), json!(self.refresh_token.expose()));
-        if let Some(user_id) = &self.user_id {
-            record.insert("userID".into(), json!(user_id));
+    methods! {
+        #[must_use] pub fn to_record(&self) -> Vec<u8> => "Encodes the versioned JSON grant record." {
+            let mut record = Map::new();
+            record.insert("version".into(), json!(GRANT_RECORD_VERSION));
+            record.insert("refreshToken".into(), json!(self.refresh_token.expose()));
+            if let Some(id) = &self.user_id { record.insert("userID".into(), json!(id)); }
+            Value::Object(record).to_string().into_bytes()
         }
-        Value::Object(record).to_string().into_bytes()
-    }
-
-    /// Decodes a stored grant record.
-    #[must_use]
-    pub fn from_record(bytes: &[u8]) -> Option<Self> {
-        let value: Value = serde_json::from_slice(bytes).ok()?;
-        if value.get("version").and_then(Value::as_u64) != Some(GRANT_RECORD_VERSION) {
-            return None;
+        #[must_use] pub fn from_record(bytes: &[u8]) -> Option<Self> => "Decodes a stored grant record." {
+            let v: Value = serde_json::from_slice(bytes).ok()?;
+            if v.get("version").and_then(Value::as_u64) != Some(GRANT_RECORD_VERSION) { return None; }
+            let refresh_token = v.get("refreshToken").and_then(Value::as_str).filter(|t| !t.is_empty())?;
+            let user_id = lut! { v.get("userID"); None | Some(Value::Null) => None; Some(Value::String(id)) => Some(id.clone()); Some(_) => return None; };
+            Some(Self { refresh_token: SecretString::new(refresh_token), user_id })
         }
-        let refresh_token = value
-            .get("refreshToken")
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())?;
-        let user_id = match value.get("userID") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(id)) => Some(id.clone()),
-            Some(_) => return None,
-        };
-        Some(Self {
-            refresh_token: SecretString::new(refresh_token),
-            user_id,
-        })
     }
 }
-
 impl SignOutReport {
-    /// Whether the grant is gone locally (the revoke is best effort).
-    #[must_use]
-    pub const fn is_complete(&self) -> bool {
-        self.delete_error.is_none()
-    }
+    methods! { #[must_use] pub const fn is_complete(&self) -> bool => "Whether the grant is gone locally (the revoke is best effort)." { self.delete_error.is_none() } }
 }
-
 /// How a session check presents the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPresentation<'a> {
@@ -381,80 +185,44 @@ pub enum SessionPresentation<'a> {
     /// As `Authorization: Bearer` (native API clients).
     Bearer,
 }
-
-pub_structs! {
-    /// The OIDC credential manager for every server, over the host transport and secure store.
-    #[derive(Debug)] pub struct OidcCredentials<T, S> { transport: T, store: S, flights: Mutex<HashMap<String, Arc<Flight>>>, next_flight: AtomicU64, sign_outs: Mutex<SignOutGenerations> }
-    #[derive(Debug)] struct Flight { id: u64, cancelled: AtomicBool, state: Mutex<FlightState> }
-}
-
-pub_enums! {
-    #[derive(Debug)] enum FlightState { Running(Vec<Waker>), Done(Result<OidcSession, OidcError>), Abandoned }
-}
-
+pub_enums! { #[derive(Debug)] enum FlightState { Running(Vec<Waker>), Done(Result<OidcSession, OidcError>), Abandoned } }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Poisoning only follows a panic in another holder; the maps stay structurally valid.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
 impl Flight {
-    fn settle(&self, state: FlightState) {
-        let previous = std::mem::replace(&mut *lock(&self.state), state);
-        let wakers = match previous {
-            FlightState::Running(wakers) => wakers,
-            FlightState::Done(_) | FlightState::Abandoned => Vec::new(),
-        };
-        for waker in wakers {
-            waker.wake();
+    methods! {
+        fn settle(&self, state: FlightState) {
+            let prev = std::mem::replace(&mut *lock(&self.state), state);
+            if let FlightState::Running(wakers) = prev {
+                for waker in wakers { waker.wake(); }
+            }
         }
     }
 }
-
 struct JoinFlight(Arc<Flight>);
-
 impl Future for JoinFlight {
     type Output = Option<Result<OidcSession, OidcError>>;
-
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = lock(&self.0.state);
-        match &mut *state {
-            FlightState::Running(wakers) => {
-                if !wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
-                    wakers.push(cx.waker().clone());
-                }
-                Poll::Pending
-            }
-            FlightState::Done(result) => Poll::Ready(Some(result.clone())),
-            FlightState::Abandoned => Poll::Ready(None),
+        lut! { &mut *state;
+            FlightState::Running(wakers) => { if !wakers.iter().any(|w| w.will_wake(cx.waker())) { wakers.push(cx.waker().clone()); } Poll::Pending };
+            FlightState::Done(result) => Poll::Ready(Some(result.clone()));
+            FlightState::Abandoned => Poll::Ready(None);
         }
     }
 }
-
 struct Leader<'a> {
     flights: &'a Mutex<HashMap<String, Arc<Flight>>>,
     origin: String,
     flight: Arc<Flight>,
     finished: bool,
 }
-
 impl Leader<'_> {
-    fn release(&self) {
-        let mut flights = lock(self.flights);
-        if flights
-            .get(&self.origin)
-            .is_some_and(|current| current.id == self.flight.id)
-        {
-            flights.remove(&self.origin);
-        }
-    }
-
-    fn finish(mut self, result: &Result<OidcSession, OidcError>) {
-        self.finished = true;
-        self.release();
-        self.flight.settle(FlightState::Done(result.clone()));
+    methods! {
+        fn release(&self) { let mut fs = lock(self.flights); if fs.get(&self.origin).is_some_and(|c| c.id == self.flight.id) { fs.remove(&self.origin); } }
+        fn finish(mut self, result: &Result<OidcSession, OidcError>) { self.finished = true; self.release(); self.flight.settle(FlightState::Done(result.clone())); }
     }
 }
-
 impl Drop for Leader<'_> {
     fn drop(&mut self) {
         if !self.finished {
@@ -463,409 +231,129 @@ impl Drop for Leader<'_> {
         }
     }
 }
-
-fn network(server: &OidcServer, cause: NetworkCause) -> OidcError {
-    OidcError::Network {
-        host: server.host.clone(),
-        cause,
-    }
-}
-
-fn store_error(server: &OidcServer, error: SecureStoreError) -> OidcError {
-    OidcError::Store {
-        host: server.host.clone(),
-        error,
-    }
-}
-
-fn json_body(response: &HttpResponse) -> Option<Map<String, Value>> {
-    match serde_json::from_slice(&response.body) {
-        Ok(Value::Object(object)) => Some(object),
-        _ => None,
-    }
-}
-
-fn session_from(
-    body: Option<&Map<String, Value>>,
-    key: &str,
-    requested_at_ms: u64,
-) -> Option<OidcSession> {
-    let body = body?;
-    let token = body
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|token| is_header_safe_token(token))?;
-    let expires_at_ms = body
-        .get("expires_in")
-        .and_then(Value::as_f64)
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-        .map(|seconds| {
-            let lifetime = super::accounts::seconds_to_ms(seconds).min(MAX_SESSION_LIFETIME_MS);
-            requested_at_ms.saturating_add(lifetime)
-        });
-    Some(OidcSession {
-        token: SecretString::new(token),
-        expires_at_ms,
-    })
-}
-
-fn string_field(body: Option<&Map<String, Value>>, key: &str) -> Option<String> {
-    body?
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-#[allow(
-    clippy::future_not_send,
-    reason = "Send-ness follows the host transport and store; WASM hosts are !Send by design"
-)]
+#[allow(clippy::future_not_send, reason = "WASM hosts are !Send by design")]
 impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
-    /// A manager over the host's transport and secure store.
-    pub fn new(transport: T, store: S) -> Self {
-        Self {
-            transport,
-            store,
-            flights: Mutex::new(HashMap::new()),
-            sign_outs: Mutex::new(SignOutGenerations::default()),
-            next_flight: AtomicU64::new(0),
+    methods! {
+        pub fn new(transport: T, store: S) -> Self => "A manager over the host's transport and secure store." {
+            build! { Self { transport, store, flights: Mutex::new(HashMap::new()), sign_outs: Mutex::new(SignOutGenerations::default()), next_flight: AtomicU64::new(0) } }
         }
-    }
-
-    /// The transport.
-    pub const fn transport(&self) -> &T {
-        &self.transport
-    }
-
-    /// The store.
-    pub const fn store(&self) -> &S {
-        &self.store
-    }
-
-    async fn send(
-        &self,
-        server: &OidcServer,
-        request: HttpRequest,
-    ) -> Result<HttpResponse, OidcError> {
-        self.transport
-            .send(request)
-            .await
-            .map_err(|error| network(server, NetworkCause::Transport(error)))
-    }
-
-    /// Exchanges the callback's code and stores the server's refresh grant, or forgets an older one when the server issues none.
-    /// # Errors
-    /// The callback errors of [`OidcSignInAttempt::authorization_code`] (no request is sent); [`OidcError::Network`] when the server cannot be reached; [`OidcError::ExchangeFailed`] for any non-200 (a 3xx is never followed) or an unsafe token; and [`OidcError::GrantNotSaved`] when the store refuses the grant (it is then revoked); [`OidcError::Cancelled`] when a sign-out for the origin overtook the exchange (the grant is revoked, not kept).
-    pub async fn complete_sign_in(
-        &self,
-        attempt: &OidcSignInAttempt,
-        callback_url: &str,
-        now_ms: u64,
-    ) -> Result<SignedIn, OidcError> {
-        let server = &attempt.server;
-        let code = attempt.authorization_code(callback_url)?;
-        let started = lock(&self.sign_outs).current(&server.origin);
-        let signed_out_since = || !lock(&self.sign_outs).is_current(started, &server.origin);
-        let response = self.send(server, attempt.exchange_request(&code)?).await?;
-        let body = json_body(&response);
-        let exchange_failed = |cause| OidcError::ExchangeFailed {
-            host: server.host.clone(),
-            cause,
-        };
-        if response.status != 200 {
-            return Err(exchange_failed(ExchangeFailure::Status {
-                status: response.status,
-                error: string_field(body.as_ref(), "error"),
-            }));
+        pub const fn transport(&self) -> &T => "The transport." { &self.transport }
+        pub const fn store(&self) -> &S => "The store." { &self.store }
+        async fn send(&self, server: &OidcServer, request: HttpRequest) -> Result<HttpResponse, OidcError> {
+            self.transport.send(request).await.map_err(|e| network(server, NetworkCause::Transport(e)))
         }
-        let session = session_from(body.as_ref(), "token", now_ms)
-            .ok_or_else(|| exchange_failed(ExchangeFailure::InvalidToken))?;
-        let user_id = string_field(body.as_ref(), "user_id");
-        let mut stale_grant_error = None;
-        if let Some(refresh_token) = string_field(body.as_ref(), "refresh_token") {
-            let grant = OidcGrant {
-                refresh_token: SecretString::new(refresh_token),
-                user_id: user_id.clone(),
-            };
-            // The user signed out while the server was answering: this grant stays unsaved.
-            // Revoking is best effort; nobody is left to tell how it went.
-            if signed_out_since() {
-                self.revoke(PendingRevocation {
-                    server: server.clone(),
-                    grant,
-                })
-                .await;
-                return Err(OidcError::Cancelled);
-            }
-            if let Err(error) = self.store.set(server.grant_key(), grant.to_record()).await {
-                // A grant that cannot be kept must not stay live on the server.
-                let revocation = self
-                    .revoke(PendingRevocation {
-                        server: server.clone(),
-                        grant,
-                    })
-                    .await;
-                return Err(OidcError::GrantNotSaved {
-                    host: server.host.clone(),
-                    error,
-                    revocation,
-                });
-            }
-            if signed_out_since() {
-                return Err(self.undo_save_after_sign_out(server, grant).await);
-            }
-        } else if let Err(error) = self.store.delete(server.grant_key()).await {
-            stale_grant_error = Some(error);
-        }
-        Ok(SignedIn {
-            session,
-            user_id,
-            stale_grant_error,
-        })
-    }
-
-    /// Mints a session from the stored grant, with one request in flight per origin: callers that arrive while one is running share its result.
-    /// # Errors
-    /// [`OidcError::NoStoredGrant`] without a usable grant (no request is sent), or on a `404`; [`OidcError::GrantRejected`] (`invalid_grant`) and [`OidcError::GrantExpired`] (`expired_token`), after which the grant is forgotten; [`OidcError::Network`] for every other failure, which keeps the grant; [`OidcError::Store`]; and [`OidcError::Cancelled`] when a sign-out for the origin superseded the refresh.
-    pub async fn refresh(
-        &self,
-        server: &OidcServer,
-        now_ms: u64,
-    ) -> Result<OidcSession, OidcError> {
-        loop {
-            let (flight, leads) = self.claim_flight(&server.origin);
-            if leads {
-                let leader = Leader {
-                    flights: &self.flights,
-                    origin: server.origin.clone(),
-                    flight: Arc::clone(&flight),
-                    finished: false,
-                };
-                let result = self.perform_refresh(server, now_ms, &flight).await;
-                leader.finish(&result);
-                return result;
-            }
-            if let Some(result) = JoinFlight(flight).await {
-                return result;
-            }
-        }
-    }
-
-    fn claim_flight(&self, origin: &str) -> (Arc<Flight>, bool) {
-        let mut flights = lock(&self.flights);
-        if let Some(flight) = flights.get(origin) {
-            let flight = Arc::clone(flight);
-            drop(flights);
-            return (flight, false);
-        }
-        let flight = Arc::new(Flight {
-            id: self.next_flight.fetch_add(1, Ordering::Relaxed),
-            cancelled: AtomicBool::new(false),
-            state: Mutex::new(FlightState::Running(Vec::new())),
-        });
-        flights.insert(origin.to_owned(), Arc::clone(&flight));
-        drop(flights);
-        (flight, true)
-    }
-
-    async fn perform_refresh(
-        &self,
-        server: &OidcServer,
-        now_ms: u64,
-        flight: &Flight,
-    ) -> Result<OidcSession, OidcError> {
-        let no_grant = || OidcError::NoStoredGrant {
-            host: server.host.clone(),
-        };
-        let stored = self
-            .store
-            .get(server.grant_key())
-            .await
-            .map_err(|error| store_error(server, error))?
-            .ok_or_else(no_grant)?;
-        let Some(grant) = OidcGrant::from_record(&stored) else {
-            self.forget(server).await?;
-            return Err(no_grant());
-        };
-        let fields = [
-            ("grant_type", "refresh_token"),
-            ("refresh_token", grant.refresh_token.expose()),
-        ];
-        let request = form_post(server, "/oauth/token", &fields)?;
-        let response = self.send(server, request).await?;
-        if flight.cancelled.load(Ordering::Acquire) {
-            return Err(OidcError::Cancelled);
-        }
-        let body = json_body(&response);
-        if response.status == 200 {
-            let session = session_from(body.as_ref(), "access_token", now_ms)
-                .ok_or_else(|| network(server, NetworkCause::InvalidToken))?;
-            if let Some(rotated) = string_field(body.as_ref(), "refresh_token")
-                .filter(|token| token != grant.refresh_token.expose())
-            {
-                let rotated = OidcGrant {
-                    refresh_token: SecretString::new(rotated),
-                    user_id: grant.user_id,
-                };
-                self.store
-                    .set(server.grant_key(), rotated.to_record())
-                    .await
-                    .map_err(|error| store_error(server, error))?;
-                if flight.cancelled.load(Ordering::Acquire) {
-                    return Err(self.undo_save_after_sign_out(server, rotated).await);
+        pub async fn complete_sign_in(&self, attempt: &OidcSignInAttempt, callback_url: &str, now_ms: u64) -> Result<SignedIn, OidcError> => "Exchanges the callback's code and stores the server's refresh grant.\n# Errors\nCallback, network, exchange, store or cancellation errors." {
+            let (server, code) = (&attempt.server, attempt.authorization_code(callback_url)?);
+            let started = lock(&self.sign_outs).current(&server.origin);
+            let signed_out_since = || !lock(&self.sign_outs).is_current(started, &server.origin);
+            let response = self.send(server, attempt.exchange_request(&code)?).await?;
+            let body = json_body(&response);
+            let exchange_failed = |cause| OidcError::ExchangeFailed { host: server.host.clone(), cause };
+            if response.status != 200 { return Err(exchange_failed(ExchangeFailure::Status { status: response.status, error: string_field(body.as_ref(), "error") })); }
+            let session = session_from(body.as_ref(), "token", now_ms).ok_or_else(|| exchange_failed(ExchangeFailure::InvalidToken))?;
+            let (user_id, mut stale_grant_error) = (string_field(body.as_ref(), "user_id"), None);
+            if let Some(refresh_token) = string_field(body.as_ref(), "refresh_token") {
+                let grant = OidcGrant { refresh_token: SecretString::new(refresh_token), user_id: user_id.clone() };
+                if signed_out_since() { self.revoke(PendingRevocation { server: server.clone(), grant }).await; return Err(OidcError::Cancelled); }
+                if let Err(error) = self.store.set(server.grant_key(), grant.to_record()).await {
+                    let revocation = self.revoke(PendingRevocation { server: server.clone(), grant }).await;
+                    return Err(OidcError::GrantNotSaved { host: server.host.clone(), error, revocation });
                 }
+                if signed_out_since() { return Err(self.undo_save_after_sign_out(server, grant).await); }
+            } else if let Err(error) = self.store.delete(server.grant_key()).await { stale_grant_error = Some(error); }
+            Ok(SignedIn { session, user_id, stale_grant_error })
+        }
+        pub async fn refresh(&self, server: &OidcServer, now_ms: u64) -> Result<OidcSession, OidcError> => "Mints a session from the stored grant, with one request in flight per origin.\n# Errors\nGrant, network, store or cancellation errors." {
+            loop {
+                let (flight, leads) = self.claim_flight(&server.origin);
+                if leads {
+                    let leader = build! { Leader { flights: &self.flights, origin: server.origin.clone(), flight: Arc::clone(&flight), finished: false } };
+                    let result = self.perform_refresh(server, now_ms, &flight).await;
+                    leader.finish(&result);
+                    return result;
+                }
+                if let Some(result) = JoinFlight(flight).await { return result; }
             }
-            return Ok(session);
         }
-        let dead = match (
-            string_field(body.as_ref(), "error").as_deref(),
-            response.status,
-        ) {
-            (Some("invalid_grant"), _) => OidcError::GrantRejected {
-                host: server.host.clone(),
-            },
-            (Some("expired_token"), _) => OidcError::GrantExpired {
-                host: server.host.clone(),
-            },
-            (_, 404) => no_grant(),
-            (_, status) => return Err(network(server, NetworkCause::Status(status))),
-        };
-        // A dead grant: forget it so the next connect signs in through the sheet. If that fails
-        // the grant was not forgotten, so report the store failure instead.
-        self.forget(server).await?;
-        Err(dead)
-    }
-
-    async fn undo_save_after_sign_out(&self, server: &OidcServer, grant: OidcGrant) -> OidcError {
-        let forgotten = self.forget(server).await;
-        self.revoke(PendingRevocation {
-            server: server.clone(),
-            grant,
-        })
-        .await;
-        forgotten.err().unwrap_or(OidcError::Cancelled)
-    }
-
-    async fn forget(&self, server: &OidcServer) -> Result<(), OidcError> {
-        self.store
-            .delete(server.grant_key())
-            .await
-            .map_err(|error| store_error(server, error))
-    }
-
-    /// Whether a readable refresh grant is stored for the server's origin.
-    /// # Errors
-    /// [`OidcError::Store`] when the store cannot be read.
-    pub async fn has_stored_grant(&self, server: &OidcServer) -> Result<bool, OidcError> {
-        let stored = self
-            .store
-            .get(server.grant_key())
-            .await
-            .map_err(|error| store_error(server, error))?;
-        Ok(stored.is_some_and(|bytes| OidcGrant::from_record(&bytes).is_some()))
-    }
-
-    /// The local half of a sign-out: drops any refresh or code exchange in flight for the origin (their callers get [`OidcError::Cancelled`]), then deletes the stored grant before any network call.
-    pub async fn forget_grant(&self, server: &OidcServer) -> ForgottenGrant {
-        lock(&self.sign_outs).sign_out(&server.origin);
-        let removed = lock(&self.flights).remove(&server.origin);
-        if let Some(flight) = removed {
-            flight.cancelled.store(true, Ordering::Release);
+        fn claim_flight(&self, origin: &str) -> (Arc<Flight>, bool) {
+            let mut flights = lock(&self.flights);
+            if let Some(f) = flights.get(origin).map(Arc::clone) { drop(flights); return (f, false); }
+            let flight = Arc::new(build! { Flight { id: self.next_flight.fetch_add(1, Ordering::Relaxed), cancelled: AtomicBool::new(false), state: Mutex::new(FlightState::Running(Vec::new())) } });
+            flights.insert(origin.to_owned(), Arc::clone(&flight));
+            drop(flights);
+            (flight, true)
         }
-        let (grant, load_error) = match self.store.get(server.grant_key()).await {
-            Ok(Some(bytes)) => OidcGrant::from_record(&bytes).map_or_else(
-                || {
-                    let invalid = OidcError::InvalidGrantRecord {
-                        host: server.host.clone(),
-                    };
-                    (None, Some(invalid))
-                },
-                |grant| (Some(grant), None),
-            ),
-            Ok(None) => (None, None),
-            Err(error) => (None, Some(store_error(server, error))),
-        };
-        let delete_error = self.forget(server).await.err();
-        ForgottenGrant {
-            revocation: grant.map(|grant| PendingRevocation {
-                server: server.clone(),
-                grant,
-            }),
-            load_error,
-            delete_error,
-        }
-    }
-
-    /// Best-effort `POST /oauth/revoke` of a forgotten grant.
-    pub async fn revoke(&self, pending: PendingRevocation) -> RevokeOutcome {
-        self.revoke_at(pending, "/oauth/revoke").await
-    }
-
-    async fn revoke_at(&self, pending: PendingRevocation, route: &str) -> RevokeOutcome {
-        let Ok(request) = form_post(
-            &pending.server,
-            route,
-            &[("refresh_token", pending.grant.refresh_token.expose())],
-        ) else {
-            return RevokeOutcome::Failed(NetworkCause::Transport(TransportError::Other {
-                message: "server URL has no revoke endpoint".into(),
-            }));
-        };
-        match self.transport.send(request).await {
-            Ok(response) if response.status == 200 => RevokeOutcome::Revoked,
-            Ok(response) => RevokeOutcome::Failed(NetworkCause::Status(response.status)),
-            Err(error) => RevokeOutcome::Failed(NetworkCause::Transport(error)),
-        }
-    }
-
-    /// [`OidcCredentials::forget_grant`], then [`OidcCredentials::revoke`].
-    pub async fn sign_out(&self, server: &OidcServer) -> SignOutReport {
-        let forgotten = self.forget_grant(server).await;
-        let revocation = match forgotten.revocation {
-            Some(pending) => Some(self.revoke(pending).await),
-            None => None,
-        };
-        SignOutReport {
-            revocation,
-            load_error: forgotten.load_error,
-            delete_error: forgotten.delete_error,
-        }
-    }
-
-    /// Whether the server accepts `token`: `GET /v1/me` answers 200.
-    /// # Errors
-    /// [`OidcError::Network`] for any other status or a transport failure; [`OidcError::SessionRejected`] for a token that is not header-safe (no request).
-    pub async fn is_accepted(
-        &self,
-        server: &OidcServer,
-        token: &SecretString,
-        presentation: SessionPresentation<'_>,
-    ) -> Result<bool, OidcError> {
-        if !is_header_safe_token(token.expose()) {
-            return Err(OidcError::SessionRejected {
-                host: server.host.clone(),
-            });
-        }
-        let credential = match presentation {
-            SessionPresentation::Cookie(name) => {
-                HttpHeader::new("Cookie", format!("{name}={}", token.expose()))
+        async fn perform_refresh(&self, server: &OidcServer, now_ms: u64, flight: &Flight) -> Result<OidcSession, OidcError> {
+            let no_grant = || OidcError::NoStoredGrant { host: server.host.clone() };
+            let stored = self.store.get(server.grant_key()).await.map_err(|e| store_error(server, e))?.ok_or_else(no_grant)?;
+            let Some(grant) = OidcGrant::from_record(&stored) else { self.forget(server).await?; return Err(no_grant()); };
+            let request = form_post(server, "/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", grant.refresh_token.expose())])?;
+            let response = self.send(server, request).await?;
+            if flight.cancelled.load(Ordering::Acquire) { return Err(OidcError::Cancelled); }
+            let body = json_body(&response);
+            if response.status == 200 {
+                let session = session_from(body.as_ref(), "access_token", now_ms).ok_or_else(|| network(server, NetworkCause::InvalidToken))?;
+                if let Some(rotated) = string_field(body.as_ref(), "refresh_token").filter(|t| t != grant.refresh_token.expose()) {
+                    let rotated = OidcGrant { refresh_token: SecretString::new(rotated), user_id: grant.user_id };
+                    self.store.set(server.grant_key(), rotated.to_record()).await.map_err(|e| store_error(server, e))?;
+                    if flight.cancelled.load(Ordering::Acquire) { return Err(self.undo_save_after_sign_out(server, rotated).await); }
+                }
+                return Ok(session);
             }
-            SessionPresentation::Bearer => {
-                HttpHeader::new("Authorization", format!("Bearer {}", token.expose()))
+            let dead = lut! { (string_field(body.as_ref(), "error").as_deref(), response.status);
+                (Some("invalid_grant"), _) => OidcError::GrantRejected { host: server.host.clone() };
+                (Some("expired_token"), _) => OidcError::GrantExpired { host: server.host.clone() };
+                (_, 404) => no_grant();
+                (_, status) => return Err(network(server, NetworkCause::Status(status)));
+            };
+            self.forget(server).await?;
+            Err(dead)
+        }
+        async fn undo_save_after_sign_out(&self, server: &OidcServer, grant: OidcGrant) -> OidcError {
+            let forgotten = self.forget(server).await;
+            self.revoke(PendingRevocation { server: server.clone(), grant }).await;
+            forgotten.err().unwrap_or(OidcError::Cancelled)
+        }
+        async fn forget(&self, server: &OidcServer) -> Result<(), OidcError> { self.store.delete(server.grant_key()).await.map_err(|e| store_error(server, e)) }
+        pub async fn has_stored_grant(&self, server: &OidcServer) -> Result<bool, OidcError> => "Whether a readable refresh grant is stored for the server's origin.\n# Errors\n[`OidcError::Store`]." {
+            Ok(self.store.get(server.grant_key()).await.map_err(|e| store_error(server, e))?.is_some_and(|b| OidcGrant::from_record(&b).is_some()))
+        }
+        pub async fn forget_grant(&self, server: &OidcServer) -> ForgottenGrant => "Drops any refresh or code exchange in flight and deletes the stored grant." {
+            lock(&self.sign_outs).sign_out(&server.origin);
+            let flight = lock(&self.flights).remove(&server.origin);
+            if let Some(flight) = flight { flight.cancelled.store(true, Ordering::Release); }
+            let (grant, load_error) = lut! { self.store.get(server.grant_key()).await;
+                Ok(Some(bytes)) => OidcGrant::from_record(&bytes).map_or_else(|| (None, Some(OidcError::InvalidGrantRecord { host: server.host.clone() })), |g| (Some(g), None));
+                Ok(None) => (None, None);
+                Err(error) => (None, Some(store_error(server, error)));
+            };
+            let delete_error = self.forget(server).await.err();
+            build! { ForgottenGrant { revocation: grant.map(|grant| PendingRevocation { server: server.clone(), grant }), load_error, delete_error } }
+        }
+        pub async fn revoke(&self, pending: PendingRevocation) -> RevokeOutcome => "Best-effort `POST /oauth/revoke` of a forgotten grant." { self.revoke_at(pending, "/oauth/revoke").await }
+        async fn revoke_at(&self, pending: PendingRevocation, route: &str) -> RevokeOutcome {
+            let Ok(request) = form_post(&pending.server, route, &[("refresh_token", pending.grant.refresh_token.expose())]) else {
+                return RevokeOutcome::Failed(NetworkCause::Transport(TransportError::Other { message: "server URL has no revoke endpoint".into() }));
+            };
+            lut! { self.transport.send(request).await;
+                Ok(r) if r.status == 200 => RevokeOutcome::Revoked;
+                Ok(r) => RevokeOutcome::Failed(NetworkCause::Status(r.status));
+                Err(e) => RevokeOutcome::Failed(NetworkCause::Transport(e));
             }
-        };
-        let request = HttpRequest {
-            method: "GET".into(),
-            url: server.endpoint("/v1/me")?.into(),
-            headers: vec![credential, HttpHeader::new("Accept", "application/json")],
-            body: None,
-        };
-        let response = self.send(server, request).await?;
-        match response.status {
-            200 => Ok(true),
-            401 | 403 | 300..=399 => Ok(false),
-            status => Err(network(server, NetworkCause::Status(status))),
+        }
+        pub async fn sign_out(&self, server: &OidcServer) -> SignOutReport => "[`OidcCredentials::forget_grant`], then [`OidcCredentials::revoke`]." {
+            let f = self.forget_grant(server).await;
+            let revocation = match f.revocation { Some(p) => Some(self.revoke(p).await), None => None };
+            SignOutReport { revocation, load_error: f.load_error, delete_error: f.delete_error }
+        }
+        pub async fn is_accepted(&self, server: &OidcServer, token: &SecretString, presentation: SessionPresentation<'_>) -> Result<bool, OidcError> => "Whether the server accepts `token`: `GET /v1/me` answers 200.\n# Errors\n[`OidcError::Network`] or [`OidcError::SessionRejected`]." {
+            if !is_header_safe_token(token.expose()) { return Err(OidcError::SessionRejected { host: server.host.clone() }); }
+            let credential = lut! { presentation;
+                SessionPresentation::Cookie(name) => HttpHeader::new("Cookie", format!("{name}={}", token.expose()));
+                SessionPresentation::Bearer => HttpHeader::new("Authorization", format!("Bearer {}", token.expose()));
+            };
+            let request = build! { HttpRequest { method: "GET".into(), url: server.endpoint("/v1/me")?.into(), headers: vec![credential, HttpHeader::new("Accept", "application/json")], body: None } };
+            lut! { self.send(server, request).await?.status; 200 => Ok(true); 401 | 403 | 300..=399 => Ok(false); status => Err(network(server, NetworkCause::Status(status))); }
         }
     }
 }

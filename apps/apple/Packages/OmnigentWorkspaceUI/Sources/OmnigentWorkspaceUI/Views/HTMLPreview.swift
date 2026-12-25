@@ -80,7 +80,7 @@ final class HTMLPreviewControls: WorkspaceSurface {
     let created = WKWebView(frame: .zero, configuration: config)
     created.navigationDelegate = delegate
     (bridge, commentsEnabled, loadedHTML, bridgeReady, pushed) = (delegate, wantsComments, nil, false, nil)
-    installChild(&webView, created)
+    installChild(\.webView, created)
     return created
   }
   private func updatePage() {

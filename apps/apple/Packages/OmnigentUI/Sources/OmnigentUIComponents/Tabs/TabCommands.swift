@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-public import Observation
+import Observation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
@@ -60,11 +60,9 @@ public struct TabCommandActions {
   public var goForward: (@MainActor () -> Void)?
   /// Handles Close Tab, falling through to Close Window only when no tabs are open.
   @MainActor public func handleCloseTab() -> Bool {
-    if let closeTab {
-      closeTab()
-      return true
-    }
-    return count >= 1
+    guard let closeTab else { return count >= 1 }
+    closeTab()
+    return true
   }
   /// Creates tab command actions.
   public init(
@@ -72,113 +70,98 @@ public struct TabCommandActions {
     reopenClosedTab: (@MainActor () -> Void)? = nil,
     selectTab: @escaping @MainActor (Int) -> Void = { _ in },
     selectNextTab: (@MainActor () -> Void)? = nil,
-    selectPreviousTab: (@MainActor () -> Void)? = nil, togglePinned: (@MainActor () -> Void)? = nil,
-    duplicateTab: (@MainActor () -> Void)? = nil,
+    selectPreviousTab: (@MainActor () -> Void)? = nil,
+    togglePinned: (@MainActor () -> Void)? = nil, duplicateTab: (@MainActor () -> Void)? = nil,
     moveTabToNewWindow: (@MainActor () -> Void)? = nil, showAllTabs: (@MainActor () -> Void)? = nil,
     openBrowser: (@MainActor () -> Void)? = nil, toggleTerminal: (@MainActor () -> Void)? = nil,
     count: Int = 0
   ) {
-    (self.newTab, self.closeTab, self.reopenClosedTab, self.selectTab) = (
-      newTab, closeTab, reopenClosedTab, selectTab
-    )
-    (self.selectNextTab, self.selectPreviousTab, self.togglePinned, self.duplicateTab) = (
-      selectNextTab, selectPreviousTab, togglePinned, duplicateTab
-    )
-    (self.moveTabToNewWindow, self.showAllTabs, self.openBrowser, self.toggleTerminal, self.count) =
-      (moveTabToNewWindow, showAllTabs, openBrowser, toggleTerminal, count)
+    (self.newTab, self.closeTab, self.reopenClosedTab) = (newTab, closeTab, reopenClosedTab)
+    self.selectTab = selectTab
+    (self.selectNextTab, self.selectPreviousTab) = (selectNextTab, selectPreviousTab)
+    self.togglePinned = togglePinned
+    (self.duplicateTab, self.moveTabToNewWindow) = (duplicateTab, moveTabToNewWindow)
+    (self.showAllTabs, self.openBrowser) = (showAllTabs, openBrowser)
+    (self.toggleTerminal, self.count) = (toggleTerminal, count)
   }
 }
 extension NativeViewContext {
   /// Tab commands for the key window.
   public var tabCommands: TabCommandActions? {
-    get { self[TabCommandsOption.self] }
-    set { self[TabCommandsOption.self] = newValue }
+    get { self[CmdKey.self] }
+    set { self[CmdKey.self] = newValue }
   }
-  private enum TabCommandsOption: NativeContextKey {
-    static let defaultValue: TabCommandActions? = nil
+  private enum CmdKey: NativeContextKey { static let defaultValue: TabCommandActions? = nil }
+  var pageBack: PageBackAction? {
+    get { self[BackKey.self] }
+    set { self[BackKey.self] = newValue }
   }
-  /// Page-local Back action consulted before window history.
-  public var pageBack: PageBackAction? {
-    get { self[PageBackOption.self] }
-    set { self[PageBackOption.self] = newValue }
-  }
-  private enum PageBackOption: NativeContextKey { static let defaultValue: PageBackAction? = nil }
-  /// Shared tracker for tab strip drags and workspace pane drop targets.
-  public var tabDragTracker: TabDragTracker? {
+  private enum BackKey: NativeContextKey { static let defaultValue: PageBackAction? = nil }
+  var tabDragTracker: TabDragTracker? {
     get { self[TrackerKey.self] }
     set { self[TrackerKey.self] = newValue }
   }
   private enum TrackerKey: NativeContextKey { static let defaultValue: TabDragTracker? = nil }
 }
-/// Page-local Back navigation action.
-public struct PageBackAction {
-  /// Performs Back navigation within the current page.
-  public let perform: @MainActor () -> Void
-  /// Creates a page-local Back action.
-  public init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
+struct PageBackAction {
+  let perform: @MainActor () -> Void
+  init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
 }
 extension OmnigentCommands {
-  func close(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
-    let close = actions?.closeTab ?? ((actions?.count ?? 0) == 0 ? closeWindow : nil)
-    var items = [WindowMenuCommand("Close Tab", AppShortcuts.closeTab, close)]
-    if let closeWindow {
-      items.append(.init("Close Window", AppShortcuts.closeWindow, closeWindow))
-    }
-    return items
+  func close(_ acts: TabCommandActions?) -> [WindowMenuCommand] {
+    let close = acts?.closeTab ?? ((acts?.count ?? 0) == 0 ? closeWindow : nil)
+    return [WindowMenuCommand("Close Tab", AppShortcuts.closeTab, close)]
+      + (closeWindow.map { [.init("Close Window", AppShortcuts.closeWindow, $0)] } ?? [])
   }
-  static func tabs(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
-    var items: [WindowMenuCommand] = [
-      .init("Reopen Closed Tab", AppShortcuts.reopenClosedTab, actions?.reopenClosedTab), .divider,
-      .init("Show Next Tab", AppShortcuts.nextTab, actions?.selectNextTab),
-      .init("Show Previous Tab", AppShortcuts.previousTab, actions?.selectPreviousTab),
-      .init("Show All Tabs", AppShortcuts.showAllTabs, actions?.showAllTabs), .divider,
-    ]
-    for index in 0..<9 {
-      let title = index == 8 ? "Select Last Tab" : "Select Tab \(index + 1)"
-      var select: (@MainActor () -> Void)?
-      if let actions, actions.count > (index == 8 ? 0 : index) {
-        select = { actions.selectTab(index) }
-      }
-      items.append(.init(title, AppShortcuts.selectTab(index), select))
+  static func tabs(_ acts: TabCommandActions?) -> [WindowMenuCommand] {
+    let numbered: [WindowMenuCommand] = (0..<9).map { idx in
+      let sel: (@MainActor () -> Void)? =
+        if let acts, acts.count > (idx == 8 ? 0 : idx) { { acts.selectTab(idx) } } else { nil }
+      return .init(
+        idx == 8 ? "Select Last Tab" : "Select Tab \(idx + 1)", AppShortcuts.selectTab(idx), sel)
     }
-    items += [
-      .divider, .init("Show Terminal", AppShortcuts.showTerminal, actions?.toggleTerminal),
-      .init("New Shell", AppShortcuts.newShell, actions?.newShell),
-      .init("Pin or Unpin Tab", nil, actions?.togglePinned),
-      .init("Duplicate Tab", nil, actions?.duplicateTab),
-    ]
-    if let move = actions?.moveTabToNewWindow {
+    var items: [WindowMenuCommand] =
+      [
+        .init("Reopen Closed Tab", AppShortcuts.reopenClosedTab, acts?.reopenClosedTab), .divider,
+        .init("Show Next Tab", AppShortcuts.nextTab, acts?.selectNextTab),
+        .init("Show Previous Tab", AppShortcuts.previousTab, acts?.selectPreviousTab),
+        .init("Show All Tabs", AppShortcuts.showAllTabs, acts?.showAllTabs), .divider,
+      ] + numbered + [
+        .divider, .init("Show Terminal", AppShortcuts.showTerminal, acts?.toggleTerminal),
+        .init("New Shell", AppShortcuts.newShell, acts?.newShell),
+        .init("Pin or Unpin Tab", nil, acts?.togglePinned),
+        .init("Duplicate Tab", nil, acts?.duplicateTab),
+      ]
+    if let move = acts?.moveTabToNewWindow {
       items.append(.init("Move Tab to New Window", nil, move))
     }
-    if let actions, actions.supportsSplit {
-      let title = actions.hasNumberedLayout ? "Swap with Next Pane" : "Move Tab to Other Pane"
-      items.append(.init(title, nil, actions.moveTabToOtherPane))
+    if let acts, acts.supportsSplit {
+      items.append(
+        .init(
+          acts.hasNumberedLayout ? "Swap with Next Pane" : "Move Tab to Other Pane", nil,
+          acts.moveTabToOtherPane))
     }
     return items
   }
-  static func split(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
-    guard let actions, actions.supportsSplit else { return [] }
-    var items: [WindowMenuCommand] = []
-    if let split = actions.splitPane {
-      items += [
-        .init("Split Right", nil, { split(.columns) }, symbol: "rectangle.split.2x1"),
-        .init("Split Down", nil, { split(.rows) }, symbol: "rectangle.split.1x2"),
-      ]
+  static func split(_ acts: TabCommandActions?) -> [WindowMenuCommand] {
+    guard let acts, acts.supportsSplit else { return [] }
+    let splits: [WindowMenuCommand] =
+      acts.splitPane.map { act in
+        [
+          .init("Split Right", nil, { act(.columns) }, symbol: "rectangle.split.2x1"),
+          .init("Split Down", nil, { act(.rows) }, symbol: "rectangle.split.1x2"),
+        ]
+      } ?? []
+    let focus: (TabPane) -> (@MainActor () -> Void)? = { pane in
+      acts.focusPane.map { act in { @MainActor in act(pane) } }
     }
-    func focus(_ pane: TabPane) -> (@MainActor () -> Void)? {
-      guard let focus = actions.focusPane else { return nil }
-      return { focus(pane) }
-    }
-    return items + [
+    let left = acts.hasNumberedLayout ? "Focus Previous Pane" : "Focus Left Pane"
+    let right = acts.hasNumberedLayout ? "Focus Next Pane" : "Focus Right Pane"
+    return splits + [
       .init(
-        actions.isSplit ? "Hide Split View" : "Show Split View", AppShortcuts.toggleSplit,
-        actions.toggleSplit),
-      .init(
-        actions.hasNumberedLayout ? "Focus Previous Pane" : "Focus Left Pane",
-        AppShortcuts.focusLeftPane, focus(.leading)),
-      .init(
-        actions.hasNumberedLayout ? "Focus Next Pane" : "Focus Right Pane",
-        AppShortcuts.focusRightPane, focus(.trailing)),
+        acts.isSplit ? "Hide Split View" : "Show Split View", AppShortcuts.toggleSplit,
+        acts.toggleSplit), .init(left, AppShortcuts.focusLeftPane, focus(.leading)),
+      .init(right, AppShortcuts.focusRightPane, focus(.trailing)),
     ]
   }
 }
@@ -187,10 +170,8 @@ public enum TabMenuEntry {
   /// Leaf command item with title, optional metadata, and handler.
   public struct Item {
     let title: String
-    var subtitle: String?
-    var symbol: String?
-    var identifier: String?
-    var help: String?
+    var (subtitle, symbol): (String?, String?) = (nil, nil)
+    var (identifier, help): (String?, String?) = (nil, nil)
     var enabled = true
     let run: @MainActor () -> Void
     /// Creates a menu command item.
@@ -198,25 +179,26 @@ public enum TabMenuEntry {
       title: String, symbol: String? = nil, identifier: String? = nil, help: String? = nil,
       enabled: Bool = true, run: @escaping @MainActor () -> Void
     ) {
-      (self.title, self.symbol, self.identifier, self.help, self.enabled) = (
-        title, symbol, identifier, help, enabled
-      )
-      self.run = run
+      (self.title, self.symbol, self.identifier, self.help) = (title, symbol, identifier, help)
+      (self.enabled, self.run) = (enabled, run)
     }
   }
   case action(Item)
   case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil)
   case divider
 }
-extension TabContextMenu {
+struct TabContextMenu {
+  let (tab, actions, canCloseToRight): (TabItemState, TabActions, Bool)
+  var isSplit = false
+  var numberedPanes: [TabItemState] = []
   func commands(copy: CopyAction) -> [TabMenuEntry] {
-    var entries: [TabMenuEntry] = []
+    var list: [TabMenuEntry] = []
     func add(
-      _ title: String, _ symbol: String? = nil, id: String? = nil, enabled: Bool = true,
+      _ title: String, _ sym: String? = nil, id: String? = nil, enabled: Bool = true,
       _ run: @escaping @MainActor () -> Void
     ) {
-      entries.append(
-        .action(.init(title: title, symbol: symbol, identifier: id, enabled: enabled, run: run)))
+      list.append(
+        .action(.init(title: title, symbol: sym, identifier: id, enabled: enabled, run: run)))
     }
     add(tab.isPinned ? "Unpin Tab" : "Pin Tab", tab.isPinned ? "pin.slash" : "pin") {
       actions.setPinned(tab.id, !tab.isPinned)
@@ -238,62 +220,46 @@ extension TabContextMenu {
         move(tab.id)
       }
     }
-    entries += panes
+    if let split = actions.splitPane {
+      add("Split Right", "rectangle.split.2x1") { split(tab.id, .columns) }
+      add("Split Down", "rectangle.split.1x2") { split(tab.id, .rows) }
+    }
+    if !numberedPanes.isEmpty, let show = actions.showTabInPane {
+      let kids: [TabMenuEntry] = numberedPanes.compactMap { dst in
+        guard dst.id != tab.id, let num = dst.paneNumber else { return nil }
+        return .action(.init(title: "Pane \(num) · \(dst.displayTitle)") { show(tab.id, dst.id) })
+      }
+      list.append(.submenu(tab.paneNumber == nil ? "Show in Pane" : "Swap with Pane", kids))
+    }
+    if let move = actions.movePane, let focused = actions.focusedTabID, focused != tab.id {
+      let kids: [TabMenuEntry] = TabPaneEdge.allCases.map { edge in
+        .action(.init(title: edge.label) { move(tab.id, focused, edge) })
+      }
+      list.append(.submenu("Move Beside Focused Pane", kids))
+    }
+    if numberedPanes.isEmpty, let show = actions.showInPane {
+      let dst: TabPane = isSplit ? (tab.pane ?? .leading).other : .trailing
+      let title = isSplit ? "Move to \(dst.label) Pane" : "Open in Split View"
+      add(title, "rectangle.split.2x1", id: isSplit ? "tab-menu-other-pane" : "tab-menu-split") {
+        show(tab.id, dst)
+      }
+    }
     if let link = tab.link {
       add("Copy Link", "link") { copy(link.absoluteString, confirmation: "Link copied") }
     }
-    entries.append(.divider)
+    list.append(.divider)
     add("Close Tab", "xmark", enabled: tab.isClosable) { actions.close(tab.id) }
     add("Close Other Tabs", enabled: actions.canCloseGroup(tab.id)) { actions.closeOthers(tab.id) }
     if let close = actions.closeAll {
       add("Close All Tabs", enabled: actions.canCloseGroup(nil), close)
     }
     add("Close Tabs to the Right", enabled: canCloseToRight) { actions.closeToRight(tab.id) }
-    return entries
-  }
-  private var panes: [TabMenuEntry] {
-    var entries: [TabMenuEntry] = []
-    if let split = actions.splitPane {
-      entries += [
-        .action(
-          .init(title: "Split Right", symbol: "rectangle.split.2x1") { split(tab.id, .columns) }),
-        .action(.init(title: "Split Down", symbol: "rectangle.split.1x2") { split(tab.id, .rows) }),
-      ]
-    }
-    if !numberedPanes.isEmpty, let show = actions.showTabInPane {
-      let children: [TabMenuEntry] = numberedPanes.compactMap { target in
-        guard target.id != tab.id, let number = target.paneNumber else { return nil }
-        return .action(
-          .init(title: "Pane \(number) · \(target.displayTitle)") { show(tab.id, target.id) })
-      }
-      entries.append(.submenu(tab.paneNumber == nil ? "Show in Pane" : "Swap with Pane", children))
-    }
-    if let move = actions.movePane, let focused = actions.focusedTabID, focused != tab.id {
-      entries.append(
-        .submenu(
-          "Move Beside Focused Pane",
-          TabPaneEdge.allCases.map { edge in
-            .action(.init(title: edge.label) { move(tab.id, focused, edge) })
-          }))
-    }
-    if numberedPanes.isEmpty, let show = actions.showInPane {
-      let target: TabPane = isSplit ? (tab.pane ?? .leading).other : .trailing
-      entries.append(
-        .action(
-          .init(
-            title: isSplit ? "Move to \(target.label) Pane" : "Open in Split View",
-            symbol: "rectangle.split.2x1",
-            identifier: isSplit ? "tab-menu-other-pane" : "tab-menu-split"
-          ) { show(tab.id, target) }))
-    }
-    return entries
+    return list
   }
 }
-/// Tracks a tab dragged out of the strip for pane drop previews.
-@Observable public final class TabDragTracker {
+@Observable final class TabDragTracker {
   static let edgeShare = 0.3
-  /// Dragged tab identifier while over the content area.
-  public private(set) var draggedID: String?
+  private(set) var draggedID: String?
   private(set) var draggedPane: TabPane?
   private(set) var location: CGPoint?
   private(set) var section: TabPane?
@@ -301,29 +267,24 @@ extension TabContextMenu {
   @ObservationIgnored var tileLayout: PaneLayout<String>?
   @ObservationIgnored var isSplit = false
   var dividerX: CGFloat?
-  /// Creates a tab drag tracker.
-  public init() {}
   var tileTarget: TabTileDrop? {
-    guard let tileLayout, let location, contentFrame.contains(location),
-      let drop = TabTileDrop.find(
-        in: tileLayout, size: contentFrame.size,
-        at: CGPoint(x: location.x - contentFrame.minX, y: location.y - contentFrame.minY)),
+    guard let tileLayout, let loc = location, contentFrame.contains(loc) else { return nil }
+    let rel = CGPoint(x: loc.x - contentFrame.minX, y: loc.y - contentFrame.minY)
+    guard let drop = TabTileDrop.find(in: tileLayout, size: contentFrame.size, at: rel),
       drop.id != draggedID
     else { return nil }
     return drop
   }
-  /// Target pane for releasing the dragged tab, if any.
-  public var target: TabPane? {
+  var target: TabPane? {
     if let section { return section }
-    guard tileLayout == nil, let location, contentFrame.width > 0, contentFrame.contains(location)
+    guard tileLayout == nil, let loc = location, contentFrame.width > 0, contentFrame.contains(loc)
     else { return nil }
     if isSplit {
-      let pane: TabPane = location.x < (dividerX ?? contentFrame.midX) ? .leading : .trailing
+      let pane: TabPane = loc.x < (dividerX ?? contentFrame.midX) ? .leading : .trailing
       return pane == draggedPane ? nil : pane
     }
-    let share = (location.x - contentFrame.minX) / contentFrame.width
-    if share < Self.edgeShare { return .leading }
-    return share > 1 - Self.edgeShare ? .trailing : nil
+    let share = (loc.x - contentFrame.minX) / contentFrame.width
+    return share < Self.edgeShare ? .leading : (share > 1 - Self.edgeShare ? .trailing : nil)
   }
   func update(id: String, pane: TabPane?, location: CGPoint?, section: TabPane? = nil) {
     if draggedID != id { draggedID = id }
@@ -341,8 +302,8 @@ nonisolated enum TabDropPayload {
   }
 }
 enum TabMetrics {
-  static let height: CGFloat = TabPlatform.tabBarHeight
-  static let stripHeight: CGFloat = TabPlatform.tabStripHeight
+  static let height: CGFloat = platformValue(mac: 30, ios: 34)
+  static let stripHeight: CGFloat = platformValue(mac: 38, ios: 44)
   static let (pinnedWidth, minWidth, compactMinWidth): (CGFloat, CGFloat, CGFloat) = (38, 140, 96)
   static let (sectionMinWidth, closeSize, touchTarget): (CGFloat, CGFloat, CGFloat) = (180, 20, 44)
   static let (maxWidth, selectedWidth, spacing): (CGFloat, CGFloat, CGFloat) = (224, 200, 2)
@@ -350,121 +311,79 @@ enum TabMetrics {
     CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing
   }
 }
-enum TabItemView {
-  static func help(_ tab: TabItemState, liveStatus: String?) -> String {
-    [
-      tab.displayTitle, tab.paneNumber.map { "Pane \($0)" }, tab.subtitle,
-      tab.statusDetail ?? liveStatus ?? tab.status.label,
-    ].compactMap(\.self).joined(separator: " \u{00B7} ")
-  }
-  static func accessibilityLabel(_ tab: TabItemState) -> String {
-    [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle, tab.agentControl?.label].compactMap(
-      \.self
-    ).joined(separator: ", ")
-  }
-  static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
-    [
-      tab.kind.label, tab.paneNumber == nil ? tab.pane.map { "\($0.label) pane" } : nil,
-      isVisibleInOtherPane ? "Shown" : nil, tab.status.label, tab.isPinned ? "Pinned" : nil,
-      tab.isReadOnly ? "Read only" : nil, tab.isPlayingAudio ? "Playing audio" : nil,
-    ].compactMap(\.self).joined(separator: ", ")
-  }
-}
-struct TabContextMenu {
-  let tab: TabItemState
-  let actions: TabActions
-  let canCloseToRight: Bool
-  var isSplit = false
-  var numberedPanes: [TabItemState] = []
-}
 #if os(macOS)
   struct TabHoverDetails: Equatable {
-    let title: String
-    let symbol: String
-    let context: String
+    let (title, symbol, context): (String, String, String)
     let details: [String]
     init(_ tab: TabItemState, liveStatus: String?, hasSplit: Bool) {
+      let web: [TabKind] = [.browser, .agentBrowser, .remoteBrowser]
+      let site = web.contains(tab.kind) ? tab.link?.host(percentEncoded: false) : nil
       (title, symbol) = (tab.displayTitle, tab.kind.systemImage)
-      context = [
-        tab.kind.label,
-        tab.paneNumber.map { "Pane \($0)" } ?? (hasSplit ? "Outside the split" : nil),
-        tab.isPinned ? "Pinned" : nil,
-      ].compactMap(\.self).joined(separator: " · ")
-      let site =
-        [.browser, .agentBrowser, .remoteBrowser].contains(tab.kind)
-        ? tab.link?.host(percentEncoded: false) : nil
+      let pane = tab.paneNumber.map { "Pane \($0)" } ?? (hasSplit ? "Outside the split" : nil)
+      context = tabJoin([tab.kind.label, pane, tab.isPinned ? "Pinned" : nil], sep: " · ")
+      let status = tab.statusDetail ?? liveStatus ?? tab.status.label
       var lines: [String] = []
-      for case let line? in [
-        tab.subtitle, site, tab.statusDetail ?? liveStatus ?? tab.status.label,
-        tab.agentControl?.label,
-      ] where !line.isEmpty && line != title && !lines.contains(line) { lines.append(line) }
+      for case let line? in [tab.subtitle, site, status, tab.agentControl?.label]
+      where !line.isEmpty && line != title && !lines.contains(line) { lines.append(line) }
       details = lines
     }
   }
-  enum TabHoverCard {
-    final class Anchor: NSView {
-      var details: TabHoverDetails?
-      private var pending: Task<Void, Never>?
-      private var (card, monitor): (Card?, Any?) = (nil, nil)
-      private var observations: [any NSObjectProtocol] = []
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        dismiss()
-        guard let ownerWindow = unsafe window else { return }
-        let dismissForNotification: @Sendable (Notification) -> Void = { [weak self] _ in
-          MainActor.assumeIsolated { self?.dismiss() }
-        }
-        for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification] {
-          observations.append(
-            NotificationCenter.default.addObserver(
-              forName: name, object: ownerWindow, queue: .main, using: dismissForNotification))
-        }
-        pending = Task { [weak self] in
-          guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
-          self?.show()
-        }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [
-          .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel,
-          .keyDown,
-        ]) { [weak self] event in
-          if let self, let owner = unsafe self.window, event.window === owner { dismiss() }
-          return event
-        }
+  final class TabHoverAnchor: MacWindowEventMonitorView {
+    var details: TabHoverDetails?
+    private var (pending, card): (Task<Void, Never>?, TabHoverCardView?) = (nil, nil)
+    private var obs: [any NSObjectProtocol] = []
+    override var eventMask: NSEvent.EventTypeMask {
+      [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
+    }
+    override func handleMonitorEvent(_ event: NSEvent) -> NSEvent? {
+      if let owner = unsafe window, event.window === owner { dismiss() }
+      return event
+    }
+    override func viewDidMoveToWindow() {
+      dismiss()
+      super.viewDidMoveToWindow()
+      guard let win = unsafe window else { return }
+      let onNote: @Sendable (Notification) -> Void = { [weak self] _ in
+        MainActor.assumeIsolated { self?.dismiss() }
       }
-      private func show() {
-        guard let owner = unsafe window?.contentView, let details, !visibleRect.isEmpty else {
-          return
-        }
-        let card = Card(details: details)
-        owner.addSubview(card, positioned: .above, relativeTo: nil)
-        self.card = card
-        position(card, in: owner)
+      obs = [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification].map {
+        NotificationCenter.default.addObserver(
+          forName: $0, object: win, queue: .main, using: onNote)
       }
-      func updateCard() {
-        guard let card, let details, let owner = unsafe card.superview else { return }
-        card.show(details)
-        position(card, in: owner)
+      pending = Task { [weak self] in
+        if (try? await Task.sleep(for: .milliseconds(600))) != nil { self?.show() }
       }
-      private func position(_ card: Card, in owner: NSView) {
-        card.fit(in: owner.bounds.width)
-        let (size, anchor, bounds) = (card.frame.size, convert(bounds, to: owner), owner.bounds)
-        let originX = min(anchor.minX, bounds.maxX - size.width)
-        let originY = owner.isFlipped ? anchor.maxY : anchor.minY - size.height
-        let frame = CGRect(
-          x: max(bounds.minX, originX),
-          y: min(max(originY, bounds.minY), bounds.maxY - size.height), width: size.width,
-          height: size.height)
-        if card.frame != frame { card.frame = frame }
+    }
+    private func show() {
+      guard let owner = unsafe window?.contentView, let details, !visibleRect.isEmpty else {
+        return
       }
-      func dismiss() {
-        for observation in observations { NotificationCenter.default.removeObserver(observation) }
-        observations.removeAll()
-        pending?.cancel()
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        card?.removeFromSuperview()
-        (pending, monitor, card) = (nil, nil, nil)
-      }
+      let card = TabHoverCardView(details: details)
+      owner.addSubview(card, positioned: .above, relativeTo: nil)
+      self.card = card
+      position(card, in: owner)
+    }
+    func updateCard() {
+      guard let card, let details, let owner = unsafe card.superview else { return }
+      card.show(details)
+      position(card, in: owner)
+    }
+    private func position(_ card: TabHoverCardView, in owner: NSView) {
+      card.fit(in: owner.bounds.width)
+      let (size, box, lim) = (card.frame.size, convert(bounds, to: owner), owner.bounds)
+      let posY = owner.isFlipped ? box.maxY : box.minY - size.height
+      let dst = CGRect(
+        x: max(lim.minX, min(box.minX, lim.maxX - size.width)),
+        y: min(max(posY, lim.minY), lim.maxY - size.height), width: size.width, height: size.height)
+      if card.frame != dst { card.frame = dst }
+    }
+    func dismiss() {
+      for item in obs { NotificationCenter.default.removeObserver(item) }
+      obs.removeAll()
+      pending?.cancel()
+      stop()
+      tabDrop(&card)
+      pending = nil
     }
   }
 #else
@@ -478,8 +397,7 @@ struct TabContextMenu {
         .visibility(.ownProcess)
     }
     static func source(in items: [Self], scope: UUID) -> String? {
-      guard items.count == 1, let item = items.first, item.scope == scope else { return nil }
-      return item.tab
+      items.count == 1 && items[0].scope == scope ? items[0].tab : nil
     }
   }
 #endif

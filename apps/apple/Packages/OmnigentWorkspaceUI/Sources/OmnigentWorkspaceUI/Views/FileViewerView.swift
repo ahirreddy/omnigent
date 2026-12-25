@@ -93,7 +93,7 @@ private final class FileViewerPane: WorkspaceSurface {
     let changed = model?.file.path != next.file.path || model?.source !== next.source
     if changed {
       (largeFileMode, contentType) = (nil, nil)
-      installChild(&commentPanel, nil)
+      installChild(\.commentPanel, nil)
     }
     if changed || model?.line != next.line {
       dismissedLine = nil
@@ -200,7 +200,7 @@ private final class FileViewerPane: WorkspaceSurface {
   }
   private func replace(with child: NativeView, type: Any.Type) {
     contentType = ObjectIdentifier(type)
-    installChild(&content, child)
+    installChild(\.content, child)
   }
   private func setComments(_ visible: Bool) {
     (showsLinkedComment, comments.value) = (false, visible)
@@ -222,11 +222,11 @@ private final class FileViewerPane: WorkspaceSurface {
   private func showComments(_ review: FileReviewContext?) {
     display(commentDivider, when: review != nil)
     guard let review else {
-      installChild(&commentPanel, nil)
+      installChild(\.commentPanel, nil)
       return
     }
     let panel = FileCommentsPanel(review: review, selectedID: selection) { [weak self] in self?.setComments(false) }
-    if let commentPanel { panel.update(commentPanel, context: context) } else { installChild(&commentPanel, panel.makeView(in: context)) }
+    if let commentPanel { panel.update(commentPanel, context: context) } else { installChild(\.commentPanel, panel.makeView(in: context)) }
   }
   override func placeContents() {
     let width = bounds.width

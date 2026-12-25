@@ -22,11 +22,11 @@ extension ComposerStore {
   public func refreshNativeQueue() async {
     guard tracksNativeQueue else { return }
     queueReadRevision &+= 1
-    let revision = queueReadRevision
+    let rev = queueReadRevision
     do {
       let snapshot = try await core.harnessQueue(sessionId: sessionID)
-      guard !Task.isCancelled, revision == queueReadRevision else { return }
-      setIfChanged(on: self, \.nativeQueue, to: snapshot)
+      guard !Task.isCancelled, rev == queueReadRevision else { return }
+      set(\.nativeQueue, snapshot)
       nativeQueueIsStale = false
       if let review = unconfirmedQueueStart {
         if snapshot?.items.contains(where: { $0.action == review.action }) == true {
@@ -35,18 +35,18 @@ extension ComposerStore {
           unconfirmedQueueStart = nil
         }
       }
-    } catch { if !Task.isCancelled, revision == queueReadRevision { nativeQueueIsStale = true } }
+    } catch { if !Task.isCancelled, rev == queueReadRevision { nativeQueueIsStale = true } }
   }
   /// Asks the harness to start the input identified by its current action token.
   public func startNativeQueue(_ action: String) async {
     guard !nativeQueueIsStale, startingQueueAction == nil,
       nativeQueue?.items.contains(where: { $0.action == action }) == true
     else { return }
-    let harnessRevision = submissionHarnessRevision
+    let harnessRev = submissionHarnessRevision
     (unconfirmedQueueStart, startingQueueAction) = (nil, action)
     defer { startingQueueAction = nil }
     do { try await core.startHarnessQueue(sessionId: sessionID, action: action) } catch {
-      guard harnessRevision == submissionHarnessRevision else { return }
+      guard harnessRev == submissionHarnessRevision else { return }
       unconfirmedQueueStart = (action, false)
     }
     await refreshNativeQueue()
@@ -69,12 +69,11 @@ extension ComposerStore {
     return true
   }
   @discardableResult private func tryQueue<Value>(_ body: () throws -> Value) -> Value? {
-    do { return try body() } catch let error as MessageQueue.Refusal {
+    do { return try body() } catch let err as MessageQueue.Refusal {
       lastError = .InvalidState(
-        message: error == .empty
+        message: err == .empty
           ? "Type a message to queue."
-          : error == .missing
-            ? "That message is no longer queued." : "That message is being sent.")
+          : err == .missing ? "That message is no longer queued." : "That message is being sent.")
       return nil
     } catch {
       lastError = coreError(error)
@@ -138,8 +137,9 @@ extension ComposerStore {
   }
   /// Sends the oldest queued message when no turn runs and nothing else is sending.
   public func drainQueue(isRunning: Bool) async {
-    guard let next = queue.next(isRunning: isRunning, isBlocked: isSending || isBlocked)
-    else { return }
+    guard let next = queue.next(isRunning: isRunning, isBlocked: isSending || isBlocked) else {
+      return
+    }
     if await deliver(next.id) { await sendFollowUps() }
   }
   private func restoreHeldFiles(_ holdID: UInt64?) -> Bool {
@@ -170,8 +170,10 @@ extension ComposerStore {
       refreshBlocked()
       sendFinished?()
     }
-    let pendingRow = showSending(message.text, extras: message.extras)
-    let withdrawFork = awaitsFork(message.text, extras: message.extras)
+    let (pendingRow, withdrawFork) = (
+      showSending(message.text, extras: message.extras),
+      awaitsFork(message.text, extras: message.extras)
+    )
     do {
       let sent = try await postMessage(
         message.text, extras: message.extras, harness: configuration?.harness, timing: nativeTiming)
@@ -236,8 +238,7 @@ extension ComposerStore {
     guard let extras = extrasToSend() else { return nil }
     let unsent = UnsentSend(draft: draft, extras: extras)
     let pendingRow = showSending(message, extras: extras)
-    let withdrawFork = awaitsFork(message, extras: extras)
-    let harness = configuration?.harness
+    let (withdrawFork, harness) = (awaitsFork(message, extras: extras), configuration?.harness)
     beginDelivery(unsent)
     return Task { [self] in
       defer { sendFinished?() }
@@ -257,10 +258,10 @@ extension ComposerStore {
       guard nativeTiming == nil && failure.isHostOffline else {
         let restored = giveBack(unsent, failure: failure)
         if failure.isDeliveryUncertain {
-          let revision = draftRevision
+          let rev = draftRevision
           onSendConfirmed = { [weak self] in
             guard let self else { return }
-            if restored && draftRevision == revision { clearDraft() }
+            if restored && draftRevision == rev { clearDraft() }
             unsentOffers.removeAll { $0.id == unsent.id }
             reviewComments.removeAll { attached.contains($0.id) }
           }
@@ -286,9 +287,9 @@ extension ComposerStore {
     }
   }
   func showSending(_ message: String, extras: MessageQueue.Extras) -> String? {
-    guard !forksSideChat(message, extras: extras) else { return nil }
-    return transcript?.showSending(
-      message, attachments: extras.files.map(PendingMessages.attachment))
+    forksSideChat(message, extras: extras)
+      ? nil
+      : transcript?.showSending(message, attachments: extras.files.map(PendingMessages.attachment))
   }
   func forksSideChat(_ message: String, extras: MessageQueue.Extras) -> Bool {
     extras.mentions.isEmpty
@@ -296,9 +297,7 @@ extension ComposerStore {
   }
   private func awaitsFork(_ message: String, extras: MessageQueue.Extras) -> (
     @MainActor () -> Void
-  )? {
-    forksSideChat(message, extras: extras) ? awaitSideChatFork?() : nil
-  }
+  )? { forksSideChat(message, extras: extras) ? awaitSideChatFork?() : nil }
   func deliverCommand(_ post: (ClientCore, String, String) async throws -> MessageSent) async {
     guard !refusesDuringSend() else { return }
     defer { sendFinished?() }
@@ -375,8 +374,9 @@ extension ComposerStore {
     refreshBlocked()
   }
   @discardableResult func settleConfirmedSend() -> Bool {
-    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID)
-    else { return false }
+    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID) else {
+      return false
+    }
     onSendConfirmed = nil
     settle()
     if lastError?.isDeliveryUncertain == true { lastError = nil }
@@ -414,8 +414,7 @@ public struct PendingAttachment: Identifiable, Equatable, Sendable {
   }
 }
 @MainActor final class AttachmentUploadRequest: AttachmentTransport {
-  private let http: any HttpTransport
-  private let changed: @MainActor @Sendable () -> Void
+  private let (http, changed): (any HttpTransport, @MainActor @Sendable () -> Void)
   private var task: Task<HttpResponse, any Error>?
   private(set) var cancelled = false
   init(http: any HttpTransport, changed: @escaping @MainActor @Sendable () -> Void) {
@@ -541,11 +540,11 @@ extension ComposerStore {
   }
   /// Reads the session's configuration and what it may switch to.
   public func loadConfiguration() async {
-    let revision = configurationRevision
+    let rev = configurationRevision
     do {
       guard
         let summary = try await currentConfigurationRead(
-          snapshotRead, revision: revision,
+          snapshotRead, revision: rev,
           load: { [core, sessionID] in try await core.configurationSnapshot(sessionId: sessionID) })
       else { return }
       if let read = summary.configuration {
@@ -558,26 +557,22 @@ extension ComposerStore {
       async let submissionModes: Void = loadNativeSubmissionModes()
       guard
         let catalog = try await currentConfigurationRead(
-          catalogRead, revision: revision,
+          catalogRead, revision: rev,
           load: { [core, sessionID] in try await core.configurationCatalog(sessionId: sessionID) })
       else { return }
       configurationCatalog = catalog
       try await submissionModes
-      if revision == configurationRevision { configurationError = nil }
+      if rev == configurationRevision { configurationError = nil }
     } catch {
-      if !Task.isCancelled, revision == configurationRevision {
-        configurationError = coreError(error)
-      }
+      if !Task.isCancelled, rev == configurationRevision { configurationError = coreError(error) }
     }
   }
   func loadNativeSubmissionModes() async throws {
-    let revision = submissionHarnessRevision
-    let modes = try await submissionModesRead.value(revision: revision) { [core, sessionID] in
+    let rev = submissionHarnessRevision
+    let modes = try await submissionModesRead.value(revision: rev) { [core, sessionID] in
       try await core.nativeSubmissionModes(sessionId: sessionID)
     }
-    if !Task.isCancelled, revision == submissionHarnessRevision {
-      setIfChanged(on: self, \.nativeSubmissionModes, to: modes)
-    }
+    if !Task.isCancelled, rev == submissionHarnessRevision { set(\.nativeSubmissionModes, modes) }
   }
   /// A visible, running conversation follows changes to its native queue and terminal readiness.
   public func watchRunningSubmissionModes() async {
@@ -607,16 +602,16 @@ extension ComposerStore {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
       return
     }
-    let (edit, revision, settled) = (
+    let (edit, rev, settled) = (
       build(configurationEdit(baseline: baseline)), configurationRevision, configuration
     )
     show(model: edit.model, effort: edit.effort)
-    await applyingConfiguration(revision: revision) {
+    await applyingConfiguration(revision: rev) {
       do {
         let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
-        if revision == configurationRevision { adopt(summary) }
+        if rev == configurationRevision { adopt(summary) }
       } catch {
-        if revision == configurationRevision {
+        if rev == configurationRevision {
           show(model: settled?.modelOverride, effort: settled?.effort)
         }
         throw error
@@ -648,9 +643,8 @@ extension ComposerStore {
         SessionRuntimeIdentity(baseline).conflicts(with: .init(next))
       {
         transcript?.tools.scopeGoal(to: .init(harness: next.harness, wrapper: next.wrapper))
-        (supersededTerminal, terminalSettings, lastApprovalSectionMode, reportedApprovalMode) = (
-          .init(baseline), nil, nil, nil
-        )
+        (supersededTerminal, terminalSettings) = (.init(baseline), nil)
+        (lastApprovalSectionMode, reportedApprovalMode) = (nil, nil)
       }
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
@@ -659,22 +653,22 @@ extension ComposerStore {
   }
   /// Switches the live approval mode to `value`, also while a turn runs.
   public func selectApprovalMode(_ value: String) async {
-    let (revision, settled, previousReport) = (
+    let (rev, settled, prevReport) = (
       configurationRevision, configuration?.approvalMode, lastApprovalSectionMode
     )
     show(approvalMode: value)
-    await applyingConfiguration(revision: revision) {
+    await applyingConfiguration(revision: rev) {
       do {
-        let result = try await core.setApprovalMode(sessionId: sessionID, value: value)
-        if revision == configurationRevision { adoptMode(result, since: previousReport) }
+        let res = try await core.setApprovalMode(sessionId: sessionID, value: value)
+        if rev == configurationRevision { adoptMode(res, since: prevReport) }
       } catch {
-        guard revision == configurationRevision else { return }
+        guard rev == configurationRevision else { return }
         let failure = coreError(error)
         show(approvalMode: settled)
         do {
           let read = try await core.configurationSnapshot(sessionId: sessionID)
-          guard revision == configurationRevision else { return }
-          adoptMode(read, since: previousReport)
+          guard rev == configurationRevision else { return }
+          adoptMode(read, since: prevReport)
         } catch {
           throw CoreError.InvalidState(
             message:
@@ -696,7 +690,7 @@ extension ComposerStore {
     var shown = configuration
     shown?.modelOverride = model
     shown?.effort = effort
-    setIfChanged(on: self, \.configuration, to: shown)
+    set(\.configuration, shown)
   }
   private func show(approvalMode mode: String?) {
     if configuration?.approvalMode != mode { configuration?.approvalMode = mode }
@@ -706,26 +700,24 @@ extension ComposerStore {
     (lastApprovalSectionMode, reportedApprovalMode) = (mode, mode)
     show(approvalMode: mode)
   }
-  private func adoptMode(_ summary: SessionSummary, since previous: String?) {
-    if lastApprovalSectionMode == previous, let mode = summary.configuration?.approvalMode {
+  private func adoptMode(_ summary: SessionSummary, since prev: String?) {
+    if lastApprovalSectionMode == prev, let mode = summary.configuration?.approvalMode {
       reportedApprovalMode = mode
     }
     adopt(summary)
   }
   private func adopt(_ summary: SessionSummary) {
     var read = withTerminalReports(summary.configuration)
-    if let read, let previous = configuration,
-      SessionRuntimeIdentity(previous).conflicts(with: .init(read)),
+    if let read, let prev = configuration,
+      SessionRuntimeIdentity(prev).conflicts(with: .init(read)),
       terminalSettings.map({ SessionRuntimeIdentity($0).conflicts(with: .init(read)) }) != false
     {
       (lastApprovalSectionMode, reportedApprovalMode) = (nil, nil)
     }
     if let reportedApprovalMode { read?.approvalMode = reportedApprovalMode }
-    setIfChanged(on: self, \.configuration, to: read)
-    setIfChanged(on: self, \.workspace, to: summary.workspace)
-    setIfChanged(
-      on: self, \.configurationLabels,
-      to: read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) })
+    set(\.configuration, read)
+    set(\.workspace, summary.workspace)
+    set(\.configurationLabels, read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) })
   }
   /// Restarts a view's configuration reader when its session store or harness is replaced.
   public var configurationLoadID: some Equatable & Sendable {
@@ -759,13 +751,12 @@ extension ComposerStore {
       (lastApprovalSectionMode, reportedApprovalMode) = (nil, nil)
       if configuration.map({ next.conflicts(with: .init($0)) }) != false {
         configurationRevision &+= 1
-        (configuration, configurationCatalog, configurationLabels, configurationError) = (
-          nil, nil, nil, nil
-        )
+        (configuration, configurationCatalog) = (nil, nil)
+        (configurationLabels, configurationError) = (nil, nil)
       }
     }
     (supersededTerminal, terminalSettings) = (nil, settings)
-    setIfChanged(on: self, \.configuration, to: withTerminalReports(configuration))
+    set(\.configuration, withTerminalReports(configuration))
   }
   private func withTerminalReports(_ value: SessionConfiguration?) -> SessionConfiguration? {
     guard let settings = terminalSettings, var value,
@@ -790,16 +781,13 @@ extension ComposerStore {
   }
 }
 struct SessionRuntimeIdentity: Equatable {
-  let agent: String?
-  let harness: String?
-  let wrapper: String?
+  let agent, harness, wrapper: String?
   init(_ settings: SessionSettings) {
     (agent, harness, wrapper) = (settings.agentId, settings.harness, settings.wrapper)
   }
   init(_ configuration: SessionConfiguration) {
-    (agent, harness, wrapper) = (
-      configuration.agentId, configuration.harness, configuration.wrapper
-    )
+    (agent, harness) = (configuration.agentId, configuration.harness)
+    wrapper = configuration.wrapper
   }
   func conflicts(with other: Self) -> Bool {
     func differ(_ first: String?, _ second: String?) -> Bool {

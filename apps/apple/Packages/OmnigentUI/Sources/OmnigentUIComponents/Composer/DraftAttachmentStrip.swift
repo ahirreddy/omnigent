@@ -9,230 +9,143 @@ import QuartzCore
 #else
   import UIKit
 #endif
-struct DraftAttachmentStyle: Equatable {
-  let textSize: CGFloat
-  let detailSize: CGFloat
-  let bold: Bool
-  let rtl: Bool
-  let enabled: Bool
-  let highContrast: Bool
-  let reduceMotion: Bool
-  let locale: Locale
-  let foreground: NativeColor
-  let secondary: NativeColor
-  let border: NativeColor
-  let surface: NativeColor
-  let failure: NativeColor
-  init(_ environment: NativeViewContext) {
-    (textSize, detailSize, bold, rtl, enabled, highContrast, reduceMotion, locale) = (
-      environment.font(.caption1).pointSize, environment.font(.caption2).pointSize,
-      environment.legibilityWeight == .bold, environment.layoutDirection == .rightToLeft,
-      environment.isEnabled, environment.colorSchemeContrast == .increased,
-      environment.accessibilityReduceMotion, environment.locale
-    )
-    (foreground, secondary, border, surface, failure) = (
-      ThemeColor.primary.resolve(in: environment), ThemeColor.secondary.resolve(in: environment),
-      ThemeColor.border.resolve(in: environment), ThemeColor.surface.resolve(in: environment),
-      ThemeColor.failure.resolve(in: environment)
-    )
-  }
-  var titleFont: NativeFont { .systemFont(ofSize: textSize, weight: bold ? .semibold : .regular) }
-  var detailFont: NativeFont {
-    .systemFont(ofSize: detailSize, weight: bold ? .semibold : .regular)
-  }
-  var titleHeight: CGFloat { ceil(titleFont.lineHeight) }
-  var detailHeight: CGFloat { ceil(detailFont.lineHeight) }
-  var iconSize: CGFloat { max(Theme.Control.icon, textSize) }
-  var target: CGFloat { max(ComposerPlatform.attachmentMinTarget, textSize + 6) }
-  var height: CGFloat { max(target, titleHeight + 2 * detailHeight + 2 * Theme.Spacing.extraSmall) }
-  var stripHeight: CGFloat { height + 2 * Theme.Spacing.tiny }
-  func width(of file: DraftAttachment, retry: Bool, remove: Bool) -> CGFloat {
-    let status: String
-    if case .uploading = file.state {
-      status = "Uploading 100%"
-    } else {
-      status = file.statusText(locale: locale)
-    }
-    let titleWidth = file.title.size(withAttributes: [.font: titleFont]).width
-    let statusWidth = status.size(withAttributes: [.font: detailFont]).width
-    let actionCount = (retry ? 1 : 0) + (remove ? 1 : 0)
-    return 2 * Theme.Spacing.small + iconSize + Theme.Spacing.extraSmall
-      + min(200 * max(1, textSize / 13), ceil(max(titleWidth, statusWidth))) + CGFloat(actionCount)
-      * (target + Theme.Spacing.tiny)
-  }
-}
-final class DraftAttachmentChip: NativeLayoutView {
+final class DraftAttachmentChip: NativeSlot {
   private(set) var file: DraftAttachment?
-  private var style: DraftAttachmentStyle?
   var invoke: ((Bool) -> Void)?
-  private let (icon, name) = (DraftAttachmentIcon(frame: .zero), NativeLabel("", lines: 1))
-  private let status = NativeLabel("", lines: 2)
+  private let icon = ChipIcon()
+  private let (name, status) = (NativeLabel("", lines: 1), NativeLabel("", lines: 2))
   private let retry = NativeButton("", symbol: "arrow.clockwise", iconOnly: true)
   private let remove = NativeButton("", symbol: "xmark.circle.fill", iconOnly: true)
+  private var (maxWidth, chipHeight): (CGFloat, CGFloat) = (260, 32)
   override init(frame: CGRect) {
     super.init(frame: frame)
     (name.lineBreakMode, status.lineBreakMode) = (.byTruncatingMiddle, .byTruncatingTail)
     configureSemanticGroup()
     retry.onPress = { [weak self] in self?.invoke?(true) }
     remove.onPress = { [weak self] in self?.invoke?(false) }
-    for button in [retry, remove] { button.hideControlCellAccessibility() }
-    for child in [icon, name, status, retry, remove] as [NativeView] { addSubview(child) }
+    retry.hideControlCellAccessibility()
+    remove.hideControlCellAccessibility()
+    let row = hRow(Gap.extraSmall, insets: .edges(Gap.small, Gap.extraSmall))
+    row.append(icon)
+    row.append(vCol(0, [name, status]), share: 1)
+    row.append(retry)
+    row.append(remove)
+    content = row
   }
   func apply(
-    _ next: DraftAttachment, style nextStyle: DraftAttachmentStyle, retry canRetry: Bool,
-    remove canRemove: Bool
+    _ next: DraftAttachment, retry canRetry: Bool, remove canRemove: Bool, in env: NativeViewContext
   ) {
-    guard
-      file != next || style != nextStyle || retry.isHidden == canRetry
-        || remove.isHidden == canRemove
-    else { return }
-    let identityChanged = file?.id != next.id
-    let geometryChanged =
-      style != nextStyle || retry.isHidden == canRetry || remove.isHidden == canRemove
-      || file?.state.failureMessage != next.state.failureMessage
-    (file, style) = (next, nextStyle)
-    let failure = next.state.failureMessage != nil
-    let (ink, secondary, warning) = (nextStyle.foreground, nextStyle.secondary, nextStyle.failure)
-    (name.font, status.font, name.textColor, status.textColor) = (
-      nextStyle.titleFont, nextStyle.detailFont, ink, failure ? warning : secondary
+    let idChanged = file?.id != next.id
+    file = next
+    let (textSize, detailSize) = (env.font(.caption1).pointSize, env.font(.caption2).pointSize)
+    let weight: NativeFont.Weight = env.legibilityWeight == .bold ? .semibold : .regular
+    let titleFont: NativeFont = .systemFont(ofSize: textSize, weight: weight)
+    let detailFont: NativeFont = .systemFont(ofSize: detailSize, weight: weight)
+    let fail = next.state.failureMessage != nil
+    let (ink, secondary, warn) = (env.tint(.primary), env.tint(.secondary), env.tint(.failure))
+    (name.font, status.font) = (titleFont, detailFont)
+    (name.textColor, status.textColor) = (ink, fail ? warn : secondary)
+    (retry.isHidden, remove.isHidden) = (!canRetry, !canRemove)
+    (retry.isEnabled, remove.isEnabled) = (env.isEnabled, env.isEnabled)
+    let detail = next.statusText(locale: env.locale)
+    name.alignRTL(env.isRightToLeft)
+    status.alignRTL(env.isRightToLeft)
+    (name.value, status.value) = (next.title, detail)
+    status.configureAccessibility(label: fail ? "Failed, \(detail)" : detail)
+    let retryTitle = "Retry \(next.title)"
+    setToolTip("\(next.title)\n\(detail)")
+    retry.composerMeta(
+      id: idChanged ? "draft-attachment-retry-\(next.id)" : nil, label: retryTitle, help: retryTitle
     )
-    (retry.isHidden, remove.isHidden, retry.isEnabled, remove.isEnabled) = (
-      !canRetry, !canRemove, nextStyle.enabled, nextStyle.enabled
-    )
-    updateLabels(
-      next, detail: next.statusText(locale: nextStyle.locale), style: nextStyle,
-      identityChanged: identityChanged)
+    remove.composerMeta(
+      id: idChanged ? "draft-attachment-remove-\(next.id)" : nil, label: next.removalLabel,
+      help: next.removalLabel)
+    if idChanged { identify("draft-attachment-\(next.id)") }
     retry.setSymbolTint(ink)
     remove.setSymbolTint(secondary)
+    let high = env.colorSchemeContrast == .increased
+    let border = fail && !high ? warn.withAlphaComponent(0.4) : env.tint(.border)
     setSurface(
-      background: nextStyle.surface,
-      border: failure && !nextStyle.highContrast
-        ? warning.withAlphaComponent(0.4) : nextStyle.border,
-      borderWidth: nextStyle.highContrast ? 1.5 : 0.5, cornerRadius: Theme.Radius.medium,
-      continuous: false)
-    if geometryChanged { requestLayout() }
-    icon.update(next, tint: failure ? warning : secondary, reduceMotion: nextStyle.reduceMotion)
+      background: env.tint(.surface), border: border, borderWidth: high ? 1.5 : 0.5,
+      cornerRadius: Theme.Radius.medium, continuous: false)
+    let iconSize = max(Theme.Control.icon, textSize)
+    icon.update(
+      next, size: iconSize, tint: fail ? warn : secondary,
+      reduceMotion: env.accessibilityReduceMotion)
+    let target = max(platformValue(mac: 20, ios: Theme.Control.target), textSize + 6)
+    let actions = CGFloat((canRetry ? 1 : 0) + (canRemove ? 1 : 0))
+    maxWidth =
+      2 * Gap.small + iconSize + Gap.extraSmall + 200 * max(1, textSize / 13)
+      + actions * (target + Gap.tiny)
+    chipHeight = max(
+      target, ceil(titleFont.lineHeight) + 2 * ceil(detailFont.lineHeight) + 2 * Gap.extraSmall)
+    invalidateMeasurement()
   }
-  private func updateLabels(
-    _ next: DraftAttachment, detail: String, style nextStyle: DraftAttachmentStyle,
-    identityChanged: Bool
-  ) {
-    let label = "Retry \(next.title)"
-    let alignment: NSTextAlignment = nextStyle.rtl ? .right : .left
-    name.align(alignment)
-    status.align(alignment)
-    (name.value, status.value) = (next.title, detail)
-    status.configureAccessibility(
-      label: next.state.failureMessage == nil ? detail : "Failed, \(detail)")
-    setToolTip("\(next.title)\n\(detail)")
-    retry.setToolTip(label)
-    remove.setToolTip(next.removalLabel)
-    retry.configureAccessibility(label: label)
-    remove.configureAccessibility(label: next.removalLabel)
-    if identityChanged {
-      identify("draft-attachment-\(next.id)")
-      retry.identify("draft-attachment-retry-\(next.id)")
-      remove.identify("draft-attachment-remove-\(next.id)")
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let fit = super.preferredSize(
+      in: .init(width: min(maxWidth, limit.width ?? maxWidth), height: chipHeight))
+    return CGSize(width: min(maxWidth, fit.width), height: chipHeight)
+  }
+  private final class ChipIcon: NativeLayoutView {
+    private let (ring, image) = (CAShapeLayer(), NativeIcon())
+    private var (spinner, side): (NativeSpinner?, CGFloat) = (nil, Theme.Control.icon)
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      configureAccessibility(isElement: false)
+      backingLayer?.addSublayer(ring)
+      image.hideControlCellAccessibility()
+      (ring.fillColor, ring.lineWidth, ring.lineCap) = (nil, 2, .round)
+      addSubview(image)
+    }
+    func update(_ file: DraftAttachment, size: CGFloat, tint: NativeColor, reduceMotion: Bool) {
+      if side != size {
+        side = size
+        invalidateMeasurement()
+      }
+      let symbol: String?
+      var (fraction, spins): (Double?, Bool) = (nil, false)
+      switch file.state {
+      case .ready, .uploaded: symbol = file.kind == .image ? "photo" : "doc"
+      case .failed, .uncertain: symbol = "exclamationmark.triangle.fill"
+      case .uploading(let progress):
+        (fraction, spins) = (progress, progress == nil && !reduceMotion)
+        symbol = progress == nil && reduceMotion ? "arrow.up.circle" : nil
+      }
+      withoutLayerAnimations {
+        (ring.isHidden, ring.strokeColor) = (fraction == nil, tint.cgColor)
+        ring.strokeEnd = CGFloat(min(1, max(0, fraction ?? 0)))
+      }
+      image.show(symbol: symbol, tintColor: tint)
+      if spins, spinner == nil {
+        let prog = NativeSpinner(size: .small)
+        prog.configureAccessibility(isElement: false)
+        addSubview(prog)
+        spinner = prog
+        requestLayout()
+      } else if !spins {
+        spinner?.removeFromSuperview()
+        spinner = nil
+      }
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: side, height: side)
+    }
+    override func arrange(in rect: CGRect) {
+      image.place(in: rect)
+      spinner?.place(in: rect)
+      let path = CGMutablePath()
+      let radius = max(0, min(rect.width, rect.height) / 2 - 1)
+      path.addArc(
+        center: CGPoint(x: rect.midX, y: rect.midY), radius: radius, startAngle: -.pi / 2,
+        endAngle: 3 * .pi / 2, clockwise: false)
+      ring.path = path
     }
   }
-  override func arrange(in rect: CGRect) {
-    guard let style else { return }
-    let side = Theme.Spacing.small
-    var trailing = rect.width - side
-    func frame(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
-      CGRect(
-        x: style.rtl ? rect.width - leading - width : leading, y: top, width: width, height: height)
-    }
-    for button in [remove, retry] where !button.isHidden {
-      trailing -= style.target
-      button.place(
-        in: frame(trailing, (rect.height - style.target) / 2, style.target, style.target))
-      trailing -= Theme.Spacing.tiny
-    }
-    let iconSize = min(style.iconSize, max(0, trailing - side))
-    icon.place(in: frame(side, (rect.height - iconSize) / 2, iconSize, iconSize))
-    let textLeading = side + iconSize + Theme.Spacing.extraSmall
-    let width = max(0, trailing - textLeading)
-    let detailHeight = style.detailHeight * (file?.state.failureMessage == nil ? 1 : 2)
-    let top = floor((rect.height - style.titleHeight - detailHeight) / 2)
-    name.place(in: frame(textLeading, top, width, style.titleHeight))
-    status.place(in: frame(textLeading, top + style.titleHeight, width, detailHeight))
-  }
-}
-final class DraftAttachmentIcon: NativeLayoutView {
-  private let (ring, image) = (CAShapeLayer(), NativeIcon())
-  private var spinner: NativeSpinner?
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    configureAccessibility(isElement: false)
-    composerLayer?.addSublayer(ring)
-    image.hideControlCellAccessibility()
-    (ring.fillColor, ring.lineWidth, ring.lineCap) = (nil, 2, .round)
-    addSubview(image)
-  }
-  func update(_ file: DraftAttachment, tint: NativeColor, reduceMotion: Bool) {
-    let symbol: String?
-    var fraction: Double?
-    var spins = false
-    switch file.state {
-    case .ready, .uploaded: symbol = file.kind == .image ? "photo" : "doc"
-    case .failed, .uncertain: symbol = "exclamationmark.triangle.fill"
-    case .uploading(let progress):
-      (fraction, spins) = (progress, progress == nil && !reduceMotion)
-      symbol = progress == nil && reduceMotion ? "arrow.up.circle" : nil
-    }
-    withoutLayerAnimations {
-      ring.isHidden = fraction == nil
-      ring.strokeColor = tint.cgColor
-      ring.strokeEnd = CGFloat(min(1, max(0, fraction ?? 0)))
-    }
-    image.show(symbol: symbol, tintColor: tint)
-    if spins, spinner == nil {
-      let progress = NativeSpinner(size: .small)
-      progress.configureAccessibility(isElement: false)
-      addSubview(progress)
-      spinner = progress
-      requestLayout()
-    } else if !spins {
-      spinner?.removeFromSuperview()
-      spinner = nil
-    }
-  }
-  override func arrange(in rect: CGRect) {
-    image.place(in: rect)
-    spinner?.place(in: rect)
-    let path = CGMutablePath()
-    path.addArc(
-      center: CGPoint(x: rect.midX, y: rect.midY),
-      radius: max(0, min(rect.width, rect.height) / 2 - 1), startAngle: -.pi / 2,
-      endAngle: 3 * .pi / 2, clockwise: false)
-    ring.path = path
-  }
-}
-struct DraftAttachmentStrip: NativeControlConfiguration {
-  let attachments: [DraftAttachment]
-  let remove: ((DraftAttachment) -> Void)?
-  var retry: ((DraftAttachment) -> Void)?
-  typealias Control = DraftAttachmentStripView
-  typealias Coordinator = Void
-  func makeControl(context: Context) -> DraftAttachmentStripView {
-    DraftAttachmentStripView(frame: .zero)
-  }
-  func refresh(_ view: DraftAttachmentStripView, context: Context) {
-    view.update(self, environment: context.environment)
-  }
-  func measure(
-    _ proposal: ControlSizeLimit, control view: DraftAttachmentStripView, context: Context
-  ) -> CGSize? { CGSize(width: proposal.width ?? view.bounds.width, height: view.stripHeight) }
 }
 extension DraftAttachment {
-  var canRetry: Bool {
-    if case .failed = state { return true }
-    return false
-  }
+  var canRetry: Bool { if case .failed = state { true } else { false } }
   var removalLabel: String {
-    if case .uploading = state { return "Cancel upload of \(title)" }
-    return "Remove \(title)"
+    if case .uploading = state { "Cancel upload of \(title)" } else { "Remove \(title)" }
   }
   func statusText(locale: Locale) -> String {
     switch state {
@@ -246,140 +159,47 @@ extension DraftAttachment {
       byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Ready"
     }
   }
-  func hasSameWidth(as other: Self) -> Bool {
-    guard title == other.title, canRetry == other.canRetry else { return false }
-    if case .uploading = state, case .uploading = other.state { return true }
-    return state == other.state && byteCount == other.byteCount
-  }
 }
 final class DraftAttachmentStripView: NativeLayoutView {
-  private let row = Row(frame: .zero)
+  private let row = hRow(Gap.small, insets: .init(Gap.tiny))
   private let pane: NativeScrollPane
-  private var items: DraftAttachmentItems?
-  var stripHeight: CGFloat { items?.style.stripHeight ?? 44 }
+  private var chips: [String: DraftAttachmentChip] = [:]
+  private var files: [String: DraftAttachment] = [:]
+  private var remove: ((DraftAttachment) -> Void)?
+  private var retry: ((DraftAttachment) -> Void)?
+  private var (enabled, stripHeight): (Bool, CGFloat) = (true, 36)
   override init(frame: CGRect) {
     pane = NativeScrollPane(content: row, axis: .horizontal)
     super.init(frame: frame)
     pane.hideHorizontalScroller()
     addSubview(pane)
   }
-  func update(_ next: DraftAttachmentStrip, environment: NativeViewContext) {
-    let model = items ?? DraftAttachmentItems(next, environment: environment)
-    items = model
-    let layoutChanged = model.update(next, environment: environment)
-    row.sync(with: model, layoutChanged: layoutChanged)
-    if layoutChanged { invalidateMeasurement() }
+  func update(
+    attachments next: [DraftAttachment], remove nextRemove: ((DraftAttachment) -> Void)?,
+    retry nextRetry: ((DraftAttachment) -> Void)?, in env: NativeViewContext
+  ) {
+    (remove, retry, enabled) = (nextRemove, nextRetry, env.isEnabled)
+    files = next.keyed(by: \.id, keepFirst: false)
+    let active = Set(next.map(\.id))
+    for id in chips.keys where !active.contains(id) { chips[id] = nil }
+    var ordered: [NativeView] = []
+    for file in next {
+      let chip = chips[file.id] ?? DraftAttachmentChip()
+      chips[file.id] = chip
+      chip.apply(file, retry: retry != nil && file.canRetry, remove: remove != nil, in: env)
+      let fileID = file.id
+      chip.invoke = { [weak self] isRetry in
+        guard let self, enabled, let live = files[fileID] else { return }
+        if isRetry { if live.canRetry { retry?(live) } } else { remove?(live) }
+      }
+      ordered.append(chip)
+    }
+    row.setViews(ordered)
+    stripHeight = (ordered.first?.contentSizeThatFits().height ?? 32) + 2 * Gap.tiny
+    invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? pane.preferredSize(in: limit).width, height: stripHeight)
   }
-  override func arrange(in rect: CGRect) {
-    row.viewportWidth = rect.width
-    pane.place(in: rect)
-  }
-  private final class Row: NativeLayoutView {
-    private var (chips, items): ([String: DraftAttachmentChip], DraftAttachmentItems?) = ([:], nil)
-    var viewportWidth: CGFloat = 0 {
-      didSet { if oldValue != viewportWidth { invalidateMeasurement() } }
-    }
-    func sync(with model: DraftAttachmentItems, layoutChanged: Bool) {
-      items = model
-      let active = Set(model.ids)
-      for (id, chip) in chips where !active.contains(id) {
-        chip.removeFromSuperview()
-        chips[id] = nil
-      }
-      for id in model.ids {
-        let chip = chips[id] ?? DraftAttachmentChip(frame: .zero)
-        if chips[id] == nil {
-          chips[id] = chip
-          addSubview(chip)
-        }
-        model.configure(chip, id: id)
-      }
-      if layoutChanged { invalidateMeasurement() } else { requestLayout() }
-    }
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      guard let items else { return .zero }
-      let inset = Theme.Spacing.tiny
-      let viewport = viewportWidth > 0 ? viewportWidth : (limit.width ?? .greatestFiniteMagnitude)
-      var total = 2 * inset
-      for index in items.ids.indices {
-        if index > 0 { total += Theme.Spacing.small }
-        total += items.width(at: index, viewport: viewport)
-      }
-      return CGSize(width: total, height: items.style.stripHeight)
-    }
-    override func arrange(in rect: CGRect) {
-      guard let items else { return }
-      let (inset, viewport) = (Theme.Spacing.tiny, viewportWidth > 0 ? viewportWidth : rect.width)
-      let chipHeight = max(1, min(items.style.height, rect.height - 2 * inset))
-      var cursor = inset
-      for (index, id) in items.ids.enumerated() {
-        let width = items.width(at: index, viewport: viewport)
-        let originX = items.style.rtl ? rect.width - cursor - width : cursor
-        chips[id]?.place(x: originX, y: inset, width: width, height: chipHeight)
-        cursor += width + Theme.Spacing.small
-      }
-    }
-  }
-}
-@MainActor final class DraftAttachmentItems: NSObject {
-  private(set) var strip: DraftAttachmentStrip
-  private(set) var style: DraftAttachmentStyle
-  private(set) var ids: [String] = []
-  private var (files, widths): ([String: DraftAttachment], [String: CGFloat]) = ([:], [:])
-  init(_ strip: DraftAttachmentStrip, environment: NativeViewContext) {
-    (self.strip, style) = (strip, DraftAttachmentStyle(environment))
-  }
-  func update(_ next: DraftAttachmentStrip, environment: NativeViewContext) -> Bool {
-    let nextStyle = DraftAttachmentStyle(environment)
-    let metricsChanged =
-      style.textSize != nextStyle.textSize || style.bold != nextStyle.bold
-      || style.locale != nextStyle.locale || (strip.retry == nil) != (next.retry == nil)
-      || (strip.remove == nil) != (next.remove == nil)
-    if metricsChanged { widths.removeAll(keepingCapacity: true) }
-    let filesChanged = ids.isEmpty || strip.attachments != next.attachments
-    (strip, style) = (next, nextStyle)
-    guard filesChanged else { return metricsChanged }
-    var ids: [String] = []
-    var layoutChanged = metricsChanged
-    for file in next.attachments {
-      ids.append(file.id)
-      if let previous = files[file.id] {
-        if previous == file { continue }
-        if !file.hasSameWidth(as: previous) {
-          widths[file.id] = nil
-          layoutChanged = true
-        }
-      }
-      files[file.id] = file
-    }
-    if self.ids != ids {
-      for id in Set(self.ids).subtracting(ids) { (files[id], widths[id]) = (nil, nil) }
-      (self.ids, layoutChanged) = (ids, true)
-    }
-    return layoutChanged
-  }
-  func configure(_ chip: DraftAttachmentChip, id: String) {
-    guard let file = files[id] else { return }
-    chip.apply(
-      file, style: style, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
-    chip.invoke = { [weak self] retry in
-      guard let self, style.enabled, let live = files[id] else { return }
-      if retry { if live.canRetry { strip.retry?(live) } } else { strip.remove?(live) }
-    }
-  }
-  func width(at index: Int, viewport: CGFloat) -> CGFloat {
-    guard ids.indices.contains(index), let file = files[ids[index]] else { return 1 }
-    let width =
-      widths[file.id]
-      ?? {
-        let measured = style.width(
-          of: file, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
-        widths[file.id] = measured
-        return measured
-      }()
-    return max(1, min(width, viewport - 2 * Theme.Spacing.tiny))
-  }
+  override func arrange(in rect: CGRect) { pane.place(in: rect) }
 }

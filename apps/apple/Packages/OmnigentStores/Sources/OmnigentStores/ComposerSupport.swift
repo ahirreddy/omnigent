@@ -15,13 +15,11 @@ public import OmnigentCoreFFI
   }()
   /// The last failure to read or write the file, until the next success.
   public private(set) var lastError: String?
-  private let fileURL: URL
-  private let saveDelay: Duration
   typealias Drafts = [String: [String: SavedDraft]]
   typealias Write = @Sendable (Drafts, URL) -> String?
+  private let (fileURL, saveDelay, write): (URL, Duration, Write)
   private let writer = DispatchQueue(label: "ai.omnigent.drafts.writer", qos: .utility)
-  private let write: Write
-  private var drafts: Drafts
+  private var drafts: Drafts = [:]
   private var needsSave = false
   private var pendingSave: Task<Void, Never>?
   private var reportFailure: (@MainActor (String) -> Void)?
@@ -30,7 +28,7 @@ public import OmnigentCoreFFI
     self.init(fileURL: fileURL, saveDelay: saveDelay) { Self.writeFile($0, to: $1) }
   }
   init(fileURL: URL, saveDelay: Duration, write: @escaping Write) {
-    (self.write, self.fileURL, self.saveDelay, drafts) = (write, fileURL, saveDelay, [:])
+    (self.write, self.fileURL, self.saveDelay) = (write, fileURL, saveDelay)
     guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
     do { drafts = try JSONDecoder().decode(Drafts.self, from: Data(contentsOf: fileURL)) } catch {
       lastError = "Saved drafts could not be read: \(error.localizedDescription)"
@@ -63,7 +61,6 @@ public import OmnigentCoreFFI
   public func flush() {
     pendingSave?.cancel()
     (pendingSave, needsSave) = (nil, false)
-    // A lifecycle flush must finish after any older snapshot already on the writer.
     didWrite(writer.sync { [drafts, fileURL, write] in write(drafts, fileURL) })
   }
   private func scheduleSave() {
@@ -162,13 +159,11 @@ nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
 /// Messages this client sent that the server has not echoed yet, shown as rows until it does.
 public struct PendingMessages: Equatable, Sendable {
   struct Entry: Equatable, Sendable {
-    let rowID: String
-    let text: String
+    let rowID, text: String
     let attachments: [Attachment]
     let awaitingAgentSince: Date?
     let precedingUserRowID: String?
-    var itemID: String?
-    var pendingID: String?
+    var itemID, pendingID: String?
     var isAcknowledged = false
     var submittedToQueue = false
   }
@@ -240,12 +235,10 @@ public struct PendingMessages: Equatable, Sendable {
   mutating func acknowledge(
     _ rowID: String, itemID: String?, pendingID: String? = nil, queued: Bool = false
   ) {
-    guard let index = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
-    let changed = entries[index].submittedToQueue != queued
-    (
-      entries[index].isAcknowledged, entries[index].itemID, entries[index].pendingID,
-      entries[index].submittedToQueue
-    ) = (true, itemID, pendingID, queued)
+    guard let idx = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
+    let changed = entries[idx].submittedToQueue != queued
+    (entries[idx].isAcknowledged, entries[idx].submittedToQueue) = (true, queued)
+    (entries[idx].itemID, entries[idx].pendingID) = (itemID, pendingID)
     if changed { generation += 1 }
   }
   mutating func withdraw(_ rowID: String) {
@@ -263,18 +256,17 @@ public struct PendingMessages: Equatable, Sendable {
     where !row.isEphemeral && (row.role == .user || row.activity?.kind == .systemNotice)
       && !claimedRowIDs.contains(row.id)
     {
-      if let index = entries.firstIndex(where: {
+      if let idx = entries.firstIndex(where: {
         (row.startupDelivery == nil ? $0.itemID : $0.pendingID) == row.id
       }) {
         claimedRowIDs.insert(row.id)
-        entries.remove(at: index)
+        entries.remove(at: idx)
       }
     }
-    for (position, row) in users.enumerated() where !claimedRowIDs.contains(row.id) {
+    for (pos, row) in users.enumerated() where !claimedRowIDs.contains(row.id) {
       let text = row.text.trimmed
       if let echoed = entries.firstIndex(where: { entry in
-        guard entry.itemID == nil, Self.isNewer(position, than: entry, in: users)
-        else { return false }
+        guard entry.itemID == nil, Self.isNewer(pos, than: entry, in: users) else { return false }
         if !entry.text.isEmpty { return text == entry.text || text.hasSuffix("\n\n" + entry.text) }
         if row.attachments.isEmpty { return text.isEmpty }
         return row.attachments.elementsEqual(entry.attachments) { $0.title == $1.title }
@@ -286,10 +278,10 @@ public struct PendingMessages: Equatable, Sendable {
     if entries.count != before { generation += 1 }
   }
   private static func isNewer(_ position: Int, than entry: Entry, in users: [Row]) -> Bool {
-    guard let preceding = entry.precedingUserRowID,
-      let precedingPosition = users.firstIndex(where: { $0.id == preceding })
+    guard let prev = entry.precedingUserRowID,
+      let prevPos = users.firstIndex(where: { $0.id == prev })
     else { return true }
-    return position > precedingPosition
+    return position > prevPos
   }
   static func attachment(id: String, name: String, mediaType: String?, isImage: Bool) -> Attachment
   {
@@ -353,9 +345,7 @@ public struct MessageQueue: Equatable, Sendable {
     public internal(set) var extras: Extras
   }
   /// Why a queue operation was refused.
-  public enum Refusal: Error, Equatable, Sendable {
-    case empty, missing, sending
-  }
+  public enum Refusal: Error, Equatable, Sendable { case empty, missing, sending }
   /// The messages, oldest first.
   public private(set) var items: [Item] = []
   private var lastID = 0
@@ -382,11 +372,11 @@ public struct MessageQueue: Equatable, Sendable {
   /// Replaces a message's text. A failed message becomes queued again.
   public mutating func edit(_ id: Int, text: String) throws(Refusal) {
     let trimmed = text.trimmed
-    let index = try index(of: id)
-    guard !trimmed.isEmpty || !items[index].extras.isEmpty else { throw .empty }
-    guard items[index].state != .sending else { throw .sending }
-    items[index].text = trimmed
-    if items[index].state != .waitingForHost { items[index].state = .queued }
+    let idx = try index(of: id)
+    guard !trimmed.isEmpty || !items[idx].extras.isEmpty else { throw .empty }
+    guard items[idx].state != .sending else { throw .sending }
+    items[idx].text = trimmed
+    if items[idx].state != .waitingForHost { items[idx].state = .queued }
   }
   /// Removes a message.
   public mutating func remove(_ id: Int) throws(Refusal) {
@@ -402,8 +392,9 @@ public struct MessageQueue: Equatable, Sendable {
   }
   /// The message to send next, or `nil`.
   public func next(isRunning: Bool, isBlocked: Bool) -> Item? {
-    guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued
-    else { return nil }
+    guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued else {
+      return nil
+    }
     return first
   }
   /// Whether a message waits for the session's host.
@@ -415,33 +406,33 @@ public struct MessageQueue: Equatable, Sendable {
   }
   /// Ends a send the server refused because the host is offline: the message waits for it.
   public mutating func waitForHost(_ id: Int) {
-    if let index = items.firstIndex(where: { $0.id == id }) { items[index].state = .waitingForHost }
+    if let idx = items.firstIndex(where: { $0.id == id }) { items[idx].state = .waitingForHost }
   }
   /// The host is back: held messages queue again, in place.
   public mutating func releaseHeld() {
-    for index in items.indices where items[index].state == .waitingForHost {
-      items[index].state = .queued
+    for idx in items.indices where items[idx].state == .waitingForHost {
+      items[idx].state = .queued
     }
   }
   /// Marks a message as sending (drain, Send now, or Retry).
   public mutating func begin(_ id: Int) throws(Refusal) -> Item {
-    let index = try mutableIndex(of: id)
-    items[index].state = .sending
-    return items[index]
+    let idx = try mutableIndex(of: id)
+    items[idx].state = .sending
+    return items[idx]
   }
   /// Ends a send: a delivered message leaves the queue, a failed one keeps its place.
   public mutating func finish(_ id: Int, failure: String?) {
-    guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-    if let failure { items[index].state = .failed(failure) } else { items.remove(at: index) }
+    guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+    if let failure { items[idx].state = .failed(failure) } else { items.remove(at: idx) }
   }
   private func mutableIndex(of id: Int) throws(Refusal) -> Int {
-    let index = try index(of: id)
-    guard items[index].state != .sending else { throw .sending }
-    return index
+    let idx = try index(of: id)
+    guard items[idx].state != .sending else { throw .sending }
+    return idx
   }
   private func index(of id: Int) throws(Refusal) -> Int {
-    guard let index = items.firstIndex(where: { $0.id == id }) else { throw .missing }
-    return index
+    guard let idx = items.firstIndex(where: { $0.id == id }) else { throw .missing }
+    return idx
   }
 }
 /// The `/rewind` picker of a Claude session (the web's `RewindPicker`).
@@ -478,14 +469,13 @@ public struct MessageQueue: Equatable, Sendable {
   public func loadOlder() async {
     guard phase == .loaded, let cursor = olderCursor, older != .loading else { return }
     older = .loading
-    if let message = await fetchPage(after: cursor) { older = .failed(message) }
+    if let msg = await fetchPage(after: cursor) { older = .failed(msg) }
   }
   private func fetchPage(after cursor: String?) async -> String? {
     do {
       let page = try await core.rewindPrompts(sessionId: sessionID, after: cursor)
-      (prompts, olderCursor, older) = (
-        cursor == nil ? page.prompts : prompts + page.prompts, page.olderCursor, .idle
-      )
+      prompts = cursor == nil ? page.prompts : prompts + page.prompts
+      (olderCursor, older) = (page.olderCursor, .idle)
       return nil
     } catch { return coreError(error).message }
   }
@@ -504,9 +494,8 @@ extension ComposerStore {
   public func rewind(to prompt: RewindPrompt) async -> RewindOutcome? {
     rewindPicker = nil
     let rewound: Rewound
-    do {
-      rewound = try await core.rewindSession(sessionId: sessionID, itemId: prompt.itemId)
-    } catch {
+    do { rewound = try await core.rewindSession(sessionId: sessionID, itemId: prompt.itemId) } catch
+    {
       commandNotice = "Rewind failed: \(coreError(error).message)"
       return nil
     }

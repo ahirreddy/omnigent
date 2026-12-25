@@ -8,39 +8,49 @@ import OmnigentPlatform
   typealias RoutingParagraph = NSTextField
   typealias MacSystemNoticeCell = TranscriptSystemNoticeCell
   typealias MacSideQuestionActivity = TranscriptSideQuestionCard
-  private typealias SideQuestionOpenButton = MacPressButton
 #else
   import UIKit
   typealias RoutingParagraph = UITextView
-  private typealias SideQuestionOpenButton = TouchPrimaryActionButton
 #endif
-final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard, TranscriptFlashRow
+
+
+final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard,
+  TranscriptFlashRow
 {
   let style: TranscriptNativeTextStyle
-  let face = TranscriptRoutingFace(frame: .zero)
-  private let disclosures: TranscriptDisclosures
-  private let grouped: Bool
+  private let (disclosures, grouped): (TranscriptDisclosures, Bool)
   private let wrapWatcher = TranscriptCodeWrapWatcher()
-  private var key = ""
-  private var content: Content?
-  private var styleSerial = -1
+  private let (heading, icon) = (
+    NativeLabel("", lines: 0), NativeIcon(symbol: "brain", tintColor: .secondaryLabel)
+  )
+  private let toggle = NativeButton(
+    "Show raw routing response", id: "smart-routing-raw", iconOnly: true)
+  private let progress = NativeSpinner(size: .mini, spinning: false)
+  private let headerRow = NativeStack(
+    .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+  private let card = NativeStack(
+    .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small))
+  private var (key, disclosureSymbol, styleSerial, rtl) = ("", "", -1, false)
+  private var raw: ToolCodePanel?
+  private var content: (arguments: String?, output: String?, judging: Bool)?
   private(set) var memberExpanded = false
   var memberHeight: CGFloat { idealHeight }
   var kind: TranscriptTableCellKind? { .smartRouting }
   var memberSizeChanged: (() -> Void)?
-  var flashFrame: CGRect { face.frame }
-  private var raw: ToolCodePanel?
-  private struct Content: Equatable {
-    let arguments: String?
-    let output: String?
-    let judging: Bool
-  }
-  init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false)
-  {
+  var flashFrame: CGRect { card.frame }
+  init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false) {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
     super.init(frame: .zero)
-    addSubview(face)
-    face.toggleRaw = { [weak self] in self?.toggle() }
+    card.configureAccessibility(id: "smart-routing-card", role: .group)
+    progress.configureAccessibility(isElement: false)
+    toggle.onPress = { [weak self] in self?.toggleRaw() }
+    headerRow.append(icon, fixed: Theme.Control.icon)
+    headerRow.append(heading, share: 1, hugs: true)
+    headerRow.append(progress)
+    headerRow.appendSpace()
+    headerRow.append(toggle)
+    card.setViews([headerRow])
+    addSubview(card)
   }
   required init?(coder: NSCoder) { nil }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
@@ -52,26 +62,83 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     guard case .routing(let entry, let call) = member else { return }
     let choice = disclosures.madeChoice(member.disclosureKey) ?? false
     guard shown != next || choice != memberExpanded || style.serial != styleSerial else { return }
-    let nextContent = Content(
-      arguments: call.detail("arguments"), output: entry.outputToCopy, judging: entry.isRunning)
+    let nextData = (call.detail("arguments"), entry.outputToCopy, entry.isRunning)
+    let same =
+      content.map {
+        $0.arguments == nextData.0 && $0.output == nextData.1 && $0.judging == nextData.2
+      }
+      ?? false
     let rebind = shown?.id != next.id
-    let update = rebind || nextContent != content || style.serial != styleSerial
+    let update = rebind || !same || style.serial != styleSerial
     if rebind, shown != nil {
       detachView(&raw)
-      face.clearSelection()
+      card.setViews([headerRow])
     }
     (shown, key, styleSerial, content, memberExpanded) = (
-      next, member.disclosureKey, style.serial, nextContent, choice
+      next, member.disclosureKey, style.serial, nextData, choice
     )
-    if update {
-      face.show(
-        .read(arguments: nextContent.arguments, output: nextContent.output),
-        judging: nextContent.judging, output: nextContent.output, style: style)
-    }
+    if update { updateCard(judging: nextData.2, arguments: nextData.0, output: nextData.1) }
     render(updateRaw: update)
     if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
   }
-  private func toggle() {
+  private func updateCard(judging: Bool, arguments: String?, output: String?) {
+    let ctx = style.environment.values ?? NativeViewContext()
+    rtl = ctx.isRightToLeft
+    let plan = SmartRoutingPlan.read(arguments: arguments, output: output)
+    let font = RoutingText.font(style)
+    let med = NativeFont.systemFont(ofSize: font.pointSize, weight: .medium)
+    let hdr = NSMutableAttributedString(
+      attributedString: styledText("Smart routing", font: med, color: .primaryLabel))
+    hdr.append(styledText("  " + plan.status(judging: judging), font: font, color: .secondaryLabel))
+    heading.attributedText = hdr
+    (progress.isHidden, progress.isSpinning, toggle.isHidden) = (!judging, judging, output == nil)
+    card.applyCardSurface(in: ctx, radius: Theme.Radius.small)
+    for stack in [card, headerRow] { stack.applyLayoutDirection(ctx.layoutDirection) }
+    var rows: [NativeView] = [headerRow]
+    if judging || plan.isSized {
+      rows.append(
+        contentsOf: plan.tasks.map { makeTask($0, judging: judging, font: font, ctx: ctx) })
+    } else {
+      let text = output ?? SmartRoutingPlan.missingDecision
+      rows.append(NativeSelectableText(text, font: font, secondary: true))
+    }
+    card.setViews(rows)
+  }
+  private func makeTask(
+    _ task: SmartRoutingPlan.Task, judging: Bool, font: NativeFont, ctx: NativeViewContext
+  ) -> NativeStack {
+    let title = NativeLabel("", lines: 1)
+    title.attributedText = styledText(
+      task.title, font: .monospaced(size: font.pointSize), color: .primaryLabel)
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    line.applyLayoutDirection(ctx.layoutDirection)
+    line.append(title, share: 1, hugs: true)
+    if !task.agent.isEmpty {
+      let lbl = NativeLabel("→ \(task.agent)", font: font, secondary: true, lines: 1)
+      line.append(lbl, share: 1, hugs: true)
+    }
+    line.appendSpace()
+    let badge = task.model != nil
+    let modelFont = badge ? .monospaced(size: max(9, font.pointSize * 0.76), weight: .medium) : font
+    let text = task.model.map(SmartRoutingPlan.shortModelName) ?? (judging ? "Sizing…" : "—")
+    let model = NativeLabel(text, font: modelFont, secondary: !badge, lines: 1)
+    model.align(.center)
+    model.setAccessibilityLabelOptional(task.model)
+    model.setToolTip(task.model)
+    let pad = ContentInsets(horizontal: badge ? 6 : 0, vertical: badge ? 2 : 0)
+    let pill = NativeStack(.horizontal, insets: pad, views: [model])
+    if badge {
+      pill.setSurface(background: .transcriptQuaternaryLabel, cornerRadius: 8, continuous: false)
+    }
+    line.append(pill)
+    let box = NativeStack(.vertical, spacing: 2, views: [line])
+    box.applyLayoutDirection(ctx.layoutDirection)
+    if !task.rationale.isEmpty {
+      box.append(NativeSelectableText(task.rationale, font: font, secondary: true))
+    }
+    return box
+  }
+  private func toggleRaw() {
     guard content?.output != nil else { return }
     memberExpanded.toggle()
     disclosures.choice(key).isExpanded = memberExpanded
@@ -79,7 +146,13 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     notifySize()
   }
   private func render(updateRaw: Bool) {
-    face.showDisclosure(memberExpanded)
+    let sym = TranscriptChevron.symbol(expanded: memberExpanded, rtl: rtl)
+    if sym != disclosureSymbol {
+      disclosureSymbol = sym
+      toggle.setSymbol(sym)
+      let state = memberExpanded ? String(localized: "Expanded") : String(localized: "Collapsed")
+      toggle.configureAccessibility(value: state)
+    }
     if memberExpanded, let output = content?.output {
       let panel = raw ?? ToolCodePanel()
       if updateRaw || raw == nil {
@@ -92,13 +165,13 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
             return
           }
           guard raw != nil else { return }
-          let previous = idealHeight
+          let prev = idealHeight
           render(updateRaw: true)
-          if idealHeight != previous { notifySize() }
+          if idealHeight != prev { notifySize() }
         }
         raw = panel
       }
-      if !face.subviews.contains(panel) { face.addSubview(panel) }
+      display(panel, when: true)
     } else {
       raw?.removeFromSuperview()
       if updateRaw { raw = nil }
@@ -112,225 +185,93 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
   }
   private func place() {
     guard let shown else { return }
-    let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
-    let width = metrics.columnWidth
-    var bottom = face.fit(width: width)
-    if memberExpanded, content?.output != nil {
-      let inset = Theme.Spacing.small
-      let inner = max(0, width - 2 * inset)
-      let height = raw?.height(for: inner) ?? 0
-      raw?.frame = CGRect(x: inset, y: bottom, width: inner, height: height)
-      bottom += height + inset
+    let col = style.toolCardMetrics(width: shown.width, grouped: grouped)
+    var bottom = ceil(card.preferredSize(in: .init(width: col.columnWidth)).height)
+    if memberExpanded, content?.output != nil, let raw {
+      let (pad, inner) = (Theme.Spacing.small, max(0, col.columnWidth - 2 * Theme.Spacing.small))
+      bottom = raw.stackFrame(col.columnX + pad, bottom, inner, raw.height(for: inner)) + pad
     }
-    face.frame = CGRect(x: metrics.columnX, y: 0, width: width, height: ceil(bottom))
-    idealHeight = face.frame.height + (grouped ? 0 : Theme.Spacing.row)
+    card.frame = CGRect(x: col.columnX, y: 0, width: col.columnWidth, height: ceil(bottom))
+    card.layoutNow()
+    idealHeight = card.frame.height + (grouped ? 0 : Theme.Spacing.row)
   }
   private func notifySize() {
     memberSizeChanged?()
     notifyRowSizeChanged()
   }
 }
-final class TranscriptRoutingFace: TranscriptFlippedView {
-  private let heading = NativeLabel("", lines: 0)
-  private let icon = NativeIcon(symbol: "brain", tintColor: .secondaryLabel)
-  let toggle = NativeButton("Show raw routing response", id: "smart-routing-raw", iconOnly: true)
-  private let progress = NativeSpinner(size: .mini, spinning: false)
-  private(set) var tasks: [TranscriptRoutingTask] = []
-  private(set) var unavailable: RoutingParagraph?
-  private var rtl = false
-  private var lastTasks: [SmartRoutingPlan.Task] = []
-  private var styleSerial = -1
-  private var judging = false
-  private var disclosureSymbol = ""
-  var toggleRaw: (() -> Void)?
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    configureAccessibility(id: "smart-routing-card", role: .group)
-    progress.configureAccessibility(isElement: false)
-    toggle.onPress = { [weak self] in self?.toggleRaw?() }
-    addSubviews([icon, heading, progress, toggle])
-  }
-  required init?(coder: NSCoder) { nil }
-  func clearSelection() {
-    for task in tasks { task.removeFromSuperview() }
-    tasks.removeAll()
-    lastTasks.removeAll()
-    detachView(&unavailable)
-  }
-  func show(
-    _ plan: SmartRoutingPlan, judging: Bool, output: String?, style: TranscriptNativeTextStyle
-  ) {
-    let restyled = styleSerial != style.serial || self.judging != judging
-    (self.judging, styleSerial) = (judging, style.serial)
-    let values = style.environment.values ?? NativeViewContext()
-    rtl = values.layoutDirection == .rightToLeft
-    let font = RoutingText.font(style)
-    let header = NSMutableAttributedString(
-      attributedString: RoutingText.fragment(
-        "Smart routing", font: .systemFont(ofSize: font.pointSize, weight: .medium)))
-    header.append(
-      RoutingText.fragment("  " + plan.status(judging: judging), font: font, secondary: true))
-    RoutingText.set(heading, header)
-    (progress.isHidden, progress.isSpinning, toggle.isHidden) = (!judging, judging, output == nil)
-    applyCardSurface(in: values, radius: Theme.Radius.small)
-    let displaysTasks = judging || plan.isSized
-    let rows = displaysTasks ? plan.tasks : []
-    while tasks.count > rows.count { tasks.removeLast().removeFromSuperview() }
-    while tasks.count < rows.count {
-      let row = TranscriptRoutingTask(frame: .zero)
-      tasks.append(row)
-      addSubview(row)
-    }
-    for index in rows.indices
-    where restyled || index >= lastTasks.count || lastTasks[index] != rows[index] {
-      tasks[index].show(rows[index], judging: judging, font: font)
-    }
-    lastTasks = rows
-    if displaysTasks {
-      detachView(&unavailable)
-    } else {
-      let text = mount(&unavailable) { RoutingText.paragraph() }
-      RoutingText.set(text, text: output ?? SmartRoutingPlan.missingDecision, font: font)
-    }
-  }
-  func showDisclosure(_ expanded: Bool) {
-    let symbol = TranscriptChevron.symbol(expanded: expanded, rtl: rtl)
-    guard symbol != disclosureSymbol else { return }
-    disclosureSymbol = symbol
-    toggle.setSymbol(symbol)
-    toggle.configureAccessibility(
-      value: expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
-  }
-  func fit(width: CGFloat) -> CGFloat {
-    let inset = min(width / 2, Theme.Spacing.small)
-    let room = max(0, width - 2 * inset)
-    let gap = Theme.Spacing.extraSmall
-    let natural = heading.intrinsicContentSize
-    let line = ceil(max(natural.height, Theme.Control.icon))
-    let symbol = min(room, line)
-    let trailing = toggle.isHidden ? 0 : min(room, line + 2 * gap)
-    let spinner = progress.isHidden ? 0 : min(14, line)
-    let text = min(ceil(natural.width), max(0, room - symbol - trailing - spinner - 2 * gap))
-    let height = text > 0 && text < natural.width ? max(line, heading.height(for: text)) : line
-    var leading = inset
-    func place(_ view: NativeView, _ length: CGFloat) {
-      view.frame = CGRect.rtl(
-        leading: leading, top: inset, width: length, height: height, in: width, rtl: rtl)
-      leading += length + gap
-    }
-    place(icon, symbol)
-    place(heading, text)
-    if !progress.isHidden { place(progress, spinner) }
-    toggle.frame = CGRect(
-      x: rtl ? inset : width - inset - trailing, y: inset, width: trailing, height: height)
-    var bottom = inset + height
-    for row in tasks {
-      row.frame = CGRect(
-        x: inset, y: bottom + Theme.Spacing.small, width: room,
-        height: row.fit(width: room, rtl: rtl))
-      bottom = row.frame.maxY
-    }
-    if let unavailable {
-      unavailable.frame = CGRect(
-        x: inset, y: bottom + Theme.Spacing.small, width: room,
-        height: RoutingText.height(unavailable, width: room))
-      bottom = unavailable.frame.maxY
-    }
-    return bottom + Theme.Spacing.small
-  }
-}
 enum RoutingText {
-  static func label() -> NativeLabel { NativeLabel("", lines: 1) }
-  static func set(_ label: NativeLabel, _ text: NSAttributedString, spoken: String? = nil) {
-    label.attributedText = text
-    label.setAccessibilityLabelOptional(spoken)
-  }
-  static func fragment(_ text: String, font: NativeFont, secondary: Bool = false)
-    -> NSAttributedString
-  {
-    NSAttributedString(
-      string: text,
-      attributes: [
-        .font: font, .foregroundColor: secondary ? NativeColor.secondaryLabel : .primaryLabel,
-      ])
-  }
   static func font(_ style: TranscriptNativeTextStyle) -> NativeFont {
     (style.environment.values ?? NativeViewContext()).font(.callout)
   }
-}
-final class TranscriptRoutingTask: TranscriptFlippedView {
-  private let title = RoutingText.label()
-  private let agent = RoutingText.label()
-  private let model = RoutingText.label()
-  private(set) var rationale: RoutingParagraph?
-  private var badge = false
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubviews([title, agent, model])
-    model.align(.center)
-    model.clipsToBounds = true
+  static func paragraph() -> RoutingParagraph {
+    #if os(macOS)
+      let view = NSTextField(wrappingLabelWithString: "")
+      (view.textColor, view.isSelectable) = (.secondaryLabelColor, true)
+      return view
+    #else
+      let view = UITextView()
+      (view.isScrollEnabled, view.isEditable, view.isSelectable) = (false, false, true)
+      (view.textContainerInset, view.textContainer.lineFragmentPadding) = (.zero, 0)
+      (view.backgroundColor, view.textColor) = (.clear, .secondaryLabel)
+      return view
+    #endif
   }
-  required init?(coder: NSCoder) { nil }
-  func show(_ task: SmartRoutingPlan.Task, judging: Bool, font: NativeFont) {
-    RoutingText.set(
-      title, RoutingText.fragment(task.title, font: .monospaced(size: font.pointSize)))
-    agent.isHidden = task.agent.isEmpty
-    if !agent.isHidden {
-      RoutingText.set(agent, RoutingText.fragment("→ \(task.agent)", font: font, secondary: true))
-    }
-    badge = task.model != nil
-    let modelFont =
-      badge ? NativeFont.monospaced(size: max(9, font.pointSize * 0.76), weight: .medium) : font
-    let label = task.model.map(SmartRoutingPlan.shortModelName) ?? (judging ? "Sizing…" : "—")
-    RoutingText.set(
-      model, RoutingText.fragment(label, font: modelFont, secondary: !badge), spoken: task.model)
-    model.setToolTip(task.model)
-    model.setSurface(
-      background: badge ? .transcriptQuaternaryLabel : nil, cornerRadius: model.bounds.height / 2,
-      continuous: false)
-    if task.rationale.isEmpty {
-      detachView(&rationale)
-    } else {
-      let text = mount(&rationale) { RoutingText.paragraph() }
-      RoutingText.set(text, text: task.rationale, font: font)
-    }
+  static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
+    view.font = font
+    #if os(macOS)
+      if view.stringValue != text { view.stringValue = text }
+    #else
+      if view.text != text { view.text = text }
+    #endif
   }
-  func fit(width: CGFloat, rtl: Bool) -> CGFloat {
-    let height = ceil(
-      max(title.intrinsicContentSize.height, model.intrinsicContentSize.height + (badge ? 4 : 0)))
-    let badgeWidth = min(width * 0.5, ceil(model.intrinsicContentSize.width) + (badge ? 12 : 0))
-    let room = max(0, width - badgeWidth - Theme.Spacing.small)
-    let gap = agent.isHidden ? 0 : Theme.Spacing.small
-    let agentWidth =
-      agent.isHidden ? 0 : min(ceil(agent.intrinsicContentSize.width), max(0, (room - gap) / 2))
-    let titleWidth = min(ceil(title.intrinsicContentSize.width), max(0, room - gap - agentWidth))
-    title.frame = CGRect.rtl(
-      leading: 0, top: 0, width: titleWidth, height: height, in: width, rtl: rtl)
-    agent.frame = CGRect.rtl(
-      leading: titleWidth + gap, top: 0, width: agentWidth, height: height, in: width, rtl: rtl)
-    model.frame = CGRect(x: rtl ? 0 : width - badgeWidth, y: 0, width: badgeWidth, height: height)
-    model.setSurface(
-      background: badge ? .transcriptQuaternaryLabel : nil, cornerRadius: height / 2,
-      continuous: false)
-    guard let rationale else { return height }
-    rationale.frame = CGRect(
-      x: 0, y: height + 2, width: width, height: RoutingText.height(rationale, width: width))
-    return rationale.frame.maxY
+  static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
+    #if os(macOS)
+      let rect = CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
+      return ceil(view.cell?.cellSize(forBounds: rect).height ?? view.intrinsicContentSize.height)
+    #else
+      ceil(view.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
+    #endif
   }
 }
 final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
   private let isExpandedState: (String) -> Bool
   private let setExpandedState: (String, Bool) -> Void
-  private let icon = NativeIcon(tintColor: .secondaryLabel)
-  private let title = NativeLabel("", secondary: true)
-  private let chevron = NativeIcon(tintColor: .secondaryLabel)
-  private let toggle = TranscriptOverlayToggle.makeOverlayToggle()
-  fileprivate var detail: RoutingParagraph?
-  private var body: String?
-  private var expanded = false
-  private var serial = -1
+  private let (icon, chevron) = (
+    NativeIcon(tintColor: .secondaryLabel), NativeIcon(tintColor: .secondaryLabel)
+  )
+  private let (title, toggle) = (
+    NativeLabel("", secondary: true), TranscriptOverlayToggle.makeOverlayToggle()
+  )
+  private let headerRow = NativeStack(
+    .horizontal, spacing: Theme.Spacing.small,
+    insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.tiny),
+    alignment: .center)
+  private var (detail, body, expanded, serial) = (
+    nil as RoutingParagraph?, nil as String?, false, -1
+  )
   private(set) var flashFrame = CGRect.zero
+  #if os(macOS)
+    var kind: TranscriptTableCellKind? { .systemNotice }
+    private var noticeValues: NativeViewContext? { style.environment.values }
+    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
+      self.init(
+        style: style, isExpanded: { folds.isExpanded($0, isLive: false) },
+        setExpanded: { folds.setExpanded($1, for: $0) })
+    }
+  #else
+    var kind: TranscriptTableCellKind? { .native(.activity) }
+    private var noticeValues: NativeViewContext? { style.environment.unobservedValues }
+    convenience init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
+      self.init(
+        style: style, isExpanded: { disclosures.madeChoice($0) == true },
+        setExpanded: { key, open in
+          disclosures.choice(key).isExpanded = open
+          disclosures.changed()
+        })
+    }
+  #endif
   init(
     style: TranscriptNativeTextStyle, isExpanded: @escaping (String) -> Bool,
     setExpanded: @escaping (String, Bool) -> Void
@@ -340,8 +281,11 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     for view in [icon, title, chevron] as [NativeView] {
       view.configureAccessibility(isElement: false)
       view.setInteractionEnabled(false)
-      addSubview(view)
     }
+    headerRow.append(icon)
+    headerRow.append(title, share: 1, hugs: true)
+    headerRow.append(chevron)
+    addDecorative([headerRow], interactive: false)
     toggle.configureAccessibility(role: .button, isElement: true)
     toggle.setPrimaryAction(target: self, action: #selector(disclose))
     addSubview(toggle)
@@ -351,113 +295,147 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     let next = TranscriptTableShown(id: row.id, version: version, width: width)
     let open = isExpandedState(TranscriptMarker.noticeKey(row.id))
     guard shown != next || serial != style.serial || expanded != (body != nil && open),
-      let notice = row.systemNotice, let values = noticeValues
+      let notice = row.systemNotice, let ctx = noticeValues
     else { return }
     let changed = shown?.id != row.id || shown?.version != version || serial != style.serial
     if changed {
       if shown?.id != row.id { removeDetail() }
       body = TranscriptMarker.noticeBody(notice)
-      configure(notice, id: row.id, values: values)
+      configure(notice, id: row.id, ctx: ctx)
     }
     (serial, shown) = (style.serial, next)
     if changed || expanded != (body != nil && open) {
       expanded = body != nil && open
-      updateDisclosure(values)
+      updateDisclosure(ctx)
     }
-    place(values)
-    showFlash(values.transcriptFocus?.flashedRowID)
+    place(ctx)
+    showFlash(ctx.transcriptFocus?.flashedRowID)
   }
-  private func configure(_ notice: Activity, id: String, values: NativeViewContext) {
-    let rtl = values.layoutDirection == .rightToLeft
-    applyLayoutDirection(rtl)
-    let (font, bold) = (values.font(.callout), values.font(.callout, weight: .semibold))
-    let label = NSMutableAttributedString(
-      attributedString: RoutingText.fragment(
-        String(localized: "System:", locale: values.locale), font: bold, secondary: true))
-    label.append(RoutingText.fragment(" " + notice.title, font: font, secondary: true))
+  private func configure(_ notice: Activity, id: String, ctx: NativeViewContext) {
+    applyLayoutDirection(ctx.isRightToLeft)
+    let (font, bold) = (ctx.font(.callout), ctx.font(.callout, weight: .semibold))
+    let prefix = styledText(ctx.localized("System:"), font: bold, color: .secondaryLabel)
+    let label = NSMutableAttributedString(attributedString: prefix)
+    label.append(styledText(" " + notice.title, font: font, color: .secondaryLabel))
     title.attributedText = label
-    title.align(rtl ? .right : .left)
+    title.align(ctx.isRightToLeft ? .right : .left)
     icon.showSymbol(TranscriptMarker.noticeSymbol(notice.status), pointSize: font.pointSize)
     identify("system-notice-\(id)")
     let hasBody = body != nil
-    configureAccessibility(
-      role: hasBody ? .group : .staticText,
-      isElement: Self.isNoticeContainerElement(hasBody: hasBody))
+    #if os(macOS)
+      let isElem = true
+    #else
+      let isElem = !hasBody
+    #endif
+    configureAccessibility(role: hasBody ? .group : .staticText, isElement: isElem)
     setAccessibilityLabelOptional(hasBody ? nil : label.string)
     (chevron.isHidden, toggle.isHidden, toggle.isEnabled) = (
-      !hasBody, !hasBody, hasBody && values.isEnabled
+      !hasBody, !hasBody, hasBody && ctx.isEnabled
     )
     toggle.setPointerInteractive(hasBody)
     toggle.setToggleHover(style.palette?.hover)
     toggle.configureAccessibility(label: label.string, role: .button, isElement: hasBody)
     toggle.identify(hasBody ? "system-notice-toggle-\(id)" : nil)
-    toggle.setAccessibilityHelpOptional(
-      hasBody ? String(localized: "Shows details", locale: values.locale) : nil)
+    toggle.setAccessibilityHelpOptional(hasBody ? ctx.localized("Shows details") : nil)
   }
   @objc private func disclose() {
-    guard let shown, toggle.isEnabled, body != nil, let values = noticeValues else { return }
+    guard let shown, toggle.isEnabled, body != nil, let ctx = noticeValues else { return }
     expanded.toggle()
     setExpandedState(TranscriptMarker.noticeKey(shown.id), expanded)
-    updateDisclosure(values)
-    place(values)
+    updateDisclosure(ctx)
+    place(ctx)
     notifyRowSizeChanged()
   }
-  private func updateDisclosure(_ values: NativeViewContext) {
+  private func updateDisclosure(_ ctx: NativeViewContext) {
     guard body != nil else {
       toggle.setAccessibilityValueOptional(nil)
       return
     }
-    let rtl = values.layoutDirection == .rightToLeft
-    var state: LocalizedStringResource = expanded ? "Expanded" : "Collapsed"
-    state.locale = values.locale
-    toggle.setAccessibilityValueOptional(String(localized: state))
+    toggle.setAccessibilityValueOptional(ctx.localized(expanded ? "Expanded" : "Collapsed"))
     toggle.setAccessibilityExpandedState(expanded)
-    chevron.showSymbol(
-      TranscriptChevron.symbol(expanded: expanded, rtl: rtl),
-      pointSize: values.font(.caption1).pointSize, weight: .semibold)
+    let sym = TranscriptChevron.symbol(expanded: expanded, rtl: ctx.isRightToLeft)
+    chevron.showSymbol(sym, pointSize: ctx.font(.caption1).pointSize, weight: .semibold)
   }
-  private func place(_ values: NativeViewContext) {
+  private func removeDetail() {
+    #if os(macOS)
+      detail?.abortEditing()
+    #endif
+    detachView(&detail)
+  }
+  private func place(_ ctx: NativeViewContext) {
     guard let shown else { return }
-    let column = style.metrics(width: shown.width)
-    let rtl = values.layoutDirection == .rightToLeft
-    placeHeader(column, rtl: rtl)
+    let (col, rtl) = (style.metrics(width: shown.width), ctx.isRightToLeft)
+    let width = col.columnWidth
+    headerRow.applyLayoutDirection(ctx.layoutDirection)
+    let fit = headerRow.preferredSize(in: .init(width: width))
+    #if os(macOS)
+      let minHdr: CGFloat = 0
+    #else
+      let minHdr: CGFloat = body != nil ? Theme.Control.target : 0
+    #endif
+    let (hdrW, hdrH) = (min(width, ceil(fit.width)), max(minHdr, ceil(fit.height)))
+    headerRow.frame = CGRect(x: col.columnX + (width - hdrW) / 2, y: 0, width: hdrW, height: hdrH)
+    headerRow.layoutNow()
+    toggle.frame = headerRow.frame
     var bottom = toggle.frame.maxY
     if expanded, let body {
-      bottom = placeDetail(body, column: column, top: bottom, rtl: rtl, values: values)
+      bottom = placeDetail(body, col: col, top: bottom, rtl: rtl, ctx: ctx)
     } else {
       removeDetail()
     }
-    flashFrame = CGRect(x: column.columnX, y: 0, width: column.columnWidth, height: bottom)
+    flashFrame = CGRect(x: col.columnX, y: 0, width: width, height: bottom)
     idealHeight = flashFrame.height + Theme.Spacing.row
     flashView?.frame = flashFrame
     setNeedsRedraw()
   }
-  private func placeHeader(_ column: TranscriptTableTextMetrics, rtl: Bool) {
-    let width = column.columnWidth
-    let gap = min(Theme.Spacing.small, width / 8)
-    let iconSize = icon.symbolSize
-    let iconWidth = min(width / 5, iconSize.width)
-    let arrowSize = chevron.isHidden ? .zero : chevron.symbolSize
-    let arrowWidth = chevron.isHidden ? 0 : min(width / 5, arrowSize.width)
-    let leading = 2 * gap + iconWidth
-    let trailing = gap + (chevron.isHidden ? 0 : arrowWidth + gap)
-    let textWidth = min(
-      max(1, width - leading - trailing), ceil(title.attributedText?.size().width ?? 0))
-    let inset = NativeLabel.transcriptLabelInset
-    let labelHeight = title.height(for: textWidth + 2 * inset)
-    let height = max(
-      Self.minimumHeaderHeight(hasBody: body != nil),
-      ceil(max(labelHeight, iconSize.height, arrowSize.height) + 2 * Theme.Spacing.tiny))
-    let total = leading + textWidth + trailing
-    let left = column.columnX + (width - total) / 2
-    func frame(_ start: CGFloat, _ length: CGFloat) -> CGRect {
-      CGRect(x: left + (rtl ? total - start - length : start), y: 0, width: length, height: height)
-    }
-    icon.frame = frame(gap, iconWidth)
-    chevron.frame = frame(total - gap - arrowWidth, arrowWidth)
-    title.frame = frame(leading, textWidth).insetBy(dx: -inset, dy: (height - labelHeight) / 2)
-    toggle.frame = frame(0, total)
+  private func placeDetail(
+    _ body: String, col: TranscriptTableTextMetrics, top: CGFloat, rtl: Bool, ctx: NativeViewContext
+  ) -> CGFloat {
+    let font = ctx.font(.callout)
+    #if os(macOS)
+      let view = mount(&detail) {
+        let field = RoutingText.paragraph()
+        field.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
+        field.cell?.truncatesLastVisibleLine = true
+        return field
+      }
+      RoutingText.set(view, text: body, font: font)
+      let align: NSTextAlignment = rtl ? .right : .left
+      if view.alignment != align { view.alignment = align }
+      let pad = Theme.Spacing.medium - TranscriptTableFoldButton.labelInset
+      let span = max(0, col.columnWidth - 2 * pad)
+      let topY = top + Theme.Spacing.extraSmall + Theme.Spacing.small
+      return view.stackFrame(col.columnX + pad, topY, span, RoutingText.height(view, width: span))
+        + Theme.Spacing.small
+    #else
+      let view = mount(&detail) {
+        let field = UITextView(usingTextLayoutManager: false)
+        (field.isEditable, field.isSelectable, field.isScrollEnabled) = (false, true, false)
+        field.textContainer.lineFragmentPadding = 0
+        field.textContainer.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
+        field.textContainer.lineBreakMode = .byTruncatingTail
+        let (vPad, hPad) = (Theme.Spacing.small, Theme.Spacing.medium)
+        field.textContainerInset = UIEdgeInsets(top: vPad, left: hPad, bottom: vPad, right: hPad)
+        field.setSurface(background: .quaternarySystemFill, cornerRadius: Theme.Radius.medium)
+        field.textColor = .secondaryLabel
+        return field
+      }
+      RoutingText.set(view, text: body, font: font)
+      let span = ceil(
+        view.sizeThatFits(CGSize(width: col.columnWidth, height: .greatestFiniteMagnitude)).height)
+      return view.stackFrame(col.columnX, top + Theme.Spacing.extraSmall, col.columnWidth, span)
+    #endif
   }
+  #if os(macOS)
+    override func draw(_ dirtyRect: NSRect) {
+      guard let detail else { return }
+      let pad = Theme.Spacing.small
+      let rect = CGRect(
+        x: flashFrame.minX, y: detail.frame.minY - pad, width: flashFrame.width,
+        height: detail.frame.height + 2 * pad)
+      rect.fillRounded(radius: Theme.Radius.medium, color: .quinaryLabelColor)
+    }
+  #endif
 }
 extension TranscriptTableRow {
   var sideQuestion: Row? {
@@ -467,113 +445,154 @@ extension TranscriptTableRow {
     return row
   }
 }
-private struct SideQuestionRichAnswer: TranscriptTablePieceContent {
-  let source: String
-  let width: CGFloat
-  let values: () -> NativeViewContext?
-  func makeView(reusing previous: NativeView?) -> NativeView {
-    MarkdownView(source).reusing(previous, in: values() ?? NativeViewContext())
-  }
-}
 final class TranscriptSideQuestionCard: TranscriptFlippedView {
-  fileprivate let style: TranscriptNativeTextStyle
-  private let stripe = NativeView(frame: .zero)
-  private let symbol = NativeIcon(tintColor: .secondaryLabel)
-  private let title = NativeLabel("", secondary: true)
-  fileprivate let question = NativeSelectableText()
-  private let summary = NativeLabel("", secondary: true)
-  fileprivate let openTab = TranscriptSideQuestionCard.makeOpenTabButton()
-  fileprivate var row: Row?
-  fileprivate var cardWidth: CGFloat = 0
-  private var serial = -1
+  private let style: TranscriptNativeTextStyle
+  private let (stripe, symbol) = (NativeView(frame: .zero), NativeIcon(tintColor: .secondaryLabel))
+  private let (title, summary) = (
+    NativeLabel("", secondary: true), NativeLabel("", secondary: true)
+  )
+  private let (question, answerSlot, hostObserver) = (
+    NativeSelectableText(), NativeSlot(), TranscriptObservation()
+  )
+  private let openTab: ContentButton
+  private let openTabBox: SizedContent
+  private let headerRow = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+  private let contentStack = NativeStack(
+    .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
+  private let cardRow = NativeStack(.horizontal, alignment: .fill)
+  private var (row, cardWidth, serial, richSource, richSlot) = (
+    nil as Row?, CGFloat(0), -1, nil as String?, nil as TranscriptPieceSlot?
+  )
   private(set) var height: CGFloat = 0
   var changed: (() -> Void)?
-  fileprivate let rich = TranscriptHostedContent()
-  fileprivate var richSource: String?
-  fileprivate var richWidth: CGFloat = 0
-  private let hostObserver = TranscriptObservation()
   #if os(macOS)
-    fileprivate var answer: MacSentMessageBody?
+    private var answer: MacSentMessageBody?
+    private var sideQuestionValues: NativeViewContext? { style.environment.values }
   #else
-    fileprivate let environment: TranscriptCollectionRowEnvironment
-    fileprivate let prose: TranscriptSecondaryProse
+    private let environment: TranscriptCollectionRowEnvironment
+    private let prose: TranscriptSecondaryProse
+    private var sideQuestionValues: NativeViewContext? { style.environment.unobservedValues }
   #endif
   init(style: TranscriptNativeTextStyle) {
     self.style = style
-    #if os(iOS)
+    #if os(macOS)
+      let btn = MacPressButton(frame: .zero)
+      (btn.cell, btn.isBordered, btn.imagePosition, btn.contentTintColor) = (
+        MacPressButton.AccessibleCell(), false, .imageOnly, .controlAccent
+      )
+      btn.image = NativeImage.symbol("rectangle.portrait.and.arrow.right")
+      openTab = btn
+    #else
+      let btn = TouchPrimaryActionButton(type: .system)
+      btn.setImage(NativeImage.symbol("rectangle.portrait.and.arrow.right"), for: .normal)
+      btn.isPointerInteractionEnabled = true
+      openTab = btn
       environment = TranscriptCollectionRowEnvironment(style.environment)
       prose = TranscriptSecondaryProse(environment: style.environment, usesSecondaryColor: false) {
-        style.isEnabled && style.environment.unobservedValues?.markdownOutputRendering == .rich
-          ? style.palette : nil
+        let rich = style.environment.unobservedValues?.markdownOutputRendering == .rich
+        return style.isEnabled && rich ? style.palette : nil
       }
     #endif
+    openTabBox = SizedContent(openTab, width: Theme.Control.target, height: Theme.Control.target)
     super.init(frame: .zero)
     configureSemanticGroup()
-    clipsToBounds = true
+    (clipsToBounds, answerSlot.isHidden) = (true, true)
     stripe.configureAccessibility(isElement: false)
     openTab.setPrimaryAction(target: self, action: #selector(open))
-    addSubviews([stripe, symbol, title, openTab, question, summary])
+    headerRow.append(symbol)
+    headerRow.append(title, share: 1)
+    headerRow.append(openTabBox)
+    contentStack.setViews([headerRow, question, summary, answerSlot])
+    cardRow.append(stripe, fixed: 3)
+    cardRow.append(contentStack, share: 1)
+    addSubview(cardRow)
   }
   required init?(coder: NSCoder) { nil }
-  fileprivate var inset: CGFloat { min(Theme.Spacing.medium, cardWidth / 5) }
-  fileprivate var inner: CGFloat { cardWidth - 2 * inset }
+  private var inset: CGFloat { min(Theme.Spacing.medium, cardWidth / 5) }
+  private var inner: CGFloat { max(0, cardWidth - 3 - 2 * inset) }
   func show(_ row: Row, width: CGFloat) {
-    prepareEnvironment()
-    guard let activity = row.activity, let values = sideQuestionValues else { return }
-    let canOpen = values.conversationActions.openSideChat != nil
+    #if os(iOS)
+      environment.prepare()
+    #endif
+    guard let act = row.activity, let ctx = sideQuestionValues else { return }
+    let canOpen = ctx.conversationActions.openSideChat != nil
     let refresh = self.row != row || serial != style.serial || openTab.isHidden == canOpen
     guard refresh || width != cardWidth else { return }
     if self.row?.id != row.id {
-      resetForRowReuse()
+      openTab.cancelButtonTracking()
+      #if os(macOS)
+        question.textField.abortEditing()
+      #else
+        question.textView.selectedRange = NSRange(location: 0, length: 0)
+      #endif
       clearAnswer()
     }
     (self.row, cardWidth, serial) = (row, width, style.serial)
-    let source = activity.detail("answer")
+    let source = act.detail("answer")
     if refresh {
       identify("sidechat-\(row.id)")
-      configureAppearance(row, values: values, canOpen: canOpen)
-      let prompt = activity.detail("question")
+      configureAppearance(row, ctx: ctx, canOpen: canOpen)
+      let prompt = act.detail("question")
       (question.isHidden, question.text) = (prompt == nil, prompt ?? "")
-      summary.isHidden = source != nil || activity.summary.isEmpty
-      summary.value = summary.isHidden ? "" : activity.summary
+      let noSummary = source != nil || act.summary.isEmpty
+      (summary.isHidden, summary.value) = (noSummary, source != nil ? "" : act.summary)
     }
-    updateAnswer(source)
+    #if os(macOS)
+      if let source {
+        if inner >= MessageTextContentView.minimumWidth,
+          let split = MacSentMessageBody.split(for: source, style: style)
+        {
+          closeRichAnswer()
+          let body = answer ?? MacSentMessageBody(frame: .zero)
+          body.sizeChanged = { [weak self] in self?.resized() }
+          body.show(source, pieces: split.pieces, style: style, width: inner)
+          (answer, answerSlot.content, answerSlot.isHidden) = (body, body, false)
+        } else {
+          if answer != nil { clearAnswer() }
+          showRichAnswer(source, width: inner)
+        }
+      } else {
+        clearAnswer()
+      }
+    #else
+      if source == nil { clearAnswer() }
+    #endif
     place()
   }
-  fileprivate func configureAppearance(_ row: Row, values: NativeViewContext, canOpen: Bool) {
-    let caption = values.font(.caption1, weight: .semibold)
-    (title.font, title.value) = (caption, String(localized: "Side question", locale: values.locale))
+  private func configureAppearance(_ row: Row, ctx: NativeViewContext, canOpen: Bool) {
+    let (caption, callout) = (ctx.font(.caption1, weight: .semibold), ctx.font(.callout))
+    (title.font, title.value, summary.font) = (caption, ctx.localized("Side question"), callout)
     symbol.showSymbol(
       ActivityKind.sidechat.systemImage, pointSize: caption.pointSize, weight: .semibold)
-    let callout = values.font(.callout)
-    summary.font = callout
-    (question.font, question.textColor) = (
-      NativeFont.systemFont(ofSize: callout.pointSize, weight: .medium), .primaryLabel
+    let qFont = NativeFont.systemFont(ofSize: callout.pointSize, weight: .medium)
+    (question.font, question.textColor) = (qFont, .primaryLabel)
+    applyLayoutDirection(ctx.isRightToLeft)
+    for stack in [cardRow, contentStack, headerRow] {
+      stack.applyLayoutDirection(ctx.layoutDirection)
+    }
+    let align: NSTextAlignment = ctx.isRightToLeft ? .right : .left
+    title.align(align)
+    summary.align(align)
+    question.alignment = align
+    (openTab.isHidden, openTabBox.isHidden, openTab.isEnabled) = (
+      !canOpen, !canOpen, canOpen && ctx.isEnabled
     )
-    let rtl = values.layoutDirection == .rightToLeft
-    applyLayoutDirection(rtl)
-    let alignment: NSTextAlignment = rtl ? .right : .left
-    title.align(alignment)
-    summary.align(alignment)
-    question.alignment = alignment
-    (openTab.isHidden, openTab.isEnabled) = (!canOpen, canOpen && values.isEnabled)
-    let tip = String(localized: "Open this side question in its own tab", locale: values.locale)
+    let tip = ctx.localized("Open this side question in its own tab")
     openTab.setToolTip(tip)
     openTab.configureAccessibility(
-      id: "sidechat-open-tab-\(row.id)",
-      label: String(localized: "Open in Tab", locale: values.locale), help: tip)
-    let border = ThemeColor.border.resolve(in: values)
-    applyCardSurface(in: values, border: border)
+      id: "sidechat-open-tab-\(row.id)", label: ctx.localized("Open in Tab"), help: tip)
+    let border = ThemeColor.border.resolve(in: ctx)
+    applyCardSurface(in: ctx, border: border)
     stripe.setSurface(background: border)
   }
   @objc private func open() {
-    guard openTab.isEnabled, let row, let values = sideQuestionValues, values.isEnabled else {
-      return
-    }
-    values.conversationActions.openSideChat?(row)
+    guard openTab.isEnabled, let row, let ctx = sideQuestionValues, ctx.isEnabled else { return }
+    ctx.conversationActions.openSideChat?(row)
   }
   override func attachmentChanged() {
-    updateAttachmentEnvironment()
+    #if os(iOS)
+      environment.setMounted(isAttachedToWindow)
+    #endif
     observeHost()
   }
   private func observeHost() {
@@ -584,270 +603,82 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       self?.observeHost()
     }
     if let row, hidden != openTab.isHidden {
-      let previous = height
+      let prev = height
       show(row, width: cardWidth)
-      if height != previous { changed?() }
+      if height != prev { changed?() }
     }
   }
-  fileprivate func showRichAnswer(
-    _ source: String, width: CGFloat, values: @escaping @MainActor () -> NativeViewContext?
-  ) {
-    guard richSource != source || richWidth != width else { return }
-    (richSource, richWidth) = (source, width)
-    rich.show(SideQuestionRichAnswer(source: source, width: width, values: values), in: self) {
-      [weak self] in self?.resized()
+  private func showRichAnswer(_ source: String, width: CGFloat) {
+    let slot = richSlot ?? TranscriptPieceSlot(frame: .zero)
+    slot.sizeChanged = { [weak self] in self?.resized() }
+    if richSource != source || richSlot == nil {
+      (richSlot, richSource) = (slot, source)
+      #if os(macOS)
+        let root = TranscriptClosureContent(width: width, env: style.environment) {
+          MarkdownView(source).reusing($1, in: $0)
+        }
+      #else
+        let root = TranscriptClosureContent(width: width, rowEnv: environment) {
+          MarkdownView(source).reusing($1, in: $0)
+        }
+      #endif
+      slot.show(root)
     }
+    _ = slot.size(at: width)
+    (answerSlot.content, answerSlot.isHidden) = (slot, false)
   }
-  fileprivate func closeRichAnswer() {
-    guard richSource != nil else { return }
-    rich.close()
-    richSource = nil
+  private func closeRichAnswer() {
+    richSlot?.sizeChanged = nil
+    (richSlot, richSource) = (nil, nil)
   }
-  fileprivate func resized() {
-    let previous = height
+  private func clearAnswer() {
+    #if os(macOS)
+      answer?.close()
+      answer = nil
+    #else
+      prose.close()
+    #endif
+    closeRichAnswer()
+    (answerSlot.content, answerSlot.isHidden) = (nil, true)
+  }
+  private func resized() {
+    let prev = height
     place()
-    if height != previous { changed?() }
+    if height != prev { changed?() }
   }
-  fileprivate func place() {
-    let rtl = style.layoutDirection == .rightToLeft
-    let gap = min(Theme.Spacing.small, inner / 8)
-    let side = min(symbol.intrinsicContentSize.width, inner / 5)
-    let action = openTab.isHidden ? 0 : min(Theme.Control.target, inner / 3)
-    let available = max(0, inner - side - gap - action)
-    let labelHeight = title.height(for: available)
-    let header = ceil(max(labelHeight, symbol.intrinsicContentSize.height, action))
-    symbol.frame = CGRect(
-      x: rtl ? cardWidth - inset - side : inset, y: inset, width: side, height: header)
-    title.frame = CGRect(
-      x: inset + (rtl ? action : side + gap), y: inset + floor((header - labelHeight) / 2),
-      width: available, height: labelHeight)
-    openTab.frame = CGRect(
-      x: rtl ? inset : cardWidth - inset - action, y: inset, width: action, height: header)
-    var top = inset + header
-    for view in [question, summary] as [NativeView] where !view.isHidden {
-      let measured = view.contentSizeThatFits(width: inner).height
-      view.frame = CGRect(x: inset, y: top + Theme.Spacing.small, width: inner, height: measured)
-      top = view.frame.maxY
-    }
-    let origin = CGPoint(x: inset, y: top + Theme.Spacing.small)
-    if let answerHeight = placeAnswer(at: origin, width: inner) { top = origin.y + answerHeight }
-    height = ceil(top + inset)
-    let line = min(3, cardWidth)
-    stripe.frame = CGRect(x: rtl ? max(0, cardWidth - line) : 0, y: 0, width: line, height: height)
+  private func place() {
+    let pad = inset
+    #if os(macOS)
+      contentStack.insets = .init(pad)
+      height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+    #else
+      let source = row?.activity?.detail("answer")
+      let bot = source == nil ? pad : 0
+      contentStack.insets = .init(top: pad, leading: pad, bottom: bot, trailing: pad)
+      if let source {
+        let rtl = style.layoutDirection == .rightToLeft
+        (answerSlot.content, answerSlot.isHidden) = (nil, true)
+        let topH = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+        let origin = CGPoint(x: rtl ? pad : pad + 3, y: topH + Theme.Spacing.small)
+        if let span = prose.show(source, streaming: false, in: self, at: origin, width: inner) {
+          closeRichAnswer()
+          height = ceil(origin.y + span + pad)
+        } else {
+          contentStack.insets = .init(pad)
+          showRichAnswer(source, width: inner)
+          height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+        }
+      } else {
+        height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+      }
+    #endif
+    cardRow.frame = CGRect(x: 0, y: 0, width: cardWidth, height: height)
+    cardRow.layoutNow()
   }
 }
 #if os(macOS)
-  extension RoutingText {
-    static func paragraph() -> RoutingParagraph {
-      let view = NSTextField(wrappingLabelWithString: "")
-      (view.textColor, view.isSelectable) = (.secondaryLabelColor, true)
-      return view
-    }
-    static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
-      view.font = font
-      if view.stringValue != text { view.stringValue = text }
-    }
-    static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
-      let bounds = CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-      return ceil(view.cell?.cellSize(forBounds: bounds).height ?? view.intrinsicContentSize.height)
-    }
-  }
-  extension TranscriptSystemNoticeCell {
-    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
-      self.init(
-        style: style, isExpanded: { folds.isExpanded($0, isLive: false) },
-        setExpanded: { folds.setExpanded($1, for: $0) })
-    }
-    var kind: TranscriptTableCellKind? { .systemNotice }
-    fileprivate var noticeValues: NativeViewContext? { style.environment.values }
-    fileprivate static func minimumHeaderHeight(hasBody _: Bool) -> CGFloat { 0 }
-    fileprivate static func isNoticeContainerElement(hasBody _: Bool) -> Bool { true }
-    fileprivate func placeDetail(
-      _ body: String, column: TranscriptTableTextMetrics, top: CGFloat, rtl: Bool,
-      values: NativeViewContext
-    ) -> CGFloat {
-      let field = mount(&detail) {
-        let field = RoutingText.paragraph()
-        field.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
-        field.cell?.truncatesLastVisibleLine = true
-        return field
-      }
-      let font = values.font(.callout)
-      if field.font != font { field.font = font }
-      if field.stringValue != body { field.stringValue = body }
-      let alignment: NSTextAlignment = rtl ? .right : .left
-      if field.alignment != alignment { field.alignment = alignment }
-      let inset = Theme.Spacing.medium - TranscriptTableFoldButton.labelInset
-      let width = max(0, column.columnWidth - 2 * inset)
-      field.frame = CGRect(
-        x: column.columnX + inset, y: top + Theme.Spacing.extraSmall + Theme.Spacing.small,
-        width: width, height: RoutingText.height(field, width: width))
-      return field.frame.maxY + Theme.Spacing.small
-    }
-    fileprivate func removeDetail() {
-      detail?.abortEditing()
-      detachView(&detail)
-    }
-    override func draw(_ dirtyRect: NSRect) {
-      guard let detail else { return }
-      let frame = CGRect(
-        x: flashFrame.minX, y: detail.frame.minY - Theme.Spacing.small, width: flashFrame.width,
-        height: detail.frame.height + 2 * Theme.Spacing.small)
-      NSColor.quinaryLabelColor.setFill()
-      NSBezierPath(roundedRect: frame, xRadius: Theme.Radius.medium, yRadius: Theme.Radius.medium)
-        .fill()
-    }
-  }
-  extension TranscriptSideQuestionCard: MacActivityDisclosure {
-    fileprivate static func makeOpenTabButton() -> MacPressButton {
-      let button = MacPressButton(frame: .zero)
-      button.cell = MacPressButton.AccessibleCell()
-      (button.isBordered, button.imagePosition, button.contentTintColor) = (
-        false, .imageOnly, .controlAccent
-      )
-      button.image = NativeImage.symbol("rectangle.portrait.and.arrow.right")
-      return button
-    }
-    fileprivate var sideQuestionValues: NativeViewContext? { style.environment.values }
-    fileprivate func prepareEnvironment() {}
-    fileprivate func resetForRowReuse() {
-      question.textField.abortEditing()
-      openTab.cancelPress()
-    }
-    fileprivate func updateAttachmentEnvironment() {}
-    fileprivate func updateAnswer(_ source: String?) {
-      guard let source else {
-        clearAnswer()
-        return
-      }
-      if inner >= MessageTextContentView.minimumWidth,
-        let split = MacSentMessageBody.split(for: source, style: style)
-      {
-        closeRichAnswer()
-        let body = mount(&answer) {
-          let body = MacSentMessageBody(frame: .zero)
-          body.sizeChanged = { [weak self] in self?.resized() }
-          return body
-        }
-        body.show(source, pieces: split.pieces, style: style, width: inner)
-      } else {
-        if answer != nil { clearAnswer() }
-        showRichAnswer(source, width: inner) { [environment = style.environment] in
-          environment.values
-        }
-      }
-    }
-    fileprivate func placeAnswer(at origin: CGPoint, width: CGFloat) -> CGFloat? {
-      if let answer {
-        let size = answer.fit(width: width)
-        answer.frame = CGRect(origin: origin, size: CGSize(width: width, height: size))
-        return size
-      }
-      guard richSource != nil else { return nil }
-      rich.place(at: origin, width: width)
-      return rich.height
-    }
-    fileprivate func clearAnswer() {
-      answer?.close()
-      detachView(&answer)
-      closeRichAnswer()
-    }
-  }
+  extension TranscriptSideQuestionCard: MacActivityDisclosure {}
 #else
-  extension RoutingText {
-    static func paragraph() -> RoutingParagraph {
-      let view = UITextView()
-      (view.isScrollEnabled, view.isEditable, view.isSelectable) = (false, false, true)
-      (view.textContainerInset, view.textContainer.lineFragmentPadding) = (.zero, 0)
-      (view.backgroundColor, view.textColor) = (.clear, .secondaryLabel)
-      return view
-    }
-    static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
-      view.font = font
-      if view.text != text { view.text = text }
-    }
-    static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
-      ceil(view.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
-    }
-  }
-  extension TranscriptSystemNoticeCell {
-    convenience init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
-      self.init(
-        style: style, isExpanded: { disclosures.madeChoice($0) == true },
-        setExpanded: { key, open in
-          disclosures.choice(key).isExpanded = open
-          disclosures.changed()
-        })
-    }
-    var kind: TranscriptTableCellKind? { .native(.activity) }
-    fileprivate var noticeValues: NativeViewContext? { style.environment.unobservedValues }
-    fileprivate static func minimumHeaderHeight(hasBody: Bool) -> CGFloat {
-      hasBody ? Theme.Control.target : 0
-    }
-    fileprivate static func isNoticeContainerElement(hasBody: Bool) -> Bool { !hasBody }
-    fileprivate func placeDetail(
-      _ body: String, column: TranscriptTableTextMetrics, top: CGFloat, rtl _: Bool,
-      values: NativeViewContext
-    ) -> CGFloat {
-      let view = mount(&detail) {
-        let view = UITextView(usingTextLayoutManager: false)
-        (view.isEditable, view.isSelectable, view.isScrollEnabled) = (false, true, false)
-        view.textContainer.lineFragmentPadding = 0
-        view.textContainer.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
-        view.textContainer.lineBreakMode = .byTruncatingTail
-        view.textContainerInset = UIEdgeInsets(
-          top: Theme.Spacing.small, left: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-          right: Theme.Spacing.medium)
-        view.setSurface(background: .quaternarySystemFill, cornerRadius: Theme.Radius.medium)
-        view.textColor = .secondaryLabel
-        return view
-      }
-      let font = values.font(.callout)
-      if view.font != font { view.font = font }
-      if view.text != body { view.text = body }
-      let height = ceil(
-        view.sizeThatFits(CGSize(width: column.columnWidth, height: .greatestFiniteMagnitude))
-          .height)
-      view.frame = CGRect(
-        x: column.columnX, y: top + Theme.Spacing.extraSmall, width: column.columnWidth,
-        height: height)
-      return view.frame.maxY
-    }
-    fileprivate func removeDetail() { detachView(&detail) }
-  }
-  extension TranscriptSideQuestionCard {
-    fileprivate static func makeOpenTabButton() -> TouchPrimaryActionButton {
-      let button = TouchPrimaryActionButton(type: .system)
-      button.setImage(NativeImage.symbol("rectangle.portrait.and.arrow.right"), for: .normal)
-      button.isPointerInteractionEnabled = true
-      return button
-    }
-    fileprivate var sideQuestionValues: NativeViewContext? { style.environment.unobservedValues }
-    fileprivate func prepareEnvironment() { environment.prepare() }
-    fileprivate func resetForRowReuse() {
-      openTab.cancelTracking(with: nil)
-      question.textView.selectedRange = NSRange(location: 0, length: 0)
-    }
-    fileprivate func updateAttachmentEnvironment() { environment.setMounted(isAttachedToWindow) }
-    fileprivate func updateAnswer(_ source: String?) { if source == nil { clearAnswer() } }
-    fileprivate func placeAnswer(at origin: CGPoint, width: CGFloat) -> CGFloat? {
-      guard let source = row?.activity?.detail("answer") else {
-        clearAnswer()
-        return nil
-      }
-      if let measured = prose.show(source, streaming: false, in: self, at: origin, width: width) {
-        closeRichAnswer()
-        return measured
-      }
-      showRichAnswer(source, width: width) { [environment] in environment.values }
-      rich.place(at: origin, width: width)
-      return rich.height
-    }
-    fileprivate func clearAnswer() {
-      prose.close()
-      closeRichAnswer()
-    }
-  }
   final class TranscriptCollectionSideQuestion: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptCollectionTextStyle
     private let card: TranscriptSideQuestionCard
@@ -856,12 +687,13 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       card.frame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
     init(style: TranscriptCollectionTextStyle) {
-      self.style = style
-      card = TranscriptSideQuestionCard(style: style)
+      (self.style, card) = (style, TranscriptSideQuestionCard(style: style))
       super.init(frame: .zero)
       configureSemanticGroup()
       addSubview(card)
-      card.changed = { [weak self] in self?.cardResized() }
+      card.changed = { [weak self] in
+        if let self, let shown { resizeIfHeightChanged { self.placeCard(width: shown.width) } }
+      }
     }
     required init?(coder: NSCoder) { nil }
     func show(_ item: TranscriptTableRow, version: Int, width: CGFloat) {
@@ -872,15 +704,9 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       placeCard(width: width)
       showFlash(style.environment.unobservedValues?.transcriptFocus?.flashedRowID)
     }
-    private func cardResized() {
-      guard let shown else { return }
-      let previous = idealHeight
-      placeCard(width: shown.width)
-      if idealHeight != previous { notifyRowSizeChanged() }
-    }
     private func placeCard(width: CGFloat) {
-      let metrics = style.metrics(width: width)
-      card.frame = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: card.height)
+      let col = style.metrics(width: width)
+      card.frame = CGRect(x: col.columnX, y: 0, width: col.columnWidth, height: card.height)
       idealHeight = ceil(card.height + Theme.Spacing.row)
       flashView?.frame = flashFrame
     }

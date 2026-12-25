@@ -123,12 +123,13 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
           DesignOutboxOwner(server: $0.baseUrl, account: $0.accountId)
         }
       }, storage: storage,
-      deliver: { [weak connection] request in
-        guard let core = connection?.core
-        else { throw CoreError.InvalidState(message: "The server connection isn't ready.") }
+      deliver: { [weak connection] req in
+        guard let core = connection?.core else {
+          throw CoreError.InvalidState(message: "The server connection isn't ready.")
+        }
         try await core.sendExternalMessage(
-          sessionId: request.sessionID, text: request.text,
-          files: request.files.map {
+          sessionId: req.sessionID, text: req.text,
+          files: req.files.map {
             ExternalAttachment(filename: $0.name, mediaType: $0.mediaType, data: $0.data)
           })
       })
@@ -151,28 +152,27 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     _ message: DesignOutboxRequest.Message, to sessionID: String,
     outcome: @escaping (DesignOutboxOutcome) -> Void
   ) -> UUID {
-    let request = DesignOutboxRequest(
+    let req = DesignOutboxRequest(
       id: UUID(), sessionID: sessionID, tool: message.tool, label: message.label,
       text: message.text, files: message.files, madeAt: now(), status: .waiting, owner: owner())
-    requests.append(request)
-    outcomes[request.id] = outcome
-    persisted(request.id)
+    requests.append(req)
+    outcomes[req.id] = outcome
+    persisted(req.id)
     drain(sessionID)
-    return request.id
+    return req.id
   }
   private func requestIndex(_ id: UUID) -> Int? { requests.firstIndex { $0.id == id } }
   /// Sends a failed request again: the user's call, as one may have arrived.
   public func retry(_ id: UUID) {
-    guard let index = requestIndex(id), case .failed(_, true) = requests[index].status
-    else { return }
-    requests[index].status = .waiting
+    guard let idx = requestIndex(id), case .failed(_, true) = requests[idx].status else { return }
+    requests[idx].status = .waiting
     persisted(id)
-    drain(requests[index].sessionID)
+    drain(requests[idx].sessionID)
   }
   /// Drops a request that isn't on its way.
   public func remove(_ id: UUID) {
-    guard let index = requestIndex(id), requests[index].status != .sending else { return }
-    requests.remove(at: index)
+    guard let idx = requestIndex(id), requests[idx].status != .sending else { return }
+    requests.remove(at: idx)
     outcomes[id] = nil
     persisted(id)
   }
@@ -182,18 +182,19 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
       defer { draining.remove(sessionID) }
       while let next = requests.first(where: { $0.sessionID == sessionID && $0.status == .waiting })
       {
-        guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil })
-        else { return }
-        guard let index = requests.firstIndex(where: { $0.id == next.id && $0.status == .waiting }),
+        guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil }) else {
+          return
+        }
+        guard let idx = requests.firstIndex(where: { $0.id == next.id && $0.status == .waiting }),
           let signedIn = owner()
         else { continue }
-        if let made = requests[index].owner, made != signedIn {
+        if let made = requests[idx].owner, made != signedIn {
           fail(next.id, Copy.accountChanged, canRetry: true)
           continue
         }
-        (requests[index].owner, requests[index].status) = (signedIn, .sending)
+        (requests[idx].owner, requests[idx].status) = (signedIn, .sending)
         persisted(next.id)
-        switch await attempt(requests[index]) {
+        switch await attempt(requests[idx]) {
         case .sent:
           requests.removeAll { $0.id == next.id }
           persisted(next.id)
@@ -204,7 +205,6 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
           continue
         case .stalled: fail(next.id, Copy.stalled, canRetry: true)
         }
-        // Wait for this turn to start so the next request does not steer it.
         _ = await wait(until: { self.isRunning(sessionID) }, atMost: timing.turnStart)
       }
     }
@@ -214,8 +214,8 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     outcomes[id]?(.failed(message))
   }
   func set(_ id: UUID, _ status: DesignOutboxRequest.Status) {
-    guard let index = requestIndex(id) else { return }
-    (requests[index].status, requests[index].isSlow) = (status, false)
+    guard let idx = requestIndex(id) else { return }
+    (requests[idx].status, requests[idx].isSlow) = (status, false)
     persisted(id)
   }
   private func wait(until condition: () -> Bool, atMost: Duration? = nil) async -> Bool {
@@ -228,21 +228,23 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     return true
   }
   static func failure(_ error: any Error) -> (message: String, canRetry: Bool) {
-    let error = coreError(error)
-    if case .Session(.messageDenied, _, _, _, _) = error { return (Copy.denied, false) }
-    if error.isHostOffline { return (Copy.hostOffline, true) }
-    if error.isDeliveryUncertain {
-      return ("Couldn't tell whether this reached the agent (\(error.message)). \(Copy.look)", true)
+    let err = coreError(error)
+    if case .Session(.messageDenied, _, _, _, _) = err { return (Copy.denied, false) }
+    if err.isHostOffline { return (Copy.hostOffline, true) }
+    if err.isDeliveryUncertain {
+      return ("Couldn't tell whether this reached the agent (\(err.message)). \(Copy.look)", true)
     }
-    return ("Couldn't send: \(error.message)", true)
+    return ("Couldn't send: \(err.message)", true)
   }
   func attempt(_ request: DesignOutboxRequest) async -> DesignOutboxAttempt {
     let (deliver, timing) = (deliver, timing)
-    final class Race {
+    @MainActor final class Race {
       var pending: CheckedContinuation<DesignOutboxAttempt, Never>?
       var timers: [Task<Void, Never>] = []
       var delivery: Task<Void, Never>?
-      init(_ continuation: CheckedContinuation<DesignOutboxAttempt, Never>) { pending = continuation }
+      init(_ continuation: CheckedContinuation<DesignOutboxAttempt, Never>) {
+        pending = continuation
+      }
       func finish(_ result: DesignOutboxAttempt) {
         guard let continuation = pending else { return }
         pending = nil
@@ -256,12 +258,11 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
       race.timers = [
         Task { [weak self] in
           if await sleepIfNotCancelled(for: timing.slow), let self,
-            let index = requestIndex(request.id), requests[index].status == .sending
+            let idx = requestIndex(request.id), requests[idx].status == .sending
           {
-            requests[index].isSlow = true
+            requests[idx].isSlow = true
           }
-        },
-        Task { if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) } },
+        }, Task { if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) } },
       ]
       race.delivery = Task {
         do {
@@ -273,11 +274,12 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   }
   func persisted(_ id: UUID) {
     guard let storage else { return }
-    guard let request = requests.first(where: { $0.id == id }) else {
+    if let idx = requestIndex(id) {
+      let req = requests[idx]
+      if let owner = req.owner { storage.save(req, owner: owner, holder: self) }
+    } else {
       storage.delete(id)
-      return
     }
-    if let owner = request.owner { storage.save(request, owner: owner, holder: self) }
   }
   /// Brings back the signed-in account's requests kept from before the app last closed.
   public func restoreSaved() {
@@ -288,7 +290,7 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     }
     guard !restored.isEmpty else { return }
     requests.insert(contentsOf: restored, at: 0)
-    for request in restored { persisted(request.id) }
+    for req in restored { persisted(req.id) }
   }
   private static func request(_ record: DesignOutboxRecord, files: [DesignOutboxRequest.File])
     -> DesignOutboxRequest
@@ -330,8 +332,7 @@ public final class DesignOutboxStorage {
   }()
   /// The last failure to read or write, until the next success.
   public private(set) var lastError: String?
-  private let folder: URL
-  private let now: () -> Date
+  private let (folder, now): (URL, () -> Date)
   private var records: [UUID: DesignOutboxRecord] = [:]
   private var isLoaded = false
   private var holders: [UUID: WeakHolder] = [:]
@@ -344,9 +345,8 @@ public final class DesignOutboxStorage {
     (self.folder, self.now) = (folder, now)
   }
   private var indexURL: URL { folder.appending(path: "index.json") }
-  private func fileURL(_ id: UUID, _ index: Int) -> URL {
-    folder.appending(path: id.uuidString).appending(path: "\(index)")
-  }
+  private func itemDir(_ id: UUID) -> URL { folder.appending(path: id.uuidString) }
+  private func fileURL(_ id: UUID, _ idx: Int) -> URL { itemDir(id).appending(path: "\(idx)") }
   @discardableResult private func io<Value>(_ label: String, _ body: () throws -> Value) -> Value? {
     do { return try body() } catch {
       lastError = "\(label): \(error.localizedDescription)"
@@ -356,23 +356,22 @@ public final class DesignOutboxStorage {
   func save(_ request: DesignOutboxRequest, owner: DesignOutboxOwner, holder: DesignRequestOutbox) {
     var all = loaded()
     let savedAt = all[request.id]?.savedAt ?? request.madeAt
-    if all[request.id] == nil,
-      io(
-        "A design request could not be saved",
-        {
-          try FileManager.default.createDirectory(
-            at: folder.appending(path: request.id.uuidString), withIntermediateDirectories: true)
-          for (index, file) in request.files.enumerated() {
-            try file.data.write(to: fileURL(request.id, index), options: .atomic)
-          }
-          return ()
-        }) == nil
-    {
-      return
+    if all[request.id] == nil {
+      guard
+        io(
+          "A design request could not be saved",
+          {
+            try FileManager.default.createDirectory(
+              at: itemDir(request.id), withIntermediateDirectories: true)
+            for (idx, file) in request.files.enumerated() {
+              try file.data.write(to: fileURL(request.id, idx), options: .atomic)
+            }
+            return ()
+          }) != nil
+      else { return }
     }
-    (all[request.id], holders[request.id]) = (
-      DesignOutboxRecord(request, owner: owner, savedAt: savedAt), WeakHolder(holder)
-    )
+    all[request.id] = DesignOutboxRecord(request, owner: owner, savedAt: savedAt)
+    holders[request.id] = WeakHolder(holder)
     write(all)
   }
   func delete(_ id: UUID) {
@@ -386,28 +385,26 @@ public final class DesignOutboxStorage {
     record: DesignOutboxRecord, files: [DesignOutboxRequest.File]
   )] {
     var all = loaded()
-    let expired = now().addingTimeInterval(-Self.lifetime)
     var adopted: [(record: DesignOutboxRecord, files: [DesignOutboxRequest.File])] = []
-    for record in all.values.sorted(by: { $0.savedAt < $1.savedAt }) {
-      let held = holders[record.id]?.outbox
-      let othersHere = record.owner.server == owner.server && record.owner != owner
-      if held == nil, record.savedAt < expired || othersHere {
-        all[record.id] = nil
-        removeFiles(record.id)
-        continue
-      }
-      guard record.owner == owner, held == nil else { continue }
-      let files = io("A saved design request could not be read") {
-        try record.files.indices.map { index in
-          DesignOutboxRequest.File(
-            name: record.files[index].name, mediaType: record.files[index].mediaType,
-            data: try Data(contentsOf: fileURL(record.id, index)))
-        }
-      }
-      if let files {
+    let expired = now().addingTimeInterval(-Self.lifetime)
+    for record in all.values.sorted(by: { $0.savedAt < $1.savedAt })
+    where holders[record.id]?.outbox == nil {
+      let drop =
+        record.savedAt < expired || (record.owner.server == owner.server && record.owner != owner)
+      if !drop, record.owner == owner,
+        let files = io(
+          "A saved design request could not be read",
+          {
+            try record.files.indices.map { idx in
+              DesignOutboxRequest.File(
+                name: record.files[idx].name, mediaType: record.files[idx].mediaType,
+                data: try Data(contentsOf: fileURL(record.id, idx)))
+            }
+          })
+      {
         adopted.append((record, files))
         holders[record.id] = WeakHolder(holder)
-      } else {
+      } else if drop || record.owner == owner {
         all[record.id] = nil
         removeFiles(record.id)
       }
@@ -417,7 +414,7 @@ public final class DesignOutboxStorage {
   }
   private func loaded() -> [UUID: DesignOutboxRecord] {
     if isLoaded { return records }
-    let read: [UUID: DesignOutboxRecord] =
+    let read =
       FileManager.default.fileExists(atPath: indexURL.path())
       ? io("Saved design requests could not be read") {
         try JSONDecoder().decode([DesignOutboxRecord].self, from: Data(contentsOf: indexURL))
@@ -436,26 +433,21 @@ public final class DesignOutboxStorage {
     }
   }
   private func removeFiles(_ id: UUID) {
-    let requestFolder = folder.appending(path: id.uuidString)
-    if FileManager.default.fileExists(atPath: requestFolder.path()) {
+    let dir = itemDir(id)
+    if FileManager.default.fileExists(atPath: dir.path()) {
       io("A design request's files could not be removed") {
-        try FileManager.default.removeItem(at: requestFolder)
+        try FileManager.default.removeItem(at: dir)
       }
     }
   }
 }
 struct DesignOutboxRecord: Codable, Hashable {
-  struct File: Codable, Hashable {
-    var name: String
-    var mediaType: String
-  }
+  struct File: Codable, Hashable { var name, mediaType: String }
   enum Status: String, Codable { case waiting, sending, failed }
   var id: UUID
-  var sessionID: String
+  var sessionID, label, text: String
   var owner: DesignOutboxOwner
   var tool: DesignOutboxRequest.Tool
-  var label: String
-  var text: String
   var files: [File]
   var status: Status
   var error: String?
@@ -468,7 +460,7 @@ struct DesignOutboxRecord: Codable, Hashable {
     switch request.status {
     case .waiting: (status, error, canRetry) = (.waiting, nil, true)
     case .sending: (status, error, canRetry) = (.sending, nil, true)
-    case .failed(let message, let retry): (status, error, canRetry) = (.failed, message, retry)
+    case .failed(let msg, let retry): (status, error, canRetry) = (.failed, msg, retry)
     }
   }
 }
@@ -511,6 +503,9 @@ struct DesignOutboxRecord: Codable, Hashable {
     try core.workspaceBrowseLocation(
       sessionId: sessionID, environmentId: environmentID, path: path, allowHost: canBrowseHost)
   }
+  private func browseCall<Value>(
+    _ path: String, _ body: (WorkspaceBrowseLocation) async throws -> Value
+  ) async throws(WorkspaceFailure) -> Value { try await call { try await body(try browse(path)) } }
   func changedFilesInvalidated(environmentID: String, update: ChangedFilesUpdate) {
     guard environmentID == self.environmentID else { return }
     (lastChangedFiles, changesRevision) = (update, changesRevision + 1)
@@ -518,15 +513,11 @@ struct DesignOutboxRecord: Codable, Hashable {
   /// One page of the directory `path`, in tree order.
   public func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.DirectoryPage
-  {
-    try await call { try await browse(path).list(after: cursor, limit: nil) }
-  }
+  { try await browseCall(path) { try await $0.list(after: cursor, limit: nil) } }
   /// The file `path` and its preview.
   public func readFile(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFile
-  {
-    await WorkspaceMapping.file(try await call { try await browse(path).file() })
-  }
+  { await WorkspaceMapping.file(try await browseCall(path) { try await $0.file() }) }
   /// Where text selected in an HTML file's preview is in its source, as the core matches it.
   public func htmlSourceRange(of selected: String, occurrence: Int, in html: String) -> Range<
     UInt64
@@ -539,21 +530,21 @@ struct DesignOutboxRecord: Codable, Hashable {
   public func fileContents(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
-    let file = try await call { try await browse(path).bytes() }
+    let file = try await browseCall(path) { try await $0.bytes() }
     return .init(path: file.path, data: file.bytes, truncated: file.truncated)
   }
   /// The whole file `path`, downloaded without the read cap.
   public func download(_ path: String) async throws(WorkspaceFailure)
     -> OmnigentWorkspaceUI.WorkspaceFileContents
   {
-    let file = try await call { try await browse(path).download(offset: nil, length: nil) }
+    let file = try await browseCall(path) { try await $0.download(offset: nil, length: nil) }
     return .init(path: file.path, data: file.bytes)
   }
   /// `length` bytes of the video `path` from `offset`, with the type the player accepts it as.
   public func readVideo(_ path: String, offset: UInt64, length: UInt64)
     async throws(WorkspaceFailure) -> WorkspaceVideoChunk
   {
-    let part = try await call { try await browse(path).download(offset: offset, length: length) }
+    let part = try await browseCall(path) { try await $0.download(offset: offset, length: length) }
     return WorkspaceVideoChunk(
       data: part.bytes, offset: part.offset, totalLength: part.totalLength,
       videoType: workspaceVideoType(contentType: part.contentType, path: path))
@@ -573,40 +564,36 @@ struct DesignOutboxRecord: Codable, Hashable {
   public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
   {
-    let result = try await call {
-      try await browse(folder).search(
+    let res = try await browseCall(folder) {
+      try await $0.search(
         query: query, include: splitWorkspaceGlobs(raw: include),
         exclude: splitWorkspaceGlobs(raw: exclude), limit: nil)
     }
-    return .init(entries: result.entries, truncated: result.truncated || result.hasMore)
+    return .init(entries: res.entries, truncated: res.truncated || res.hasMore)
   }
   /// Lines whose text matches `query`, grouped by file.
   public func searchContent(_ query: OmnigentWorkspaceUI.ContentSearchQuery)
     async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ContentSearchResult
   {
-    try await call {
-      try await core.searchWorkspaceContent(
-        sessionId: sessionID, environmentId: environmentID, query: query)
+    try await envCall {
+      try await $0.searchWorkspaceContent(sessionId: $1, environmentId: $2, query: query)
     }
   }
   /// The session's changed files, sorted by path, with totals.
   public func changes() async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ChangesList {
-    try await call {
-      try await core.workspaceChanges(sessionId: sessionID, environmentId: environmentID)
-    }
+    try await envCall { try await $0.workspaceChanges(sessionId: $1, environmentId: $2) }
   }
   /// The diff of the changed file `path`.
   public func diff(_ path: String) async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.FileDiff {
-    try await call {
-      try await core.workspaceFileDiff(
-        sessionId: sessionID, environmentId: environmentID, path: path)
+    try await envCall {
+      try await $0.workspaceFileDiff(sessionId: $1, environmentId: $2, path: path)
     }
   }
   /// Saves an edit of `path`; with `base` the core first checks nobody else changed the file.
   public func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
   {
-    switch try await call({ try await browse(path).save(content: text, base: base) }) {
+    switch try await browseCall(path, { try await $0.save(content: text, base: base) }) {
     case .saved: .saved
     case .conflict(let latest): .conflict(latest: latest)
     }
@@ -682,14 +669,15 @@ struct DesignOutboxRecord: Codable, Hashable {
       return nil
     }
   }
+  private func envCall<Value>(_ body: (Core, String, String) async throws -> Value)
+    async throws(WorkspaceFailure) -> Value
+  { try await call { try await body(core, sessionID, environmentID) } }
   func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure) -> Value {
     do { return try await body() } catch { throw Self.failure(coreError(error)) }
   }
   /// The workspace view's failure for a core error, keeping its kind and the core's text.
   public static func failure(_ error: CoreError) -> WorkspaceFailure {
-    if case .Workspace(let kind, let message, _) = error {
-      return WorkspaceFailure(kind, message: message)
-    }
+    if case .Workspace(let kind, let msg, _) = error { return WorkspaceFailure(kind, message: msg) }
     return WorkspaceFailure(error.requiresSignIn ? .notConnected : .server, message: error.message)
   }
   /// Preferences belong to the server, account, session and environment.
@@ -704,12 +692,12 @@ struct DesignOutboxRecord: Codable, Hashable {
   public func comparisonCapabilities() async throws(WorkspaceFailure) -> WorkspaceComparisonFeatures
   {
     guard environmentID == "default" else { return .init() }
-    let result = try await call {
+    let res = try await call {
       try await core.workspaceComparisonCapabilities(sessionId: sessionID)
     }
     return .init(
-      branchPoint: result.branchPoint, revisions: result.revisions, refs: result.suggestions.refs,
-      commits: result.suggestions.commits)
+      branchPoint: res.branchPoint, revisions: res.revisions, refs: res.suggestions.refs,
+      commits: res.suggestions.commits)
   }
   /// List and read the committed objects named in this specific snapshot.
   public func comparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
@@ -769,9 +757,7 @@ struct DesignOutboxRecord: Codable, Hashable {
   }
   /// Reads a chat image through the scope the session's server enforces.
   public func readChatImage(_ path: String) async throws(WorkspaceFailure) -> Data {
-    try await call {
-      try await core.readChatImage(sessionId: sessionID, environmentId: environmentID, path: path)
-    }
+    try await envCall { try await $0.readChatImage(sessionId: $1, environmentId: $2, path: path) }
   }
   /// The table of a data file's unsaved text, as the core parses it.
   public func dataTable(_ text: String, path: String) -> DataTablePreview? {
@@ -816,14 +802,14 @@ nonisolated public enum WorkspaceMapping {
     }
   }
   static func dataTable(_ table: WorkspaceDataTable) -> DataTablePreview {
-    let columns = table.columns.enumerated().map { index, column in
+    let columns = table.columns.enumerated().map { idx, col in
       let type: DataColumnType =
-        switch column.columnType {
+        switch col.columnType {
         case .number: .number
         case .date: .date
         case .text: .text
         }
-      return DataTableColumn(id: index, name: column.name, type: type, ranks: column.ranks)
+      return DataTableColumn(id: idx, name: col.name, type: type, ranks: col.ranks)
     }
     return DataTablePreview(
       columns: columns, rows: table.rows, totalRows: Int(clamping: table.totalRows),

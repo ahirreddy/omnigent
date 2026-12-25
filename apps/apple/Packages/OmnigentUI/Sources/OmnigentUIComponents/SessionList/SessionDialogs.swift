@@ -20,91 +20,86 @@ struct SessionDialogs {
   let actions: SessionListActions
   let deletedMany: () -> Void
   static let maxTitleLength = 120
-  @discardableResult func present(in context: NativeViewContext) -> Bool {
+  @discardableResult func present(in ctx: NativeViewContext) -> Bool {
     if renaming != nil {
-      return context.sessionRenamePrompt($renaming, text: $renameText, rename: actions.rename)
+      return ctx.sessionRenamePrompt($renaming, text: $renameText, rename: actions.rename)
     }
-    if let session = confirmingLeave {
-      return context.confirm(
-        "Leave this session?", message: "You lose access until someone shares it with you again.",
-        accept: "Leave", destructive: true, onCancel: { confirmingLeave = nil },
-        action: {
-          confirmingLeave = nil
-          actions.leave?(session)
-        })
+    let leave = "You lose access until someone shares it with you again."
+    if ctx.confirmItem($confirmingLeave, "Leave this session?", leave, "Leave", actions.leave) {
+      return true
     }
-    if let session = confirmingDelete { return delete([session], bulk: false, in: context) }
-    if !confirmingBulkDelete.isEmpty {
-      return delete(confirmingBulkDelete, bulk: true, in: context)
-    }
-    return StopSessionConfirmation(
-      confirming: $confirmingStop, runsOnHost: { rowInfo[$0.id]?.runsOnHost == true },
-      stop: actions.stop
-    ).present(in: context)
+    if let session = confirmingDelete { return delete([session], bulk: false, in: ctx) }
+    if !confirmingBulkDelete.isEmpty { return delete(confirmingBulkDelete, bulk: true, in: ctx) }
+    return ctx.confirmItem(
+      $confirmingStop, { _ in "Stop session?" }, stopMessage, "Stop session",
+      id: "stop-session-confirm", actions.stop)
   }
-  private func delete(_ sessions: [SessionSummary], bulk: Bool, in context: NativeViewContext)
-    -> Bool
-  {
+  private func stopMessage(_ session: SessionSummary) -> String {
+    let run =
+      rowInfo[session.id]?.runsOnHost == true
+      ? " and stops its runner, including side chats running on it" : ""
+    return
+      "This terminates the running session for \u{201C}\(session.title)\u{201D}\(run). Conversation histories are kept."
+  }
+  private func delete(_ sessions: [SessionSummary], bulk: Bool, in ctx: NativeViewContext) -> Bool {
+    let autoCount = sessions.filter { $0.automationSourceID != nil }.count
     let notice =
       actions.deletesSourceAutomations
-      ? DeleteSessionsSheet.automationNotice(
-        count: sessions.filter { $0.automationSourceID != nil }.count, total: sessions.count) : nil
+      ? DeleteSessionsSheet.automationNotice(count: autoCount, total: sessions.count) : nil
     let dismiss: @MainActor () -> Void = {
       if bulk { confirmingBulkDelete = [] } else { confirmingDelete = nil }
     }
-    if let action = actions.deleteWithBranch,
+    if let act = actions.deleteWithBranch,
       sessions.contains(where: { rowInfo[$0.id]?.branch != nil })
     {
       return DeleteSessionsSheet(
         sessions: sessions, branches: rowInfo.compactMapValues(\.branch),
-        delete: { selected in
+        delete: { chosen in
           dismiss()
-          for session in sessions { action(session, selected.contains(session.id)) }
+          for row in sessions { act(row, chosen.contains(row.id)) }
           if bulk { deletedMany() }
         }, cancel: dismiss, automationNotice: notice
-      ).present(in: context)
+      ).present(in: ctx)
     }
-    let bulkTitle =
-      confirmingBulkDelete.count == 1
-      ? "Delete 1 session?" : "Delete \(confirmingBulkDelete.count) sessions?"
-    let title =
-      bulk ? bulkTitle : notice == nil ? "Delete this session?" : "Delete session and automation?"
-    let message =
-      bulk
-      ? "This permanently deletes the sessions and their history."
-      : "This permanently deletes the session and its history."
-    return context.confirm(
-      title, message: [message, notice].compactMap(\.self).joined(separator: " "), accept: "Delete",
-      destructive: true, onCancel: dismiss
-    ) {
-      dismiss()
-      for session in sessions { actions.delete?(session) }
-      if bulk { deletedMany() }
-    }
-  }
-}
-struct StopSessionConfirmation {
-  @NativeValue var confirming: SessionSummary?
-  let runsOnHost: (SessionSummary) -> Bool
-  let stop: (@MainActor (SessionSummary) -> Void)?
-  @discardableResult func present(in context: NativeViewContext) -> Bool {
-    guard let session = confirming else { return false }
-    return context.confirm(
-      "Stop session?", message: Self.message(session, runsOnHost: runsOnHost(session)),
-      accept: "Stop session", identifier: "stop-session-confirm", destructive: true,
-      onCancel: { confirming = nil },
+    let count = confirmingBulkDelete.count
+    let bulkTitle = count == 1 ? "Delete 1 session?" : "Delete \(count) sessions?"
+    let oneTitle = notice == nil ? "Delete this session?" : "Delete session and automation?"
+    let subj = bulk ? "sessions and their" : "session and its"
+    let base = "This permanently deletes the \(subj) history."
+    let body = [base, notice].compactMap(\.self).joined(separator: " ")
+    return ctx.confirm(
+      bulk ? bulkTitle : oneTitle, message: body, accept: "Delete", destructive: true,
+      onCancel: dismiss,
       action: {
-        confirming = nil
-        stop?(session)
+        dismiss()
+        for row in sessions { actions.delete?(row) }
+        if bulk { deletedMany() }
       })
-  }
-  static func message(_ session: SessionSummary, runsOnHost: Bool) -> String {
-    let runner = runsOnHost ? " and stops its runner, including side chats running on it" : ""
-    return
-      "This terminates the running session for \u{201C}\(session.title)\u{201D}\(runner). Conversation histories are kept."
   }
 }
 extension NativeViewContext {
+  @discardableResult func confirmItem<Item>(
+    _ binding: NativeValue<Item?>, _ title: (Item) -> String, _ message: (Item) -> String,
+    _ accept: String, id: String? = nil, _ action: (@MainActor (Item) -> Void)?
+  ) -> Bool {
+    guard let item = binding.value else { return false }
+    return confirm(
+      title(item), message: message(item), accept: accept, identifier: id, destructive: true,
+      onCancel: { binding.value = nil },
+      action: {
+        binding.value = nil
+        action?(item)
+      })
+  }
+  @discardableResult func confirmItem<Item>(
+    _ binding: NativeValue<Item?>, _ title: String, _ message: String, _ accept: String,
+    id: String? = nil, _ action: (@MainActor (Item) -> Void)?
+  ) -> Bool { confirmItem(binding, { _ in title }, { _ in message }, accept, id: id, action) }
+  func loc(_ key: String.LocalizationValue) -> String { String(localized: key, locale: locale) }
+  func bodyLabel(_ text: String, secondary: Bool = false, lines: Int = 0) -> ContentLabel {
+    contentLabel(
+      text, font: font(.body), color: secondary ? .secondaryText : .primaryText, lines: lines)
+  }
   /// Presents the session rename prompt in the originating window.
   @discardableResult public func sessionRenamePrompt(
     _ renaming: NativeValue<SessionSummary?>, text: NativeValue<String>,
@@ -118,22 +113,15 @@ extension NativeViewContext {
     }
   }
   private static func sessionTitle(_ text: String) -> String? {
-    let value = text.trimmed
-    return !value.isEmpty && value.count <= SessionDialogs.maxTitleLength ? value : nil
+    let val = text.trimmed
+    return !val.isEmpty && val.count <= SessionDialogs.maxTitleLength ? val : nil
   }
   /// Asks before archiving sessions whose agents are still working.
   @discardableResult public func archiveRunningPrompt(
     _ request: NativeValue<ArchiveRunningRequest?>,
     archive: @escaping @MainActor (ArchiveRunningRequest) -> Void
   ) -> Bool {
-    guard let pending = request.value else { return false }
-    return confirm(
-      pending.title, message: pending.message, accept: "Archive",
-      identifier: "archive-running-confirm", destructive: true, onCancel: { request.value = nil },
-      action: {
-        request.value = nil
-        archive(pending)
-      })
+    confirmItem(request, \.title, \.message, "Archive", id: "archive-running-confirm", archive)
   }
   /// Asks whether archiving should remove worktrees and remember that preference.
   @discardableResult public func archiveWorktreePrompt(
@@ -142,19 +130,21 @@ extension NativeViewContext {
   ) -> Bool {
     guard let pending = request.value else { return false }
     let count = pending.worktreeSessionIDs.count
-    let message =
-      (count > 1
-        ? "\(count) of the sessions you're archiving have a git worktree."
-        : "This session has a git worktree.")
-      + " Deleting removes the worktree folder, including uncommitted changes. The branch is kept. You can change this in Settings › Git."
+    let many = count > 1
+    let lead =
+      many
+      ? "\(count) of the sessions you're archiving have a git worktree."
+      : "This session has a git worktree."
+    let tail =
+      " Deleting removes the worktree folder, including uncommitted changes. The branch is kept. You can change this in Settings › Git."
     return presentArchiveWorktree(
-      title: count > 1 ? "Also delete the worktrees?" : "Also delete the worktree?",
-      message: message, destructive: count > 1 ? "Delete Worktrees" : "Delete Worktree",
+      title: many ? "Also delete the worktrees?" : "Also delete the worktree?",
+      message: lead + tail, destructive: many ? "Delete Worktrees" : "Delete Worktree",
       cancel: { if request.value == pending { request.value = nil } },
-      finish: { delete, remember in
+      finish: { del, rem in
         guard request.value == pending else { return }
         request.value = nil
-        choose(pending, delete, remember)
+        choose(pending, del, rem)
       })
   }
   /// Asks before deleting a project whose agents are still working.
@@ -162,40 +152,38 @@ extension NativeViewContext {
     _ request: NativeValue<ProjectDeleteRunningRequest?>,
     delete: @escaping @MainActor (SessionProject) -> Void
   ) -> Bool {
-    guard let pending = request.value else { return false }
-    return confirm(
-      "Delete project?", message: pending.message, accept: "Delete Anyway",
-      identifier: "project-delete-anyway", destructive: true, onCancel: { request.value = nil },
-      action: {
-        request.value = nil
-        delete(pending.project)
-      })
+    confirmItem(
+      request, { _ in "Delete project?" }, \.message, "Delete Anyway", id: "project-delete-anyway",
+      { delete($0.project) })
   }
   #if os(macOS)
+    private func sheetAlert(_ title: String, _ msg: String = "") -> (NSWindow, NSAlert)? {
+      guard let win = unsafe presentationAnchor?.window, win.attachedSheet == nil else {
+        return nil
+      }
+      let alert = NSAlert()
+      (alert.messageText, alert.informativeText) = (title, msg)
+      return (win, alert)
+    }
     private func showTitleEditor(
       _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
     ) -> Bool {
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
-      let alert = NSAlert()
-      alert.messageText = "Rename Session"
+      guard let (win, alert) = sheetAlert("Rename Session") else { return false }
       let accept = alert.addButton(withTitle: "Rename")
       accept.isEnabled = Self.sessionTitle(text.value) != nil
       alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-      let editor = ContentField(
-        "Title",
-        text: NativeValue(
-          get: { text.value },
-          set: { [weak accept] in
-            text.value = $0
-            accept?.isEnabled = Self.sessionTitle($0) != nil
-          }), in: self)
+      let binding = NativeValue(
+        { text.value },
+        { [weak accept] val in
+          text.value = val
+          accept?.isEnabled = Self.sessionTitle(val) != nil
+        })
+      let editor = ContentField("Title", text: binding, in: self)
       editor.frame = CGRect(x: 0, y: 0, width: 300, height: editor.intrinsicContentSize.height)
       editor.onSubmit = { [weak accept] in accept?.performClick(nil) }
       (alert.accessoryView, alert.window.initialFirstResponder) = (editor, editor.field)
-      alert.beginSheetModal(for: window) { finish($0 == .alertFirstButtonReturn) }
-      if window.attachedSheet === alert.window {
+      alert.beginSheetModal(for: win) { finish($0 == .alertFirstButtonReturn) }
+      if win.attachedSheet === alert.window {
         editor.focus()
         editor.field.selectText(nil)
       }
@@ -205,13 +193,8 @@ extension NativeViewContext {
       title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void,
       finish: @escaping @MainActor (Bool, Bool) -> Void
     ) -> Bool {
-      guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
-        return false
-      }
-      let alert = NSAlert()
-      (alert.messageText, alert.informativeText, alert.showsSuppressionButton) = (
-        title, message, true
-      )
+      guard let (win, alert) = sheetAlert(title, message) else { return false }
+      alert.showsSuppressionButton = true
       alert.suppressionButton?.title = "Remember my choice"
       let remove = alert.addButton(withTitle: destructive)
       remove.identify("archive-worktree-delete")
@@ -220,11 +203,11 @@ extension NativeViewContext {
       keep.identify("archive-worktree-keep")
       keep.keyEquivalent = "\r"
       alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-      alert.beginSheetModal(for: window) { reply in
-        let remember = alert.suppressionButton?.state == .on
+      alert.beginSheetModal(for: win) { reply in
+        let rem = alert.suppressionButton?.state == .on
         switch reply {
-        case .alertFirstButtonReturn: finish(true, remember)
-        case .alertSecondButtonReturn: finish(false, remember)
+        case .alertFirstButtonReturn: finish(true, rem)
+        case .alertSecondButtonReturn: finish(false, rem)
         default: cancel()
         }
       }
@@ -234,8 +217,8 @@ extension NativeViewContext {
     private func showTitleEditor(
       _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
     ) -> Bool {
-      guard let anchor = presentationAnchor, let window = anchor.window,
-        let owner = anchor.containingController ?? window.rootViewController,
+      guard let anchor = presentationAnchor, let win = anchor.window,
+        let owner = anchor.containingController ?? win.rootViewController,
         owner.presentedViewController == nil
       else { return false }
       let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
@@ -263,31 +246,32 @@ extension NativeViewContext {
       finish: @escaping @MainActor (Bool, Bool) -> Void
     ) -> Bool {
       var remember = false
-      return presentSheet(
+      let sheet = presentSheet(
         title, size: CGSize(width: 420, height: 380), showsDone: false, onDismiss: cancel,
         content: { sheet in
-          let body = vCol(
-            Theme.Spacing.medium, insets: ContentInsets(20),
+          let val = NativeValue({ remember }, { remember = $0 })
+          let opt = SidebarOption(
+            "Remember my choice", value: val, id: "archive-worktree-remember", in: sheet)
+          func done(_ del: Bool) {
+            sheet.dismiss()
+            finish(del, remember)
+          }
+          let delBtn = SidebarDialog.button(
+            destructive, role: .destructive, id: "archive-worktree-delete", in: sheet
+          ) { done(true) }
+          let keepBtn = SidebarDialog.button(
+            "Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet
+          ) { done(false) }
+          let cancelBtn = SidebarDialog.button(
+            "Cancel", role: .cancel, in: sheet, action: sheet.dismiss)
+          let col = vCol(
+            Space.medium, insets: ContentInsets(20),
             [
-              contentLabel(message, font: sheet.font(.body)),
-              SidebarOption(
-                "Remember my choice", value: NativeValue({ remember }, { remember = $0 }),
-                id: "archive-worktree-remember", in: sheet),
-              SidebarDialog.button(
-                destructive, role: .destructive, id: "archive-worktree-delete", in: sheet
-              ) {
-                sheet.dismiss()
-                finish(true, remember)
-              },
-              SidebarDialog.button(
-                "Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet
-              ) {
-                sheet.dismiss()
-                finish(false, remember)
-              }, SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss),
+              sheet.bodyLabel(message), opt, delBtn, keepBtn, cancelBtn,
             ])
-          return NativeScrollPane(content: body)
-        }) != nil
+          return NativeScrollPane(content: col)
+        })
+      return sheet != nil
     }
   #endif
 }
@@ -348,9 +332,13 @@ nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiabl
       return
         "This session's agent is still working. Archiving stops it. You can unarchive the session later."
     }
-    return runningCount == 1
-      ? "1 of the \(sessionIDs.count) sessions you're archiving has an agent still working. Archiving stops it. You can unarchive sessions later."
-      : "\(runningCount) of the \(sessionIDs.count) sessions you're archiving have agents still working. Archiving stops them. You can unarchive sessions later."
+    let one = runningCount == 1
+    let lead =
+      one
+      ? "1 of the \(sessionIDs.count) sessions you're archiving has an agent"
+      : "\(runningCount) of the \(sessionIDs.count) sessions you're archiving have agents"
+    return
+      "\(lead) still working. Archiving stops \(one ? "it" : "them"). You can unarchive sessions later."
   }
 }
 /// Pending project deletion waiting on confirmation while agents are still working.
@@ -380,161 +368,129 @@ struct DeleteSessionsSheet {
   var automationNotice: String?
   private var withBranch: [SessionSummary] { sessions.filter { branches[$0.id] != nil } }
   private var title: String {
-    sessions.count == 1
-      ? (automationNotice == nil ? "Delete this session?" : "Delete session and automation?")
-      : "Delete \(sessions.count) sessions?"
+    let one = automationNotice == nil ? "Delete this session?" : "Delete session and automation?"
+    return sessions.count == 1 ? one : "Delete \(sessions.count) sessions?"
   }
   static func automationNotice(count: Int, total: Int) -> String? {
-    switch count {
-    case 0: nil
-    case _ where total == 1:
-      "This session runs an automation. Deleting it also deletes the automation."
-    case 1: "1 of these sessions runs an automation. Deleting it also deletes the automation."
-    default:
-      "\(count) of these sessions run automations. Deleting them also deletes the automations."
+    guard count > 0 else { return nil }
+    if total == 1 {
+      return "This session runs an automation. Deleting it also deletes the automation."
     }
+    let one = count == 1
+    return
+      "\(count) of these sessions \(one ? "runs an automation" : "run automations"). Deleting \(one ? "it" : "them") also deletes the \(one ? "automation" : "automations")."
   }
-  @discardableResult func present(in context: NativeViewContext) -> Bool {
+  @discardableResult func present(in ctx: NativeViewContext) -> Bool {
     let height = min(540, 290 + 52 * withBranch.count + (automationNotice == nil ? 0 : 52))
-    let selection = Selection()
-    return context.presentSheet(
+    let sel = Selection()
+    return ctx.presentSheet(
       title, size: CGSize(width: 460, height: height), showsDone: false,
-      onDismiss: { if !selection.answered { cancel() } },
-      content: { makeView(in: $0, selection: selection, dismiss: $0.dismiss) }) != nil
+      onDismiss: { if !sel.answered { cancel() } },
+      content: { makeView(in: $0, selection: sel, dismiss: $0.dismiss) }) != nil
   }
-  func makeView(in context: NativeViewContext) -> NativeView {
-    makeView(in: context, selection: Selection(), dismiss: {})
+  func makeView(in ctx: NativeViewContext) -> NativeView {
+    makeView(in: ctx, selection: .init(), dismiss: {})
   }
-  @Observable fileprivate final class Selection {
-    var chosen: Set<String> = []
-    var answered = false
-  }
+  @Observable fileprivate final class Selection { var (chosen, answered) = (Set<String>(), false) }
   private func makeView(
-    in context: NativeViewContext, selection: Selection, dismiss: @escaping @MainActor () -> Void
+    in ctx: NativeViewContext, selection: Selection, dismiss: @escaping @MainActor () -> Void
   ) -> NativeView {
-    let root = vCol(Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large), [])
+    let root = vCol(Space.medium, insets: ContentInsets(Space.large), [])
     root.identify("delete-sessions-sheet")
-    let subject = sessions.count == 1 ? "session and all its" : "sessions and all their"
-    let body = vCol(
-      Theme.Spacing.medium,
-      [
-        contentLabel(title, font: context.font(.headline)),
-        contentLabel(
-          "This permanently deletes the \(subject) history. This cannot be undone.",
-          font: context.font(.body), color: .secondaryText),
-        automationNotice.map {
-          contentCaption($0, symbol: "exclamationmark.triangle.fill", in: context).named(
-            "delete-sessions-automation-notice")
-        }, withBranch.isEmpty ? nil : branchTable(selection, in: context),
-      ])
-    root.append(NativeScrollPane(content: body), share: 1)
-    let cancelButton = SidebarDialog.button("Cancel", role: .cancel, in: context) {
+    let subj = sessions.count == 1 ? "session and all its" : "sessions and all their"
+    let warn = automationNotice.map {
+      contentCaption($0, symbol: "exclamationmark.triangle.fill", in: ctx)
+        .named("delete-sessions-automation-notice")
+    }
+    let body = "This permanently deletes the \(subj) history. This cannot be undone."
+    let rows: [NativeView?] = [
+      contentLabel(title, font: ctx.font(.headline)), ctx.bodyLabel(body, secondary: true), warn,
+      withBranch.isEmpty ? nil : branchTable(selection, in: ctx),
+    ]
+    root.append(NativeScrollPane(content: vCol(Space.medium, rows)), share: 1)
+    func finish(_ run: () -> Void) {
       selection.answered = true
       dismiss()
-      cancel()
+      run()
     }
-    let confirm = SidebarDialog.button(
-      "Delete", role: .destructive, id: "delete-sessions-confirm", in: context
-    ) {
-      selection.answered = true
-      dismiss()
-      delete(selection.chosen)
-    }
-    root.append(SidebarDialog.footer([cancelButton, confirm]))
+    let cancelBtn = SidebarDialog.button("Cancel", role: .cancel, in: ctx) { finish(cancel) }
+    let delBtn = SidebarDialog.button(
+      "Delete", role: .destructive, id: "delete-sessions-confirm", in: ctx
+    ) { finish { delete(selection.chosen) } }
+    root.append(SidebarDialog.footer([cancelBtn, delBtn]))
     return root
   }
-  private func branchTable(_ selection: Selection, in context: NativeViewContext) -> NativeView {
-    let list = NativeStack(
-      .vertical, spacing: Theme.Spacing.small, insets: ContentInsets(Theme.Spacing.medium))
-    list.append(
-      contentLabel(
-        "Optionally delete the local git branches of these worktree sessions. This is irreversible.",
-        font: context.font(.callout), color: .secondaryText))
-    let sessions = withBranch
-    if sessions.count > 1 {
-      let ids = Set(sessions.map(\.id))
-      list.append(
-        SidebarOption(
-          "All branches",
-          value: NativeValue(
-            get: { selection.chosen == ids }, set: { selection.chosen = $0 ? ids : [] }),
-          id: "delete-branches-all", in: context))
+  private func branchTable(_ selection: Selection, in ctx: NativeViewContext) -> NativeView {
+    let list = withBranch
+    let note =
+      "Optionally delete the local git branches of these worktree sessions. This is irreversible."
+    var rows: [NativeView?] = [contentLabel(note, font: ctx.font(.callout), color: .secondaryText)]
+    if list.count > 1 {
+      let ids = Set(list.map(\.id))
+      let all = NativeValue({ selection.chosen == ids }, { selection.chosen = $0 ? ids : [] })
+      rows.append(SidebarOption("All branches", value: all, id: "delete-branches-all", in: ctx))
     }
-    for session in sessions {
-      guard let branch = branches[session.id] else { continue }
-      let value = NativeValue(
-        get: { selection.chosen.contains(session.id) },
-        set: {
-          if $0 { selection.chosen.insert(session.id) } else { selection.chosen.remove(session.id) }
-        })
-      let row = vCol(
-        2,
-        [
-          SidebarOption(
-            branch, value: value, id: "delete-branch-checkbox", label: "Delete branch " + branch,
-            font: Theme.codeFont, in: context),
-          contentLabel(
-            session.title, font: context.font(.caption1), color: .secondaryText, lines: 2),
-        ])
-      list.append(row)
+    for row in list {
+      guard let branch = branches[row.id] else { continue }
+      let val = NativeValue(
+        { selection.chosen.contains(row.id) }, { selection.chosen.set(row.id, $0) })
+      let opt = SidebarOption(
+        branch, value: val, id: "delete-branch-checkbox", label: "Delete branch " + branch,
+        font: Theme.codeFont, in: ctx)
+      let cap = contentLabel(row.title, font: ctx.font(.caption1), color: .secondaryText, lines: 2)
+      rows.append(vCol(2, [opt, cap]))
     }
-    return list
+    return vCol(Space.small, insets: ContentInsets(Space.medium), rows)
+  }
+}
+extension Set {
+  mutating func set(_ member: Element, _ present: Bool) {
+    if present { insert(member) } else { remove(member) }
   }
 }
 final class SidebarOption: NativeSlot {
   private let observation = NativeObservation()
   init(
     _ title: String, value: NativeValue<Bool>, id: String, label: String? = nil,
-    font: NativeFont? = nil, in context: NativeViewContext
+    font: NativeFont? = nil, in ctx: NativeViewContext
   ) {
     super.init(frame: .zero)
     #if os(macOS)
-      let button = ContentAction(title, in: context) { value.value.toggle() }
-      button.setButtonType(.switch)
-      button.font = font ?? context.font(.body)
-      button.configureAccessibility(id: id, label: label ?? title)
-      content = button
-      observation.bind {
-        value.value
-      } update: { [weak button] in
-        button?.state = $0 ? .on : .off
-      }
+      let btn = ContentAction(title, in: ctx) { value.value.toggle() }
+      btn.setButtonType(.switch)
+      btn.font = font ?? ctx.font(.body)
+      btn.configureAccessibility(id: id, label: label ?? title)
+      content = btn
+      observation.bind({ value.value }, update: { [weak btn] in btn?.state = $0 ? .on : .off })
     #else
       let toggle = NativeToggle(label: label ?? title, id: id) { value.value = $0 }
-      toggle.isEnabled = context.isEnabled
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      let caption = contentLabel(title, font: font ?? context.font(.body))
+      toggle.isEnabled = ctx.isEnabled
+      let caption = contentLabel(title, font: font ?? ctx.font(.body))
       caption.configureAccessibility(isElement: false)
-      row.append(caption, share: 1)
-      row.append(toggle)
-      content = row
-      observation.bind {
-        value.value
-      } update: { [weak toggle] in
-        toggle?.isOn = $0
-      }
+      content = NativeStack.spread(caption, [toggle])
+      observation.bind({ value.value }, update: { [weak toggle] in toggle?.isOn = $0 })
     #endif
   }
 }
 enum SidebarDialog {
   enum Role { case cancel, accept, destructive }
   static func button(
-    _ title: String, role: Role, id: String? = nil, in context: NativeViewContext,
+    _ title: String, role: Role, id: String? = nil, in ctx: NativeViewContext,
     action: @escaping @MainActor () -> Void
   ) -> ContentAction {
-    let button = ContentAction(title, in: context, action: action)
-    button.identify(id)
+    let btn = ContentAction(title, in: ctx, action: action)
+    btn.identify(id)
     #if os(macOS)
-      (button.isBordered, button.bezelStyle, button.hasDestructiveAction, button.keyEquivalent) = (
-        true, .push, role == .destructive, role == .cancel ? "\u{1b}" : "\r"
-      )
+      (btn.isBordered, btn.bezelStyle) = (true, .push)
+      btn.hasDestructiveAction = role == .destructive
+      btn.keyEquivalent = role == .cancel ? "\u{1b}" : "\r"
     #else
-      if role == .destructive { button.tintColor = .systemRed }
+      if role == .destructive { btn.tintColor = .systemRed }
     #endif
-    return button
+    return btn
   }
   static func footer(_ actions: [ContentAction]) -> NativeStack {
-    let footer = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
+    let footer = hRow(Space.medium)
     footer.appendSpace()
     for action in actions { footer.append(action) }
     return footer
@@ -557,9 +513,8 @@ nonisolated public struct NestSearchResults: Hashable, Sendable {
     found: [SessionSummary] = [], query: String = "", isSearching: Bool = false,
     failed: Bool = false, hasMore: Bool = false
   ) {
-    (self.found, self.query, self.isSearching, self.failed, self.hasMore) = (
-      found, query, isSearching, failed, hasMore
-    )
+    (self.found, self.query, self.isSearching) = (found, query, isSearching)
+    (self.failed, self.hasMore) = (failed, hasMore)
   }
 }
 /// Actions offered by ``NestPickerSheet``.
@@ -591,34 +546,32 @@ public struct NestPickerSheet {
     session: SessionSummary, local: [SessionSummary], isShared: @escaping (String) -> Bool,
     results: NestSearchResults, query: NativeValue<String>, actions: NestPickerActions
   ) {
-    (self.session, self.local, self.results, self.actions) = (session, local, results, actions)
-    self.isShared = isShared
-    _query = query
+    (self.session, self.local, self.results) = (session, local, results)
+    (self.actions, self.isShared, _query) = (actions, isShared, query)
   }
   static func destinations(
     for session: SessionSummary, local: [SessionSummary], results: NestSearchResults, query: String,
     isShared: (String) -> Bool
   ) -> [SessionSummary] {
     let text = query.trimmedSpaces
-    let matching = local.filter { text.isEmpty || label($0).localizedCaseInsensitiveContains(text) }
-    return SidebarFamilies.nestDestinations(
-      for: session, among: matching + (results.query == text ? results.found : []),
-      isShared: isShared)
+    let match = local.filter { text.isEmpty || label($0).localizedCaseInsensitiveContains(text) }
+    let pool = match + (results.query == text ? results.found : [])
+    return SidebarFamilies.nestDestinations(for: session, among: pool, isShared: isShared)
   }
   static func label(_ row: SessionSummary) -> String {
     row.family?.representativeTitle ?? row.title
   }
   var entries: [NestPickerEntry] {
-    var entries = Self.destinations(
-      for: session, local: local, results: results, query: query, isShared: isShared
-    ).map(NestPickerEntry.destination)
+    let dests = Self.destinations(
+      for: session, local: local, results: results, query: query, isShared: isShared)
+    var items = dests.map(NestPickerEntry.destination)
     if results.isSearching {
-      entries.append(.searching)
-    } else if entries.isEmpty, results.query == query.trimmedSpaces {
-      entries.append(.empty)
+      items.append(.searching)
+    } else if items.isEmpty, results.query == query.trimmedSpaces {
+      items.append(.empty)
     }
-    if results.hasMore || results.failed { entries.append(.page(retry: results.failed)) }
-    return entries
+    if results.hasMore || results.failed { items.append(.page(retry: results.failed)) }
+    return items
   }
   /// Creates the picker with a persistent search field and reusable native list.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -630,71 +583,20 @@ public struct NestPickerSheet {
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let pane = view as? NestPickerPane else { return }
     pane.update(actions, in: context)
-    pane.observation.bind {
-      query
-    } update: { [weak pane] _ in
-      guard let pane else { return }
-      pane.search.mount(
-        SearchField(
+    pane.observation.bind(
+      { query },
+      update: { [weak pane] _ in
+        guard let pane else { return }
+        let field = SearchField(
           "Search nests", text: $query, identifier: "nest-search", isFocused: pane.focus,
           escape: {
             actions.dismiss()
             return true
-          }), in: context)
-      pane.list.show(entries, actions: actions, in: context)
-    }
-  }
-}
-private final class NestPickerPane: NativeLayoutView {
-  let (observation, search) = (NativeObservation(), NativeSlot(frame: .zero))
-  let list = NestPickerListView(frame: .zero)
-  let focus: NativeValue<Bool>
-  private let content = NativeStack(
-    spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
-  private let cancel: ContentAction
-  private let leave: ContentAction
-  init(context: NativeViewContext) {
-    (cancel, leave, focus) = (
-      SidebarDialog.button("Cancel", role: .cancel, in: context) {},
-      ContentAction("Remove from Nest", in: context) {},
-      .local(platformValue(mac: true, ios: false))
-    )
-    super.init(frame: .zero)
-    addSubview(content)
-    configureAccessibility(id: "nest-picker", label: "Move to nest", role: .group)
-    let (title, footer) = (
-      contentLabel("Move to Nest", font: context.font(.headline)), NativeStack(.horizontal)
-    )
-    #if os(macOS)
-      content.append(title)
-      footer.append(leave)
-      footer.appendSpace()
-      footer.append(cancel)
-    #else
-      let header = NativeStack(.horizontal)
-      header.append(cancel)
-      header.appendSpace()
-      header.append(title)
-      header.appendSpace()
-      content.append(header)
-      footer.appendSpace()
-      footer.append(leave)
-      footer.appendSpace()
-    #endif
-    content.append(search)
-    content.append(list, share: 1)
-    content.append(footer)
-  }
-  func update(_ actions: NestPickerActions, in context: NativeViewContext) {
-    cancel.invoke = actions.dismiss
-    leave.invoke = actions.leave ?? {}
-    (cancel.isEnabled, leave.isHidden, leave.isEnabled) = (
-      context.isEnabled, actions.leave == nil, context.isEnabled
-    )
-    content.invalidateMeasurement()
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: limit.width ?? 420, height: limit.height ?? 450)
+          }
+        )
+        pane.search.mount(field, in: context)
+        pane.showEntries(entries, actions: actions, in: context)
+      })
   }
 }
 enum NestPickerEntry: Identifiable {
@@ -713,74 +615,87 @@ enum NestPickerEntry: Identifiable {
     case .page: .page
     }
   }
-  var title: String {
+  var info: (title: String, isAction: Bool, accID: String?) {
     switch self {
-    case .destination(let row): NestPickerSheet.label(row)
-    case .searching: "Searching\u{2026}"
-    case .empty: "No other nests"
-    case .page(let retry): retry ? "Retry" : "Show More"
-    }
-  }
-  var isAction: Bool {
-    switch self {
-    case .destination, .page: true
-    case .searching, .empty: false
-    }
-  }
-  var accessibilityID: String? {
-    switch self {
-    case .destination(let row): "nest-destination-\(row.id)"
-    case .page: "nest-search-more"
-    case .searching, .empty: nil
+    case .destination(let row): (NestPickerSheet.label(row), true, "nest-destination-\(row.id)")
+    case .searching: ("Searching\u{2026}", false, nil)
+    case .empty: ("No other nests", false, nil)
+    case .page(let retry): (retry ? "Retry" : "Show More", true, "nest-search-more")
     }
   }
 }
-final class NestPickerListView: NativeSlot {
-  let list: NativeListView<Int, NestPickerEntry.ID>
+private final class NestPickerPane: NativeLayoutView {
+  let (observation, search) = (NativeObservation(), NativeSlot())
+  let list = NativeListView<Int, NestPickerEntry.ID>(
+    style: .plain, scrolls: true,
+    rowHeight: platformValue(mac: .fixed(28), ios: .automatic(estimated: 44)))
+  let focus: NativeValue<Bool> = .local(platformValue(mac: true, ios: false))
+  private let content = vCol(Space.medium, insets: .init(Space.large))
+  private let (cancel, leave): (ContentAction, ContentAction)
   private var entriesByID: [NestPickerEntry.ID: NestPickerEntry] = [:]
-  private var actions: NestPickerActions?
-  private var context = NativeViewContext()
+  private var (actions, context): (NestPickerActions?, NativeViewContext) = (nil, .init())
   #if os(macOS)
     private var currentRowHeight: CGFloat = 28
   #endif
-  override init(frame: CGRect) {
-    list = NativeListView(
-      style: .plain, scrolls: true,
-      rowHeight: platformValue(mac: .fixed(28), ios: .automatic(estimated: 44)))
-    super.init(frame: frame)
-    content = list
+  init(context: NativeViewContext) {
+    cancel = SidebarDialog.button("Cancel", role: .cancel, in: context) {}
+    leave = ContentAction("Remove from Nest", in: context) {}
+    super.init(frame: .zero)
+    addSubview(content)
+    configureAccessibility(id: "nest-picker", label: "Move to nest", role: .group)
+    let (title, footer) = (contentLabel("Move to Nest", font: context.font(.headline)), hRow(0))
+    #if os(macOS)
+      content.append(title)
+      footer.append(leave)
+      footer.appendSpace()
+      footer.append(cancel)
+      list.scrollView?.borderType = .bezelBorder
+      list.allowsInnerControlFocus = true
+    #else
+      let header = hRow(0)
+      for view in [cancel, title] as [NativeView] {
+        header.append(view)
+        header.appendSpace()
+      }
+      content.append(header)
+      footer.appendSpace()
+      footer.append(leave)
+      footer.appendSpace()
+      list.tableView.accessibilityIdentifier = "nest-picker-list"
+      (list.tableView.selectionFollowsFocus, list.activationPolicy) = (false, .singleClick)
+      list.canSelect = { [weak self] in self?.entriesByID[$0]?.info.isAction == true }
+      list.onActivate = { [weak self] id, _ in _ = self?.activate(id) }
+    #endif
     (list.selectionMode, list.highlightStyle) = (.none, .none)
-    list.reuseID = { _ in "nest-entry" }
-    list.makeRow = { _ in NestPickerRowView(frame: .zero) }
+    (list.reuseID, list.makeRow) = ({ _ in "nest-entry" }, { _ in NestPickerRowView() })
     list.configureRow = { [weak self] view, id, _ in
       guard let self, let row = view as? NestPickerRowView, let entry = entriesByID[id] else {
         return
       }
-      row.show(entry, in: context) { [weak self] in self?.activate(id) ?? false }
+      row.show(entry, in: self.context) { [weak self] in self?.activate(id) ?? false }
     }
-    #if os(macOS)
-      list.scrollView?.borderType = .bezelBorder
-      list.allowsInnerControlFocus = true
-    #else
-      (
-        list.tableView.accessibilityIdentifier, list.tableView.selectionFollowsFocus,
-        list.activationPolicy
-      ) = ("nest-picker-list", false, .singleClick)
-      list.canSelect = { [weak self] id in self?.entriesByID[id]?.isAction == true }
-      list.onActivate = { [weak self] id, _ in _ = self?.activate(id) }
-    #endif
+    content.append(search)
+    content.append(list, share: 1)
+    content.append(footer)
   }
-  func show(_ next: [NestPickerEntry], actions: NestPickerActions, in context: NativeViewContext) {
-    (self.actions, self.context) = (actions, context)
-    entriesByID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+  func update(_ actions: NestPickerActions, in ctx: NativeViewContext) {
+    (cancel.invoke, leave.invoke) = (actions.dismiss, actions.leave ?? {})
+    (cancel.isEnabled, leave.isHidden, leave.isEnabled) = (
+      ctx.isEnabled, actions.leave == nil, ctx.isEnabled
+    )
+    content.invalidateMeasurement()
+  }
+  func showEntries(_ next: [NestPickerEntry], actions: NestPickerActions, in ctx: NativeViewContext)
+  {
+    (self.actions, context) = (actions, ctx)
+    entriesByID = next.keyed(by: \.id)
     #if os(macOS)
-      let height = max(28, context.font(.body).boundingRectForFont.height + 6)
+      let height = max(28, ctx.font(.body).boundingRectForFont.height + 6)
       if currentRowHeight != height {
-        currentRowHeight = height
-        list.rowHeight = .fixed(height)
+        (currentRowHeight, list.rowHeight) = (height, .fixed(height))
       }
     #endif
-    list.isEnabled = context.isEnabled
+    list.isEnabled = ctx.isEnabled
     list.apply(rows: next.map(\.id))
   }
   @discardableResult private func activate(_ id: NestPickerEntry.ID) -> Bool {
@@ -792,20 +707,29 @@ final class NestPickerListView: NativeSlot {
     }
     return true
   }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: limit.width ?? 420, height: limit.height ?? 450)
+  }
 }
 private final class NestPickerRowView: NativeLayoutView {
   private let icon = NativeIcon(symbol: "square.on.square")
   private let spinner = NativeSpinner(size: .small, spinning: false)
   private let title = NativeLabel("", lines: 1)
-  private var onActivate: (() -> Bool)?
-  private var isSearching = false
+  private let row: NativeStack
+  private var (onActivate, isSearching): ((() -> Bool)?, Bool) = (nil, false)
   #if os(macOS)
     private let button = ContentAction("", in: .init()) {}
   #endif
   override init(frame: CGRect) {
+    row = hRow(
+      Space.small,
+      insets: .init(horizontal: platformValue(mac: 6, ios: Space.large), vertical: 0),
+      [spinner, icon])
+    row.append(title, share: 1)
     super.init(frame: frame)
     spinner.configureAccessibility(isElement: false)
-    for view in [icon, spinner, title] as [NativeView] { addSubview(view) }
+    row.setInteractionEnabled(false)
+    addSubview(row)
     #if os(macOS)
       button.alignment = .natural
       button.cell?.lineBreakMode = .byTruncatingTail
@@ -816,69 +740,41 @@ private final class NestPickerRowView: NativeLayoutView {
       accessibilityActivateBlock = { [weak self] in self?.onActivate?() ?? false }
     #endif
   }
-  func show(_ entry: NestPickerEntry, in context: NativeViewContext, activate: @escaping () -> Bool)
-  {
-    onActivate = entry.isAction ? activate : nil
-    let isDestination = if case .destination = entry { true } else { false }
-    isSearching = entry.id == .searching
-    let font = context.font(.body)
-    (title.font, title.value, spinner.isHidden, spinner.isSpinning) = (
-      font, entry.title, !isSearching, isSearching
-    )
+  func show(_ entry: NestPickerEntry, in ctx: NativeViewContext, activate: @escaping () -> Bool) {
+    let info = entry.info
+    let isDest = if case .destination = entry { true } else { false }
+    (onActivate, isSearching) = (info.isAction ? activate : nil, entry.id == .searching)
+    let font = ctx.font(.body)
+    (title.font, title.value) = (font, info.title)
+    (spinner.isHidden, spinner.isSpinning) = (!isSearching, isSearching)
     #if os(macOS)
-      (
-        icon.isHidden, title.isHidden, title.textColor, button.isHidden, button.isEnabled,
-        button.title, button.font, button.imagePosition, button.contentTintColor
-      ) = (
-        true, entry.isAction, .secondaryLabel, !entry.isAction, context.isEnabled && entry.isAction,
-        entry.title, font, isDestination ? .imageLeading : .noImage,
-        isDestination ? .labelColor : context.controlAccent
+      (icon.isHidden, title.isHidden, button.isHidden) = (true, info.isAction, !info.isAction)
+      (title.textColor, button.isEnabled, button.title) = (
+        .secondaryLabel, ctx.isEnabled && info.isAction, info.title
       )
-      button.configureAccessibility(id: entry.accessibilityID, label: entry.title)
-      button.image =
-        isDestination
-        ? NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil) : nil
+      (button.font, button.imagePosition) = (font, isDest ? .imageLeading : .noImage)
+      button.contentTintColor = isDest ? .labelColor : ctx.controlAccent
+      button.image = isDest ? .sym("square.on.square") : nil
       button.invoke = { _ = activate() }
+      button.configureAccessibility(id: info.accID, label: info.title)
     #else
       icon.show(symbol: "square.on.square", pointSize: font.pointSize)
-      (icon.isHidden, title.isHidden, title.textColor) = (
-        !isDestination, false,
-        entry.id == .page ? .tintColor : (entry.isAction ? .label : .secondaryLabel)
-      )
-      configureAccessibility(
-        id: entry.accessibilityID, label: entry.title, role: entry.isAction ? .button : .staticText,
-        isElement: true)
+      let color: UIColor =
+        entry.id == .page ? .tintColor : (info.isAction ? .label : .secondaryLabel)
+      (icon.isHidden, title.isHidden, title.textColor) = (!isDest, false, color)
+      let role: NativeAccessibilityRole = info.isAction ? .button : .staticText
+      configureAccessibility(id: info.accID, label: info.title, role: role, isElement: true)
     #endif
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(
-      width: limit.width ?? 300,
-      height: max(
-        Theme.Control.target, ceil(title.intrinsicContentSize.height) + Theme.Spacing.medium))
+    let tall = max(Theme.Control.target, ceil(title.intrinsicContentSize.height) + Space.medium)
+    return CGSize(width: limit.width ?? 300, height: tall)
   }
   override func arrange(in rect: CGRect) {
+    row.place(in: rect)
     #if os(macOS)
-      let area = rect.insetBy(dx: 6, dy: 0)
-      button.place(in: area)
-    #else
-      let area = rect.insetBy(dx: Theme.Spacing.large, dy: 0)
+      button.place(in: rect.insetBy(dx: 6, dy: 0))
     #endif
-    let rtl = isLayoutRightToLeft
-    var leading: CGFloat = 0
-    if isSearching {
-      let side = spinner.intrinsicContentSize.width
-      spinner.place(in: area.horizontalSlot(0, width: side, height: side, rtl: rtl))
-      leading = side + Theme.Spacing.small
-    } else if !icon.isHidden {
-      let size = icon.intrinsicContentSize
-      let (width, height) = (max(16, ceil(size.width)), max(16, ceil(size.height)))
-      icon.place(in: area.horizontalSlot(0, width: width, height: height, rtl: rtl))
-      leading = width + Theme.Spacing.small
-    }
-    let textArea = ContentInsets(leading: leading).inset(area, rtl: rtl)
-    let height = ceil(title.intrinsicContentSize.height)
-    title.place(
-      x: textArea.minX, y: textArea.midY - height / 2, width: textArea.width, height: height)
   }
 }

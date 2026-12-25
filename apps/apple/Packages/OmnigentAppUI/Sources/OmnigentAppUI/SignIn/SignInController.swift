@@ -34,7 +34,7 @@ import Security
   /// This Mac's local server for "Get started locally"; `nil` where it cannot run.
   @ObservationIgnored public var localSetup: (any LocalSetupSource)?
   @ObservationIgnored var pairedConnect: (@MainActor (String) async throws -> ConnectedServer)?
-  @ObservationIgnored var pairedDisconnect: (@MainActor () -> Void)?
+  @ObservationIgnored var pairedDisconnect: VoidAction?
   /// Removes a server from the recents.
   @ObservationIgnored public var forgetServer: @MainActor (String) -> Void = { _ in }
   /// Called after a connect resolved the canonical server.
@@ -74,8 +74,7 @@ import Security
         self?.runPasswordAuth {
           await self?.store.signIn(username: creds.username, password: creds.password)
         }
-      },
-      startBrowserSignIn: { [weak self] in self?.startBrowserSignIn($0) },
+      }, startBrowserSignIn: { [weak self] in self?.startBrowserSignIn($0) },
       cancel: { [weak self] in self?.cancel() }, signOut: { [weak self] in self?.signOut() },
       retry: { [weak self] in self?.retry() },
       forgetServer: { [weak self] url in
@@ -299,9 +298,8 @@ import Security
           let listener = makeListener()
           self.listener = listener
           let redirect: URL
-          do throws(LoopbackRedirectError) {
-            redirect = try await listener.start(path: path)
-          } catch {
+          do throws(LoopbackRedirectError) { redirect = try await listener.start(path: path) } catch
+          {
             flowError = Self.listenerError(error)
             break
           }
@@ -426,8 +424,8 @@ import Security
       complete: { await completeDatabricks(challenge, callbackURL: $0) })
   }
   private func runSheetSignIn(
-    address: String, owner: String, callback: WebAuthenticationCallback,
-    cancel: @MainActor () -> Void, complete: @MainActor (URL) async -> Void
+    address: String, owner: String, callback: WebAuthenticationCallback, cancel: VoidAction,
+    complete: @MainActor (URL) async -> Void
   ) async {
     do {
       await complete(
@@ -445,7 +443,7 @@ import Security
     return nil
   }
   private func runLoopbackBrowserSignIn(
-    authorizeURL: String, listener: LoopbackRedirectListener, cancel: @MainActor () -> Void,
+    authorizeURL: String, listener: LoopbackRedirectListener, cancel: VoidAction,
     complete: @MainActor (URL) async -> Void
   ) async {
     guard await openInBrowser(authorizeURL) else {
@@ -650,7 +648,7 @@ extension KeychainModeSelection.Choice {
   public final class LocalServerSetup: LocalSetupSource {
     static let logLines = 12
     private let manager: LocalServerManager
-    private let showLogs: (@MainActor () -> Void)?
+    private let showLogs: VoidAction?
     private(set) var pendingHost: String?
     /// Creates the setup, or `nil` when this edition cannot run local processes.
     public init?(manager: LocalServerManager, showLogs: (@MainActor () -> Void)? = nil) {
@@ -692,7 +690,7 @@ extension KeychainModeSelection.Choice {
       ImportReviewRequests.shared.request(baseUrl)
       Task { await manager.startHost(serverURL: url) }
     }
-    private func start(connect: @escaping @MainActor (String) -> Void) {
+    private func start(connect: @escaping IDAction) {
       if let endpoint = manager.server.endpoint {
         connect(endpoint.url.absoluteString)
         return
@@ -765,9 +763,7 @@ extension KeychainModeSelection.Choice {
       ).appending(path: folder, directoryHint: .isDirectory)
     }
     static func hasTeamIdentifier() -> Bool {
-      var code: SecCode?
-      var staticCode: SecStaticCode?
-      var info: CFDictionary?
+      var (code, staticCode, info): (SecCode?, SecStaticCode?, CFDictionary?) = (nil, nil, nil)
       guard unsafe SecCodeCopySelf([], &code) == errSecSuccess, let code,
         unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
         unsafe SecCodeCopySigningInformation(

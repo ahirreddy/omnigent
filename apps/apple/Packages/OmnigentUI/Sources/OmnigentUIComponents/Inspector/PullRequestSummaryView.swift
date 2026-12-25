@@ -19,38 +19,30 @@ struct PullRequestSummaryView: PRMountable {
   func makeHost(in ctx: NativeViewContext) -> RequestSummaryView { RequestSummaryView() }
 }
 enum PullRequestChecksSection {
+  private static let styles: [PullRequestCheckGroup.Bucket: (symbol: String, color: ThemeColor)] = [
+    .passing: ("checkmark.circle.fill", .prGreen), .pending: ("circle.dotted.circle", .prAmber),
+    .failing: ("xmark.circle.fill", .prRed), .cancelled: ("nosign", .secondary),
+    .skipped: ("minus.circle", .secondary),
+  ]
   static func symbol(_ bucket: PullRequestCheckGroup.Bucket) -> String {
-    switch bucket {
-    case .passing: "checkmark.circle.fill"
-    case .pending: "circle.dotted.circle"
-    case .failing: "xmark.circle.fill"
-    case .cancelled: "nosign"
-    case .skipped: "minus.circle"
-    }
+    styles[bucket]?.symbol ?? "minus.circle"
   }
   static func color(_ bucket: PullRequestCheckGroup.Bucket) -> ThemeColor {
-    switch bucket {
-    case .passing: .prGreen
-    case .pending: .prAmber
-    case .failing: .prRed
-    case .cancelled, .skipped: .secondary
-    }
+    styles[bucket]?.color ?? .secondary
   }
 }
 final class RequestSummaryView: NativeLayoutView, PRViewHost {
   private let (people, peopleDivider, checks) = (NativeSlot(), contentDivider(), NativeSlot())
-  private let (outline, checkRows, automatic) = (NativeSlot(), prCol(), NativeSlot())
+  private let (outline, checkRows, automatic) = (NativeSlot(), vCol(), NativeSlot())
   private let (merge, detailsDivider, details) = (NativeSlot(), contentDivider(), NativeSlot())
-  private var expanded = Set<PullRequestCheckGroup.Bucket>()
-  private var currentURL: String?
+  private var (expanded, currentURL) = (Set<PullRequestCheckGroup.Bucket>(), nil as String?)
   override init(frame: CGRect) {
     super.init(frame: frame)
     checkRows.setViews([checks, outline])
-    addSubview(
-      NativeScrollPane(
-        content: prCol(
-          spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.medium),
-          [people, peopleDivider, checkRows, automatic, merge, detailsDivider, details])))
+    let body = vCol(
+      Space.large, insets: .medium,
+      [people, peopleDivider, checkRows, automatic, merge, detailsDivider, details])
+    addSubview(NativeScrollPane(content: body))
   }
   func show(_ summary: PullRequestSummaryView, in ctx: NativeViewContext) {
     if currentURL != summary.state.url {
@@ -59,40 +51,42 @@ final class RequestSummaryView: NativeLayoutView, PRViewHost {
     }
     (people.isHidden, peopleDivider.isHidden) = (!summary.showsPeople, !summary.showsPeople)
     if summary.showsPeople {
-      people.reuse { RequestPeopleContent() }.show(summary, in: ctx)
+      people.reuse(RequestPeopleContent.init).show(summary, in: ctx)
     } else {
       people.content = nil
     }
     checkRows.isHidden = !summary.showsChecks
     if summary.showsChecks {
-      let header = prCol([ctx.prHeading("Checks")])
-      if let note = summary.state.checksNote { header.append(ctx.prLabel(note)) }
-      checks.content = header
+      checks.content = vCol([
+        ctx.prHeading("Checks"), summary.state.checksNote.map { ctx.prLabel($0) },
+      ])
     }
     outline.isHidden = summary.state.checks.isEmpty
     if !outline.isHidden {
+      let expanded = NativeValue(
+        { [weak self] in self?.expanded ?? [] },
+        { [weak self] value in
+          self?.expanded = value
+          self?.outline.invalidateMeasurement()
+        })
       outline.mount(
         PullRequestCheckOutline(
-          groups: summary.state.checks,
-          expanded: NativeValue({ [weak self] in self?.expanded ?? [] }) { [weak self] value in
-            self?.expanded = value
-            self?.outline.invalidateMeasurement()
-          }, open: summary.open), in: ctx)
+          groups: summary.state.checks, expanded: expanded, open: summary.open), in: ctx)
     }
     let extras = summary.extras
     automatic.display(extras.autoMerge)
     if let queue = extras.mergeQueue {
       merge.content = queue
     } else if let state = summary.state.merge {
-      merge.reuse { RequestMergeContent() }.show(
+      merge.reuse(RequestMergeContent.init).show(
         summary.state, merge: state, extras: extras, in: ctx)
     } else {
       merge.content = nil
     }
     merge.isHidden = merge.content == nil
     detailsDivider.isHidden = !summary.showsChecks && merge.isHidden
-    PullRequestDescriptionSection(state: summary.state, extras: extras, draft: summary.draft).mount(
-      in: details, context: ctx)
+    PullRequestDescriptionSection(state: summary.state, extras: extras, draft: summary.draft)
+      .mount(in: details, context: ctx)
   }
 }
 final class RequestPeopleContent: NativeLayoutView {
@@ -122,11 +116,11 @@ final class RequestPeopleContent: NativeLayoutView {
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(limit.width, placing: nil)
+    measure(limit.width, rect: nil)
   }
-  override func arrange(in rect: CGRect) { _ = measure(rect.width, placing: rect) }
-  private func measure(_ width: CGFloat?, placing rect: CGRect?) -> CGSize {
-    let (gap, sections) = (Theme.Spacing.large, [people, labels].filter { !$0.isHidden })
+  override func arrange(in rect: CGRect) { _ = measure(rect.width, rect: rect) }
+  private func measure(_ width: CGFloat?, rect: CGRect?) -> CGSize {
+    let (gap, sections) = (Space.large, [people, labels].filter { !$0.isHidden })
     let ideal = sections.map { $0.contentSizeThatFits().width }.max() ?? 0
     let available = width ?? (ideal * CGFloat(sections.count) + gap)
     let both = sections.count == 2 && 2 * ideal + gap <= available
@@ -146,36 +140,30 @@ final class RequestPeopleContent: NativeLayoutView {
   }
 }
 final class RequestMergeContent: NativeSlot {
-  private struct Target: Equatable {
-    let url: String
-    let account: String?
-  }
-  private var target: Target?
-  private var awaitingMethods = false
+  private var (target, awaitingMethods): ((String, String?)?, Bool) = (nil, false)
   func show(
     _ state: PullRequestDetailViewState, merge: PullRequestMergeState,
     extras: PullRequestPanelExtras, in ctx: NativeViewContext
   ) {
-    let selectedAccount = state.account.flatMap { login in
+    let selected = state.account.flatMap { login in
       state.mergeAccounts.contains { $0.login == login } ? login : nil
     }
-    let identity = Target(url: state.url, account: selectedAccount)
-    if identity != target { (target, awaitingMethods) = (identity, false) }
+    if target?.0 != state.url || target?.1 != selected {
+      (target, awaitingMethods) = ((state.url, selected), false)
+    }
     if case .ready = merge {} else { awaitingMethods = false }
-    let column = prCol(alignment: .start)
+    let column = vCol(alignment: .start)
     switch merge {
     case .autoMerge:
-      column.append(
-        ctx.prLabel(
-          "This pull request will merge automatically when all requirements are met.",
-          color: .primaryText))
+      let note = "This pull request will merge automatically when all requirements are met."
+      column.append(ctx.prLabel(note, color: .primaryText))
       if let disable = extras.actions.disableAutoMerge {
         column.append(
           ctx.prAction(
             "Disable Auto-Merge", enabled: ctx.isEnabled && !extras.isBusy, action: disable))
       }
     case .checking(let hint):
-      let row = prRow([inspectorSpinner(compact: true)])
+      let row = hRow([inspectorSpinner(compact: true)])
       row.append(ctx.prLabel(hint), share: 1)
       column.append(row)
     case .blocked(let hint):
@@ -183,25 +171,25 @@ final class RequestMergeContent: NativeSlot {
       column.append(ctx.prLabel(hint))
     case .ready(let hint):
       if !state.mergeAccounts.isEmpty, let choose = extras.actions.setAccount {
-        column.append(
-          ctx.prAccount(
-            "Merge as", accounts: state.mergeAccounts, selected: identity.account,
-            busy: extras.isBusy, choose: choose))
+        let picker = ctx.prAccount(
+          "Merge as", accounts: state.mergeAccounts, selected: selected, busy: extras.isBusy,
+          choose: choose)
+        column.append(picker)
       }
-      column.append(
-        button(
-          state, merge: merge, extras: extras,
-          blocked: !state.mergeAccounts.isEmpty && identity.account == nil, in: ctx))
+      let blocked = !state.mergeAccounts.isEmpty && selected == nil
+      column.append(button(state, merge: merge, extras: extras, blocked: blocked, in: ctx))
       if let hint { column.append(ctx.prLabel(hint)) }
     }
     content = column
-    if awaitingMethods { showMethods(state, identity: identity, extras: extras, in: ctx) }
+    if awaitingMethods {
+      showMethods(state, url: state.url, account: selected, extras: extras, in: ctx)
+    }
   }
   private func button(
     _ state: PullRequestDetailViewState, merge: PullRequestMergeState,
     extras: PullRequestPanelExtras, blocked: Bool, in ctx: NativeViewContext
   ) -> NativeView {
-    let button = ctx.prAction(
+    let btn = ctx.prAction(
       "Merge…", symbol: "arrow.triangle.merge", id: "pr-merge",
       enabled: !blocked && ctx.isEnabled && !extras.isBusy && extras.actions.merge != nil
     ) { [weak self] in
@@ -210,19 +198,16 @@ final class RequestMergeContent: NativeSlot {
       extras.actions.loadMergeMethods?()
       show(state, merge: merge, extras: extras, in: ctx)
     }
-    button.setFilledTint(PullRequestStatusIcon.color(.ready).resolve(in: ctx))
-    let row = prRow([button])
-    if awaitingMethods && (extras.mergeMethods == .loading || extras.isBusy) {
-      row.append(inspectorSpinner(compact: true))
-    }
-    return row
+    btn.setFilledTint(ctx.tint(PullRequestStatusIcon.color(.ready)))
+    let spin = awaitingMethods && (extras.mergeMethods == .loading || extras.isBusy)
+    return hRow([btn, spin ? inspectorSpinner(compact: true) : nil])
   }
   private func showMethods(
-    _ state: PullRequestDetailViewState, identity: Target, extras: PullRequestPanelExtras,
-    in ctx: NativeViewContext
+    _ state: PullRequestDetailViewState, url: String, account: String?,
+    extras: PullRequestPanelExtras, in ctx: NativeViewContext
   ) {
     if case .failed(let message) = extras.mergeMethods {
-      (content as? NativeStack)?.append(ctx.prLabel(message, color: Theme.failure.resolve(in: ctx)))
+      (content as? NativeStack)?.append(ctx.prErr(message))
     }
     guard case .loaded(let methods) = extras.mergeMethods, !methods.isEmpty, !extras.isBusy else {
       return
@@ -231,8 +216,8 @@ final class RequestMergeContent: NativeSlot {
     let choices =
       methods.map { method in
         NativeChoice(method.title) { [weak self] in
-          guard self?.target == identity else { return }
-          if let account = identity.account, let mergeAs = extras.actions.mergeAs {
+          guard self?.target?.0 == url, self?.target?.1 == account else { return }
+          if let account, let mergeAs = extras.actions.mergeAs {
             mergeAs(method.id, account)
           } else {
             extras.actions.merge?(method.id)
@@ -242,7 +227,7 @@ final class RequestMergeContent: NativeSlot {
     ctx.setting(\.presentationAnchor, self).choose(
       "Merge pull request \(state.numberLabel)?",
       message:
-        "“\(state.title)” will be merged\(identity.account.map { " as \($0)" } ?? ""). This can't be undone.",
+        "“\(state.title)” will be merged\(account.map { " as \($0)" } ?? ""). This can't be undone.",
       choices: choices)
   }
 }
@@ -280,35 +265,37 @@ struct PullRequestReviewersSection: RequestPeopleSectionKind {
       choices: extras.reviewerChoices, requested: requested, author: author,
       truncated: extras.reviewersTruncated, search: extras.searchReviewers,
       toggle: { extras.actions.setReviewer?($0, $1) })
-    let rows = prCol()
-    if reviewers.isEmpty { rows.append(ctx.prLabel("No reviewers assigned.")) }
     let enabled = ctx.isEnabled && !extras.isBusy
-    for reviewer in reviewers {
-      let line = prRow([contentIcon(reviewer.systemImage ?? "person", color: .secondaryText)])
-      line.append(
-        ctx.prLabel(reviewer.title, style: .body, color: .primaryText, lines: 1), share: 1)
-      if let detail = reviewer.detail {
-        line.append(ctx.prLabel(detail, style: .caption1, lines: 1))
-      }
-      guard canEdit, let edit = extras.actions.setReviewer else {
-        rows.append(line)
-        continue
-      }
-      let pending = requested.contains(reviewer.id)
-      let subject = reviewer.id.hasPrefix("team:") ? "Team \(reviewer.title)" : reviewer.title
-      let row = prRow()
-      row.append(line, share: 1)
-      row.append(
-        ctx.prIcon(
-          pending ? "Withdraw review request from \(subject)" : "Re-request review from \(subject)",
-          pending ? "xmark" : "arrow.clockwise",
-          help: pending ? "Withdraw review request" : "Re-request review", enabled: enabled
-        ) { edit(reviewer.id, !pending) })
-      rows.append(
-        chipMenuHost(
-          row, title: pending ? "Withdraw Review Request" : "Re-request Review", enabled: enabled
-        ) { edit(reviewer.id, !pending) })
-    }
+    let rows = vCol(
+      reviewers.isEmpty
+        ? [ctx.prLabel("No reviewers assigned.")]
+        : reviewers.map { reviewer -> NativeView in
+          let line = hRow([contentIcon(reviewer.systemImage ?? "person", color: .secondaryText)])
+          line.append(
+            ctx.prLabel(reviewer.title, style: .body, color: .primaryText, lines: 1), share: 1)
+          if let detail = reviewer.detail {
+            line.append(ctx.prLabel(detail, style: .caption1, lines: 1))
+          }
+          guard canEdit, let edit = extras.actions.setReviewer else { return line }
+          let pending = requested.contains(reviewer.id)
+          let subject = reviewer.id.hasPrefix("team:") ? "Team \(reviewer.title)" : reviewer.title
+          let (label, sym, help, menuTitle) =
+            pending
+            ? (
+              "Withdraw review request from \(subject)", "xmark", "Withdraw review request",
+              "Withdraw Review Request"
+            )
+            : (
+              "Re-request review from \(subject)", "arrow.clockwise", "Re-request review",
+              "Re-request Review"
+            )
+          let btn = ctx.prIcon(label, sym, help: help, enabled: enabled) {
+            edit(reviewer.id, !pending)
+          }
+          return chipMenuHost(NativeStack.spread(line, [btn]), title: menuTitle, enabled: enabled) {
+            edit(reviewer.id, !pending)
+          }
+        })
     view.show(
       rows, picker: canEdit ? picker : nil, load: extras.actions.loadReviewers, busy: extras.isBusy,
       in: ctx)
@@ -326,8 +313,7 @@ struct PullRequestLabelsSection: RequestPeopleSectionKind {
       title: "Labels", choices: extras.labelChoices, selected: Set(labels.map(\.id)),
       toggle: { extras.actions.setLabel?($0, $1) },
       truncatedNoun: extras.labelsTruncated ? "labels" : nil)
-    let enabled = ctx.isEnabled && !extras.isBusy
-    let rows = FlowLayout(spacing: Theme.Spacing.extraSmall)
+    let (enabled, rows) = (ctx.isEnabled && !extras.isBusy, FlowLayout(spacing: Space.extraSmall))
     if labels.isEmpty { rows.addSubview(ctx.prLabel("None yet")) }
     for chip in labels {
       let tint =
@@ -335,8 +321,7 @@ struct PullRequestLabelsSection: RequestPeopleSectionKind {
       let label = ctx.prLabel(
         chip.title, style: .caption1, weight: .medium, color: .primaryText, lines: 1)
       let pill = NativeStack(
-        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.tiny), views: [label]
-      )
+        insets: .init(horizontal: Space.small, vertical: Space.tiny), views: [label])
       pill.setSurface(
         background: tint.withAlphaComponent(0.18), border: tint.withAlphaComponent(0.5),
         borderWidth: 1, cornerRadius: ceil(label.contentSizeThatFits().height + 4) / 2)
@@ -354,21 +339,19 @@ struct PullRequestLabelsSection: RequestPeopleSectionKind {
 }
 final class RequestPeopleSection: NativeSlot {
   private let button: ContentAction
-  private let rows = NativeSlot()
+  private let (rows, popover) = (NativeSlot(), PullRequestPopover())
   private weak var choices: RequestChoicesContent?
-  private let popover = PullRequestPopover()
   init(title: String, action: String, in ctx: NativeViewContext) {
     button = ctx.prIcon(action, "plus") {}
     super.init(frame: .zero)
-    content = prCol([ctx.prHeading(title, trailing: button), rows])
+    content = vCol([ctx.prHeading(title, trailing: button), rows])
   }
   func show(
     _ body: NativeView, picker: (any RequestPicker)?, load: (@MainActor () -> Void)?, busy: Bool,
     in ctx: NativeViewContext
   ) {
-    (rows.content, button.isHidden, button.isEnabled) = (
-      body, picker == nil, !busy && ctx.isEnabled
-    )
+    (rows.content, button.isHidden) = (body, picker == nil)
+    button.isEnabled = !busy && ctx.isEnabled
     guard let picker else {
       popover.close()
       return
@@ -458,15 +441,13 @@ struct PullRequestChoiceList: RequestPicker {
 }
 final class RequestChoicesContent: NativeSlot {
   private let (filter, list, footer) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private var input: any RequestPicker
-  private var ctx: NativeViewContext
-  private var query = ""
-  private var pendingSearch: Task<Void, Never>?
+  private var (input, ctx): (any RequestPicker, NativeViewContext)
+  private var (query, pendingSearch): (String, Task<Void, Never>?) = ("", nil)
   init(_ input: any RequestPicker, in ctx: NativeViewContext) {
     (self.input, self.ctx) = (input, ctx)
     super.init(frame: .zero)
-    let heading = ctx.prLabel(input.title, style: .headline, color: .primaryText)
-    let stack = prCol(insets: .init(Theme.Spacing.medium), [heading, filter])
+    let stack = vCol(
+      [ctx.prLabel(input.title, style: .headline, color: .primaryText), filter], insets: .medium)
     stack.append(list, share: 1)
     stack.append(footer)
     content = stack
@@ -501,11 +482,11 @@ final class RequestChoicesContent: NativeSlot {
   private func refresh() {
     let matches = input.matches(query)
     filter.isHidden = matches.loading || !matches.showFilter
-    footer.display(matches.footer.map { ctx.prLabel($0, style: .caption1) })
+    footer.display(matches.footer.map { ctx.prCap($0) })
     if matches.loading {
       list.content = inspectorCentered(inspectorSpinner())
     } else {
-      list.reuse { PullRequestChoiceTableView() }.update(
+      list.reuse(PullRequestChoiceTableView.init).update(
         rows: matches.rows, selected: input.selected, label: input.label, toggle: input.toggle,
         context: ctx)
     }
@@ -515,12 +496,9 @@ final class RequestChoicesContent: NativeSlot {
 final class PullRequestChoiceTableView: NativeLayoutView {
   let list = NativeListView<Int, RequestChoiceRow.ID>(
     style: .plain, rowHeight: .automatic(estimated: platformValue(mac: 28, ios: 44)))
-  fileprivate var rows: [RequestChoiceRow] = []
-  private var rowByID: [RequestChoiceRow.ID: RequestChoiceRow] = [:]
-  private var selected: Set<String> = []
-  private var enabled = true
+  private var (rows, rowByID) = ([RequestChoiceRow](), [RequestChoiceRow.ID: RequestChoiceRow]())
+  private var (selected, enabled, ctx) = (Set<String>(), true, NativeViewContext())
   private var toggle: ((String, Bool) -> Void)?
-  private var ctx = NativeViewContext()
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
@@ -530,20 +508,21 @@ final class PullRequestChoiceTableView: NativeLayoutView {
     list.onActivate = { [weak self] id, _ in self?.toggleRow(id) }
     list.makeRow = { _ in PullRequestChoiceRowView() }
     list.configureRow = { [weak self] view, id, state in
-      guard let self, let row = self.rowByID[id], let cell = view as? PullRequestChoiceRowView
-      else { return }
-      cell.apply(
-        row, ctx: self.ctx, checked: row.item.map { self.selected.contains($0.id) } ?? false,
-        enabled: self.enabled)
+      guard let self, let row = rowByID[id], let cell = view as? PullRequestChoiceRowView else {
+        return
+      }
+      let checked = row.item.map { selected.contains($0.id) } ?? false
+      cell.apply(row, ctx: ctx, checked: checked, enabled: enabled)
       cell.toggle = { [weak self] in self?.toggleRow(id) }
       cell.measure(width: state.width)
     }
     list.onWidthChanged = { ($0 as? PullRequestChoiceRowView)?.measure(width: $1) }
-    configurePlatformList()
+    #if os(iOS)
+      list.tableView.keyboardDismissMode = .onDrag
+    #endif
   }
   private func toggleRow(_ id: RequestChoiceRow.ID) {
-    guard enabled, let item = rowByID[id]?.item else { return }
-    toggle?(item.id, !selected.contains(item.id))
+    if enabled, let item = rowByID[id]?.item { toggle?(item.id, !selected.contains(item.id)) }
   }
   func update(
     rows nextRows: [RequestChoiceRow], selected nextSelected: Set<String>, label: String,
@@ -559,12 +538,29 @@ final class PullRequestChoiceTableView: NativeLayoutView {
       previous != nextRows || selected != nextSelected || styleChanged || enabled != ctx.isEnabled
     else { return }
     let selectedID = list.selection.first.flatMap { rowByID[$0]?.item?.id }
-    let focusedID = focusedItemID()
-    (self.ctx, selected, enabled, rows) = (ctx, nextSelected, ctx.isEnabled, nextRows)
-    rowByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    #if os(macOS)
+      let focused = (unsafe list.tableView.window)?.firstResponder as? NSButton
+      let focusedID =
+        focused?.isDescendant(of: list.tableView) == true
+        ? (focused?.parentView?.parentView as? PullRequestChoiceRowView)?.itemID : nil
+    #endif
+    (self.ctx, selected, enabled) = (ctx, nextSelected, ctx.isEnabled)
+    (rows, rowByID) = (nextRows, nextRows.keyed(by: \.id))
     if !previous.elementsEqual(rows, by: { $0.id == $1.id }) {
       list.apply(rows: rows.map(\.id), forceReload: true)
-      restoreFocus(selection: selectedID, focused: focusedID)
+      #if os(macOS)
+        let match = selectedID.flatMap { id in
+          rows.first { $0.item?.id == id }.map { Set([$0.id]) }
+        }
+        list.setSelection(match ?? [])
+        if let focusedID, let row = rows.firstIndex(where: { $0.item?.id == focusedID }) {
+          list.tableView.scrollRowToVisible(row)
+          let cell = list.tableView.view(atColumn: 0, row: row, makeIfNecessary: true)
+          (cell as? PullRequestChoiceRowView)?.control.focusKeyboard()
+        } else if focusedID != nil {
+          list.tableView.focusKeyboard()
+        }
+      #endif
     } else {
       list.apply(rows: rows.map(\.id))
       if styleChanged || previous != rows { list.invalidateRowHeights() }
@@ -573,49 +569,69 @@ final class PullRequestChoiceTableView: NativeLayoutView {
 }
 private final class PullRequestChoiceRowView: InspectorMeasuredRow {
   private static let minHeight: CGFloat = platformValue(mac: 24, ios: 44)
-  fileprivate let (control, title) = (ChoiceToggleControl(), NativeLabel(lines: 0))
-  fileprivate let detail = NativeLabel(lines: 0)
-  private let stack = prRow(
-    spacing: platformValue(mac: 4, ios: 12),
+  let control = ChoiceToggleControl()
+  let (title, detail) = (NativeLabel(lines: 0), NativeLabel(lines: 0))
+  private let stack = hRow(
+    platformValue(mac: 4, ios: 12),
     insets: .init(
       horizontal: platformValue(mac: 7, ios: 16), vertical: platformValue(mac: 3, ios: 6)))
-  private var row: RequestChoiceRow?
-  private var checked = false
+  private var (row, checked): (RequestChoiceRow?, Bool) = (nil, false)
   var toggle: (() -> Void)?
   var itemID: String? { row?.item?.id }
   override init(frame: CGRect) {
     super.init(frame: frame)
     enableMeasuredHeight(Self.minHeight)
-    setupControl()
     detail.textColor = .secondaryLabel
     for field in [title, detail] { field.configureAccessibility(isElement: false) }
-    assembleStack(NativeStack(views: [title, detail]))
+    let labels = NativeStack(views: [title, detail])
+    #if os(macOS)
+      (control.title, control.target, control.action) = ("", self, #selector(pressed))
+      control.setButtonType(.switch)
+      control.setAccessibilityRole(.checkBox)
+      control.setAccessibilityElement(true)
+      stack.append(control, fixed: 18)
+      stack.append(labels, share: 1)
+    #else
+      control.addTarget(self, action: #selector(pressed), for: .valueChanged)
+      stack.append(labels, share: 1)
+      stack.append(control)
+    #endif
     addSubview(stack)
   }
   func apply(_ row: RequestChoiceRow, ctx: NativeViewContext, checked: Bool, enabled: Bool) {
     (self.checked, self.row) = (checked, row)
-    syncControlState(checked: checked, enabled: enabled)
-    cancelPendingPress()
+    syncControl(checked: checked, enabled: enabled)
+    #if os(macOS)
+      control.cancelPress()
+    #endif
     let caption = ctx.font(.caption1)
-    let headingFont = platformValue(
+    let heading = platformValue(
       mac: NativeFont.systemFont(ofSize: caption.pointSize, weight: .semibold),
       ios: ctx.font(.headline))
-    title.font = if case .heading = row { headingFont } else { ctx.font(.body) }
+    title.font = if case .heading = row { heading } else { ctx.font(.body) }
     detail.font = caption
     let alignment: NSTextAlignment = ctx.isRightToLeft ? .right : .left
     title.align(alignment)
     detail.align(alignment)
-    (detail.value, detail.isHidden, control.isHidden) = (
-      row.item?.detail ?? "", row.item?.detail == nil, row.item == nil
-    )
+    (detail.value, detail.isHidden) = (row.item?.detail ?? "", row.item?.detail == nil)
+    control.isHidden = row.item == nil
     switch row {
     case .choice(let item, let typed):
       (title.value, title.textColor) = (item.title, .primaryLabel)
-      applyChoiceAccessibility(item: item, typed: typed)
+      let id = typed ? "pr-reviewer-typed" : "pr-choice-\(item.id)"
+      configureAccessibility(isElement: false)
+      #if os(macOS)
+        let label = [item.title, item.detail].compactMap(\.self).joined(separator: ", ")
+        control.configureAccessibility(id: id, label: label)
+        setAccessibilityChildren([control])
+      #else
+        control.configureAccessibility(id: id, label: item.title)
+        accessibilityElements = [title, detail, control].filter { !$0.isHidden }
+      #endif
     case .heading(let text): showMessage(text, color: .secondaryLabel, role: .header)
     case .notice(let text, let failed):
       showMessage(
-        text, color: failed ? Theme.failure.resolve(in: ctx) : .secondaryLabel, role: .staticText)
+        text, color: failed ? ctx.tint(Theme.failure) : .secondaryLabel, role: .staticText)
     }
     invalidateMeasurement()
   }
@@ -623,21 +639,31 @@ private final class PullRequestChoiceRowView: InspectorMeasuredRow {
     let size = stack.preferredSize(in: limit)
     return CGSize(width: limit.width ?? size.width, height: max(Self.minHeight, ceil(size.height)))
   }
+  private func syncControl(checked: Bool, enabled: Bool) {
+    #if os(macOS)
+      (control.state, control.isEnabled) = (checked ? .on : .off, enabled)
+      control.setAccessibilityValue(checked)
+    #else
+      if control.isOn != checked { control.setOn(checked, animated: false) }
+      control.isEnabled = enabled
+    #endif
+  }
   private func showMessage(_ text: String, color: NativeColor, role: NativeAccessibilityRole) {
     (title.value, title.textColor) = (text, color)
-    clearRowAccessibility()
+    #if os(macOS)
+      setAccessibilityChildren([])
+    #else
+      accessibilityElements = nil
+    #endif
     configureAccessibility(label: text, role: role, isElement: true)
   }
-  @objc fileprivate func pressed() {
-    syncControlState(checked: checked, enabled: control.isEnabled)
+  @objc private func pressed() {
+    syncControl(checked: checked, enabled: control.isEnabled)
     toggle?()
   }
 }
 struct PullRequestReviewerPicker: RequestPicker {
-  let choices: PullRequestChoices
-  let requested: Set<String>
-  let author: String?
-  let truncated: Bool
+  let (choices, requested, author, truncated): (PullRequestChoices, Set<String>, String?, Bool)
   var search: (@MainActor (String) async -> Void)?
   let toggle: (String, Bool) -> Void
   var title: String { "Request a review" }
@@ -646,10 +672,8 @@ struct PullRequestReviewerPicker: RequestPicker {
   var selected: Set<String> { requested }
   var size: CGSize { CGSize(width: 300, height: 340) }
   func matches(_ query: String) -> RequestMatches {
-    var (listedCount, failed) = (0, false)
-    var typed = Self.typedReviewer(query)
-    var (people, teams): ([PullRequestChip], [PullRequestChip]) = ([], [])
-    var notice: String?
+    var (listedCount, failed, typed) = (0, false, Self.typedReviewer(query))
+    var (people, teams, notice): ([PullRequestChip], [PullRequestChip], String?) = ([], [], nil)
     switch choices {
     case .idle, .loading: notice = "Loading reviewers…"
     case .failed(let message): (notice, failed) = (message, true)
@@ -667,15 +691,15 @@ struct PullRequestReviewerPicker: RequestPicker {
         notice = listedCount == 0 ? "No one to request." : "No reviewers match."
       }
     }
-    var rows: [RequestChoiceRow] = []
-    if let typed { rows.append(.choice(typed, typed: true)) }
-    if let notice { rows.append(.notice(notice, failed: failed)) }
+    var rows: [RequestChoiceRow] = [
+      typed.map { .choice($0, typed: true) }, notice.map { .notice($0, failed: failed) },
+    ].compactMap(\.self)
     if !people.isEmpty { rows += [.heading("People")] + people.map { .choice($0) } }
     if !teams.isEmpty { rows += [.heading("Teams")] + teams.map { .choice($0) } }
-    var footer: String?
-    if truncated, case .loaded = choices {
-      footer = "Showing the first \(listedCount). Type a login to request anyone else."
-    }
+    let footer: String? =
+      if truncated, case .loaded = choices {
+        "Showing the first \(listedCount). Type a login to request anyone else."
+      } else { nil }
     return RequestMatches(rows: rows, footer: footer)
   }
   static func typedReviewer(_ query: String) -> PullRequestChip? {
@@ -703,8 +727,6 @@ struct PullRequestReviewerPicker: RequestPicker {
 func prBaseRemotePicker(_ extras: PullRequestPanelExtras, in ctx: NativeViewContext) -> NativeView?
 {
   guard let choose = extras.setBaseRemote, !extras.baseRemotes.isEmpty else { return nil }
-  let row = prRow(insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
-  row.append(ctx.prLabel("Workspace base", style: .caption1), share: 1)
   let selected = extras.baseRemotes.first { $0.systemImage != nil }?.id ?? "Automatic"
   let menu = contentMenu(selected, symbol: "chevron.down", iconOnly: false, in: ctx) {
     extras.baseRemotes.map { remote in
@@ -713,83 +735,5 @@ func prBaseRemotePicker(_ extras: PullRequestPanelExtras, in ctx: NativeViewCont
   }
   menu.describeContent("Workspace base remote")
   menu.isEnabled = ctx.isEnabled && !extras.isBusy
-  row.append(menu)
-  return row
+  return NativeStack.spread(ctx.prCap("Workspace base"), [menu], insets: .toolbar)
 }
-#if os(macOS)
-  extension PullRequestChoiceTableView {
-    private func configurePlatformList() {}
-    private func focusedItemID() -> String? {
-      guard let focused = (unsafe list.tableView.window)?.firstResponder as? NSButton,
-        focused.isDescendant(of: list.tableView)
-      else { return nil }
-      return (focused.parentView?.parentView as? PullRequestChoiceRowView)?.itemID
-    }
-    private func restoreFocus(selection: String?, focused: String?) {
-      list.setSelection(
-        selection.flatMap { target in rows.first { $0.item?.id == target }.map { [$0.id] } } ?? [])
-      if let focused, let row = rows.firstIndex(where: { $0.item?.id == focused }) {
-        list.tableView.scrollRowToVisible(row)
-        (list.tableView.view(atColumn: 0, row: row, makeIfNecessary: true)
-          as? PullRequestChoiceRowView)?.focusControl()
-      } else if focused != nil {
-        list.tableView.focusKeyboard()
-      }
-    }
-  }
-  extension PullRequestChoiceRowView {
-    private func assembleStack(_ labels: NativeStack) {
-      stack.append(control, fixed: 18)
-      stack.append(labels, share: 1)
-    }
-    private func setupControl() {
-      control.setButtonType(.switch)
-      control.title = ""
-      control.configureAccessibility(isElement: true)
-      control.setAccessibilityRole(.checkBox)
-      (control.target, control.action) = (self, #selector(pressed))
-    }
-    private func syncControlState(checked: Bool, enabled: Bool) {
-      (control.state, control.isEnabled) = (checked ? .on : .off, enabled)
-      control.setAccessibilityValue(checked)
-    }
-    private func applyChoiceAccessibility(item: PullRequestChip, typed: Bool) {
-      control.configureAccessibility(
-        id: typed ? "pr-reviewer-typed" : "pr-choice-\(item.id)",
-        label: [item.title, item.detail].compactMap(\.self).joined(separator: ", "))
-      configureAccessibility(isElement: false)
-      setAccessibilityChildren([control])
-    }
-    private func clearRowAccessibility() { setAccessibilityChildren([]) }
-    private func cancelPendingPress() { control.cancelPress() }
-    fileprivate func focusControl() { control.focusKeyboard() }
-  }
-#else
-  extension PullRequestChoiceTableView {
-    private func configurePlatformList() { list.tableView.keyboardDismissMode = .onDrag }
-    private func focusedItemID() -> String? { nil }
-    private func restoreFocus(selection: String?, focused: String?) {}
-  }
-  extension PullRequestChoiceRowView {
-    private func assembleStack(_ labels: NativeStack) {
-      stack.append(labels, share: 1)
-      stack.append(control)
-    }
-    private func setupControl() {
-      control.addTarget(self, action: #selector(pressed), for: .valueChanged)
-    }
-    private func syncControlState(checked: Bool, enabled: Bool) {
-      if control.isOn != checked { control.setOn(checked, animated: false) }
-      control.isEnabled = enabled
-    }
-    private func applyChoiceAccessibility(item: PullRequestChip, typed: Bool) {
-      control.configureAccessibility(
-        id: typed ? "pr-reviewer-typed" : "pr-choice-\(item.id)", label: item.title)
-      configureAccessibility(isElement: false)
-      accessibilityElements = [title, detail, control].filter { !$0.isHidden }
-    }
-    private func clearRowAccessibility() { accessibilityElements = nil }
-    private func cancelPendingPress() {}
-    fileprivate func focusControl() {}
-  }
-#endif

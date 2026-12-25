@@ -27,9 +27,8 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
   public init(
     mode: Mode, isBusy: Bool = false, errorMessage: String? = nil, isReadOnly: Bool = false
   ) {
-    (self.mode, self.isBusy, self.errorMessage, self.isReadOnly) = (
-      mode, isBusy, errorMessage, isReadOnly
-    )
+    (self.mode, self.isBusy) = (mode, isBusy)
+    (self.errorMessage, self.isReadOnly) = (errorMessage, isReadOnly)
   }
   /// The current goal reported by the host.
   public var goal: ComposerGoal? {
@@ -77,102 +76,84 @@ public struct GoalSheet {
 private final class GoalForm: NativeSlot {
   private var input: GoalSheet
   private var state: GoalSheetState { input.state }
-  private let objective: NativeValue<String>
-  private let budget: NativeValue<String>
-  private let heading = NativeSlot(frame: .zero)
-  private let objectiveField: ContentField
-  private let budgetField: ContentField
-  private let (details, buttons) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
+  private let (objective, budget): (NativeValue<String>, NativeValue<String>)
+  private let (heading, details, buttons) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private let (objectiveField, budgetField): (ContentField, ContentField)
   private let budgetRow: NativeView
-  init(_ next: GoalSheet, in context: NativeViewContext) {
+  init(_ next: GoalSheet, in ctx: NativeViewContext) {
     input = next
     objective = .local(next.state.goal?.objective ?? "")
     budget = .local(next.state.goal?.tokenBudget.map(String.init) ?? "")
-    let title: String
-    if case .command = next.state.mode { title = "Keep working until" } else { title = "Objective" }
-    objectiveField = ContentField(title, text: objective, lines: 2...6, in: context)
-    budgetField = ContentField("No limit", text: budget, in: context)
-    budgetRow = ContentPair(contentLabel("Token budget", font: context.font(.body)), budgetField)
+    let prompt = if case .command = next.state.mode { "Keep working until" } else { "Objective" }
+    objectiveField = ContentField(prompt, text: objective, lines: 2...6, in: ctx)
+    budgetField = ContentField("No limit", text: budget, in: ctx)
+    budgetRow = ContentPair(ctx.text("Token budget"), budgetField)
     super.init(frame: .zero)
     identify("goal-sheet")
     objectiveField.identifyEditor("goal-objective")
     budgetField.identifyEditor("goal-token-budget")
-    ComposerPlatform.setKeyboardType(budgetField, kind: .numberPad)
-    let fields = NativeStack(
-      spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.extraLarge),
-      views: [heading, objectiveField, budgetRow, details])
-    let page = NativeStack(spacing: Theme.Spacing.medium)
+    budgetField.setComposerKeyboard(url: false)
+    let pad = Gap.extraLarge
+    let fields = vCol(Gap.large, insets: .init(pad), [heading, objectiveField, budgetRow, details])
+    let page = vCol(Gap.medium)
     page.append(NativeScrollPane(content: fields), share: 1)
     page.append(
-      NativeStack(
-        insets: .init(
-          leading: Theme.Spacing.extraLarge, bottom: Theme.Spacing.extraLarge,
-          trailing: Theme.Spacing.extraLarge), views: [buttons]))
+      NativeStack(insets: .init(leading: pad, bottom: pad, trailing: pad), views: [buttons]))
     content = page
-    apply(next, in: context)
+    apply(next, in: ctx)
   }
-  func apply(_ next: GoalSheet, in context: NativeViewContext) {
+  func apply(_ next: GoalSheet, in ctx: NativeViewContext) {
     let old = state.goal
     input = next
-    if objective.value == old?.objective ?? "" { objective.value = state.goal?.objective ?? "" }
-    if budget.value == old?.tokenBudget.map(String.init) ?? "" {
-      budget.value = state.goal?.tokenBudget.map(String.init) ?? ""
-    }
-    let editable = !state.isReadOnly && context.isEnabled
+    let nextObj = state.goal?.objective ?? ""
+    let nextCap = state.goal?.tokenBudget.map(String.init) ?? ""
+    if objective.value == old?.objective ?? "" { objective.value = nextObj }
+    if budget.value == old?.tokenBudget.map(String.init) ?? "" { budget.value = nextCap }
+    let editable = !state.isReadOnly && ctx.isEnabled
     objectiveField.setEditable(editable)
     budgetField.setEditable(editable)
-    if case .managed = state.mode { budgetRow.isHidden = false } else { budgetRow.isHidden = true }
-    heading.content = contentLabel(title, font: context.font(.title3, weight: .semibold))
-    let status = NativeStack(spacing: Theme.Spacing.small)
+    budgetRow.isHidden = if case .managed = state.mode { false } else { true }
+    heading.content = ctx.text(title, style: .title3, weight: .semibold)
+    let status = vCol()
     if let goal = state.goal {
-      status.append(
-        ContentPair(
-          context.formDetail("Status"), contentLabel(goal.statusLabel, font: context.font(.body))))
+      status.append(ContentPair(ctx.formDetail("Status"), ctx.text(goal.statusLabel)))
       if case .managed = state.mode, !goal.usage.isEmpty {
-        status.append(
-          ContentPair(
-            context.formDetail("Used"), contentLabel(goal.usage, font: context.font(.body))))
+        status.append(ContentPair(ctx.formDetail("Used"), ctx.text(goal.usage)))
       }
     }
-    if let error = state.errorMessage {
-      status.append(
-        contentCaption(
-          error, symbol: "exclamationmark.triangle", in: context,
-          color: Theme.failure.resolve(in: context)))
+    if let err = state.errorMessage {
+      status.append(ctx.note(err, "exclamationmark.triangle", color: ctx.tint(Theme.failure)))
     }
     (details.content, details.isHidden) = (status, status.subviews.isEmpty)
-    buttons.content = controls(in: context)
+    buttons.content = controls(in: ctx)
   }
-  private func controls(in context: NativeViewContext) -> NativeView {
+  private func controls(in ctx: NativeViewContext) -> NativeView {
     let actions = input.actions
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
-    let values = context.setting(\.isEnabled, !state.isBusy && context.isEnabled)
+    let row = hRow(Gap.medium)
+    let values = ctx.setting(\.isEnabled, !state.isBusy && ctx.isEnabled)
     if let goal = state.goal, !state.isReadOnly {
-      if let clear = actions.clear {
-        row.append(ContentAction("Clear Goal", in: values, action: clear))
-      }
+      if let clear = actions.clear { row.append(values.actionButton("Clear Goal", action: clear)) }
       if let setActive = actions.setActive, goal.canPause || goal.canResume {
-        row.append(
-          ContentAction(goal.canPause ? "Pause" : "Resume", in: values) {
-            setActive(!goal.canPause)
-          })
+        let label = goal.canPause ? "Pause" : "Resume"
+        row.append(values.actionButton(label) { setActive(!goal.canPause) })
       }
     }
     row.appendSpace()
     if state.isBusy { row.append(inspectorSpinner(compact: true)) }
     let cancel = NativeButton("Cancel", role: .cancel, pressed: actions.dismiss)
-    cancel.isEnabled = context.isEnabled
+    cancel.isEnabled = ctx.isEnabled
     row.append(cancel)
     row.append(
-      ObservedContent({ [weak self] in self?.canSubmit ?? false }) { [weak self] enabled in
-        guard let self else { return nil }
-        let button = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
-          guard let self, canSubmit else { return }
-          input.actions.submit(objective.value, tokenBudget)
-        }
-        button.isEnabled = values.isEnabled && enabled
-        return button
-      })
+      observing(
+        { [weak self] in self?.canSubmit ?? false },
+        { [weak self] ok in
+          guard let self else { return nil }
+          let btn = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
+            if let self, canSubmit { input.actions.submit(objective.value, tokenBudget) }
+          }
+          btn.isEnabled = values.isEnabled && ok
+          return btn
+        }))
     return row
   }
   private var tokenBudget: UInt64? { UInt64(budget.value.trimmedSpaces.replacing(",", with: "")) }

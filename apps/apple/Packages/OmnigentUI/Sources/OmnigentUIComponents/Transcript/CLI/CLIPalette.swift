@@ -10,201 +10,116 @@ import OmnigentWorkspaceUI
 #else
   import UIKit
 #endif
-
-nonisolated struct TerminalScheme: Hashable, Sendable {
-  var background: SRGB
-  var foreground: SRGB
-  var dim: SRGB
-  var heading: SRGB
-  var emphasis: SRGB
-  var code: SRGB
-  var link: SRGB
-  var path: SRGB
-  var quote: SRGB
-  var strong: SRGB
-  var marker: SRGB
-  var failure: SRGB
-  init(
-    _ background: UInt32, _ foreground: UInt32, _ dim: UInt32, _ heading: UInt32,
-    _ emphasis: UInt32, _ code: UInt32, _ link: UInt32, _ path: UInt32, _ quote: UInt32,
-    _ strong: UInt32, _ marker: UInt32, _ failure: UInt32, isDisplayP3: Bool = false
-  ) {
-    func hex(_ value: UInt32) -> SRGB { SRGB(hex: value, isDisplayP3: isDisplayP3) }
-    (self.background, self.foreground, self.dim, self.heading) = (
-      hex(background), hex(foreground), hex(dim), hex(heading)
-    )
-    (self.emphasis, self.code, self.link, self.path) = (
-      hex(emphasis), hex(code), hex(link), hex(path)
-    )
-    (self.quote, self.strong, self.marker, self.failure) = (
-      hex(quote), hex(strong), hex(marker), hex(failure)
-    )
-  }
-  static func scheme(for theme: OmnigentTheme, dark: Bool) -> Self {
-    if theme.id == "custom" {
-      let palette = dark ? theme.dark : theme.light
-      let base = scheme(id: customBase(theme), dark: dark)
-      var scheme = base
-      scheme.background = palette.canvas.map(SRGB.init) ?? (dark ? base.background : .white)
-      scheme.emphasis = SRGB(palette.accent)
-      scheme.link = SRGB(palette.link)
-      return scheme
-    }
-    return scheme(id: theme.id, dark: dark)
-  }
-  private static func customBase(_ theme: OmnigentTheme) -> String {
-    OmnigentTheme.builtIn.first {
+private nonisolated enum TerminalScheme {
+  private static let table: [String: String] = [
+    "nord.1": "0E2A35869496616B6DEFB68EE590A8B3E1A792B3F473A6F2EDC4E5F5E3B5A5E0D5E5737F",
+    "nord.0": "ECEFF44C566A7B8394B4602FA3497A4E7A3A355E862F5F8F7D5F8E8A6A1E3A7C80BF616A",
+    "dracula.1": "282A36D7D8DC6272A4FFB86CFF79C650FA7BBE95F98BE9FDD6BCFAF1FA8C8BE9FDFF5555",
+    "dracula.0": "F7F5FD2A27346C664BA34D14A3144D14710A7C3AED036A96644AC9846E15036A96CB3A2A",
+    "github.1": "0D1117C9D1D98B949EFFA657D2A8FF7EE78758A6FF79C0FFD2A8FFE3B34139C5CFFF7B72",
+    "github.0": "F6F8FA1F232859636E9538008250DF1163290969DA0550AE6639BA7D4E001B7C83CF222E",
+    "catppuccin.1": "1E1E2EBAC2DE7F849CFAB387F5C2E7A6E3A189B4FA74C7ECB4BEFEF9E2AF94E2D5F38BA8",
+    "catppuccin.0": "EFF1F54C4F697C7F93FE640BEA76CB40A02B1E66F5209FB58839EFDF8E1D179299D20F39",
+    "gruvbox.1": "282828D5C4A1928374FE8019D3869BB8BB2683A59883A598D3869BFABD2F8EC07CFB4934",
+    "gruvbox.0": "FBF1C73C38367C6F64AF3A038F3F7179740E0766780766788F3F71B57614427B589D0006",
+    "solarized.1": "002B36839496586E75CB4B16D33682859900268BD2268BD26C71C4B589002AA198DC322F",
+    "solarized.0": "FDF6E3586E75839496CB4B16D33682859900268BD2268BD26C71C4B589002AA198DC322F",
+    "default.1": "0E0B19C4BFD36F6884F5A97FF07AB09EE6A872B7F58AB4F8C9A7F0F3E3B58FE3D6E65B77",
+    "default.0": "FFFFFF2B28386E6A7CB4501AC42C721E7A3A1967B51D5FA87A3FB07A5A000F7C74C8324C",
+  ]
+  static func colors(for theme: OmnigentTheme, dark: Bool) -> [SRGB] {
+    let hit = OmnigentTheme.builtIn.first {
       $0.dark.link == theme.dark.link && $0.light.link == theme.light.link
-    }?.id ?? OmnigentTheme.omni.id
-  }
-  // swiftlint:disable:next function_body_length cyclomatic_complexity
-  private static func scheme(id: String, dark: Bool) -> Self {
-    switch (id, dark) {
-    case ("nord", true):
-      Self(
-        0x0E2A35, 0x869496, 0x616B6D, 0xEFB68E, 0xE590A8, 0xB3E1A7, 0x92B3F4, 0x73A6F2, 0xEDC4E5,
-        0xF5E3B5, 0xA5E0D5, 0xE5737F, isDisplayP3: true)
-    case ("nord", false):
-      Self(
-        0xECEFF4, 0x4C566A, 0x7B8394, 0xB4602F, 0xA3497A, 0x4E7A3A, 0x355E86, 0x2F5F8F, 0x7D5F8E,
-        0x8A6A1E, 0x3A7C80, 0xBF616A)
-    case ("dracula", true):
-      Self(
-        0x282A36, 0xD7D8DC, 0x6272A4, 0xFFB86C, 0xFF79C6, 0x50FA7B, 0xBE95F9, 0x8BE9FD, 0xD6BCFA,
-        0xF1FA8C, 0x8BE9FD, 0xFF5555)
-    case ("dracula", false):
-      Self(
-        0xF7F5FD, 0x2A2734, 0x6C664B, 0xA34D14, 0xA3144D, 0x14710A, 0x7C3AED, 0x036A96, 0x644AC9,
-        0x846E15, 0x036A96, 0xCB3A2A)
-    case ("github", true):
-      Self(
-        0x0D1117, 0xC9D1D9, 0x8B949E, 0xFFA657, 0xD2A8FF, 0x7EE787, 0x58A6FF, 0x79C0FF, 0xD2A8FF,
-        0xE3B341, 0x39C5CF, 0xFF7B72)
-    case ("github", false):
-      Self(
-        0xF6F8FA, 0x1F2328, 0x59636E, 0x953800, 0x8250DF, 0x116329, 0x0969DA, 0x0550AE, 0x6639BA,
-        0x7D4E00, 0x1B7C83, 0xCF222E)
-    case ("catppuccin", true):
-      Self(
-        0x1E1E2E, 0xBAC2DE, 0x7F849C, 0xFAB387, 0xF5C2E7, 0xA6E3A1, 0x89B4FA, 0x74C7EC, 0xB4BEFE,
-        0xF9E2AF, 0x94E2D5, 0xF38BA8)
-    case ("catppuccin", false):
-      Self(
-        0xEFF1F5, 0x4C4F69, 0x7C7F93, 0xFE640B, 0xEA76CB, 0x40A02B, 0x1E66F5, 0x209FB5, 0x8839EF,
-        0xDF8E1D, 0x179299, 0xD20F39)
-    case ("gruvbox", true):
-      Self(
-        0x282828, 0xD5C4A1, 0x928374, 0xFE8019, 0xD3869B, 0xB8BB26, 0x83A598, 0x83A598, 0xD3869B,
-        0xFABD2F, 0x8EC07C, 0xFB4934)
-    case ("gruvbox", false):
-      Self(
-        0xFBF1C7, 0x3C3836, 0x7C6F64, 0xAF3A03, 0x8F3F71, 0x79740E, 0x076678, 0x076678, 0x8F3F71,
-        0xB57614, 0x427B58, 0x9D0006)
-    case ("solarized", true):
-      Self(
-        0x002B36, 0x839496, 0x586E75, 0xCB4B16, 0xD33682, 0x859900, 0x268BD2, 0x268BD2, 0x6C71C4,
-        0xB58900, 0x2AA198, 0xDC322F)
-    case ("solarized", false):
-      Self(
-        0xFDF6E3, 0x586E75, 0x839496, 0xCB4B16, 0xD33682, 0x859900, 0x268BD2, 0x268BD2, 0x6C71C4,
-        0xB58900, 0x2AA198, 0xDC322F)
-    case (_, true):
-      Self(
-        0x0E0B19, 0xC4BFD3, 0x6F6884, 0xF5A97F, 0xF07AB0, 0x9EE6A8, 0x72B7F5, 0x8AB4F8, 0xC9A7F0,
-        0xF3E3B5, 0x8FE3D6, 0xE65B77)
-    case (_, false):
-      Self(
-        0xFFFFFF, 0x2B2838, 0x6E6A7C, 0xB4501A, 0xC42C72, 0x1E7A3A, 0x1967B5, 0x1D5FA8, 0x7A3FB0,
-        0x7A5A00, 0x0F7C74, 0xC8324C)
     }
+    let baseID = theme.id == "custom" ? (hit?.id ?? OmnigentTheme.omni.id) : theme.id
+    let raw = table[baseID + (dark ? ".1" : ".0")] ?? table["default" + (dark ? ".1" : ".0")] ?? ""
+    var (colors, idx) = ([] as [SRGB], raw.startIndex)
+    while let next = raw.index(idx, offsetBy: 6, limitedBy: raw.endIndex) {
+      colors.append(
+        SRGB(hex: UInt32(raw[idx..<next], radix: 16) ?? 0, isDisplayP3: baseID == "nord" && dark))
+      idx = next
+    }
+    if theme.id == "custom" {
+      let pal = dark ? theme.dark : theme.light
+      colors[0] = pal.canvas.map(SRGB.init) ?? (dark ? colors[0] : .white)
+      (colors[4], colors[6]) = (SRGB(pal.accent), SRGB(pal.link))
+    }
+    return colors
   }
 }
-
 /// Color palette for the CLI transcript appearance.
 nonisolated public struct CLIPalette: Hashable, Sendable {
-  var canvas: SRGB
-  var band: SRGB
-  var composerBand: SRGB
-  var body: SRGB
-  var userText: SRGB
-  var prompt: SRGB
-  var bullet: SRGB
-  var heading: SRGB
-  var bold: SRGB
-  var italic: SRGB
-  var code: SRGB
-  var link: SRGB
-  var path: SRGB
-  var quote: SRGB
-  var strong: SRGB
-  var marker: SRGB
-  var rule: SRGB
-  var dim: SRGB
-  var placeholder: SRGB
-  var failure: SRGB
-  var added: SRGB
-  var needsYou: SRGB
-  var selection: SRGB
+  var canvas, band, composerBand, body, userText, prompt, bullet, heading: SRGB
+  var bold, italic, code, link, path, quote, strong, marker: SRGB
+  var rule, dim, placeholder, failure, added, needsYou, selection: SRGB
+  static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
   static func textMinimum(increased: Bool) -> Double { increased ? 7 : 4.5 }
   static func bodyMinimum(increased: Bool) -> Double { increased ? 8.5 : 5.5 }
   init(theme: OmnigentTheme, dark: Bool, increasedContrast: Bool) {
-    let scheme = TerminalScheme.scheme(for: theme, dark: dark)
-    let text = Self.textMinimum(increased: increasedContrast)
-    let graphic = increasedContrast ? 4.5 : 3
-    let isDark = scheme.background.isDark
-    let lift: SRGB = isDark ? .white : .black
-    let canvas = Self.withHeadroom(
-      scheme.background, toward: isDark ? .black : .white, text: lift,
-      minimum: Self.bodyMinimum(increased: increasedContrast) + 1.5)
-    let band = Self.band(
-      canvas, lift: lift, amount: isDark ? (increasedContrast ? 0.22 : 0.15) : 0.07, text: text)
-    let composerBand = Self.band(
-      canvas, lift: lift, amount: isDark ? (increasedContrast ? 0.18 : 0.11) : 0.05, text: text)
-    func onCanvas(_ color: SRGB, _ minimum: Double) -> SRGB {
-      color.ensuringContrast(minimum, against: [canvas])
+    let raw = TerminalScheme.colors(for: theme, dark: dark)
+    let (inc, isDark) = (increasedContrast, raw[0].isDark)
+    let (text, minBody) = (Self.textMinimum(increased: inc), Self.bodyMinimum(increased: inc))
+    let (graphic, lift): (Double, SRGB) = (inc ? 4.5 : 3.0, isDark ? .white : .black)
+    let base = Self.withHeadroom(
+      raw[0], toward: isDark ? .black : .white, text: lift, minimum: minBody + 1.5)
+    let band = Self.band(base, lift: lift, amount: isDark ? (inc ? 0.22 : 0.15) : 0.07, text: text)
+    let compBand = Self.band(
+      base, lift: lift, amount: isDark ? (inc ? 0.18 : 0.11) : 0.05, text: text)
+    let bands = [band, compBand]
+    func put(_ idx: Int, _ min: Double = text, on bgs: [SRGB] = [base]) -> SRGB {
+      raw[idx].ensuringContrast(min, against: bgs)
     }
-    (self.canvas, self.band, self.composerBand) = (canvas, band, composerBand)
-    body = onCanvas(scheme.foreground, Self.bodyMinimum(increased: increasedContrast))
-    userText = scheme.foreground.ensuringContrast(text, against: [band, composerBand])
-    prompt = scheme.dim.ensuringContrast(graphic, against: [band, composerBand])
-    (bullet, marker) = (onCanvas(scheme.dim, graphic), onCanvas(scheme.marker, graphic))
-    (heading, bold, italic) = (
-      onCanvas(scheme.heading, text), onCanvas(scheme.emphasis, text),
-      onCanvas(scheme.emphasis, text)
+    (canvas, self.band, composerBand, body) = (base, band, compBand, put(1, minBody))
+    (userText, prompt) = (put(1, on: bands), put(2, graphic, on: bands))
+    (bullet, marker, heading, bold) = (put(2, graphic), put(10, graphic), put(3), put(4))
+    (italic, code, link, path, quote) = (put(4), put(5), put(6), put(7), put(8))
+    (strong, dim, failure) = (put(9), put(2), put(11))
+    (rule, placeholder) = (base.mixed(with: raw[1], by: inc ? 0.45 : 0.16), put(2, on: [compBand]))
+    let diff = SRGB(dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light)
+    let brand = SRGB((dark ? theme.dark : theme.light).brandAccent)
+    (added, needsYou, selection) = (
+      diff.ensuringContrast(text, against: [base]), brand.ensuringContrast(text, against: [base]),
+      raw[6].mixed(with: base, by: 0.6)
     )
-    (code, link, path, quote) = (
-      onCanvas(scheme.code, text), onCanvas(scheme.link, text), onCanvas(scheme.path, text),
-      onCanvas(scheme.quote, text)
-    )
-    (strong, dim, failure) = (
-      onCanvas(scheme.strong, text), onCanvas(scheme.dim, text), onCanvas(scheme.failure, text)
-    )
-    rule = canvas.mixed(with: scheme.foreground, by: increasedContrast ? 0.45 : 0.16)
-    placeholder = scheme.dim.ensuringContrast(text, against: [composerBand])
-    added = onCanvas(SRGB(dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light), text)
-    needsYou = onCanvas(SRGB((dark ? theme.dark : theme.light).brandAccent), text)
-    selection = scheme.link.mixed(with: canvas, by: 0.6)
   }
-  static func withHeadroom(_ background: SRGB, toward away: SRGB, text: SRGB, minimum: Double)
-    -> SRGB
-  {
-    var color = background
-    var step = 0
-    while SRGB.contrast(text, color) < minimum, step < 50 {
-      color = color.mixed(with: away, by: 0.05)
-      step += 1
+  static func withHeadroom(_ base: SRGB, toward away: SRGB, text: SRGB, minimum: Double) -> SRGB {
+    var (col, step) = (base, 0)
+    while SRGB.contrast(text, col) < minimum, step < 50 {
+      (col, step) = (col.mixed(with: away, by: 0.05), step + 1)
     }
-    return color
+    return col
   }
   static func band(_ canvas: SRGB, lift: SRGB, amount: Double, text: Double) -> SRGB {
-    var amount = amount
-    var band = canvas.mixed(with: lift, by: amount)
+    var (amt, band) = (amount, canvas.mixed(with: lift, by: amount))
     let strongest: SRGB = lift == .white ? .white : .black
-    while SRGB.contrast(strongest, band) < text + 0.5, amount > 0.02 {
-      amount -= 0.02
-      band = canvas.mixed(with: lift, by: amount)
+    while SRGB.contrast(strongest, band) < text + 0.5, amt > 0.02 {
+      (amt, band) = (amt - 0.02, canvas.mixed(with: lift, by: amt - 0.02))
     }
     return band
+  }
+  func canvasTheme(_ theme: OmnigentTheme, dark: Bool) -> OmnigentTheme {
+    var copy = theme
+    let path = dark ? \OmnigentTheme.dark : \OmnigentTheme.light
+    (copy[keyPath: path].canvas, copy[keyPath: path].canvasGlow) = (canvas.color, false)
+    return copy
+  }
+  private struct CacheKey: Hashable {
+    let theme: OmnigentTheme
+    let dark, increased: Bool
+  }
+  @MainActor private static var palettes: [CacheKey: Self] = [:]
+  @MainActor private static var themes: [CacheKey: OmnigentTheme] = [:]
+  @MainActor fileprivate static func apply(to ctx: inout TabCtx) {
+    let (theme, dark) = (ctx.omnigentTheme, ctx.isDark)
+    let key = CacheKey(theme: theme, dark: dark, increased: ctx.colorSchemeContrast == .increased)
+    let pal = palettes[key] ?? Self(theme: theme, dark: dark, increasedContrast: key.increased)
+    (palettes[key], ctx.cliPalette) = (pal, pal)
+    let tKey = CacheKey(theme: theme, dark: dark, increased: false)
+    let made =
+      themes[tKey].flatMap {
+        $0.palette(for: dark ? .dark : .light).canvas == pal.canvas.color ? $0 : nil
+      } ?? pal.canvasTheme(theme, dark: dark)
+    (themes[tKey], ctx.omnigentTheme) = (made, made)
   }
 }
 extension NativeViewContext {
@@ -213,65 +128,19 @@ extension NativeViewContext {
     get { self[CLIKey.self] }
     set { self[CLIKey.self] = newValue }
   }
-  mutating func applyCLIPalette() {
-    cliPalette = CLIPaletteCache.palette(
-      theme: omnigentTheme, dark: isDark, increasedContrast: colorSchemeContrast == .increased)
-    omnigentTheme = CLIPaletteCache.canvasTheme(omnigentTheme, palette: cliPalette, dark: isDark)
-  }
-}
-@MainActor enum CLIPaletteCache {
-  private struct Key: Hashable {
-    let theme: OmnigentTheme
-    let dark: Bool
-    let increasedContrast: Bool
-  }
-  private static var palettes: [Key: CLIPalette] = [:]
-  private static var themes: [Key: OmnigentTheme] = [:]
-  static func palette(theme: OmnigentTheme, dark: Bool, increasedContrast: Bool) -> CLIPalette {
-    let key = Key(theme: theme, dark: dark, increasedContrast: increasedContrast)
-    if let cached = palettes[key] { return cached }
-    let palette = CLIPalette(theme: theme, dark: dark, increasedContrast: increasedContrast)
-    palettes[key] = palette
-    return palette
-  }
-  static func canvasTheme(_ theme: OmnigentTheme, palette: CLIPalette, dark: Bool) -> OmnigentTheme
-  {
-    let key = Key(theme: theme, dark: dark, increasedContrast: false)
-    if let cached = themes[key],
-      cached.palette(for: dark ? .dark : .light).canvas == palette.canvas.color
-    {
-      return cached
-    }
-    let canvasTheme = palette.canvasTheme(theme, dark: dark)
-    themes[key] = canvasTheme
-    return canvasTheme
-  }
-}
-extension CLIPalette {
-  func canvasTheme(_ theme: OmnigentTheme, dark: Bool) -> OmnigentTheme {
-    var copy = theme
-    let keyPath = dark ? \OmnigentTheme.dark : \OmnigentTheme.light
-    copy[keyPath: keyPath].canvas = canvas.color
-    copy[keyPath: keyPath].canvasGlow = false
-    return copy
+  mutating func applyCLIPalette() { CLIPalette.apply(to: &self) }
+  func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
+    .monospaced(size: CLIFontSize(self).points, weight: weight)
   }
 }
 nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
-  var red: Double
-  var green: Double
-  var blue: Double
-  private var displayP3: Double = 0
-  var isDisplayP3: Bool {
-    get { displayP3 != 0 }
-    set { displayP3 = newValue ? 1 : 0 }
-  }
-  static let white = Self(red: 1, green: 1, blue: 1)
-  static let black = Self(red: 0, green: 0, blue: 0)
+  var red, green, blue: Double
+  var isDisplayP3 = false
+  static let (white, black) = (Self(red: 1, green: 1, blue: 1), Self(red: 0, green: 0, blue: 0))
   init(red: Double, green: Double, blue: Double, isDisplayP3: Bool = false) {
-    self.red = min(max(red, 0), 1)
-    self.green = min(max(green, 0), 1)
-    self.blue = min(max(blue, 0), 1)
-    self.isDisplayP3 = isDisplayP3
+    (self.red, self.green, self.blue, self.isDisplayP3) = (
+      min(max(red, 0), 1), min(max(green, 0), 1), min(max(blue, 0), 1), isDisplayP3
+    )
   }
   init(hex: UInt32, isDisplayP3: Bool = false) {
     self.init(
@@ -279,47 +148,48 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
       blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
   }
   init(_ color: NativeColor) {
-    let resolved = color.components
-    self.init(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
+    let parts = color.components
+    self.init(red: Double(parts.red), green: Double(parts.green), blue: Double(parts.blue))
   }
   var color: NativeColor {
-    if isDisplayP3 { return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
-    return NativeColor(red: red, green: green, blue: blue, alpha: 1)
+    isDisplayP3
+      ? NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
+      : NativeColor(red: red, green: green, blue: blue, alpha: 1)
+  }
+  var platformColor: PlatformColor {
+    if isDisplayP3 { return PlatformColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
+    #if os(macOS)
+      return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+    #else
+      return UIColor(red: red, green: green, blue: blue, alpha: 1)
+    #endif
   }
   var description: String {
-    let channels = [red, green, blue].map { Int(($0 * 255).rounded()) }
-    return "#"
-      + channels.map { value in
-        let digits = String(value, radix: 16)
-        return digits.count == 1 ? "0" + digits : digits
+    "#"
+      + [red, green, blue].map {
+        let hex = String(Int(($0 * 255).rounded()), radix: 16)
+        return hex.count == 1 ? "0" + hex : hex
       }.joined()
   }
   var luminance: Double {
-    func linear(_ channel: Double) -> Double {
-      channel <= 0.040_45 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-    }
-    if isDisplayP3 { return 0.2290 * linear(red) + 0.6917 * linear(green) + 0.0793 * linear(blue) }
-    return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    let lin: (Double) -> Double = { $0 <= 0.040_45 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+    let (redW, greenW, blueW) = isDisplayP3 ? (0.2290, 0.6917, 0.0793) : (0.2126, 0.7152, 0.0722)
+    return redW * lin(red) + greenW * lin(green) + blueW * lin(blue)
   }
   var isDark: Bool { luminance < 0.18 }
-  static func contrast(_ first: Self, _ second: Self) -> Double {
-    let lighter = max(first.luminance, second.luminance)
-    let darker = min(first.luminance, second.luminance)
-    return (lighter + 0.05) / (darker + 0.05)
+  static func contrast(_ lhs: Self, _ rhs: Self) -> Double {
+    (max(lhs.luminance, rhs.luminance) + 0.05) / (min(lhs.luminance, rhs.luminance) + 0.05)
   }
   func mixed(with other: Self, by amount: Double) -> Self {
-    let weight = min(max(amount, 0), 1)
+    let wgt = min(max(amount, 0), 1)
     return Self(
-      red: red + (other.red - red) * weight, green: green + (other.green - green) * weight,
-      blue: blue + (other.blue - blue) * weight, isDisplayP3: isDisplayP3)
+      red: red + (other.red - red) * wgt, green: green + (other.green - green) * wgt,
+      blue: blue + (other.blue - blue) * wgt, isDisplayP3: isDisplayP3)
   }
-  func ensuringContrast(_ minimum: Double, against backgrounds: [Self]) -> Self {
-    func passes(_ color: Self) -> Bool {
-      backgrounds.allSatisfy { Self.contrast(color, $0) >= minimum }
-    }
+  func ensuringContrast(_ minimum: Double, against bgs: [Self]) -> Self {
+    func passes(_ col: Self) -> Bool { bgs.allSatisfy { Self.contrast(col, $0) >= minimum } }
     guard !passes(self) else { return self }
-    let brightest = backgrounds.map(\.luminance).max() ?? 0
-    let preferred: Self = brightest < 0.18 ? .white : .black
+    let preferred: Self = (bgs.map(\.luminance).max() ?? 0) < 0.18 ? .white : .black
     for target in [preferred, preferred == .white ? Self.black : .white] {
       var step = 0.02
       while step <= 1 {
@@ -331,16 +201,10 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
     return preferred
   }
 }
-extension CLIPalette {
-  static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
-}
 struct CLIFontSize {
   let points: CGFloat
-  init(_ context: NativeViewContext) {
-    points = context.transcriptAppearance.fontSize * context.bodyScale
-  }
-  nonisolated static let lineSpacingRatio: CGFloat = 0.22
-  nonisolated static let characterRatio: CGFloat = 0.602
+  init(_ ctx: TabCtx) { points = ctx.transcriptAppearance.fontSize * ctx.bodyScale }
+  nonisolated static let (lineSpacingRatio, characterRatio) = (CGFloat(0.22), CGFloat(0.602))
   nonisolated static let lineHeightRatio: CGFloat = 1.22
   var character: CGFloat { points * Self.characterRatio }
   var lineSpacing: CGFloat { points * Self.lineSpacingRatio }
@@ -349,34 +213,26 @@ struct CLIFontSize {
   var blankLine: CGFloat { line + lineSpacing }
 }
 struct TranscriptColumnInsets {
-  let leading: CGFloat
-  let trailing: CGFloat
+  let leading, trailing: CGFloat
   init(layoutWidth: LayoutWidth, hasHinge: Bool, cliPoints: CGFloat? = nil) {
-    let gutter: CGFloat
-    if let cliPoints {
-      gutter = CLIMetrics.gutter(points: cliPoints, layoutWidth: layoutWidth)
-      leading = gutter + (layoutWidth == .regular ? TurnRail.restingEdge : 0)
-    } else {
-      gutter = Theme.Spacing.chatGutter(layoutWidth, hasHinge: hasHinge)
-      leading = gutter
-    }
-    trailing = hasHinge ? Theme.Spacing.small : gutter
+    let gutter =
+      cliPoints.map { CLIMetrics.gutter(points: $0, layoutWidth: layoutWidth) }
+      ?? Gap.chatGutter(layoutWidth, hasHinge: hasHinge)
+    leading = gutter + (cliPoints != nil && layoutWidth == .regular ? TurnRail.restingEdge : 0)
+    trailing = hasHinge ? Gap.small : gutter
   }
 }
 nonisolated enum CLIMetrics {
   @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
     let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
-    return max(layoutWidth == .compact ? compactGutter : gutter, markers + Theme.Spacing.extraSmall)
+    return max(layoutWidth == .compact ? compactGutter : gutter, markers + Gap.extraSmall)
   }
-  static let gutter: CGFloat = 16
-  static let compactGutter: CGFloat = 10
-  static let blockGap: CGFloat = 14
-  static let bandPadding: CGFloat = 14
+  static let (gutter, compactGutter): (CGFloat, CGFloat) = (16, 10)
+  static let (blockGap, bandPadding): (CGFloat, CGFloat) = (14, 14)
   static let markerColumns = 2
 }
 struct TranscriptTableCLIColumn: Equatable {
-  let leading: CGFloat
-  let width: CGFloat
+  let leading, width: CGFloat
   init(
     rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat, scale: CGFloat,
     snap: CGFloat? = nil, contentCeiling: CGFloat? = nil, hasHinge: Bool = false
@@ -394,43 +250,34 @@ struct TranscriptTableCLIColumn: Equatable {
         placed = content
       }
     }
-    let padded = placed + sides.leading + sides.trailing
-    let origin = max(0, (rowWidth - padded) / 2) + sides.leading
+    let origin = max(0, (rowWidth - (placed + sides.leading + sides.trailing)) / 2) + sides.leading
     let scale = max(1, scale)
-    leading = (origin * scale).rounded() / scale
-    width = content
+    (leading, width) = ((origin * scale).rounded() / scale, content)
   }
 }
 nonisolated struct CLITextStyle: Hashable, Sendable {
-  var points: CGFloat
-  var scale: CGFloat
+  var points, scale: CGFloat
   var palette: CLIPalette
   var promptCommands: [SlashCommand] = []
   var commandTint: SRGB?
   var metrics: CLITextMetrics { CLITextMetrics(points: points, scale: scale) }
 }
 extension CLITextStyle {
-  init(resolved values: NativeViewContext, points: CGFloat) {
-    let accent = values.controlAccent.resolved(in: values).components
+  @MainActor init(resolved values: TabCtx, points: CGFloat) {
+    let tint = values.controlAccent.resolved(in: values).components
     self.init(
       points: points, scale: max(1, values.displayScale), palette: values.cliPalette,
       promptCommands: values.promptCommands,
-      commandTint: SRGB(
-        red: Double(accent.red), green: Double(accent.green), blue: Double(accent.blue)))
+      commandTint: SRGB(red: Double(tint.red), green: Double(tint.green), blue: Double(tint.blue)))
   }
 }
 nonisolated struct CLITextMetrics: Equatable, Sendable {
-  let points: CGFloat
-  let scale: CGFloat
-  let lineHeight: CGFloat
-  let textKitLineHeight: CGFloat
+  let points, scale, lineHeight, textKitLineHeight: CGFloat
   init(points: CGFloat, scale: CGFloat) {
-    self.points = points
-    self.scale = max(scale, 1)
     let font = PlatformFont.monospacedSystemFont(ofSize: points, weight: .regular)
-    let ascent = font.ascender.rounded()
-    lineHeight = ascent + (-font.descender).rounded(.up)
-    textKitLineHeight = ascent + (-font.descender).rounded()
+    let (asc, desc) = (font.ascender.rounded(), -font.descender)
+    (self.points, self.scale) = (points, max(scale, 1))
+    (lineHeight, textKitLineHeight) = (asc + desc.rounded(.up), asc + desc.rounded())
   }
   var character: CGFloat { points * CLIFontSize.characterRatio }
   var lineSpacing: CGFloat { points * CLIFontSize.lineSpacingRatio }
@@ -442,40 +289,23 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
   func ceiled(_ value: CGFloat) -> CGFloat { (value * scale - 0.001).rounded(.up) / scale }
   func rounded(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
   func textHeight(lines: Int) -> CGFloat {
-    let count = CGFloat(max(1, lines))
-    return ceiled(count * lineHeight + (count - 1) * lineSpacing)
+    ceiled(CGFloat(max(1, lines)) * lineHeight + CGFloat(max(0, lines - 1)) * lineSpacing)
   }
   func font(weight: PlatformFont.Weight = .regular, italic: Bool = false) -> PlatformFont {
     let base = PlatformFont.monospacedSystemFont(ofSize: points, weight: weight)
     return italic ? MessageTextPlatform.italic(base) : base
   }
 }
-nonisolated extension SRGB {
-  var platformColor: PlatformColor {
-    if isDisplayP3 { return PlatformColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
-    #if os(macOS)
-      return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
-    #else
-      return UIColor(red: red, green: green, blue: blue, alpha: 1)
-    #endif
-  }
-}
 nonisolated enum SourceTint: UInt8, Hashable, Sendable {
-  case none
-  case heading
-  case bold
-  case italic
-  case code
-  case link
-  case fence
-  func color(in palette: CLIPalette) -> SRGB? {
+  case none, heading, bold, italic, code, link, fence
+  func color(in pal: CLIPalette) -> SRGB? {
     switch self {
     case .none: nil
-    case .heading: palette.heading
-    case .bold: palette.bold
-    case .italic: palette.italic
-    case .code, .fence: palette.code
-    case .link: palette.link
+    case .heading: pal.heading
+    case .bold: pal.bold
+    case .italic: pal.italic
+    case .code, .fence: pal.code
+    case .link: pal.link
     }
   }
 }
@@ -485,214 +315,168 @@ nonisolated enum SourceTinting {
     var tint: SourceTint
     var link: URL?
   }
+  @MainActor private static var memo = BoundedCache<String, [Span]>(limit: 512)
+  @MainActor static func cached(_ str: String) -> [Span] { memo.value(for: str) { spans(in: str) } }
   static func spans(in text: String) -> [Span] {
-    guard !text.isEmpty else { return [] }
-    return spans(in: MarkdownStream<Span>.topLevelBlocks(text), source: text[...], base: 0)
+    text.isEmpty
+      ? [] : spans(in: MarkdownStream<Span>.topLevelBlocks(text), source: text[...], base: 0)
   }
+  private static let markupTints: [ObjectIdentifier: SourceTint] = [
+    ObjectIdentifier(Heading.self): .heading, ObjectIdentifier(Strong.self): .bold,
+    ObjectIdentifier(Emphasis.self): .italic, ObjectIdentifier(InlineCode.self): .code,
+    ObjectIdentifier(Markdown.Link.self): .link, ObjectIdentifier(CodeBlock.self): .fence,
+  ]
   static func spans(in blocks: [any Markup], source: Substring, base: Int) -> [Span] {
-    let lineStarts = lineStartOffsets(source)
-    let end = base + source.utf8.count
+    let (lineStarts, end) = (lineStartOffsets(source), base + source.utf8.count)
     var spans: [Span] = []
-    func offset(_ location: SourceLocation) -> Int? {
-      guard location.line >= 1, location.line <= lineStarts.count else { return nil }
-      return base + lineStarts[location.line - 1] + location.column - 1
+    func offset(_ loc: SourceLocation) -> Int? {
+      loc.line >= 1 && loc.line <= lineStarts.count
+        ? base + lineStarts[loc.line - 1] + loc.column - 1 : nil
     }
     func visit(_ markup: any Markup) {
-      if let tint = tint(for: markup), let range = markup.range,
-        let lower = offset(range.lowerBound), let upper = offset(range.upperBound), lower < upper
+      if let tint = markupTints[ObjectIdentifier(type(of: markup))], let range = markup.range,
+        let low = offset(range.lowerBound), let high = offset(range.upperBound), low < high
       {
         let link = MarkdownParser.safeURL((markup as? Markdown.Link)?.destination)
-        spans.append(Span(range: lower..<min(upper, end), tint: tint, link: link))
+        spans.append(Span(range: low..<min(high, end), tint: tint, link: link))
       }
       for child in markup.children { visit(child) }
     }
-    blocks.forEach(visit)
+    for block in blocks { visit(block) }
     return spans
   }
-  private static func tint(for markup: any Markup) -> SourceTint? {
-    switch markup {
-    case is Heading: .heading
-    case is Strong: .bold
-    case is Emphasis: .italic
-    case is InlineCode: .code
-    case is Markdown.Link: .link
-    case is CodeBlock: .fence
-    default: nil
-    }
-  }
   static func lineStartOffsets(_ text: Substring) -> [Int] {
-    var starts = [0]
-    var offset = 0
+    var (starts, offset) = ([0], 0)
     for byte in text.utf8 {
       offset += 1
       if byte == UInt8(ascii: "\n") { starts.append(offset) }
     }
     return starts
   }
-  static func forEachRun(
-    _ text: String, spans: [Span], visit: (Substring, SourceTint, URL?) -> Void
-  ) {
-    let utf8 = text.utf8
-    var tints = [SourceTint](repeating: .none, count: utf8.count)
-    var links = SourceLinks(text)
+  static func forEachRun(_ txt: String, spans: [Span], visit: (Substring, SourceTint, URL?) -> Void)
+  {
+    let utf8 = txt.utf8
+    var (tints, links) = ([SourceTint](repeating: .none, count: utf8.count), SourceLinks(txt))
     for span in spans {
-      for index in span.range where index < tints.count { tints[index] = span.tint }
+      for idx in span.range where idx < tints.count { tints[idx] = span.tint }
       if let link = span.link { links.claim(span.range, for: link) }
     }
-    var start = 0
-    var startIndex = utf8.startIndex
+    var (start, startIndex) = (0, utf8.startIndex)
     while start < tints.count {
       var end = start + 1
       while end < tints.count, tints[end] == tints[start], links.isSame(end, start) { end += 1 }
       let endIndex = utf8.index(startIndex, offsetBy: end - start)
-      visit(text[startIndex..<endIndex], tints[start], links.url(at: start))
+      visit(txt[startIndex..<endIndex], tints[start], links.url(at: start))
       (start, startIndex) = (end, endIndex)
     }
   }
-  static func attributed(_ text: String, spans: [Span], palette: CLIPalette, cursor: Bool)
+  static func attributed(_ txt: String, spans: [Span], palette pal: CLIPalette, cursor: Bool)
     -> AttributedString
   {
-    var result = AttributedString()
-    forEachRun(text, spans: spans) { slice, tint, link in
+    var res = AttributedString()
+    forEachRun(txt, spans: spans) { slice, tint, link in
       var piece = AttributedString(String(slice))
-      if let color = tint.color(in: palette) { piece.foregroundColor = color.color }
-      if let link {
-        piece.link = link
-        if tint == .none { piece.foregroundColor = palette.link.color }
-        piece.underlineStyle = .single
-      } else if tint == .link {
-        piece.underlineStyle = .single
+      if let col = tint.color(in: pal) ?? (link != nil ? pal.link : nil) {
+        piece.foregroundColor = col.color
       }
-      result.append(piece)
+      if let link { piece.link = link }
+      if link != nil || tint == .link { piece.underlineStyle = .single }
+      res.append(piece)
     }
-    if cursor { result.append(CLICursor.attributed(palette)) }
-    return result
+    if cursor {
+      var block = AttributedString(CLICursor.glyph)
+      block.foregroundColor = pal.body.color.applyingOpacity(0.75)
+      res.append(block)
+    }
+    return res
   }
 }
-nonisolated struct SourceLinks {
+private nonisolated struct SourceLinks {
   private var urls: [URL] = []
-  private var owners: [Int32] = []
+  private var own: [Int32] = []
   private let count: Int
   init(_ text: String) {
     let utf8 = text.utf8
     count = utf8.count
-    var offset = 0
-    var index = utf8.startIndex
-    for address in MarkdownAutolink.addresses(in: text) {
-      offset += utf8.distance(from: index, to: address.range.lowerBound)
-      let length = utf8.distance(from: address.range.lowerBound, to: address.range.upperBound)
-      claim(offset..<offset + length, for: address.url)
-      offset += length
-      index = address.range.upperBound
+    var (offset, index) = (0, utf8.startIndex)
+    for addr in MarkdownAutolink.addresses(in: text) {
+      offset += utf8.distance(from: index, to: addr.range.lowerBound)
+      let len = utf8.distance(from: addr.range.lowerBound, to: addr.range.upperBound)
+      claim(offset..<(offset + len), for: addr.url)
+      (offset, index) = (offset + len, addr.range.upperBound)
     }
   }
   mutating func claim(_ range: Range<Int>, for url: URL) {
-    if owners.isEmpty { owners = [Int32](repeating: -1, count: count) }
+    if own.isEmpty { own = [Int32](repeating: -1, count: count) }
     urls.append(url)
-    for index in range where index < count { owners[index] = Int32(urls.count - 1) }
+    for idx in range where idx < count { own[idx] = Int32(urls.count - 1) }
   }
-  func url(at index: Int) -> URL? {
-    guard !owners.isEmpty, owners[index] >= 0 else { return nil }
-    return urls[Int(owners[index])]
-  }
-  func isSame(_ index: Int, _ other: Int) -> Bool {
-    owners.isEmpty || owners[index] == owners[other]
-  }
+  func url(at idx: Int) -> URL? { !own.isEmpty && own[idx] >= 0 ? urls[Int(own[idx])] : nil }
+  func isSame(_ lhs: Int, _ rhs: Int) -> Bool { own.isEmpty || own[lhs] == own[rhs] }
 }
-@MainActor final class SourceTintCache {
-  static let shared = SourceTintCache(limit: 512)
-  private var entries: BoundedCache<String, [SourceTinting.Span]>
-  init(limit: Int) { entries = BoundedCache(limit: limit) }
-  func spans(for text: String) -> [SourceTinting.Span] {
-    entries.value(for: text) { SourceTinting.spans(in: text) }
-  }
-}
-nonisolated enum CLICursor {
-  static let glyph = "\u{2588}"
-  static func attributed(_ palette: CLIPalette) -> AttributedString {
-    var cursor = AttributedString(glyph)
-    cursor.foregroundColor = palette.body.color.applyingOpacity(0.75)
-    return cursor
-  }
-}
-struct CLISourceText {
-  let text: String
-  var isStreaming = false
-  var referenceSpans: [SourceTinting.Span] = []
-  var tintsMarkdown = true
-  var color: KeyPath<CLIPalette, SRGB> = \.body
-  var command: Range<Int>?
-  func makeView(in context: NativeViewContext) -> NativeCLIText {
-    let view = NativeCLIText(frame: .zero)
-    view.show(self, in: context)
-    return view
-  }
-}
-extension NativeViewContext {
-  func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
-    .monospaced(size: CLIFontSize(self).points, weight: weight)
+nonisolated enum CLICursor { static let glyph = "\u{2588}" }
+func cliSourceText(
+  _ text: String, streaming: Bool = false, refs: [SourceTinting.Span] = [], tintsMD: Bool = true,
+  color: KeyPath<CLIPalette, SRGB> = \.body, cmd: Range<Int>? = nil, in ctx: TabCtx
+) -> NativeCLIText {
+  NativeCLIText(frame: .zero).tabWith {
+    $0.showSource(
+      text, streaming: streaming, refs: refs, tintsMD: tintsMD, color: color, cmd: cmd, in: ctx)
   }
 }
 struct CLIStyledMarkdown {
   let text: String
   var isStreaming = false
-  func makeView(in context: NativeViewContext) -> NativeCLIText {
-    let view = NativeCLIText(frame: .zero)
-    update(view, in: context)
-    return view
+  func makeView(in ctx: TabCtx) -> NativeCLIText {
+    NativeCLIText(frame: .zero).tabWith { update($0, in: ctx) }
   }
-  func update(_ view: NativeCLIText, in context: NativeViewContext) {
-    if isStreaming {
-      let blocks = view.markdown.blocks(for: text, isStreaming: true)
-      view.show(.blocks(Self.withCursor(blocks)), in: context)
-    } else {
-      view.show(.styled(text), in: context)
-    }
+  func update(_ view: NativeCLIText, in ctx: TabCtx) {
+    let spec: CLITextSpec =
+      isStreaming
+      ? .blocks(Self.withCursor(view.markdown.blocks(for: text, isStreaming: true))) : .styled(text)
+    view.show(spec, in: ctx)
   }
   static func withCursor(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
-    var result = blocks
+    var res = blocks
     let cursor = AttributedString(CLICursor.glyph)
-    switch result.last {
-    case .paragraph(let text): result[result.count - 1] = .paragraph(text + cursor)
-    case .heading(let level, let text):
-      result[result.count - 1] = .heading(level: level, text: text + cursor)
-    case .code(let language, let code):
-      result[result.count - 1] = .code(language: language, code: code + CLICursor.glyph)
-    default: result.append(.paragraph(cursor))
+    switch res.last {
+    case .paragraph(let txt): res[res.count - 1] = .paragraph(txt + cursor)
+    case .heading(let lvl, let txt): res[res.count - 1] = .heading(level: lvl, text: txt + cursor)
+    case .code(let lang, let code):
+      res[res.count - 1] = .code(language: lang, code: code + CLICursor.glyph)
+    default: res.append(.paragraph(cursor))
     }
-    return result
+    return res
   }
 }
 nonisolated enum CLIInline {
-  static func styled(_ text: AttributedString, palette: CLIPalette) -> AttributedString {
-    var result = AttributedString()
+  static func styled(_ text: AttributedString, palette pal: CLIPalette) -> AttributedString {
+    var res = AttributedString()
     let runs = Array(text.runs)
-    for (index, run) in runs.enumerated() {
+    for (idx, run) in runs.enumerated() {
       var piece = AttributedString(text[run.range])
       piece.backgroundColor = nil
       let intent = run.inlinePresentationIntent ?? []
-      if intent.contains(.code) {
-        piece.foregroundColor = palette.code.color
-      } else if intent.contains(.stronglyEmphasized) {
-        piece.foregroundColor = palette.bold.color
-      } else if intent.contains(.emphasized) {
-        piece.foregroundColor = palette.italic.color
-      }
+      let col =
+        intent.contains(.code)
+        ? pal.code
+        : (intent.contains(.stronglyEmphasized)
+          ? pal.bold : (intent.contains(.emphasized) ? pal.italic : nil))
+      if let col { piece.foregroundColor = col.color }
       if let link = run.link {
-        (piece.foregroundColor, piece.underlineStyle) = (palette.link.color, .single)
-        result.append(piece)
-        let next = index + 1 < runs.count ? runs[index + 1].link : nil
+        (piece.foregroundColor, piece.underlineStyle) = (pal.link.color, .single)
+        res.append(piece)
+        let next = idx + 1 < runs.count ? runs[idx + 1].link : nil
         if next != link, String(text[run.range].characters) != link.absoluteString {
           var url = AttributedString(link.absoluteString)
-          url.link = link
-          (url.foregroundColor, url.underlineStyle) = (palette.link.color, .single)
-          result.append(AttributedString(" (") + url + AttributedString(")"))
+          (url.link, url.foregroundColor, url.underlineStyle) = (link, pal.link.color, .single)
+          res.append(AttributedString(" (") + url + AttributedString(")"))
         }
         continue
       }
-      result.append(piece)
+      res.append(piece)
     }
-    return result
+    return res
   }
 }
 @MainActor final class CLICodeHighlightCache {
@@ -704,47 +488,28 @@ nonisolated enum CLIInline {
   }
   private var entries: BoundedCache<Key, AttributedString>
   init(limit: Int) { entries = BoundedCache(limit: limit) }
-  func attributed(_ code: String, language: String?, palette: CLIPalette) -> AttributedString {
-    entries.value(for: Key(code: code, language: language, palette: palette)) {
+  func attributed(_ code: String, language: String?, palette pal: CLIPalette) -> AttributedString {
+    entries.value(for: Key(code: code, language: language, palette: pal)) {
       var colored = CodeHighlighting.attributed(
         code, spans: CodeSpanCache.shared.spans(code, language: language)
-      ) { Self.color($0, palette).color }
+      ) { Self.color($0, pal).color }
       for run in colored.runs where run.foregroundColor == nil {
-        colored[run.range].foregroundColor = palette.body.color
+        colored[run.range].foregroundColor = pal.body.color
       }
       return colored
     }
   }
-  nonisolated static func color(_ token: CodeToken, _ palette: CLIPalette) -> SRGB {
+  nonisolated static func color(_ token: CodeToken, _ pal: CLIPalette) -> SRGB {
     switch token {
-    case .syntax(.keyword): palette.italic
-    case .syntax(.string): palette.code
-    case .syntax(.comment): palette.dim
-    case .syntax(.number): palette.heading
-    case .syntax(.type): palette.marker
-    case .inserted: palette.added
-    case .deleted: palette.failure
-    case .header: palette.strong
+    case .syntax(.keyword): pal.italic
+    case .syntax(.string): pal.code
+    case .syntax(.comment): pal.dim
+    case .syntax(.number): pal.heading
+    case .syntax(.type): pal.marker
+    case .inserted: pal.added
+    case .deleted: pal.failure
+    case .header: pal.strong
     }
-  }
-}
-nonisolated enum CLIListMarker {
-  static let nestedColumns = 4
-  static func glyph(ordered: Bool, task: MarkdownTask) -> String {
-    switch task {
-    case .checked: "\u{2611}"
-    case .unchecked: "\u{2610}"
-    case .none: ordered ? "" : "\u{2022}"
-    }
-  }
-  static func label(_ number: Int?, task: MarkdownTask) -> String {
-    let state: String? =
-      switch task {
-      case .checked: "Done"
-      case .unchecked: "Not done"
-      case .none: nil
-      }
-    return [number.map(String.init), state].compactMap(\.self).joined(separator: ", ")
   }
 }
 nonisolated extension UserPrompt {
@@ -760,33 +525,33 @@ nonisolated extension UserPrompt {
   static func runs(_ text: String) -> [Run] {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty {
-      return replies.flatMap { reply in
-        let answer = Run(text: reply.answer, isQuote: false)
-        guard let question = reply.question else { return [answer] }
-        let quoted = QuestionReplyMarkdown.quotePrefix + question
-        return [Run(text: quoted, isQuote: false, isQuestion: true), answer]
+      return replies.flatMap { reply -> [Run] in
+        let ans = Run(text: reply.answer, isQuote: false)
+        return reply.question.map {
+          [
+            Run(text: QuestionReplyMarkdown.quotePrefix + $0, isQuote: false, isQuestion: true),
+            ans,
+          ]
+        } ?? [ans]
       }
     }
     if let design = DesignRequest.parse(text) {
       let note = [design.subject] + (design.noScreenshot ? [DesignRequest.noScreenshotNote] : [])
-      let subject = Run(
-        text: "\u{21B3} " + note.joined(separator: "\n"), isQuote: false, isNote: true)
-      return (design.request.isEmpty ? [] : quoteRuns(design.request)) + [subject]
+      let sub = Run(text: "↳ " + note.nlJoined, isQuote: false, isNote: true)
+      return (design.request.isEmpty ? [] : quoteRuns(design.request)) + [sub]
     }
     return quoteRuns(text)
   }
   private static func quoteRuns(_ text: String) -> [Run] {
     guard text.contains(">") else { return [Run(text: text, isQuote: false)] }
-    var runs: [Run] = []
-    var lines: [Substring] = []
-    var isQuoting = false
-    var isInFence = false
+    var (runs, lines) = ([] as [Run], [] as [Substring])
+    var (isQuoting, isInFence) = (false, false)
     func close() {
-      let joined = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
+      let joined = lines.nlJoined.trimmingCharacters(in: .newlines)
       if !joined.isEmpty { runs.append(Run(text: joined, isQuote: isQuoting)) }
       lines = []
     }
-    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+    for line in text.rawLines {
       let indented = line.drop { $0 == " " }
       if indented.hasPrefix("```") || indented.hasPrefix("~~~") { isInFence.toggle() }
       let isQuote = !isInFence && indented.hasPrefix(">")
@@ -794,55 +559,36 @@ nonisolated extension UserPrompt {
         close()
         isQuoting = isQuote
       }
-      lines.append(isQuote ? unquoted(indented) : line)
+      let rest = isQuote ? indented.dropFirst() : line
+      lines.append(isQuote && rest.first == " " ? rest.dropFirst() : rest)
     }
     close()
     return runs
   }
-  private static func unquoted(_ line: Substring) -> Substring {
-    let rest = line.dropFirst()
-    return rest.first == " " ? rest.dropFirst() : rest
-  }
 }
-struct CLIUserText {
-  let text: String
-  var references: ChatPullRequestReferences?
-  var tintsCommand = false
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let runs = UserPrompt.runs(text)
-    if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote, !only.isQuestion {
-      return CLISourceText(
-        text: only.text, referenceSpans: references?.resolve(only.text)?.spans ?? [],
-        tintsMarkdown: false, color: \.userText,
-        command: tintsCommand
-          ? PromptCommand.range(in: only.text, commands: context.promptCommands) : nil
-      ).makeView(in: context)
-    }
-    let stack = NativeStack(spacing: Theme.Spacing.small)
-    for run in runs {
+func cliUserText(
+  _ text: String, refs: ChatPullRequestReferences? = nil, tintsCommand: Bool = false, in ctx: TabCtx
+) -> NativeView {
+  let runs = UserPrompt.runs(text)
+  if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote, !only.isQuestion {
+    let cmd = tintsCommand ? PromptCommand.range(in: only.text, commands: ctx.promptCommands) : nil
+    let spans = refs?.resolve(only.text)?.spans ?? []
+    return cliSourceText(
+      only.text, refs: spans, tintsMD: false, color: \.userText, cmd: cmd, in: ctx)
+  }
+  return vCol(
+    runs.map { run -> NativeView in
       let tint: KeyPath<CLIPalette, SRGB> =
         run.isQuestion || run.isNote ? \.dim : (run.isQuote ? \.quote : \.userText)
-      let block = CLISourceText(
-        text: run.text, referenceSpans: references?.resolve(run.text)?.spans ?? [],
-        tintsMarkdown: false, color: tint
-      ).makeView(in: context)
-      if run.isQuestion {
-        stack.append(block.named("question-reply-quote"))
-      } else if run.isNote {
-        stack.append(block.named("design-request-subject"))
-      } else if run.isQuote {
-        let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .fill)
-        row.append(
-          ThemeBackdrop(
-            .card(tint: .system(context.cliPalette.quote.color.applyingOpacity(0.6))), in: context),
-          fixed: 2)
-        row.append(block, share: 1)
-        row.describeContent("Quote: \(run.text)")
-        stack.append(row)
-      } else {
-        stack.append(block)
-      }
-    }
-    return stack
-  }
+      let block = cliSourceText(
+        run.text, refs: refs?.resolve(run.text)?.spans ?? [], tintsMD: false, color: tint, in: ctx)
+      if run.isQuestion { return block.named("question-reply-quote") }
+      if run.isNote { return block.named("design-request-subject") }
+      guard run.isQuote else { return block }
+      let bar = ThemeBackdrop(
+        .card(tint: .system(ctx.cliPalette.quote.color.applyingOpacity(0.6))), in: ctx)
+      let row = NativeStack.iconRow(bar, fixed: 2, block, spacing: Gap.small, alignment: .fill)
+      row.describeContent("Quote: \(run.text)")
+      return row
+    })
 }

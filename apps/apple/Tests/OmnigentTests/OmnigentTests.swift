@@ -7,8 +7,7 @@ import UIKit
 
 @testable import Omnigent
 
-@MainActor
-struct AppConnectionTests {
+@MainActor struct AppConnectionTests {
   @Test func reconnectVersionAndRustCoreDiscovery() async throws {
     let scene = try #require(
       UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -32,8 +31,8 @@ struct AppConnectionTests {
     let color = UIColor.adaptive(light: .white, dark: .black)
     let (light, dark) = await Task.detached {
       (
-        color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)),
-        color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        color.resolvedColor(with: .init(userInterfaceStyle: .light)),
+        color.resolvedColor(with: .init(userInterfaceStyle: .dark))
       )
     }.value
     #expect(

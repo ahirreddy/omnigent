@@ -7,7 +7,6 @@ import OmnigentCoreFFI
 #else
   import UIKit
 #endif
-
 nonisolated enum CLITextSpec: Hashable, Sendable {
   case styled(String)
   case blocks([MarkdownBlock])
@@ -20,34 +19,33 @@ nonisolated enum CLITextSpec: Hashable, Sendable {
   case detail(CLIWorkDetail)
   var key: String {
     switch self {
-    case .styled(let text): "s\u{1}" + text
-    case .plain(let text): "p\u{1}" + text
-    case .prompt(let text): "u\u{1}" + text
-    case .footer(let text): "f\u{1}" + text
+    case .styled(let txt): "s\u{1}" + txt
+    case .plain(let txt): "p\u{1}" + txt
+    case .prompt(let txt): "u\u{1}" + txt
+    case .footer(let txt): "f\u{1}" + txt
     case .blocks, .source, .linkedPlain, .detail: "r\u{1}\(hashValue)"
-    case .work(let work): "w\u{1}\(work.hashValue)"
+    case .work(let val): "w\u{1}\(val.hashValue)"
     }
   }
   init?(key: String) {
-    guard let separator = key.firstIndex(of: "\u{1}") else { return nil }
-    let text = String(key[key.index(after: separator)...])
-    switch key[..<separator] {
-    case "s": self = .styled(text)
-    case "p": self = .plain(text)
-    case "u": self = .prompt(text)
-    case "f": self = .footer(text)
+    guard let sep = key.firstIndex(of: "\u{1}") else { return nil }
+    let txt = String(key[key.index(after: sep)...])
+    switch key[..<sep] {
+    case "s": self = .styled(txt)
+    case "p": self = .plain(txt)
+    case "u": self = .prompt(txt)
+    case "f": self = .footer(txt)
     default: return nil
     }
   }
 }
 nonisolated struct CLITextUnit: Sendable {
   var range: NSRange
-  var padTop: CGFloat = 0
-  var padBottom: CGFloat = 0
+  var padTop, padBottom: CGFloat
 }
 nonisolated indirect enum CLITextNode: Sendable {
   case text(Int)
-  case stack([CLITextStackItem], roundsChildren: Bool = false)
+  case stack([(gap: CGFloat, node: Self)], roundsChildren: Bool = false)
   case list(items: [Self], compact: CGFloat, loose: CGFloat, threshold: CGFloat)
   case quote(Self, markerX: CGFloat, color: SRGB)
   case table(rows: [Int], rules: [CGFloat], columns: [CLITextColumn], color: SRGB)
@@ -55,9 +53,7 @@ nonisolated indirect enum CLITextNode: Sendable {
   case marked(Self, glyph: String, color: SRGB)
   case region(Self, id: String)
   case background(Self, leading: CGFloat, color: SRGB, opacity: Double)
-}
-extension CLITextNode {
-  nonisolated var followsTextWidth: Bool {
+  var followsTextWidth: Bool {
     switch self {
     case .text: true
     case .stack(let items, _): items.allSatisfy { $0.node.followsTextWidth }
@@ -65,40 +61,29 @@ extension CLITextNode {
     }
   }
 }
-nonisolated struct CLITextStackItem: Sendable {
-  var gap: CGFloat
-  var node: CLITextNode
-}
-nonisolated struct CLITextColumn: Sendable {
-  var leading: CGFloat
-  var width: CGFloat
-}
+nonisolated struct CLITextColumn: Sendable { var leading, width: CGFloat }
 nonisolated struct CLITextBuild: @unchecked Sendable {
-  var text: NSAttributedString
+  var text: AttrStr
   var units: [CLITextUnit]
   var root: CLITextNode
   var labels: [String: String] = [:]
 }
 nonisolated extension NSAttributedString {
-  func paragraph(startingAt location: Int) -> NSRange {
+  func paragraph(startingAt loc: Int) -> NSRange {
     let utf16 = string.utf16
-    guard location < utf16.count else { return NSRange(location: location, length: 0) }
-    let start = utf16.index(utf16.startIndex, offsetBy: location)
+    guard loc < utf16.count else { return nsRange(loc, 0) }
+    let start = utf16.index(utf16.startIndex, offsetBy: loc)
     let end = utf16[start...].firstIndex(of: 0x0A).map { utf16.index(after: $0) } ?? utf16.endIndex
-    return NSRange(location: location, length: utf16.distance(from: start, to: end))
+    return nsRange(loc, utf16.distance(from: start, to: end))
   }
 }
 nonisolated struct CLITextBuilder {
   let style: CLITextStyle
-  let metrics: CLITextMetrics
-  let output = NSMutableAttributedString()
+  let met: CLITextMetrics
+  let out = MutAttrStr()
   var units: [CLITextUnit] = []
-  var pendingMarker: Marker?
+  var pendingMarker: (text: AttrStr, start: CGFloat)?
   var labels: [String: String] = [:]
-  struct Marker {
-    var text: NSAttributedString
-    var start: CGFloat
-  }
   struct Context {
     var indent: CGFloat = 0
     var color: SRGB
@@ -111,611 +96,418 @@ nonisolated struct CLITextBuilder {
     var italic = false
     var underline = false
   }
-  init(style: CLITextStyle) {
-    self.style = style
-    metrics = style.metrics
+  init(style: CLITextStyle) { (self.style, met) = (style, style.metrics) }
+  private var pal: CLIPalette { style.palette }
+  private func run(_ txt: String, _ map: AttrMap) -> AttrStr { .init(string: txt, attributes: map) }
+  private func fontStr(_ txt: String) -> AttrStr { .styled(txt, font: met.font()) }
+  private func tab(_ align: NSTextAlignment, _ loc: CGFloat) -> NSTextTab {
+    .init(textAlignment: align, location: loc)
   }
-  var palette: CLIPalette { style.palette }
   static func build(_ spec: CLITextSpec, style: CLITextStyle) -> CLITextBuild {
-    var builder = Self(style: style)
+    var bld = Self(style: style)
+    let pal = style.palette
     let root: CLITextNode
     switch spec {
-    case .styled(let markdown):
-      root = builder.blocks(
-        MarkdownCache.shared.blocks(for: markdown), in: Context(color: style.palette.body))
-    case .blocks(let blocks): root = builder.blocks(blocks, in: Context(color: style.palette.body))
-    case .source(let text, let spans, let tint, let command):
-      root = builder.source(
-        text, color: tint, tintsMarkdown: false, indent: 0, command: command, referenceSpans: spans)
-    case .linkedPlain(let text, let links):
-      root = builder.source(
-        text, color: style.palette.body, tintsMarkdown: true, indent: 0, referenceSpans: links)
-    case .plain(let text):
-      root = builder.source(text, color: style.palette.body, tintsMarkdown: true, indent: 0)
-    case .prompt(let text): root = builder.prompt(text)
-    case .footer(let text):
-      root = builder.unit(builder.plain(text, color: style.palette.dim), indent: 0)
-    case .detail(let detail): root = builder.detail(detail)
-    case .work(let work): root = builder.work(work)
+    case .styled(let raw):
+      root = bld.blocks(MarkdownCache.shared.blocks(for: raw), in: .init(color: pal.body))
+    case .blocks(let list): root = bld.blocks(list, in: .init(color: pal.body))
+    case .source(let txt, let spans, let tint, let cmd):
+      root = bld.source(txt, color: tint, tintsMD: false, indent: 0, cmd: cmd, refs: spans)
+    case .linkedPlain(let txt, let links):
+      root = bld.source(txt, color: pal.body, tintsMD: true, indent: 0, refs: links)
+    case .plain(let txt): root = bld.source(txt, color: pal.body, tintsMD: true, indent: 0)
+    case .prompt(let txt):
+      let runs = UserPrompt.runs(txt)
+      if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote {
+        let cmd = PromptCommand.range(in: only.text, commands: style.promptCommands)
+        root = bld.source(only.text, color: pal.userText, tintsMD: false, indent: 0, cmd: cmd)
+      } else {
+        let gap = MessageTextMetrics.small
+        root = .stack(
+          runs.enumerated().map { idx, part in
+            let quo = part.isQuote
+            let col = part.isQuestion || part.isNote ? pal.dim : (quo ? pal.quote : pal.userText)
+            let body = bld.source(part.text, color: col, tintsMD: false, indent: quo ? gap : 0)
+            return (idx == 0 ? 0 : gap, quo ? .bar(body, leading: 0, color: pal.quote) : body)
+          })
+      }
+    case .footer(let txt): root = bld.unit(bld.plain(txt, color: pal.dim), indent: 0)
+    case .detail(let val): root = bld.detail(val)
+    case .work(let val):
+      root = .stack(
+        val.cells.enumerated().map { ($0 == 0 ? 0 : CLIMetrics.blockGap, bld.cell($1)) },
+        roundsChildren: true)
     }
-    return builder.finish(root)
+    return bld.finish(root)
   }
-  static func glyphs(_ glyph: String, lines: Int, color: SRGB, style: CLITextStyle)
-    -> NSAttributedString
-  {
-    var builder = Self(style: style)
-    let column = Array(repeating: glyph, count: max(1, lines)).joined(separator: "\n")
-    return builder.finish(builder.unit(builder.plain(column, color: color), indent: 0)).text
+  static func glyphs(_ glyph: String, lines: Int, color: SRGB, style: CLITextStyle) -> AttrStr {
+    var bld = Self(style: style)
+    let col = Array(repeating: glyph, count: max(1, lines)).nlJoined
+    return bld.finish(bld.unit(bld.plain(col, color: color), indent: 0)).text
   }
   private func finish(_ root: CLITextNode) -> CLITextBuild {
-    if output.string.hasSuffix("\n") {
-      let last = NSRange(location: output.length - 1, length: 1)
-      if output.length == 1 || output.string.hasSuffix("\n\n") {
-        output.replaceCharacters(in: last, with: " ")
-      } else {
-        output.deleteCharacters(in: last)
-      }
+    if out.string.hasSuffix("\n") {
+      let rep = out.length == 1 || out.string.hasSuffix("\n\n") ? " " : ""
+      out.replaceCharacters(in: nsRange(out.length - 1, 1), with: rep)
     }
-    var units = units
-    if var last = units.last {
-      last.range.length = min(last.range.length, output.length - last.range.location)
-      units[units.count - 1] = last
+    var kept = units
+    if var last = kept.last {
+      last.range.length = min(last.range.length, out.length - last.range.location)
+      kept[kept.count - 1] = last
     }
-    return CLITextBuild(
-      text: NSAttributedString(attributedString: output), units: units, root: root, labels: labels)
+    return CLITextBuild(text: .init(attributedString: out), units: kept, root: root, labels: labels)
   }
-  @discardableResult mutating func unit(
-    _ content: NSAttributedString, indent: CGFloat, tabs: [NSTextTab] = [],
+  @discardableResult private mutating func unit(
+    _ content: AttrStr, indent: CGFloat, tabs: [NSTextTab] = [],
     lineBreak: NSLineBreakMode = .byWordWrapping, padTop: CGFloat = 0, padBottom: CGFloat = 0
   ) -> CLITextNode {
-    let start = output.length
-    let paragraph = NSMutableAttributedString()
-    let marker = pendingMarker
+    func pStyle(_ ind: CGFloat, _ stops: [NSTextTab], first: CGFloat? = nil)
+      -> NSMutableParagraphStyle
+    {
+      let para = NSMutableParagraphStyle()
+      let hgt = met.textKitLineHeight
+      (para.minimumLineHeight, para.maximumLineHeight) = (hgt, hgt)
+      (para.lineSpacing, para.lineBreakMode) = (met.textKitSpacing, lineBreak)
+      (para.firstLineHeadIndent, para.headIndent) = (first ?? ind, ind)
+      if !stops.isEmpty { para.tabStops = stops }
+      return para
+    }
+    let (start, para, marker) = (out.length, MutAttrStr(), pendingMarker)
     pendingMarker = nil
     if let marker {
-      paragraph.append(marker.text)
-      paragraph.append(NSAttributedString(string: "\t", attributes: [.font: metrics.font()]))
+      para.append(marker.text)
+      para.append(fontStr("\t"))
     }
-    let markerLength = paragraph.length
-    paragraph.append(content)
-    paragraph.append(NSAttributedString(string: "\n", attributes: [.font: metrics.font()]))
-    output.append(paragraph)
-    let range = NSRange(location: start, length: paragraph.length)
-    output.addAttribute(
-      .paragraphStyle, value: paragraphStyle(indent: indent, tabs: tabs, lineBreak: lineBreak),
-      range: range)
+    let markLen = para.length
+    para.append(content)
+    para.append(fontStr("\n"))
+    out.append(para)
+    let range = nsRange(start, para.length)
+    out.addAttribute(.paragraphStyle, value: pStyle(indent, tabs), range: range)
     if let marker {
-      let stops = ([NSTextTab(textAlignment: .left, location: indent)] + tabs).sorted {
-        $0.location < $1.location
-      }
-      let hung = paragraphStyle(indent: indent, tabs: stops, lineBreak: lineBreak)
-      hung.firstLineHeadIndent = marker.start
-      output.addAttribute(.paragraphStyle, value: hung, range: output.paragraph(startingAt: start))
-      output.addAttribute(
-        .messageCopy, value: MessageCopyText.omitted,
-        range: NSRange(location: start, length: markerLength))
+      let stops = ([tab(.left, indent)] + tabs).sorted { $0.location < $1.location }
+      let hung = pStyle(indent, stops, first: marker.start)
+      out.addAttribute(.paragraphStyle, value: hung, range: out.paragraph(startingAt: start))
+      out.addAttribute(.messageCopy, value: MessageCopyText.omitted, range: nsRange(start, markLen))
     }
     units.append(CLITextUnit(range: range, padTop: padTop, padBottom: padBottom))
     return .text(units.count - 1)
   }
-  private func paragraphStyle(indent: CGFloat, tabs: [NSTextTab], lineBreak: NSLineBreakMode)
-    -> NSMutableParagraphStyle
-  {
-    let style = NSMutableParagraphStyle()
-    (
-      style.minimumLineHeight, style.maximumLineHeight, style.lineSpacing,
-      style.firstLineHeadIndent, style.headIndent, style.lineBreakMode
-    ) = (
-      metrics.textKitLineHeight, metrics.textKitLineHeight, metrics.textKitSpacing, indent, indent,
-      lineBreak
-    )
-    if !tabs.isEmpty { style.tabStops = tabs }
-    return style
+  private func plain(_ txt: String, color: SRGB, wgt: PlatformFont.Weight = .regular) -> AttrStr {
+    .styled(txt, font: met.font(weight: wgt), color: color.platformColor)
   }
-  func plain(_ text: String, color: SRGB, weight: PlatformFont.Weight = .regular)
-    -> NSAttributedString
-  {
-    NSAttributedString(
-      string: text,
-      attributes: [.font: metrics.font(weight: weight), .foregroundColor: color.platformColor])
+  private func attrs(_ base: InlineBase) -> AttrMap {
+    var map: AttrMap = [.font: met.font(weight: base.weight, italic: base.italic)]
+    map[.foregroundColor] = base.color.platformColor
+    if base.underline { map[.underlineStyle] = singleUnderline }
+    return map
   }
-  func attributes(_ base: InlineBase) -> [NSAttributedString.Key: Any] {
-    var attributes: [NSAttributedString.Key: Any] = [
-      .font: metrics.font(weight: base.weight, italic: base.italic),
-      .foregroundColor: base.color.platformColor,
-    ]
-    if base.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-    return attributes
-  }
-  func inline(_ text: AttributedString, base: InlineBase) -> NSAttributedString {
-    let result = NSMutableAttributedString()
-    let runs = Array(text.runs)
-    for (index, run) in runs.enumerated() {
-      let intent = run.inlinePresentationIntent ?? []
-      let strong = intent.contains(.stronglyEmphasized)
-      var styled = attributes(base)
-      styled[.font] = metrics.font(
-        weight: strong ? .bold : base.weight, italic: base.italic || intent.contains(.emphasized))
-      if intent.contains(.strikethrough) {
-        styled[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-      }
-      if intent.contains(.code) {
-        styled[.foregroundColor] = palette.code.platformColor
-      } else if strong {
-        styled[.foregroundColor] = palette.bold.platformColor
-      } else if intent.contains(.emphasized) {
-        styled[.foregroundColor] = palette.italic.platformColor
-      }
-      let label = String(text[run.range].characters)
-      guard let link = run.link else {
-        result.append(NSAttributedString(string: label, attributes: styled))
+  private func inline(_ text: AttributedString, base: InlineBase) -> AttrStr {
+    let (res, runs) = (MutAttrStr(), Array(text.runs))
+    for (idx, item) in runs.enumerated() {
+      let intent = item.inlinePresentationIntent ?? []
+      let (strong, emph) = (intent.contains(.stronglyEmphasized), intent.contains(.emphasized))
+      var map = attrs(base)
+      map[.font] = met.font(weight: strong ? .bold : base.weight, italic: base.italic || emph)
+      if intent.contains(.strikethrough) { map[.strikethroughStyle] = singleUnderline }
+      let tint = intent.contains(.code) ? pal.code : (strong ? pal.bold : (emph ? pal.italic : nil))
+      if let tint { map[.foregroundColor] = tint.platformColor }
+      let label = String(text[item.range].characters)
+      guard let link = item.link else {
+        res.append(run(label, map))
         continue
       }
-      styled[.foregroundColor] = palette.link.platformColor
-      styled[.underlineStyle] = NSUnderlineStyle.single.rawValue
-      styled[.link] = link
-      result.append(NSAttributedString(string: label, attributes: styled))
-      let next = index + 1 < runs.count ? runs[index + 1].link : nil
+      let linkInk = pal.link.platformColor
+      (map[.foregroundColor], map[.underlineStyle], map[.link]) = (linkInk, singleUnderline, link)
+      res.append(run(label, map))
+      let next = idx + 1 < runs.count ? runs[idx + 1].link : nil
       guard next != link, label != link.absoluteString else { continue }
-      let around = attributes(base)
+      let around = attrs(base)
       var url = around
-      (url[.foregroundColor], url[.underlineStyle], url[.link]) = (
-        palette.link.platformColor, NSUnderlineStyle.single.rawValue, link
-      )
-      for (part, attrs) in [(" (", around), (link.absoluteString, url), (")", around)] {
-        result.append(NSAttributedString(string: part, attributes: attrs))
+      (url[.foregroundColor], url[.underlineStyle], url[.link]) = (linkInk, singleUnderline, link)
+      for (part, cur) in [(" (", around), (link.absoluteString, url), (")", around)] {
+        res.append(run(part, cur))
       }
     }
-    return result
+    return res
   }
-  mutating func source(
-    _ text: String, color: SRGB, tintsMarkdown: Bool, indent: CGFloat, command: Range<Int>? = nil,
-    referenceSpans: [SourceTinting.Span] = []
+  private mutating func source(
+    _ txt: String, color: SRGB, tintsMD: Bool, indent: CGFloat, cmd: Range<Int>? = nil,
+    refs: [SourceTinting.Span] = []
   ) -> CLITextNode {
-    let spans = tintsMarkdown ? SourceTinting.spans(in: text) : []
-    let colored = tinted(text, spans: spans + referenceSpans, color: color)
-    guard let command, let commandTint = style.commandTint, command.upperBound <= text.count else {
-      return unit(colored, indent: indent)
+    let (res, font) = (MutAttrStr(), met.font())
+    let spans = (tintsMD ? SourceTinting.spans(in: txt) : []) + refs
+    SourceTinting.forEachRun(txt, spans: spans) { slice, tint, link in
+      let ink = link != nil && tint == .none ? pal.link : (tint.color(in: pal) ?? color)
+      var map: AttrMap = [.font: font, .foregroundColor: ink.platformColor]
+      if let link { map[.link] = link }
+      if link != nil || tint == .link { map[.underlineStyle] = singleUnderline }
+      res.append(run(String(slice), map))
     }
-    let marked = NSMutableAttributedString(attributedString: colored)
-    let start = text.index(text.startIndex, offsetBy: command.lowerBound)
-    let end = text.index(start, offsetBy: command.count)
-    marked.addAttribute(
-      .foregroundColor, value: commandTint.platformColor, range: NSRange(start..<end, in: text))
-    return unit(marked, indent: indent)
-  }
-  private func tinted(_ text: String, spans: [SourceTinting.Span], color: SRGB)
-    -> NSAttributedString
-  {
-    let result = NSMutableAttributedString()
-    let font = metrics.font()
-    SourceTinting.forEachRun(text, spans: spans) { slice, tint, link in
-      var attributes: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: (tint.color(in: palette) ?? color).platformColor,
-      ]
-      if let link {
-        attributes[.link] = link
-        if tint == .none { attributes[.foregroundColor] = palette.link.platformColor }
-        attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-      } else if tint == .link {
-        attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-      }
-      result.append(NSAttributedString(string: String(slice), attributes: attributes))
+    if let cmd, let tint = style.commandTint, cmd.upperBound <= txt.count {
+      let start = txt.index(txt.startIndex, offsetBy: cmd.lowerBound)
+      let end = txt.index(start, offsetBy: cmd.count)
+      res.addAttribute(
+        .foregroundColor, value: tint.platformColor, range: NSRange(start..<end, in: txt))
     }
-    return result
+    return unit(res, indent: indent)
   }
-}
-nonisolated extension CLITextBuilder {
-  private mutating func prompt(_ text: String) -> CLITextNode {
-    let runs = UserPrompt.runs(text)
-    if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote {
-      return source(
-        only.text, color: palette.userText, tintsMarkdown: false, indent: 0,
-        command: PromptCommand.range(in: only.text, commands: style.promptCommands))
-    }
-    let gap = MessageTextMetrics.small
-    return .stack(
-      runs.enumerated().map { index, run in
-        let node: CLITextNode =
-          if run.isQuestion || run.isNote {
-            source(run.text, color: palette.dim, tintsMarkdown: false, indent: 0)
-          } else if run.isQuote {
-            .bar(
-              source(run.text, color: palette.quote, tintsMarkdown: false, indent: gap), leading: 0,
-              color: palette.quote)
-          } else { source(run.text, color: palette.userText, tintsMarkdown: false, indent: 0) }
-        return CLITextStackItem(gap: index == 0 ? 0 : gap, node: node)
-      })
-  }
-}
-nonisolated extension CLITextBuilder {
-  mutating func blocks(_ blocks: [MarkdownBlock], in context: Context, isListItem: Bool = false)
+  private mutating func blocks(_ list: [MarkdownBlock], in ctx: Context, isListItem: Bool = false)
     -> CLITextNode
   {
-    var items: [CLITextStackItem] = []
-    for (index, block) in blocks.enumerated() {
-      var gap: CGFloat = 0
-      if index > 0 {
-        if isListItem, case .list = block {
-          gap = metrics.lineSpacing
-        } else {
-          gap = context.onLineGrid ? metrics.blankLine : metrics.line
+    let (char, ind) = (met.character, ctx.indent)
+    let items = list.enumerated().map { idx, blk -> (CGFloat, CLITextNode) in
+      let gap: CGFloat =
+        if idx == 0 { 0 } else if isListItem, case .list = blk { met.lineSpacing } else {
+          ctx.onLineGrid ? met.blankLine : met.line
         }
+      let node: CLITextNode
+      switch blk {
+      case .paragraph(let txt):
+        node = unit(inline(txt.keepingSoftBreaks, base: .init(color: ctx.color)), indent: ind)
+      case .heading(let lvl, let txt):
+        let minor = lvl >= 3
+        let base = InlineBase(
+          color: minor ? pal.strong : pal.heading, weight: lvl <= 3 ? .semibold : .regular,
+          italic: minor, underline: lvl == 1)
+        let hashes = String(repeating: "#", count: max(1, lvl)) + " "
+        let body = MutAttrStr(attributedString: run(hashes, attrs(base)))
+        body.append(inline(txt, base: base))
+        let mark = MessageAccessibilityMark(.heading(level: lvl))
+        body.addAttribute(.messageAccessibility, value: mark, range: nsRange(0, body.length))
+        node = unit(body, indent: ind)
+      case .code(let lang, let code):
+        node = unit(highlighted(code, language: lang, color: ctx.color), indent: ind)
+      case .quote(let inner):
+        var quoted = ctx
+        (quoted.indent, quoted.color) = (ind + char * 2, pal.quote)
+        (quoted.onLineGrid, quoted.nestedListIndent) = (true, 0)
+        node = .quote(blocks(inner, in: quoted), markerX: ind, color: pal.quote)
+      case .list(let ordered, let start, let items):
+        node = self.list(ordered: ordered, start: start, items: items, in: ctx)
+      case .table(let tbl): node = table(tbl, in: ctx)
+      case .rule: node = unit(plain("———", color: ctx.color), indent: ind)
+      case .html(let raw): node = unit(plain(raw, color: ctx.color), indent: ind)
+      case .image, .videos:
+        node = unit(plain(blk.mediaLabel(namingSource: true), color: pal.dim), indent: ind)
+      case .math(let tex):
+        node = unit(plain(MathText.unicode(tex), color: pal.code), indent: ind + char * 2)
       }
-      items.append(CLITextStackItem(gap: gap, node: self.block(block, in: context)))
+      return (gap, node)
     }
-    if items.isEmpty, isListItem { return unit(NSAttributedString(), indent: context.indent) }
-    return items.count == 1 ? items[0].node : .stack(items)
+    if items.isEmpty, isListItem { return unit(AttrStr(), indent: ind) }
+    return items.count == 1 ? items[0].1 : .stack(items)
   }
-  private mutating func block(_ block: MarkdownBlock, in context: Context) -> CLITextNode {
-    let character = metrics.character
-    switch block {
-    case .paragraph(let text):
-      return unit(
-        inline(text.keepingSoftBreaks, base: InlineBase(color: context.color)),
-        indent: context.indent)
-    case .heading(let level, let text): return heading(level: level, text: text, in: context)
-    case .code(let language, let code):
-      return unit(
-        highlighted(code, language: language, color: context.color), indent: context.indent)
-    case .quote(let inner):
-      var quoted = context
-      (quoted.indent, quoted.color, quoted.onLineGrid, quoted.nestedListIndent) = (
-        quoted.indent + character * 2, palette.quote, true, 0
-      )
-      return .quote(blocks(inner, in: quoted), markerX: context.indent, color: palette.quote)
-    case .list(let ordered, let start, let items):
-      return list(ordered: ordered, start: start, items: items, in: context)
-    case .table(let table): return self.table(table, in: context)
-    case .rule:
-      return unit(plain("\u{2014}\u{2014}\u{2014}", color: context.color), indent: context.indent)
-    case .html(let raw): return unit(plain(raw, color: context.color), indent: context.indent)
-    case .image, .videos:
-      return unit(
-        plain(block.mediaLabel(namingSource: true), color: palette.dim), indent: context.indent)
-    case .math(let tex):
-      return unit(
-        plain(MathText.unicode(tex), color: palette.code), indent: context.indent + character * 2)
-    }
-  }
-  private mutating func heading(level: Int, text: AttributedString, in context: Context)
+  private mutating func list(ordered: Bool, start: Int, items: [MarkdownListItem], in ctx: Context)
     -> CLITextNode
   {
-    let minor = level >= 3
-    let base = InlineBase(
-      color: minor ? palette.strong : palette.heading, weight: level <= 3 ? .semibold : .regular,
-      italic: minor, underline: level == 1)
-    let content = NSMutableAttributedString(
-      string: String(repeating: "#", count: max(1, level)) + " ", attributes: attributes(base))
-    content.append(inline(text, base: base))
-    content.addAttribute(
-      .messageAccessibility, value: MessageAccessibilityMark(.heading(level: level)),
-      range: NSRange(location: 0, length: content.length))
-    return unit(content, indent: context.indent)
-  }
-  private mutating func list(
-    ordered: Bool, start: Int, items: [MarkdownListItem], in context: Context
-  ) -> CLITextNode {
-    let hasTask = items.contains { $0.task != .none }
-    let columns = ordered ? "\(start + items.count).".count + 1 + (hasTask ? 2 : 0) : 2
-    let listX = context.indent + metrics.character * CGFloat(context.nestedListIndent)
-    var inner = context
-    inner.indent = listX + metrics.character * CGFloat(columns)
-    inner.nestedListIndent = max(0, CLIListMarker.nestedColumns - columns)
-    var nodes: [CLITextNode] = []
-    for (index, item) in items.enumerated() {
-      pendingMarker = Marker(
-        text: marker(number: ordered ? start + index : nil, task: item.task), start: listX)
-      nodes.append(blocks(item.blocks, in: inner, isListItem: true))
+    let (char, hasTask) = (met.character, items.contains { $0.task != .none })
+    let cols = ordered ? "\(start + items.count).".count + 1 + (hasTask ? 2 : 0) : 2
+    let listX = ctx.indent + char * CGFloat(ctx.nestedListIndent)
+    var inner = ctx
+    (inner.indent, inner.nestedListIndent) = (listX + char * CGFloat(cols), max(0, 4 - cols))
+    let nodes = items.enumerated().map { idx, entry -> CLITextNode in
+      let (num, task): (Int?, MarkdownTask) = (ordered ? start + idx : nil, entry.task)
+      let glyph = task == .checked ? "☑" : (task == .unchecked ? "☐" : (num != nil ? "" : "•"))
+      let mark = MutAttrStr(attributedString: plain(num.map { "\($0). " } ?? "", color: pal.path))
+      mark.append(plain(glyph, color: pal.marker))
+      let state = task == .checked ? "Done" : (task == .unchecked ? "Not done" : nil)
+      let lbl = [num.map(String.init), state].compactMap(\.self).csvJoined
+      let kind: MessageAccessibilityMark.Kind =
+        task != .none ? .task(label: lbl) : (num.map { .number("\($0)") } ?? .bullet)
+      let a11y = MessageAccessibilityMark(kind)
+      mark.addAttribute(.messageAccessibility, value: a11y, range: nsRange(0, mark.length))
+      pendingMarker = (mark, listX)
+      let node = blocks(entry.blocks, in: inner, isListItem: true)
       pendingMarker = nil
+      return node
     }
     return .list(
-      items: nodes, compact: metrics.lineSpacing, loose: metrics.blankLine,
-      threshold: metrics.estimatedLineHeight * 1.5)
+      items: nodes, compact: met.lineSpacing, loose: met.blankLine,
+      threshold: met.estimatedLineHeight * 1.5)
   }
-  private func marker(number: Int?, task: MarkdownTask) -> NSAttributedString {
-    let marker = NSMutableAttributedString(
-      string: number.map { "\($0). " } ?? "",
-      attributes: [.font: metrics.font(), .foregroundColor: palette.path.platformColor])
-    marker.append(
-      NSAttributedString(
-        string: CLIListMarker.glyph(ordered: number != nil, task: task),
-        attributes: [.font: metrics.font(), .foregroundColor: palette.marker.platformColor]))
-    let mark: MessageAccessibilityMark.Kind =
-      switch (number, task) {
-      case (_, .checked), (_, .unchecked): .task(label: CLIListMarker.label(number, task: task))
-      case (let number?, .none): .number("\(number)")
-      case (nil, .none): .bullet
+  private mutating func table(_ table: MarkdownTable, in ctx: Context) -> CLITextNode {
+    let header = table.header.map { inline($0, base: .init(color: pal.strong, weight: .semibold)) }
+    let rows = [header] + table.rows.map { $0.map { inline($0, base: .init(color: ctx.color)) } }
+    let char = met.character
+    var widths = [CGFloat](repeating: 0, count: rows.map(\.count).max() ?? 0)
+    for row in rows {
+      for (col, cell) in row.enumerated() {
+        widths[col] = max(widths[col], met.ceiled(Self.width(of: cell)) + 2 * char)
       }
-    marker.addAttribute(
-      .messageAccessibility, value: MessageAccessibilityMark(mark),
-      range: NSRange(location: 0, length: marker.length))
-    return marker
-  }
-  private mutating func table(_ table: MarkdownTable, in context: Context) -> CLITextNode {
-    let header = table.header.map {
-      inline($0, base: InlineBase(color: palette.strong, weight: .semibold))
     }
-    let body = table.rows.map { row in
-      row.map { inline($0, base: InlineBase(color: context.color)) }
+    var (cols, edge) = ([] as [CLITextColumn], ctx.indent)
+    for width in widths {
+      cols.append(CLITextColumn(leading: edge, width: width))
+      edge += width + 2 * char
     }
-    let rows = [header] + body
-    let columns = columns(of: rows, at: context.indent)
-    var units: [Int] = []
-    var rules: [CGFloat] = []
-    let pad = metrics.points * 0.5
-    for (index, row) in rows.enumerated() {
-      var tabs: [NSTextTab] = []
-      let line = NSMutableAttributedString()
-      for (column, cell) in row.enumerated() {
-        let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-        tabs.append(tab(in: columns[column], alignment: alignment))
-        line.append(NSAttributedString(string: "\t", attributes: [.font: metrics.font()]))
+    var (rowUnits, rules) = ([] as [Int], [] as [CGFloat])
+    let pad = met.points * 0.5
+    for (idx, row) in rows.enumerated() {
+      var (tabs, line) = ([] as [NSTextTab], MutAttrStr())
+      for (col, cell) in row.enumerated() {
+        let box = cols[col]
+        let align = col < table.alignments.count ? table.alignments[col] : .leading
+        let (tAlign, loc): (NSTextAlignment, CGFloat) =
+          align == .trailing
+          ? (.right, box.leading + box.width - char)
+          : align == .center ? (.center, box.leading + box.width / 2) : (.left, box.leading + char)
+        tabs.append(tab(tAlign, loc))
+        line.append(fontStr("\t"))
         line.append(cell)
       }
       let node = unit(
-        line, indent: context.indent, tabs: tabs, lineBreak: .byClipping, padTop: pad,
-        padBottom: pad)
-      if case .text(let unit) = node { units.append(unit) }
-      rules.append(index == 0 ? 2 : (index == rows.count - 1 ? 0 : 1))
+        line, indent: ctx.indent, tabs: tabs, lineBreak: .byClipping, padTop: pad, padBottom: pad)
+      if case .text(let num) = node { rowUnits.append(num) }
+      rules.append(idx == 0 ? 2 : (idx == rows.count - 1 ? 0 : 1))
     }
-    return .table(rows: units, rules: rules, columns: columns, color: palette.rule)
+    return .table(rows: rowUnits, rules: rules, columns: cols, color: pal.rule)
   }
-  private func columns(of rows: [[NSAttributedString]], at leading: CGFloat) -> [CLITextColumn] {
-    let character = metrics.character
-    var widths = [CGFloat](repeating: 0, count: rows.map(\.count).max() ?? 0)
-    for row in rows {
-      for (column, cell) in row.enumerated() {
-        widths[column] = max(widths[column], metrics.ceiled(Self.width(of: cell)) + 2 * character)
-      }
-    }
-    var columns: [CLITextColumn] = []
-    var edge = leading
-    for width in widths {
-      columns.append(CLITextColumn(leading: edge, width: width))
-      edge += width + 2 * character
-    }
-    return columns
-  }
-  private func tab(in column: CLITextColumn, alignment: MarkdownAlignment) -> NSTextTab {
-    let character = metrics.character
-    return switch alignment {
-    case .leading: NSTextTab(textAlignment: .left, location: column.leading + character)
-    case .trailing:
-      NSTextTab(textAlignment: .right, location: column.leading + column.width - character)
-    case .center: NSTextTab(textAlignment: .center, location: column.leading + column.width / 2)
-    }
-  }
-  static func width(of text: NSAttributedString) -> CGFloat {
+  static func width(of text: AttrStr) -> CGFloat {
     CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
   }
-  func highlighted(_ code: String, language: String?, color: SRGB) -> NSAttributedString {
+  private func highlighted(_ code: String, language: String?, color: SRGB) -> AttrStr {
     guard CodeHighlighting.supports(language) else { return plain(code, color: color) }
-    let result = NSMutableAttributedString(attributedString: plain(code, color: palette.body))
+    let res = MutAttrStr(attributedString: plain(code, color: pal.body))
     let utf16 = code.utf16
-    var position = utf16.startIndex
-    var offset = 0
+    var (pos, offset) = (utf16.startIndex, 0)
     for span in CodeSpanCache.shared.spans(code, language: language)
     where span.range.lowerBound >= offset {
-      guard
-        let lower = utf16.index(
-          position, offsetBy: span.range.lowerBound - offset, limitedBy: utf16.endIndex),
-        let upper = utf16.index(lower, offsetBy: span.range.count, limitedBy: utf16.endIndex),
-        String.Index(lower, within: code) != nil, String.Index(upper, within: code) != nil
+      let (loc, len) = (span.range.lowerBound, span.range.count)
+      guard let low = utf16.index(pos, offsetBy: loc - offset, limitedBy: utf16.endIndex),
+        let high = utf16.index(low, offsetBy: len, limitedBy: utf16.endIndex),
+        String.Index(low, within: code) != nil, String.Index(high, within: code) != nil
       else { continue }
-      result.addAttribute(
-        .foregroundColor, value: CLICodeHighlightCache.color(span.token, palette).platformColor,
-        range: NSRange(location: span.range.lowerBound, length: span.range.count))
-      (position, offset) = (upper, span.range.upperBound)
+      let ink = CLICodeHighlightCache.color(span.token, pal).platformColor
+      res.addAttribute(.foregroundColor, value: ink, range: nsRange(loc, len))
+      (pos, offset) = (high, span.range.upperBound)
     }
-    return result
-  }
-}
-nonisolated extension CLITextBuilder {
-  mutating func work(_ spec: CLIWorkSpec) -> CLITextNode {
-    .stack(
-      spec.cells.enumerated().map { index, cell in
-        CLITextStackItem(gap: index == 0 ? 0 : CLIMetrics.blockGap, node: self.cell(cell))
-      }, roundsChildren: true)
+    return res
   }
   private mutating func cell(_ cell: CLIWorkCell) -> CLITextNode {
     let lineText = text(cell.line)
     labels[cell.id] = lineText.string
-    let line = unit(lineText, indent: 0)
-    var items = [
-      CLITextStackItem(
-        gap: 0, node: .marked(line, glyph: cell.glyph, color: cell.marker ?? palette.bullet))
-    ]
-    let gap =
-      switch cell.gap {
-      case .lineSpacing: metrics.lineSpacing
-      case .small: MessageTextMetrics.extraSmall
-      }
-    for detail in cell.details {
-      items.append(CLITextStackItem(gap: gap, node: self.detail(detail)))
-    }
-    return .region(.stack(items, roundsChildren: true), id: cell.id)
+    let mark: CLITextNode = .marked(
+      unit(lineText, indent: 0), glyph: cell.glyph, color: cell.marker ?? pal.bullet)
+    let gap = cell.gap == .lineSpacing ? met.lineSpacing : MessageTextMetrics.extraSmall
+    let list: [(gap: CGFloat, node: CLITextNode)] =
+      [(0, mark)] + cell.details.map { (gap, detail($0)) }
+    return .region(.stack(list, roundsChildren: true), id: cell.id)
   }
-  mutating func detail(_ detail: CLIWorkDetail) -> CLITextNode {
+  private mutating func detail(_ detail: CLIWorkDetail) -> CLITextNode {
     switch detail {
-    case .tree(let tree): return self.tree(tree)
+    case .tree(let val): return tree(val)
     case .commandLines(let lines, let limit, let showsAll, let action):
-      return commandLines(lines, limit: limit, showsAll: showsAll, action: action)
+      let isCut = !showsAll && lines.count > limit
+      let shown = isCut ? Array(lines.prefix(limit)) : lines
+      var items = shown.enumerated().map { idx, line -> (CGFloat, CLITextNode) in
+        let row = branch("│ ", highlighted(line, language: "bash", color: pal.body))
+        return (idx == 0 ? 0 : met.lineSpacing, row)
+      }
+      if isCut {
+        pendingMarker = (plain("│ ", color: pal.dim), 0)
+        let tail = more(lines.count - shown.count, indent: branchWidth, action: action)
+        items.append((items.isEmpty ? 0 : met.lineSpacing, tail))
+      }
+      return .stack(items)
     case .diff(let files, let limit, let action): return diff(files, limit: limit, action: action)
-    case .plan(let note, let steps): return plan(note: note, steps: steps)
-    case .branch(let text, let isFirst, let id, let trees):
-      let lineText = self.text(text)
+    case .plan(let note, let steps):
+      var rows: [AttrStr] =
+        note.map { [.styled($0, font: met.font(italic: true), color: pal.dim.platformColor)] } ?? []
+      for step in steps {
+        let active = step.status == .inProgress
+        var map: AttrMap = [.font: met.font(weight: active ? .bold : .regular)]
+        map[.foregroundColor] = (active ? pal.marker : pal.dim).platformColor
+        if step.status == .completed { map[.strikethroughStyle] = singleUnderline }
+        rows.append(run((step.status == .completed ? "✔ " : "□ ") + step.text, map))
+      }
+      return .stack(
+        rows.enumerated().map {
+          ($0 == 0 ? 0 : met.lineSpacing, branch($0 == 0 ? "└ " : "  ", $1))
+        })
+    case .branch(let txt, let isFirst, let id, let trees):
+      let lineText = text(txt)
       labels[id] = lineText.string
-      var items = [CLITextStackItem(gap: 0, node: branch(isFirst ? "\u{2514} " : "  ", lineText))]
-      for tree in trees {
-        items.append(CLITextStackItem(gap: metrics.lineSpacing, node: self.tree(tree)))
-      }
-      return .region(.stack(items), id: id)
+      let head = (CGFloat(0), branch(isFirst ? "└ " : "  ", lineText))
+      return .region(.stack([head] + trees.map { (met.lineSpacing, tree($0)) }), id: id)
     }
   }
-  func text(_ line: CLILineText) -> NSAttributedString {
-    let result = NSMutableAttributedString()
+  func text(_ line: CLILineText) -> AttrStr {
+    let res = MutAttrStr()
     for part in line.parts {
-      if part.isShell {
-        result.append(highlighted(part.text, language: "bash", color: palette.body))
-      } else {
-        result.append(
-          plain(part.text, color: part.color ?? palette.body, weight: part.bold ? .bold : .regular))
-      }
+      res.append(
+        part.isShell
+          ? highlighted(part.text, language: "bash", color: pal.body)
+          : plain(part.text, color: part.color ?? pal.body, wgt: part.bold ? .bold : .regular))
     }
-    return result
+    return res
   }
-  private var branchWidth: CGFloat {
-    metrics.ceiled(Self.width(of: plain("\u{2514} ", color: palette.dim)))
-  }
-  private mutating func branch(_ prefix: String, _ content: NSAttributedString, indent: CGFloat = 0)
+  private var branchWidth: CGFloat { met.ceiled(Self.width(of: plain("└ ", color: pal.dim))) }
+  private mutating func branch(_ prefix: String, _ body: AttrStr, indent: CGFloat = 0)
     -> CLITextNode
   {
-    pendingMarker = Marker(text: plain(prefix, color: palette.dim), start: indent)
-    return unit(content, indent: indent + branchWidth)
+    pendingMarker = (plain(prefix, color: pal.dim), indent)
+    return unit(body, indent: indent + branchWidth)
   }
   private mutating func more(_ hidden: Int, indent: CGFloat, action: String) -> CLITextNode {
-    let id = CLITextDecoration.morePrefix + action
-    labels[id] = CLIOutputTree.more(hidden)
-    return .region(
-      unit(plain(CLIOutputTree.more(hidden), color: palette.dim), indent: indent), id: id)
+    let (id, txt) = (CLITextDecoration.morePrefix + action, cliMoreLabel(hidden))
+    labels[id] = txt
+    return .region(unit(plain(txt, color: pal.dim), indent: indent), id: id)
   }
   private mutating func tree(_ tree: CLIWorkTree) -> CLITextNode {
-    let lines = tree.text.split(separator: "\n", omittingEmptySubsequences: false)
+    let lines = tree.text.rawLines
     let isCut = !tree.showsAll && lines.count > tree.limit
-    let shown = isCut ? lines.prefix(tree.limit).joined(separator: "\n") : tree.text
-    let indent = metrics.character * CGFloat(tree.indent)
-    pendingMarker = Marker(text: plain("\u{2514} ", color: palette.dim), start: indent)
-    let content = source(
-      shown, color: tree.color, tintsMarkdown: false, indent: indent + branchWidth)
-    guard isCut else { return content }
-    return .stack([
-      CLITextStackItem(gap: 0, node: content),
-      CLITextStackItem(
-        gap: metrics.lineSpacing,
-        node: more(
-          lines.count - tree.limit, indent: indent + metrics.character * 2, action: tree.action)),
-    ])
-  }
-  private mutating func commandLines(_ lines: [String], limit: Int, showsAll: Bool, action: String)
-    -> CLITextNode
-  {
-    let isCut = !showsAll && lines.count > limit
-    let shown = isCut ? Array(lines.prefix(limit)) : lines
-    var items = shown.enumerated().map { index, line in
-      CLITextStackItem(
-        gap: index == 0 ? 0 : metrics.lineSpacing,
-        node: branch("\u{2502} ", highlighted(line, language: "bash", color: palette.body)))
-    }
-    if isCut {
-      pendingMarker = Marker(text: plain("\u{2502} ", color: palette.dim), start: 0)
-      items.append(
-        CLITextStackItem(
-          gap: items.isEmpty ? 0 : metrics.lineSpacing,
-          node: more(lines.count - shown.count, indent: branchWidth, action: action)))
-    }
-    return .stack(items)
-  }
-  private mutating func plan(note: String?, steps: [CLIPlanStep]) -> CLITextNode {
-    var rows: [NSAttributedString] = []
-    if let note {
-      rows.append(
-        NSAttributedString(
-          string: note,
-          attributes: [
-            .font: metrics.font(italic: true), .foregroundColor: palette.dim.platformColor,
-          ]))
-    }
-    for step in steps {
-      var attributes: [NSAttributedString.Key: Any] = [
-        .font: metrics.font(), .foregroundColor: palette.dim.platformColor,
-      ]
-      if step.status == .completed {
-        attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-      } else if step.status == .inProgress {
-        (attributes[.foregroundColor], attributes[.font]) = (
-          palette.marker.platformColor, metrics.font(weight: .bold)
-        )
-      }
-      let box = step.status == .completed ? "\u{2714} " : "\u{25A1} "
-      rows.append(NSAttributedString(string: box + step.text, attributes: attributes))
-    }
-    return .stack(
-      rows.enumerated().map { index, row in
-        CLITextStackItem(
-          gap: index == 0 ? 0 : metrics.lineSpacing,
-          node: branch(index == 0 ? "\u{2514} " : "  ", row))
-      })
+    let shown = isCut ? lines.prefix(tree.limit).nlJoined : tree.text
+    let ind = met.character * CGFloat(tree.indent)
+    pendingMarker = (plain("└ ", color: pal.dim), ind)
+    let node = source(shown, color: tree.color, tintsMD: false, indent: ind + branchWidth)
+    guard isCut else { return node }
+    let tail = more(lines.count - tree.limit, indent: ind + met.character * 2, action: tree.action)
+    return .stack([(0, node), (met.lineSpacing, tail)])
   }
   private mutating func diff(_ files: [CLIDiffFile], limit: Int, action: String) -> CLITextNode {
     let shown = CLIDiffFiles.rows(of: files, limit: limit)
     let hidden = files.reduce(0) { $0 + $1.rows.count } - shown.reduce(0) { $0 + $1.count }
-    var items: [CLITextStackItem] = []
-    let spacing = metrics.lineSpacing
-    for (index, pair) in zip(files, shown).enumerated() {
+    var items: [(CGFloat, CLITextNode)] = []
+    let (gap, char, lead) = (met.lineSpacing, met.character, met.character * 2)
+    for (idx, pair) in zip(files, shown).enumerated() {
       if files.count > 1 {
-        items.append(
-          CLITextStackItem(
-            gap: items.isEmpty ? 0 : spacing + (index == 0 ? 0 : metrics.line),
-            node: unit(fileLine(pair.0), indent: 0)))
+        let top = items.isEmpty ? 0 : gap + (idx == 0 ? 0 : met.line)
+        var line = CLILineText()
+        line.append("└ ", pal.dim)
+        line.append(pair.0.path)
+        line.appendCounts(pair.0.added, pair.0.removed, pal)
+        items.append((top, unit(text(line), indent: 0)))
       }
-      items.append(CLITextStackItem(gap: items.isEmpty ? 0 : spacing, node: diffRows(pair.1)))
+      let digits = pair.1.compactMap(\.number).max().map { "\($0)".count } ?? 0
+      let signX = lead + (digits > 0 ? char * CGFloat(digits + 1) : 0)
+      let block: CLITextNode = .stack(
+        pair.1.map { row in
+          let col =
+            row.kind == .added
+            ? pal.added
+            : row.kind == .removed ? pal.failure : row.kind == .context ? pal.body : pal.dim
+          let mark = MutAttrStr()
+          var tabs = [tab(.left, signX)]
+          if digits > 0 {
+            tabs.insert(tab(.right, lead + char * CGFloat(digits)), at: 0)
+            mark.append(plain("\t" + (row.number.map(String.init) ?? ""), color: pal.dim))
+            mark.append(plain("\t", color: col))
+          }
+          mark.append(plain(CLIDiffRows.sign(row.kind), color: col))
+          pendingMarker = (mark, lead)
+          let (pad, body) = (gap / 2, plain(row.text.isEmpty ? " " : row.text, color: col))
+          let node = unit(body, indent: signX + char, tabs: tabs, padTop: pad, padBottom: pad)
+          let band = row.kind == .added ? pal.added : (row.kind == .removed ? pal.failure : nil)
+          return (
+            0, band.map { .background(node, leading: lead, color: $0, opacity: 0.12) } ?? node
+          )
+        })
+      items.append((items.isEmpty ? 0 : gap, block))
     }
     if hidden > 0 {
-      items.append(
-        CLITextStackItem(
-          gap: items.isEmpty ? 0 : spacing,
-          node: more(hidden, indent: metrics.character * 2, action: action)))
+      items.append((items.isEmpty ? 0 : gap, more(hidden, indent: lead, action: action)))
     }
     return .stack(items)
-  }
-  private func fileLine(_ file: CLIDiffFile) -> NSAttributedString {
-    var line = CLILineText()
-    line.append("\u{2514} ", palette.dim)
-    line.append(file.path)
-    CLIDiffCounts.append(to: &line, added: file.added, removed: file.removed, palette)
-    return text(line)
-  }
-  private mutating func diffRows(_ rows: [CLIDiffFile.Row]) -> CLITextNode {
-    let character = metrics.character
-    let leading = character * 2
-    let digits = rows.compactMap(\.number).max().map { "\($0)".count } ?? 0
-    let signX = leading + (digits > 0 ? character * CGFloat(digits + 1) : 0)
-    var items: [CLITextStackItem] = []
-    for row in rows {
-      let color = rowColor(row.kind)
-      let marker = NSMutableAttributedString()
-      var tabs = [NSTextTab(textAlignment: .left, location: signX)]
-      if digits > 0 {
-        tabs.insert(
-          NSTextTab(textAlignment: .right, location: leading + character * CGFloat(digits)), at: 0)
-        marker.append(plain("\t" + (row.number.map(String.init) ?? ""), color: palette.dim))
-        marker.append(plain("\t", color: color))
-      }
-      marker.append(plain(CLIDiffRows.sign(row.kind), color: color))
-      pendingMarker = Marker(text: marker, start: leading)
-      let node = unit(
-        plain(row.text.isEmpty ? " " : row.text, color: color), indent: signX + character,
-        tabs: tabs, padTop: metrics.lineSpacing / 2, padBottom: metrics.lineSpacing / 2)
-      let band: SRGB? =
-        switch row.kind {
-        case .added: palette.added
-        case .removed: palette.failure
-        default: nil
-        }
-      items.append(
-        CLITextStackItem(
-          gap: 0,
-          node: band.map { .background(node, leading: leading, color: $0, opacity: 0.12) } ?? node))
-    }
-    return .stack(items)
-  }
-  private func rowColor(_ kind: DiffLineKind?) -> SRGB {
-    switch kind {
-    case .added: palette.added
-    case .removed: palette.failure
-    case .context: palette.body
-    default: palette.dim
-    }
   }
 }

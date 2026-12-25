@@ -274,7 +274,7 @@ private final class VideoStage: WorkspaceSurface {
   #if os(macOS)
     private var playerView: AVPlayerView?
     private func install(_ player: AVPlayer) {
-      let view = reuseChild(&playerView) {
+      let view = reuseChild(\.playerView) {
         let created = AVPlayerView(frame: .zero)
         (created.controlsStyle, created.showsFullScreenToggleButton) = (.inline, true)
         return created
@@ -283,7 +283,7 @@ private final class VideoStage: WorkspaceSurface {
     }
     func clear() {
       playerView?.player = nil
-      installChild(&playerView, nil)
+      installChild(\.playerView, nil)
     }
   #else
     private var controller: AVPlayerViewController?

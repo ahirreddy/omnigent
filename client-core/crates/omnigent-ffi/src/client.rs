@@ -37,7 +37,9 @@ use crate::host::{
     WebSocketTransport,
 };
 use crate::list_driver::ListMsg;
-use crate::macros::{debug_name, export_impl, ffi_enums, ffi_records, session_methods, u64_of};
+use crate::macros::{
+    debug_name, export_impl, ffi_enums, ffi_records, impl_fns, session_methods, u64_of,
+};
 use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::{CoreTransport, Host, Sessions, abort_opt, post};
 use crate::sessions::ProjectSummary;
@@ -48,29 +50,17 @@ pub use omnigent_core::paired_workspace::PairedRequestKind;
 pub use omnigent_core::{AuthMode, ServerDiscovery};
 
 ffi_records! {
-    [Clone, PartialEq, Eq]
-    pub struct MessageSent {
-        queued: bool, item_id: Option<String>, pending_id: Option<String>, draft: String,
-    }
-    [Clone, PartialEq]
-    pub struct DraftAttachment {
-        id: u64, filename: String, media_type: String, byte_count: u64, is_image: bool,
-        status: UploadStatus,
-    }
-    [Clone, PartialEq, Eq]
-    pub struct AttachmentPreview { data: Vec<u8>, file_extension: String }
-    [Clone, PartialEq]
-    pub struct AttachmentDraft { items: Vec<DraftAttachment>, selection_error: Option<String> }
+    [Clone, PartialEq, Eq] pub struct MessageSent { queued: bool, item_id: Option<String>, pending_id: Option<String>, draft: String }
+    [Clone, PartialEq] pub struct DraftAttachment { id: u64, filename: String, media_type: String, byte_count: u64, is_image: bool, status: UploadStatus }
+    [Clone, PartialEq, Eq] pub struct AttachmentPreview { data: Vec<u8>, file_extension: String }
+    [Clone, PartialEq] pub struct AttachmentDraft { items: Vec<DraftAttachment>, selection_error: Option<String> }
 }
-
 ffi_enums! {
-    [Clone, PartialEq]
-    pub enum UploadStatus {
+    [Clone, PartialEq] pub enum UploadStatus {
         Staged, Uploading { progress: f64 }, Uploaded { file_id: String },
         Failed { message: String }, Uncertain { message: String },
     }
 }
-
 impl From<&core::attachments::DraftItem> for DraftAttachment {
     fn from(item: &core::attachments::DraftItem) -> Self {
         use {UploadState as S, UploadStatus as U};
@@ -99,7 +89,6 @@ impl From<&core::attachments::DraftItem> for DraftAttachment {
         }
     }
 }
-
 impl From<core::attachments::AttachmentDraft> for AttachmentDraft {
     fn from(draft: core::attachments::AttachmentDraft) -> Self {
         Self {
@@ -108,7 +97,6 @@ impl From<core::attachments::AttachmentDraft> for AttachmentDraft {
         }
     }
 }
-
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait AttachmentTransport: Send + Sync {
@@ -118,18 +106,14 @@ pub trait AttachmentTransport: Send + Sync {
         progress: Arc<AttachmentProgress>,
     ) -> Result<HttpResponse, TransportError>;
 }
-
 #[derive(Debug, uniffi::Object)]
 pub struct AttachmentProgress {
     sessions: Arc<Sessions>,
     attempt: UploadAttempt,
 }
-
 export_impl! { AttachmentProgress {
-    fn report(fraction: f64) -> bool => |this|
-        this.sessions.report_attachment_progress(&this.attempt, fraction);
+    fn report(fraction: f64) -> bool => |this| this.sessions.report_attachment_progress(&this.attempt, fraction);
 } }
-
 pub(crate) const RENEWAL_RETRY_MS: u64 = 60_000;
 
 #[derive(Default)]
@@ -146,7 +130,6 @@ pub(crate) struct AuthState {
     recent_manifest: Option<RecentManifest>,
     pub(crate) admin_view_off: bool,
 }
-
 pub(crate) struct Inner {
     pub(crate) host: Host,
     config: HostConfig,
@@ -163,659 +146,296 @@ pub(crate) struct Inner {
     pub(crate) auth: Mutex<AuthState>,
     cache: Option<Arc<MessageCache>>,
 }
-
 #[derive(uniffi::Object)]
 pub struct ClientCore {
     pub(crate) inner: Arc<Inner>,
 }
-
 debug_name!(ClientCore);
-
 impl Drop for ClientCore {
     fn drop(&mut self) {
         self.inner.shutdown();
     }
 }
-
 fn demo_only_error() -> CoreError {
     CoreError::invalid_state("Sign-in is not available in the offline demo.")
 }
 
-impl Inner {
-    pub(crate) fn post(&self, message: Msg) {
-        post(&self.tx, message);
-    }
-    pub(crate) fn store(&self) -> Result<&ForeignStore, CoreError> {
-        self.store.as_ref().ok_or_else(demo_only_error)
-    }
-    pub(crate) fn entropy(&self) -> Result<&ForeignEntropy, CoreError> {
-        self.entropy.as_ref().ok_or_else(demo_only_error)
-    }
-    fn oidc(&self) -> Result<&OidcCredentials<CoreTransport, ForeignStore>, CoreError> {
-        self.oidc.as_ref().ok_or_else(demo_only_error)
-    }
-    pub(crate) fn random_bytes(&self, len: usize) -> Result<Vec<u8>, CoreError> {
-        core::auth::EntropySource::random_bytes(self.entropy()?, len).map_err(CoreError::from)
-    }
-    pub(crate) fn multipart_boundary(&self) -> Result<String, CoreError> {
-        Ok(format!(
-            "omnigent-{}",
-            core::auth::pkce::base64url(&self.random_bytes(16)?)
-        ))
-    }
-    pub(crate) fn upload_boundary(&self, item_id: u64) -> Result<String, CoreError> {
-        if self.entropy.is_none() {
-            return Ok(format!("omnigent-demo-{item_id}"));
-        }
-        self.multipart_boundary()
-    }
-    pub(crate) fn emit_connection_error(&self, error: impl Into<CoreError>) {
-        self.post(Msg::Emit(CoreEvent::Error {
-            scope: ErrorScope::Connection,
-            error: error.into(),
-        }));
-    }
-    fn drop_connection(&self) {
-        self.post(Msg::Disconnected(ConnectionPhase::Disconnected));
-        self.sessions.disconnect();
-    }
-    fn shutdown(&self) {
-        self.begin_generation();
-        self.post(Msg::Shutdown);
-    }
-    pub(crate) fn disconnect_and_require_sign_in(&self, resolved: &Resolved, error: CoreError) {
-        self.drop_connection();
-        self.sign_in_required(resolved, Some(error));
-    }
-
-    fn direct_auth(&self) -> Result<MutexGuard<'_, AuthState>, CoreError> {
-        let auth = lock(&self.auth);
-        if auth.paired_account.is_some() {
-            return Err(CoreError::invalid_state(
-                "Reconnect through the paired Mac.",
-            ));
-        }
-        Ok(auth)
-    }
-
-    fn begin_generation(&self) -> u64 {
-        self.advance_generation(lock(&self.auth))
-    }
-
-    pub(crate) fn advance_generation(&self, mut auth: MutexGuard<'_, AuthState>) -> u64 {
-        auth.generation = auth.generation.wrapping_add(1);
-        auth.attempts.clear();
-        auth.connected_user = None;
-        abort_opt(&mut auth.renewal);
-        let generation = auth.generation;
-        drop(auth);
-        if let Some(db) = &self.databricks {
-            db.reset_login();
-        }
-        generation
-    }
-
-    pub(crate) fn check_generation(&self, generation: u64) -> Result<(), CoreError> {
-        if lock(&self.auth).generation == generation {
-            Ok(())
-        } else {
-            Err(CoreError::invalid_state(
-                "A newer connect or sign-out replaced this one.",
-            ))
-        }
-    }
-
-    pub(crate) fn resolved(&self) -> Result<Resolved, CoreError> {
-        lock(&self.auth)
-            .resolved
-            .clone()
-            .ok_or_else(|| CoreError::invalid_state("Connect to a server before signing in."))
-    }
-
-    fn sign_in_context(&self, resolved: &Resolved) -> SignInContext {
-        SignInContext {
-            base_url: resolved.endpoint.base_url().to_owned(),
-            server_name: resolved.discovery.server_name.clone(),
-            mode: resolved.mode.clone(),
-            methods: connection::sign_in_methods(resolved, &self.config),
-        }
-    }
-
-    pub(crate) fn sign_in_required(
-        &self,
-        resolved: &Resolved,
-        reason: Option<CoreError>,
-    ) -> ConnectionPhase {
-        let c = self.sign_in_context(resolved);
-        let phase = ConnectionPhase::SignInRequired {
-            base_url: c.base_url,
-            server_name: c.server_name,
-            mode: c.mode,
-            methods: c.methods,
-            reason,
+impl_fns! {
+    Inner {
+        pub(crate) fn post(&self, message: Msg) => post(&self.tx, message);
+        pub(crate) fn store(&self) -> Result<&ForeignStore, CoreError> => self.store.as_ref().ok_or_else(demo_only_error);
+        pub(crate) fn entropy(&self) -> Result<&ForeignEntropy, CoreError> => self.entropy.as_ref().ok_or_else(demo_only_error);
+        fn oidc(&self) -> Result<&OidcCredentials<CoreTransport, ForeignStore>, CoreError> => self.oidc.as_ref().ok_or_else(demo_only_error);
+        pub(crate) fn random_bytes(&self, len: usize) -> Result<Vec<u8>, CoreError> =>
+            core::auth::EntropySource::random_bytes(self.entropy()?, len).map_err(CoreError::from);
+        pub(crate) fn multipart_boundary(&self) -> Result<String, CoreError> =>
+            Ok(format!("omnigent-{}", core::auth::pkce::base64url(&self.random_bytes(16)?)));
+        pub(crate) fn upload_boundary(&self, item_id: u64) -> Result<String, CoreError> =>
+            if self.entropy.is_none() { Ok(format!("omnigent-demo-{item_id}")) } else { self.multipart_boundary() };
+        pub(crate) fn emit_connection_error(&self, error: impl Into<CoreError>) =>
+            self.post(Msg::Emit(CoreEvent::Error { scope: ErrorScope::Connection, error: error.into() }));
+        fn drop_connection(&self) => { self.post(Msg::Disconnected(ConnectionPhase::Disconnected)); self.sessions.disconnect(); };
+        fn shutdown(&self) => { self.begin_generation(); self.post(Msg::Shutdown); };
+        pub(crate) fn disconnect_and_require_sign_in(&self, resolved: &Resolved, error: CoreError) => {
+            self.drop_connection();
+            self.sign_in_required(resolved, Some(error));
         };
-        self.post(Msg::Phase(phase.clone()));
-        phase
-    }
-
-    pub(crate) fn require_sign_in_err(
-        &self,
-        resolved: &Resolved,
-        error: impl Into<CoreError>,
-    ) -> CoreError {
-        let error = error.into();
-        self.sign_in_required(resolved, Some(error.clone()));
-        error
-    }
-
-    fn saved_endpoint(&self, server_url: &str) -> Option<String> {
-        let (cache, server) = (
-            self.cache.as_ref()?,
-            core::message_cache::server_key(server_url)?,
-        );
-        cache
-            .read_endpoint(&server)
-            .map_err(|e| {
-                self.post(Msg::Saved(SavedMsg::Failed(
-                    CacheFailureScope::Connection,
-                    e,
-                )));
-            })
-            .ok()
-            .flatten()
-    }
-
-    pub(crate) fn fail(&self, server_url: &str, error: CoreError) -> CoreError {
-        if error.is_unreachable() {
-            let expected = lock(&self.auth).expected_user.clone();
-            self.post(Msg::Saved(SavedMsg::Unreachable(
-                server_url.to_owned(),
-                expected,
-            )));
-        }
-        self.post(Msg::Phase(ConnectionPhase::Failed {
-            server_url: server_url.to_owned(),
-            error: error.clone(),
-        }));
-        error
-    }
-
-    pub(crate) async fn establish(
-        &self,
-        generation: u64,
-        resolved: &Resolved,
-        bearer: Option<SecretString>,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectedServer, CoreError> {
-        let base_url = resolved.endpoint.base_url().to_owned();
-        self.post(Msg::Phase(ConnectionPhase::Connecting {
-            base_url: base_url.clone(),
-        }));
-        let info = resolved.recent_info(self.host.now_ms());
-        let res = self
-            .sessions
-            .connect_knowing(
-                resolved.endpoint.clone(),
-                bearer.clone(),
-                expected_user_id,
-                info,
-            )
-            .await;
-        self.check_generation(generation)?;
-        let server = match res {
-            Ok(server) => server,
-            Err(error) => {
-                let error = CoreError::from(error);
-                if error.requires_sign_in() && resolved.mode != CoreMode::LocalSingleUser {
-                    return Err(self.require_sign_in_err(resolved, error));
-                }
-                return Err(self.fail(&base_url, error));
-            }
+        fn direct_auth(&self) -> Result<MutexGuard<'_, AuthState>, CoreError> => {
+            let auth = lock(&self.auth);
+            if auth.paired_account.is_some() { return Err(CoreError::invalid_state("Reconnect through the paired Mac.")); }
+            Ok(auth)
         };
-        let connected = ConnectedServer {
-            base_url: server.base_url.clone(),
-            server_name: resolved.discovery.server_name.clone(),
-            account_id: server.scope.account_id(),
-            user_id: server.user_id.clone(),
-            mode: resolved.mode.clone(),
+        fn begin_generation(&self) -> u64 => self.advance_generation(lock(&self.auth));
+        pub(crate) fn advance_generation(&self, mut auth: MutexGuard<'_, AuthState>) -> u64 => {
+            auth.generation = auth.generation.wrapping_add(1);
+            auth.attempts.clear();
+            auth.connected_user = None;
+            abort_opt(&mut auth.renewal);
+            let generation = auth.generation;
+            drop(auth);
+            if let Some(db) = &self.databricks { db.reset_login(); }
+            generation
         };
-        {
-            let mut auth = lock(&self.auth);
-            auth.connected_user = Some(server.user_id);
-            auth.browser_ticket = auth.browser_ticket.wrapping_add(1);
-        }
-        self.post(Msg::Connected(
-            Link {
-                endpoint: resolved.endpoint.clone(),
-                bearer,
-            },
-            connected.clone(),
-            Some(self.sign_in_context(resolved)),
-        ));
-        Ok(connected)
-    }
-
-    async fn connect(
-        self: &Arc<Self>,
-        server_url: &str,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectionPhase, CoreError> {
-        let generation = self.advance_generation(self.direct_auth()?);
-        lock(&self.auth).expected_user.clone_from(&expected_user_id);
-        self.post(Msg::Disconnected(ConnectionPhase::Discovering {
-            server_url: server_url.to_owned(),
-        }));
-        self.post(Msg::Saved(SavedMsg::Connecting(
-            server_url.to_owned(),
-            expected_user_id.clone(),
-        )));
-        self.sessions.disconnect();
-        if self.demo.is_some() {
-            return self.connect_demo(generation).await;
-        }
-        let recent = lock(&self.auth).recent_manifest.take();
-        let saved_base = self.saved_endpoint(server_url);
-        let mut resolved = match connection::resolve(
-            &self.transport,
-            server_url,
-            self.config.url_policy,
-            recent,
-            self.host.clock.as_ref(),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                self.check_generation(generation)?;
-                return Err(self.fail(server_url, e));
-            }
+        pub(crate) fn check_generation(&self, generation: u64) -> Result<(), CoreError> =>
+            if lock(&self.auth).generation == generation { Ok(()) } else { Err(CoreError::invalid_state("A newer connect or sign-out replaced this one.")) };
+        pub(crate) fn resolved(&self) -> Result<Resolved, CoreError> =>
+            lock(&self.auth).resolved.clone().ok_or_else(|| CoreError::invalid_state("Connect to a server before signing in."));
+        fn sign_in_context(&self, resolved: &Resolved) -> SignInContext => SignInContext {
+            base_url: resolved.endpoint.base_url().to_owned(), server_name: resolved.discovery.server_name.clone(),
+            mode: resolved.mode.clone(), methods: connection::sign_in_methods(resolved, &self.config),
         };
-        resolved.endpoint = resolved
-            .endpoint
-            .with_admin_view(!lock(&self.auth).admin_view_off);
-        self.check_generation(generation)?;
-        if saved_base.as_deref() != Some(resolved.endpoint.base_url())
-            && let (Some(cache), Some(server)) = (
-                self.cache.as_ref(),
-                core::message_cache::server_key(server_url),
-            )
-        {
-            cache.save_endpoint(&server, resolved.endpoint.base_url(), self.host.unix_ms());
-        }
-        lock(&self.auth).resolved = Some(resolved.clone());
-        match &resolved.mode {
-            CoreMode::LocalSingleUser => self
-                .establish(generation, &resolved, None, None)
-                .await
-                .map(|server| ConnectionPhase::Connected { server }),
-            CoreMode::Accounts => {
-                self.connect_accounts(generation, &resolved, expected_user_id)
-                    .await
-            }
-            CoreMode::Oidc => {
-                self.connect_oidc(generation, &resolved, expected_user_id)
-                    .await
-            }
-            CoreMode::Proxy if resolved.databricks_workspace.is_some() => {
-                self.connect_databricks(generation, &resolved, expected_user_id)
-                    .await
-            }
-            CoreMode::Proxy | CoreMode::Unsupported { .. } => Err(self.fail(
-                resolved.endpoint.base_url(),
-                HostedAuthError::UnsupportedAuthentication.into(),
-            )),
-        }
-    }
-
-    async fn connect_accounts(
-        &self,
-        generation: u64,
-        resolved: &Resolved,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectionPhase, CoreError> {
-        let Some(user_id) = expected_user_id else {
-            return Ok(self.sign_in_required(resolved, None));
-        };
-        let scope = resolved.endpoint.identity_scope(&user_id);
-        let loaded = accounts::load_credential(self.store()?, &scope, self.host.unix_ms()).await;
-        self.check_generation(generation)?;
-        match loaded {
-            Ok(Some(c)) => self
-                .establish(generation, resolved, Some(c.token), Some(user_id))
-                .await
-                .map(|server| ConnectionPhase::Connected { server }),
-            Ok(None) => Ok(self.sign_in_required(resolved, None)),
-            Err(e) => Ok(self.sign_in_required(resolved, Some(e.into()))),
-        }
-    }
-
-    async fn connect_oidc(
-        self: &Arc<Self>,
-        generation: u64,
-        resolved: &Resolved,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectionPhase, CoreError> {
-        let server = OidcServer::new(resolved.endpoint.base_url())?;
-        let stored = self.oidc()?.has_stored_grant(&server).await;
-        self.check_generation(generation)?;
-        match stored {
-            Ok(true) => {}
-            Ok(false) => return Ok(self.sign_in_required(resolved, None)),
-            Err(e) => return Ok(self.sign_in_required(resolved, Some(e.into()))),
-        }
-        let refreshed = self.oidc()?.refresh(&server, self.host.unix_ms()).await;
-        self.check_generation(generation)?;
-        match refreshed {
-            Ok(session) => {
-                let connected = self
-                    .establish(
-                        generation,
-                        resolved,
-                        Some(session.token.clone()),
-                        expected_user_id,
-                    )
-                    .await?;
-                if let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
-                    self.schedule_renewal(generation, resolved, &server, delay);
-                }
-                Ok(ConnectionPhase::Connected { server: connected })
-            }
-            Err(e) if e.is_network_failure() => {
-                Err(self.fail(resolved.endpoint.base_url(), e.into()))
-            }
-            Err(e) => Ok(self.sign_in_required(resolved, Some(e.into()))),
-        }
-    }
-
-    async fn connect_demo(&self, generation: u64) -> Result<ConnectionPhase, CoreError> {
-        let endpoint = core::demo::demo_endpoint()?;
-        let resolved = Resolved {
-            discovery: ServerDiscovery {
-                base_url: endpoint.base_url().to_owned(),
-                server_name: Some("Offline demo".to_owned()),
-                server_version: None,
-                min_client_version: None,
-                auth_mode: Some(AuthMode::None),
-                native_redirect_uris: Vec::new(),
-            },
-            endpoint,
-            mode: CoreMode::LocalSingleUser,
-            manifest_auth: None,
-            databricks_workspace: None,
-            needs_setup: false,
-            info: None,
-        };
-        lock(&self.auth).resolved = Some(resolved.clone());
-        self.establish(generation, &resolved, None, None)
-            .await
-            .map(|server| ConnectionPhase::Connected { server })
-    }
-
-    pub(crate) fn schedule_renewal_task<F>(
-        self: &Arc<Self>,
-        generation: u64,
-        delay_ms: u64,
-        work: impl FnOnce(Arc<Self>) -> F + Send + 'static,
-    ) where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        let inner = Arc::clone(self);
-        let timer = self.host.after(delay_ms, move || {
-            let host = inner.host.clone();
-            host.spawn(work(inner));
-        });
-        let mut auth = lock(&self.auth);
-        if auth.generation == generation {
-            if let Some(prev) = auth.renewal.replace(timer) {
-                prev.abort();
-            }
-        } else {
-            timer.abort();
-        }
-    }
-
-    fn schedule_renewal(
-        self: &Arc<Self>,
-        generation: u64,
-        resolved: &Resolved,
-        server: &OidcServer,
-        delay_ms: u64,
-    ) {
-        let (resolved, server) = (resolved.clone(), server.clone());
-        self.schedule_renewal_task(generation, delay_ms, move |inner| {
-            inner.renew(generation, resolved, server)
-        });
-    }
-
-    async fn renew(self: Arc<Self>, generation: u64, resolved: Resolved, server: OidcServer) {
-        if self.check_generation(generation).is_err() {
-            return;
-        }
-        let Ok(oidc) = self.oidc() else { return };
-        let refreshed = oidc.refresh(&server, self.host.unix_ms()).await;
-        if self.check_generation(generation).is_err() {
-            return;
-        }
-        match refreshed {
-            Ok(session) => {
-                let ok = self
-                    .rotate_credential(
-                        generation,
-                        &resolved,
-                        session.token.clone(),
-                        session.expires_at_ms,
-                    )
-                    .await;
-                if ok && let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
-                    self.schedule_renewal(generation, &resolved, &server, delay);
-                }
-            }
-            Err(error) => {
-                let error = CoreError::from(error);
-                if error.requires_sign_in() {
-                    self.disconnect_and_require_sign_in(&resolved, error);
-                } else {
-                    self.emit_connection_error(error);
-                    self.schedule_renewal(generation, &resolved, &server, RENEWAL_RETRY_MS);
-                }
-            }
-        }
-    }
-
-    pub(crate) async fn rotate_credential(
-        &self,
-        generation: u64,
-        resolved: &Resolved,
-        bearer: SecretString,
-        expires_at_ms: Option<u64>,
-    ) -> bool {
-        if self.check_generation(generation).is_err() {
-            return false;
-        }
-        match self.sessions.rotate_bearer(bearer.clone()) {
-            Ok(()) => {
-                self.post(Msg::BearerRotated(bearer, expires_at_ms));
-                true
-            }
-            Err(SessionError::NotConnected) => {
-                let user = lock(&self.auth).connected_user.clone();
-                self.post(Msg::Disconnected(ConnectionPhase::Connecting {
-                    base_url: resolved.endpoint.base_url().to_owned(),
-                }));
-                self.establish(generation, resolved, Some(bearer), user)
-                    .await
-                    .map_err(|e| self.emit_connection_error(e))
-                    .is_ok()
-            }
-            Err(error) => {
-                self.emit_connection_error(error);
-                false
-            }
-        }
-    }
-
-    fn ticket_is_current(&self, generation: u64, ticket_id: u64) -> bool {
-        let auth = lock(&self.auth);
-        auth.generation == generation && auth.browser_ticket == ticket_id
-    }
-
-    async fn save_credential(
-        &self,
-        resolved: &Resolved,
-        credential: &accounts::AccountCredential,
-    ) -> Result<(), CoreError> {
-        accounts::save_credential(
-            self.store()?,
-            &resolved.endpoint,
-            credential,
-            self.host.unix_ms(),
-        )
-        .await
-        .map(|_| ())
-        .map_err(CoreError::from)
-    }
-
-    async fn poll_browser_login(
-        self: Arc<Self>,
-        generation: u64,
-        ticket_id: u64,
-        resolved: Resolved,
-        login: BrowserLogin,
-    ) {
-        loop {
-            self.host.scheduler.sleep(ticket::POLL_INTERVAL_MS).await;
-            if !self.ticket_is_current(generation, ticket_id) {
-                return;
-            }
-            let now = self.host.unix_ms();
-            if now >= login.expires_at_ms {
-                self.sign_in_required(
-                    &resolved,
-                    Some(HostedAuthError::BrowserLoginExpired { reason: None }.into()),
-                );
-                return;
-            }
-            let status = match ticket::poll_request(&resolved.endpoint, &login, now) {
-                Ok(req) => self
-                    .transport
-                    .send(req)
-                    .await
-                    .map_err(HostedAuthError::Transport)
-                    .and_then(|r| ticket::poll_status_from_response(&login, &r)),
-                Err(e) => Err(e),
+        pub(crate) fn sign_in_required(&self, resolved: &Resolved, reason: Option<CoreError>) -> ConnectionPhase => {
+            let c = self.sign_in_context(resolved);
+            let phase = ConnectionPhase::SignInRequired {
+                base_url: c.base_url, server_name: c.server_name, mode: c.mode, methods: c.methods, reason,
             };
-            if !self.ticket_is_current(generation, ticket_id) {
-                return;
-            }
-            match status {
-                Ok(PollStatus::Pending) => {}
-                Ok(PollStatus::Complete(cred)) => {
-                    if let Err(e) = self.save_credential(&resolved, &cred).await {
-                        self.emit_connection_error(e);
-                    }
-                    let user = Some(cred.user_id.clone());
-                    if let Err(e) = self
-                        .establish(generation, &resolved, Some(cred.token), user)
-                        .await
-                    {
-                        self.emit_connection_error(e);
-                    }
-                    return;
-                }
-                Err(e) if ticket::should_keep_polling(&e) => self.emit_connection_error(e),
-                Err(e) => {
-                    self.sign_in_required(&resolved, Some(e.into()));
-                    return;
-                }
-            }
-        }
-    }
-
-    fn draft_item(
-        &self,
-        session_id: &str,
-        item_id: u64,
-    ) -> Result<core::attachments::DraftItemId, CoreError> {
-        self.sessions
-            .attachment_draft(session_id)?
-            .items()
-            .iter()
-            .map(core::attachments::DraftItem::id)
-            .find(|id| id.get() == item_id)
-            .ok_or_else(|| SessionError::Draft(core::attachments::DraftError::UnknownItem).into())
-    }
-
-    fn begin_paired_generation(&self, account_id: &str) -> Result<u64, CoreError> {
-        let mut auth = lock(&self.auth);
-        if matches!(self.transport, CoreTransport::Demo(_))
-            || auth
-                .paired_account
-                .as_deref()
-                .map_or(auth.generation != 0, |a| a != account_id)
-        {
-            return Err(CoreError::invalid_state(
-                "Open a dedicated connection for this paired workspace.",
-            ));
-        }
-        auth.paired_account = Some(account_id.to_owned());
-        Ok(self.advance_generation(auth))
-    }
-
-    async fn attach_paired(&self, server: ConnectedServer) -> Result<ConnectedServer, CoreError> {
-        let endpoint = ServerEndpoint::new(&server.base_url)?;
-        if endpoint.base_url() != server.base_url
-            || server.user_id.trim().is_empty()
-            || server.user_id.chars().any(char::is_control)
-            || endpoint.identity_scope(&server.user_id).account_id() != server.account_id
-            || matches!(server.mode, CoreMode::Unsupported { .. })
-        {
-            return Err(CoreError::invalid_state(
-                "The paired workspace identity is invalid.",
-            ));
-        }
-        let generation = self.begin_paired_generation(&server.account_id)?;
-        self.post(Msg::Disconnected(ConnectionPhase::Connecting {
-            base_url: server.base_url.clone(),
-        }));
-        let res = self
-            .sessions
-            .connect_paired_workspace(
-                endpoint.clone(),
-                server.user_id.clone(),
-                server.mode == CoreMode::LocalSingleUser,
-            )
-            .await;
-        // Check and publish under the same lock so a later disconnect wins.
-        let auth = lock(&self.auth);
-        if auth.generation != generation {
-            return Err(CoreError::invalid_state(
-                "The paired workspace connection was replaced.",
-            ));
-        }
-        let confirmed = res.map_err(|e| {
-            let error = CoreError::from(e);
-            self.post(Msg::Phase(ConnectionPhase::Failed {
-                server_url: server.base_url.clone(),
-                error: error.clone(),
-            }));
-            error
-        })?;
-        let connected = ConnectedServer {
-            account_id: confirmed.scope.account_id(),
-            user_id: confirmed.user_id,
-            base_url: confirmed.base_url,
-            ..server
+            self.post(Msg::Phase(phase.clone()));
+            phase
         };
-        self.post(Msg::Connected(
-            Link {
-                endpoint,
-                bearer: None,
-            },
-            connected.clone(),
-            None,
-        ));
-        drop(auth);
-        Ok(connected)
+        pub(crate) fn require_sign_in_err(&self, resolved: &Resolved, error: impl Into<CoreError>) -> CoreError => {
+            let error = error.into();
+            self.sign_in_required(resolved, Some(error.clone()));
+            error
+        };
+        fn saved_endpoint(&self, server_url: &str) -> Option<String> => {
+            let (cache, server) = (self.cache.as_ref()?, core::message_cache::server_key(server_url)?);
+            cache.read_endpoint(&server)
+                .map_err(|e| self.post(Msg::Saved(SavedMsg::Failed(CacheFailureScope::Connection, e))))
+                .ok().flatten()
+        };
+        pub(crate) fn fail(&self, server_url: &str, error: CoreError) -> CoreError => {
+            if error.is_unreachable() {
+                let expected = lock(&self.auth).expected_user.clone();
+                self.post(Msg::Saved(SavedMsg::Unreachable(server_url.to_owned(), expected)));
+            }
+            self.post(Msg::Phase(ConnectionPhase::Failed { server_url: server_url.to_owned(), error: error.clone() }));
+            error
+        };
+        pub(crate) async fn establish(&self, generation: u64, resolved: &Resolved, bearer: Option<SecretString>, expected_user_id: Option<String>) -> Result<ConnectedServer, CoreError> => {
+            let base_url = resolved.endpoint.base_url().to_owned();
+            self.post(Msg::Phase(ConnectionPhase::Connecting { base_url: base_url.clone() }));
+            let info = resolved.recent_info(self.host.now_ms());
+            let res = self.sessions.connect_knowing(resolved.endpoint.clone(), bearer.clone(), expected_user_id, info).await;
+            self.check_generation(generation)?;
+            let server = match res {
+                Ok(server) => server,
+                Err(error) => {
+                    let error = CoreError::from(error);
+                    if error.requires_sign_in() && resolved.mode != CoreMode::LocalSingleUser { return Err(self.require_sign_in_err(resolved, error)); }
+                    return Err(self.fail(&base_url, error));
+                }
+            };
+            let connected = ConnectedServer {
+                base_url: server.base_url.clone(), server_name: resolved.discovery.server_name.clone(),
+                account_id: server.scope.account_id(), user_id: server.user_id.clone(), mode: resolved.mode.clone(),
+            };
+            {
+                let mut auth = lock(&self.auth);
+                auth.connected_user = Some(server.user_id);
+                auth.browser_ticket = auth.browser_ticket.wrapping_add(1);
+            }
+            self.post(Msg::Connected(Link { endpoint: resolved.endpoint.clone(), bearer }, connected.clone(), Some(self.sign_in_context(resolved))));
+            Ok(connected)
+        };
+        async fn connect(self: &Arc<Self>, server_url: &str, expected_user_id: Option<String>) -> Result<ConnectionPhase, CoreError> => {
+            let generation = self.advance_generation(self.direct_auth()?);
+            lock(&self.auth).expected_user.clone_from(&expected_user_id);
+            self.post(Msg::Disconnected(ConnectionPhase::Discovering { server_url: server_url.to_owned() }));
+            self.post(Msg::Saved(SavedMsg::Connecting(server_url.to_owned(), expected_user_id.clone())));
+            self.sessions.disconnect();
+            if self.demo.is_some() { return self.connect_demo(generation).await; }
+            let recent = lock(&self.auth).recent_manifest.take();
+            let saved_base = self.saved_endpoint(server_url);
+            let mut resolved = match connection::resolve(&self.transport, server_url, self.config.url_policy, recent, self.host.clock.as_ref()).await {
+                Ok(r) => r,
+                Err(e) => { self.check_generation(generation)?; return Err(self.fail(server_url, e)); }
+            };
+            resolved.endpoint = resolved.endpoint.with_admin_view(!lock(&self.auth).admin_view_off);
+            self.check_generation(generation)?;
+            if saved_base.as_deref() != Some(resolved.endpoint.base_url())
+                && let (Some(cache), Some(server)) = (self.cache.as_ref(), core::message_cache::server_key(server_url))
+            {
+                cache.save_endpoint(&server, resolved.endpoint.base_url(), self.host.unix_ms());
+            }
+            lock(&self.auth).resolved = Some(resolved.clone());
+            match &resolved.mode {
+                CoreMode::LocalSingleUser => self.establish(generation, &resolved, None, None).await.map(|server| ConnectionPhase::Connected { server }),
+                CoreMode::Accounts => self.connect_accounts(generation, &resolved, expected_user_id).await,
+                CoreMode::Oidc => self.connect_oidc(generation, &resolved, expected_user_id).await,
+                CoreMode::Proxy if resolved.databricks_workspace.is_some() => self.connect_databricks(generation, &resolved, expected_user_id).await,
+                CoreMode::Proxy | CoreMode::Unsupported { .. } => Err(self.fail(resolved.endpoint.base_url(), HostedAuthError::UnsupportedAuthentication.into())),
+            }
+        };
+        async fn connect_accounts(&self, generation: u64, resolved: &Resolved, expected_user_id: Option<String>) -> Result<ConnectionPhase, CoreError> => {
+            let Some(user_id) = expected_user_id else { return Ok(self.sign_in_required(resolved, None)); };
+            let scope = resolved.endpoint.identity_scope(&user_id);
+            let loaded = accounts::load_credential(self.store()?, &scope, self.host.unix_ms()).await;
+            self.check_generation(generation)?;
+            match loaded {
+                Ok(Some(c)) => self.establish(generation, resolved, Some(c.token), Some(user_id)).await.map(|server| ConnectionPhase::Connected { server }),
+                Ok(None) => Ok(self.sign_in_required(resolved, None)),
+                Err(e) => Ok(self.sign_in_required(resolved, Some(e.into()))),
+            }
+        };
+        async fn connect_oidc(self: &Arc<Self>, generation: u64, resolved: &Resolved, expected_user_id: Option<String>) -> Result<ConnectionPhase, CoreError> => {
+            let server = OidcServer::new(resolved.endpoint.base_url())?;
+            let stored = self.oidc()?.has_stored_grant(&server).await;
+            self.check_generation(generation)?;
+            match stored {
+                Ok(true) => {}
+                Ok(false) => return Ok(self.sign_in_required(resolved, None)),
+                Err(e) => return Ok(self.sign_in_required(resolved, Some(e.into()))),
+            }
+            let refreshed = self.oidc()?.refresh(&server, self.host.unix_ms()).await;
+            self.check_generation(generation)?;
+            match refreshed {
+                Ok(session) => {
+                    let connected = self.establish(generation, resolved, Some(session.token.clone()), expected_user_id).await?;
+                    if let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) { self.schedule_renewal(generation, resolved, &server, delay); }
+                    Ok(ConnectionPhase::Connected { server: connected })
+                }
+                Err(e) if e.is_network_failure() => Err(self.fail(resolved.endpoint.base_url(), e.into())),
+                Err(e) => Ok(self.sign_in_required(resolved, Some(e.into()))),
+            }
+        };
+        async fn connect_demo(&self, generation: u64) -> Result<ConnectionPhase, CoreError> => {
+            let endpoint = core::demo::demo_endpoint()?;
+            let resolved = Resolved {
+                discovery: ServerDiscovery {
+                    base_url: endpoint.base_url().to_owned(), server_name: Some("Offline demo".to_owned()),
+                    server_version: None, min_client_version: None, auth_mode: Some(AuthMode::None), native_redirect_uris: Vec::new(),
+                },
+                endpoint, mode: CoreMode::LocalSingleUser, manifest_auth: None, databricks_workspace: None, needs_setup: false, info: None,
+            };
+            lock(&self.auth).resolved = Some(resolved.clone());
+            self.establish(generation, &resolved, None, None).await.map(|server| ConnectionPhase::Connected { server })
+        };
+        pub(crate) fn schedule_renewal_task [F: Future<Output = ()> + Send + 'static] (self: &Arc<Self>, generation: u64, delay_ms: u64, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) => {
+            let inner = Arc::clone(self);
+            let timer = self.host.after(delay_ms, move || { let host = inner.host.clone(); host.spawn(work(inner)); });
+            let mut auth = lock(&self.auth);
+            if auth.generation == generation { if let Some(prev) = auth.renewal.replace(timer) { prev.abort(); } }
+            else { timer.abort(); }
+        };
+        fn schedule_renewal(self: &Arc<Self>, generation: u64, resolved: &Resolved, server: &OidcServer, delay_ms: u64) => {
+            let (resolved, server) = (resolved.clone(), server.clone());
+            self.schedule_renewal_task(generation, delay_ms, move |inner| inner.renew(generation, resolved, server));
+        };
+        async fn renew(self: Arc<Self>, generation: u64, resolved: Resolved, server: OidcServer) => {
+            if self.check_generation(generation).is_err() { return; }
+            let Ok(oidc) = self.oidc() else { return };
+            let refreshed = oidc.refresh(&server, self.host.unix_ms()).await;
+            if self.check_generation(generation).is_err() { return; }
+            match refreshed {
+                Ok(session) => {
+                    let ok = self.rotate_credential(generation, &resolved, session.token.clone(), session.expires_at_ms).await;
+                    if ok && let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) { self.schedule_renewal(generation, &resolved, &server, delay); }
+                }
+                Err(error) => {
+                    let error = CoreError::from(error);
+                    if error.requires_sign_in() { self.disconnect_and_require_sign_in(&resolved, error); }
+                    else { self.emit_connection_error(error); self.schedule_renewal(generation, &resolved, &server, RENEWAL_RETRY_MS); }
+                }
+            }
+        };
+        pub(crate) async fn rotate_credential(&self, generation: u64, resolved: &Resolved, bearer: SecretString, expires_at_ms: Option<u64>) -> bool => {
+            if self.check_generation(generation).is_err() { return false; }
+            match self.sessions.rotate_bearer(bearer.clone()) {
+                Ok(()) => { self.post(Msg::BearerRotated(bearer, expires_at_ms)); true }
+                Err(SessionError::NotConnected) => {
+                    let user = lock(&self.auth).connected_user.clone();
+                    self.post(Msg::Disconnected(ConnectionPhase::Connecting { base_url: resolved.endpoint.base_url().to_owned() }));
+                    self.establish(generation, resolved, Some(bearer), user).await.map_err(|e| self.emit_connection_error(e)).is_ok()
+                }
+                Err(error) => { self.emit_connection_error(error); false }
+            }
+        };
+        fn ticket_is_current(&self, generation: u64, ticket_id: u64) -> bool => {
+            let auth = lock(&self.auth);
+            auth.generation == generation && auth.browser_ticket == ticket_id
+        };
+        async fn save_credential(&self, resolved: &Resolved, credential: &accounts::AccountCredential) -> Result<(), CoreError> =>
+            accounts::save_credential(self.store()?, &resolved.endpoint, credential, self.host.unix_ms()).await.map(|_| ()).map_err(CoreError::from);
+        async fn poll_browser_login(self: Arc<Self>, generation: u64, ticket_id: u64, resolved: Resolved, login: BrowserLogin) => {
+            loop {
+                self.host.scheduler.sleep(ticket::POLL_INTERVAL_MS).await;
+                if !self.ticket_is_current(generation, ticket_id) { return; }
+                let now = self.host.unix_ms();
+                if now >= login.expires_at_ms {
+                    self.sign_in_required(&resolved, Some(HostedAuthError::BrowserLoginExpired { reason: None }.into()));
+                    return;
+                }
+                let status = match ticket::poll_request(&resolved.endpoint, &login, now) {
+                    Ok(req) => self.transport.send(req).await.map_err(HostedAuthError::Transport)
+                        .and_then(|r| ticket::poll_status_from_response(&login, &r)),
+                    Err(e) => Err(e),
+                };
+                if !self.ticket_is_current(generation, ticket_id) { return; }
+                match status {
+                    Ok(PollStatus::Pending) => {}
+                    Ok(PollStatus::Complete(cred)) => {
+                        if let Err(e) = self.save_credential(&resolved, &cred).await { self.emit_connection_error(e); }
+                        if let Err(e) = self.establish(generation, &resolved, Some(cred.token), Some(cred.user_id)).await { self.emit_connection_error(e); }
+                        return;
+                    }
+                    Err(e) if ticket::should_keep_polling(&e) => self.emit_connection_error(e),
+                    Err(e) => { self.sign_in_required(&resolved, Some(e.into())); return; }
+                }
+            }
+        };
+        fn draft_item(&self, session_id: &str, item_id: u64) -> Result<core::attachments::DraftItemId, CoreError> =>
+            self.sessions.attachment_draft(session_id)?.items().iter().map(core::attachments::DraftItem::id)
+                .find(|id| id.get() == item_id).ok_or_else(|| SessionError::Draft(core::attachments::DraftError::UnknownItem).into());
+        fn begin_paired_generation(&self, account_id: &str) -> Result<u64, CoreError> => {
+            let mut auth = lock(&self.auth);
+            if matches!(self.transport, CoreTransport::Demo(_))
+                || auth.paired_account.as_deref().map_or(auth.generation != 0, |a| a != account_id)
+            { return Err(CoreError::invalid_state("Open a dedicated connection for this paired workspace.")); }
+            auth.paired_account = Some(account_id.to_owned());
+            Ok(self.advance_generation(auth))
+        };
+        async fn attach_paired(&self, server: ConnectedServer) -> Result<ConnectedServer, CoreError> => {
+            let endpoint = ServerEndpoint::new(&server.base_url)?;
+            if endpoint.base_url() != server.base_url || server.user_id.trim().is_empty()
+                || server.user_id.chars().any(char::is_control)
+                || endpoint.identity_scope(&server.user_id).account_id() != server.account_id
+                || matches!(server.mode, CoreMode::Unsupported { .. })
+            { return Err(CoreError::invalid_state("The paired workspace identity is invalid.")); }
+            let generation = self.begin_paired_generation(&server.account_id)?;
+            self.post(Msg::Disconnected(ConnectionPhase::Connecting { base_url: server.base_url.clone() }));
+            let res = self.sessions.connect_paired_workspace(endpoint.clone(), server.user_id.clone(), server.mode == CoreMode::LocalSingleUser).await;
+            let auth = lock(&self.auth);
+            if auth.generation != generation { return Err(CoreError::invalid_state("The paired workspace connection was replaced.")); }
+            let confirmed = res.map_err(|e| {
+                let error = CoreError::from(e);
+                self.post(Msg::Phase(ConnectionPhase::Failed { server_url: server.base_url.clone(), error: error.clone() }));
+                error
+            })?;
+            let connected = ConnectedServer { account_id: confirmed.scope.account_id(), user_id: confirmed.user_id, base_url: confirmed.base_url, ..server };
+            self.post(Msg::Connected(Link { endpoint, bearer: None }, connected.clone(), None));
+            drop(auth);
+            Ok(connected)
+        };
     }
 }
 
@@ -843,8 +463,7 @@ export_impl! { ClientCore {
         Ok(Self::build(
             Host { clock, scheduler },
             HostConfig {
-                url_policy: connection::UrlPolicy::Development,
-                oidc_redirect: connection::OidcRedirect::None,
+                url_policy: connection::UrlPolicy::Development, oidc_redirect: connection::OidcRedirect::None,
                 databricks: None, cache_directory: None, timezone: None,
             },
             CoreTransport::Demo(Arc::clone(&demo)),
@@ -922,10 +541,7 @@ session_methods! {
     };
     async fn sign_out() -> () => raw |this| {
         let inner = &this.inner;
-        if lock(&inner.auth).paired_account.is_some() {
-            this.disconnect();
-            return Ok(());
-        }
+        if lock(&inner.auth).paired_account.is_some() { this.disconnect(); return Ok(()); }
         inner.post(Msg::Saved(SavedMsg::ForgetAccount));
         let (resolved, user) = (inner.resolved()?, lock(&inner.auth).connected_user.clone());
         let generation = inner.begin_generation();
@@ -952,10 +568,7 @@ session_methods! {
         if inner.check_generation(generation).is_ok() { inner.sign_in_required(&resolved, None); }
         res
     };
-    fn disconnect() -> () => raw |this| {
-        this.inner.begin_generation();
-        this.inner.drop_connection();
-    };
+    fn disconnect() -> () => raw |this| { this.inner.begin_generation(); this.inner.drop_connection(); };
     fn add_attachment(session_id: String, filename: String, media_type: Option<String>, data: Vec<u8>) -> Result<u64> => raw |this| {
         let file = UploadFile::under(&filename, media_type.as_deref(), data, &this.sessions().attachment_policy())?;
         Ok(this.sessions().add_attachment(&session_id, file)?.get())
@@ -968,9 +581,7 @@ session_methods! {
         this.require_non_demo()?;
         Ok(this.sessions().paired_workspace_generation(&account_id)?)
     };
-    fn prepare_paired_workspace_request(
-        account_id: String, generation: u64, kind: PairedRequestKind, request: HttpRequest,
-    ) -> Result<HttpRequest> => raw |this| {
+    fn prepare_paired_workspace_request(account_id: String, generation: u64, kind: PairedRequestKind, request: HttpRequest) -> Result<HttpRequest> => raw |this| {
         this.require_non_demo()?;
         Ok(this.sessions().prepare_paired_workspace_request(&account_id, generation, kind, request)?)
     };
@@ -978,9 +589,7 @@ session_methods! {
     async fn discover_server(server_url: String) -> ServerDiscovery => raw |this| {
         drop(this.inner.direct_auth()?);
         let (url, discovery) = connection::discover(&this.inner.transport, &server_url, this.inner.config.url_policy).await?;
-        lock(&this.inner.auth).recent_manifest = Some(RecentManifest {
-            url, discovery: discovery.clone(), read_at_ms: this.inner.host.now_ms(),
-        });
+        lock(&this.inner.auth).recent_manifest = Some(RecentManifest { url, discovery: discovery.clone(), read_at_ms: this.inner.host.now_ms() });
         Ok(discovery)
     };
     async fn connect(server_url: String, expected_user_id: Option<String>) -> ConnectionPhase => raw |this| {
@@ -1000,13 +609,9 @@ session_methods! {
         let p = this.sessions().attachment_preview(&session_id, &reference).await?;
         Ok(AttachmentPreview { data: p.data, file_extension: p.file_extension.to_owned() })
     };
-    async fn upload_attachment(session_id: String, item_id: u64) -> () => raw |this|
-        this.upload_staged(&session_id, item_id, false).await;
-    async fn upload_first_attachment(session_id: String, item_id: u64) -> () => raw |this|
-        this.upload_staged(&session_id, item_id, true).await;
-    async fn transfer_attachment(
-        session_id: String, item_id: u64, first_message: bool, transport: Arc<dyn AttachmentTransport>,
-    ) -> () => raw |this| {
+    async fn upload_attachment(session_id: String, item_id: u64) -> () => raw |this| this.upload_staged(&session_id, item_id, false).await;
+    async fn upload_first_attachment(session_id: String, item_id: u64) -> () => raw |this| this.upload_staged(&session_id, item_id, true).await;
+    async fn transfer_attachment(session_id: String, item_id: u64, first_message: bool, transport: Arc<dyn AttachmentTransport>) -> () => raw |this| {
         let (item, boundary) = this.prepare_upload(&session_id, item_id)?;
         let sessions = &this.inner.sessions;
         sessions.upload_attachment_using(&session_id, item, &boundary, !first_message, |req, attempt| {
@@ -1023,20 +628,16 @@ session_methods! {
     post refresh_sessions() => Msg::List(ListMsg::Refresh);
     post load_more_sessions() => Msg::List(ListMsg::LoadMore);
     post set_sidebar_shows_archived(shown: bool) => Msg::List(ListMsg::ShowArchived(shown));
-    post set_open_project_folders(folder_ids: Vec<String>)
-        => Msg::List(ListMsg::OpenFolders(folder_ids.into_iter().collect()));
-    post load_project_folder(project: ProjectSummary, next: bool)
-        => Msg::List(ListMsg::LoadFolder(project, next));
+    post set_open_project_folders(folder_ids: Vec<String>) => Msg::List(ListMsg::OpenFolders(folder_ids.into_iter().collect()));
+    post load_project_folder(project: ProjectSummary, next: bool) => Msg::List(ListMsg::LoadFolder(project, next));
     post open_session(session_id: String) => Msg::Open(session_id);
     post load_older_history(session_id: String) => Msg::History(HistoryMsg::Load(session_id));
     post close_session(session_id: String) => Msg::Close(session_id);
     post foreground() => Msg::Foreground;
-    post set_view(active_session_id: Option<String>, window_focused: bool)
-        => Msg::View(View { active_session_id, focused: window_focused });
+    post set_view(active_session_id: Option<String>, window_focused: bool) => Msg::View(View { active_session_id, focused: window_focused });
     post set_notifications_allowed(allowed: bool) => Msg::NotificationsAllowed(allowed);
     fwd interrupt(session_id: String = r) -> ();
-    async fn resolve_decision(session_id: String, decision_id: String, response: DecisionResponse) -> ()
-        => |s| async move { s.resolve_decision(&session_id, &decision_id, &response.into()).await };
+    async fn resolve_decision(session_id: String, decision_id: String, response: DecisionResponse) -> () => |s| async move { s.resolve_decision(&session_id, &decision_id, &response.into()).await };
     fn composer_text(session_id: String) -> Result<String> => |s| s.composer_text(&session_id);
     fn update_composer(session_id: String, text: String) -> Result<()> => |s| s.update_composer(&session_id, &text);
     fn attachment_draft(session_id: String) -> Result<AttachmentDraft> => |s| s.attachment_draft(&session_id).map(Into::into);
@@ -1048,196 +649,79 @@ enum PasswordFlow {
     SignIn,
     Create(AccountCreation),
 }
-
-impl ClientCore {
-    async fn password_flow(
-        &self,
-        flow: PasswordFlow,
-        username: String,
-        password: String,
-    ) -> Result<ConnectedServer, CoreError> {
-        let inner = &self.inner;
-        let generation = lock(&inner.auth).generation;
-        let resolved = inner.resolved()?;
-        if resolved.mode != CoreMode::Accounts {
-            return Err(HostedAuthError::UnsupportedAuthentication.into());
-        }
-        inner.post(Msg::Phase(ConnectionPhase::SigningIn {
-            base_url: resolved.endpoint.base_url().to_owned(),
-        }));
-        let password = SecretString::new(password);
-        let req = match &flow {
-            PasswordFlow::SignIn => accounts::login_request(
-                &resolved.endpoint,
-                &username,
-                &password,
-                AccountLoginOptions {
-                    issue_refresh: false,
-                },
-            ),
-            PasswordFlow::Create(c) => {
-                account_creation::creation_request(&resolved.endpoint, c, &username, &password)
-            }
-        }?;
-        let resp = inner.transport.send(req).await;
-        inner.check_generation(generation)?;
-        let cred = resp
-            .map_err(HostedAuthError::from)
-            .and_then(|r| {
+impl_fns! {
+    ClientCore {
+        async fn password_flow(&self, flow: PasswordFlow, username: String, password: String) -> Result<ConnectedServer, CoreError> => {
+            let inner = &self.inner;
+            let (generation, resolved) = (lock(&inner.auth).generation, inner.resolved()?);
+            if resolved.mode != CoreMode::Accounts { return Err(HostedAuthError::UnsupportedAuthentication.into()); }
+            inner.post(Msg::Phase(ConnectionPhase::SigningIn { base_url: resolved.endpoint.base_url().to_owned() }));
+            let password = SecretString::new(password);
+            let req = match &flow {
+                PasswordFlow::SignIn => accounts::login_request(&resolved.endpoint, &username, &password, AccountLoginOptions { issue_refresh: false }),
+                PasswordFlow::Create(c) => account_creation::creation_request(&resolved.endpoint, c, &username, &password),
+            }?;
+            let resp = inner.transport.send(req).await;
+            inner.check_generation(generation)?;
+            let cred = resp.map_err(HostedAuthError::from).and_then(|r| {
                 match flow {
                     PasswordFlow::SignIn => core::auth::mode::check_json_response(&r, false)?,
                     PasswordFlow::Create(_) => account_creation::check_creation_response(&r)?,
                 }
                 accounts::credential_from_login(&r.body, inner.host.unix_ms())
-            })
-            .map_err(|e| inner.require_sign_in_err(&resolved, e))?;
-        if let Err(error) = inner.save_credential(&resolved, &cred).await {
-            if inner.check_generation(generation).is_ok() {
-                inner.sign_in_required(&resolved, Some(error.clone()));
+            }).map_err(|e| inner.require_sign_in_err(&resolved, e))?;
+            if let Err(error) = inner.save_credential(&resolved, &cred).await {
+                if inner.check_generation(generation).is_ok() { inner.sign_in_required(&resolved, Some(error.clone())); }
+                return Err(error);
             }
-            return Err(error);
-        }
-        inner.check_generation(generation)?;
-        let user = Some(cred.user_id.clone());
-        inner
-            .establish(generation, &resolved, Some(cred.token), user)
-            .await
-    }
-
-    pub(crate) fn sessions(&self) -> &Sessions {
-        &self.inner.sessions
-    }
-    pub(crate) fn unix_ms(&self) -> u64 {
-        self.inner.host.unix_ms()
-    }
-    pub(crate) fn post(&self, message: Msg) {
-        self.inner.post(message);
-    }
-    pub(crate) fn is_demo(&self) -> bool {
-        self.inner.demo.is_some()
-    }
-    fn require_non_demo(&self) -> Result<(), CoreError> {
-        if self.is_demo() {
-            Err(CoreError::invalid_state(
-                "Sharing needs a connected server.",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn prepare_upload(
-        &self,
-        session_id: &str,
-        item_id: u64,
-    ) -> Result<(core::attachments::DraftItemId, String), CoreError> {
-        Ok((
-            self.inner.draft_item(session_id, item_id)?,
-            self.inner.upload_boundary(item_id)?,
-        ))
-    }
-
-    async fn upload_staged(
-        &self,
-        session_id: &str,
-        item_id: u64,
-        first_message: bool,
-    ) -> Result<(), CoreError> {
-        let (item, boundary) = self.prepare_upload(session_id, item_id)?;
-        let res = if first_message {
-            self.sessions()
-                .upload_first_attachment(session_id, item, &boundary)
-                .await
-        } else {
-            self.sessions()
-                .upload_attachment(session_id, item, &boundary)
-                .await
+            inner.check_generation(generation)?;
+            inner.establish(generation, &resolved, Some(cred.token), Some(cred.user_id)).await
         };
-        res.map(|_| ()).map_err(CoreError::from)
-    }
-
-    pub(crate) async fn finish_send(
-        &self,
-        result: Result<core::events::MessageSent, SessionError>,
-    ) -> Result<MessageSent, CoreError> {
-        self.events_published().await;
-        let sent = result?;
-        if self.is_demo() {
-            self.post(Msg::DemoKick);
-        }
-        Ok(sent.into())
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "internal assembly of every part")]
-    fn build(
-        host: Host,
-        config: HostConfig,
-        transport: CoreTransport,
-        transports: Transports,
-        store: Option<ForeignStore>,
-        entropy: Option<ForeignEntropy>,
-        oidc: Option<OidcCredentials<CoreTransport, ForeignStore>>,
-        databricks: Option<Arc<DatabricksAuth>>,
-        seed: u64,
-    ) -> Arc<Self> {
-        let sessions = Arc::new(
-            Sessions::new(
-                transport.clone(),
-                core::CoreConfig {
-                    allows_insecure_http: config.url_policy == connection::UrlPolicy::Development,
-                },
-            )
-            .with_submission_seed(seed),
-        );
-        sessions.set_timezone(config.timezone.as_deref());
-        let listeners = Arc::new(Listeners::default());
-        let (demo, sockets) = (transports.demo.clone(), transports.sockets.clone());
-        let (mut engine, rx) = Engine::new(
-            host.clone(),
-            transports,
-            Arc::clone(&sessions),
-            Arc::clone(&listeners),
-            seed,
-        );
-        let tx = engine.sender();
-        let cache = config
-            .cache_directory
-            .as_ref()
-            .filter(|_| demo.is_none())
-            .map(|dir| Arc::new(MessageCache::new(dir, tx.clone())));
-        engine.cache.clone_from(&cache);
-        sessions.subscribe(Arc::new(Bridge(tx.clone())));
-        host.spawn(engine.run(rx));
-        Arc::new(Self {
-            inner: Arc::new(Inner {
-                host,
-                config,
-                transport,
-                store,
-                entropy,
-                sessions,
-                listeners,
-                tx,
-                oidc,
-                databricks,
-                sockets,
-                demo,
-                auth: Mutex::new(AuthState::default()),
-                cache,
-            }),
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn unsubscribe(&self, id: u64) -> bool {
-        self.inner.listeners.remove(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flush_message_cache(&self) {
-        if let Some(cache) = &self.inner.cache {
-            cache.flush();
-        }
+        pub(crate) fn sessions(&self) -> &Sessions => &self.inner.sessions;
+        pub(crate) fn unix_ms(&self) -> u64 => self.inner.host.unix_ms();
+        pub(crate) fn post(&self, message: Msg) => self.inner.post(message);
+        pub(crate) fn is_demo(&self) -> bool => self.inner.demo.is_some();
+        fn require_non_demo(&self) -> Result<(), CoreError> =>
+            if self.is_demo() { Err(CoreError::invalid_state("Sharing needs a connected server.")) } else { Ok(()) };
+        fn prepare_upload(&self, session_id: &str, item_id: u64) -> Result<(core::attachments::DraftItemId, String), CoreError> =>
+            Ok((self.inner.draft_item(session_id, item_id)?, self.inner.upload_boundary(item_id)?));
+        async fn upload_staged(&self, session_id: &str, item_id: u64, first_message: bool) -> Result<(), CoreError> => {
+            let (item, boundary) = self.prepare_upload(session_id, item_id)?;
+            let res = if first_message { self.sessions().upload_first_attachment(session_id, item, &boundary).await }
+                else { self.sessions().upload_attachment(session_id, item, &boundary).await };
+            res.map(|_| ()).map_err(CoreError::from)
+        };
+        pub(crate) async fn finish_send(&self, result: Result<core::events::MessageSent, SessionError>) -> Result<MessageSent, CoreError> => {
+            self.events_published().await;
+            let sent = result?;
+            if self.is_demo() { self.post(Msg::DemoKick); }
+            Ok(sent.into())
+        };
+        #[allow(clippy::too_many_arguments, reason = "internal assembly of every part")]
+        fn build(
+            host: Host, config: HostConfig, transport: CoreTransport, transports: Transports,
+            store: Option<ForeignStore>, entropy: Option<ForeignEntropy>,
+            oidc: Option<OidcCredentials<CoreTransport, ForeignStore>>, databricks: Option<Arc<DatabricksAuth>>, seed: u64,
+        ) -> Arc<Self> => {
+            let sessions = Arc::new(Sessions::new(transport.clone(), core::CoreConfig {
+                allows_insecure_http: config.url_policy == connection::UrlPolicy::Development,
+            }).with_submission_seed(seed));
+            sessions.set_timezone(config.timezone.as_deref());
+            let listeners = Arc::new(Listeners::default());
+            let (demo, sockets) = (transports.demo.clone(), transports.sockets.clone());
+            let (mut engine, rx) = Engine::new(host.clone(), transports, Arc::clone(&sessions), Arc::clone(&listeners), seed);
+            let tx = engine.sender();
+            let cache = config.cache_directory.as_ref().filter(|_| demo.is_none()).map(|dir| Arc::new(MessageCache::new(dir, tx.clone())));
+            engine.cache.clone_from(&cache);
+            sessions.subscribe(Arc::new(Bridge(tx.clone())));
+            host.spawn(engine.run(rx));
+            Arc::new(Self { inner: Arc::new(Inner {
+                host, config, transport, store, entropy, sessions, listeners, tx,
+                oidc, databricks, sockets, demo, auth: Mutex::new(AuthState::default()), cache,
+            }) })
+        };
+        #[cfg(test)] pub(crate) fn unsubscribe(&self, id: u64) -> bool => self.inner.listeners.remove(id);
+        #[cfg(test)] pub(crate) fn flush_message_cache(&self) => if let Some(cache) = &self.inner.cache { cache.flush(); };
     }
 }
 

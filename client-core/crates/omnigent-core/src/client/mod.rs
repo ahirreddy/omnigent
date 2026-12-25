@@ -36,19 +36,12 @@ macro_rules! dispatch {
         result
     }};
 }
-
 macro_rules! dispatched {
-    ($this:expr, { $($body:tt)* }) => {
-        dispatch!($this, async { $($body)* }.await)
-    };
+    ($this:expr, { $($body:tt)* }) => { dispatch!($this, async { $($body)* }.await) };
 }
-
 macro_rules! client_enums {
-    ($($tt:tt)*) => {
-        $crate::macros::pub_enums! { $($tt)* }
-    };
+    ($($tt:tt)*) => { $crate::macros::pub_enums! { $($tt)* } };
 }
-
 macro_rules! json_fields {
     ($($k:literal => $v:expr),* $(,)?; $($ok:literal => $ov:expr),* $(,)?) => {{
         let mut map = ::serde_json::Map::new();
@@ -58,17 +51,12 @@ macro_rules! json_fields {
     }};
     ($($k:literal => $v:expr),* $(,)?) => { json_fields!($($k => $v),*; ) };
 }
-
 macro_rules! json_map {
     ($($tt:tt)*) => { ::serde_json::Value::Object(json_fields!($($tt)*)) };
 }
-
 macro_rules! is_any {
-    ($val:expr; $($pat:pat),+ $(,)?) => {
-        matches!($val, $($pat)|+)
-    };
+    ($val:expr; $($pat:pat),+ $(,)?) => { matches!($val, $($pat)|+) };
 }
-
 macro_rules! decode_obj {
     (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* }) => { Ok::<_, String>($($ty)::+ { $($out)* }) };
     (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } ..$rest:expr $(,)?) => { Ok::<_, String>($($ty)::+ { $($out)* ..$rest }) };
@@ -84,8 +72,118 @@ macro_rules! decode_obj {
     (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident $(, $($tail:tt)*)?) => {
         decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method(stringify!($field))?, } $($($tail)*)?)
     };
-    ($obj:expr => $($ty:ident)::+ { $($body:tt)* }) => {
-        decode_obj!(@init $obj; $($ty)::+; {} $($body)*)
+    ($obj:expr => $($ty:ident)::+ { $($body:tt)* }) => { decode_obj!(@init $obj; $($ty)::+; {} $($body)*) };
+}
+macro_rules! client_records {
+    (@f [$(#[$m:meta])*] [$($d:path),*] $N:ident [$($out:tt)*]) => {
+        $(#[$m])* #[derive(Debug, $($d,)*)] pub struct $N { $($out)* }
+    };
+    (@f $m:tt $d:tt $N:ident [$($out:tt)*] ?($lit:literal) $f:ident : $t:ty $(, $($r:tt)*)?) => {
+        client_records!(@f $m $d $N [$($out)* #[cfg_attr(feature = "uniffi", uniffi(default = $lit))] pub $f: $t,] $($($r)*)?);
+    };
+    (@f $m:tt $d:tt $N:ident [$($out:tt)*] ? $f:ident : $t:ty $(, $($r:tt)*)?) => {
+        client_records!(@f $m $d $N [$($out)* #[cfg_attr(feature = "uniffi", uniffi(default))] pub $f: $t,] $($($r)*)?);
+    };
+    (@f $m:tt $d:tt $N:ident [$($out:tt)*] $(#[$fm:meta])* $f:ident : $t:ty $(, $($r:tt)*)?) => {
+        client_records!(@f $m $d $N [$($out)* $(#[$fm])* pub $f: $t,] $($($r)*)?);
+    };
+    (@one $(#[$m:meta])* [$($d:path),* $(,)?] uniffi($un:literal) $N:ident { $($body:tt)* }) => {
+        client_records!(@f [$(#[$m])* #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = $un))]] [$($d),*] $N [] $($body)*);
+    };
+    (@one $(#[$m:meta])* [$($d:path),* $(,)?] uniffi $N:ident { $($body:tt)* }) => {
+        client_records!(@f [$(#[$m])* #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]] [$($d),*] $N [] $($body)*);
+    };
+    (@one $(#[$m:meta])* [$($d:path),* $(,)?] $N:ident { $($body:tt)* }) => {
+        client_records!(@f [$(#[$m])*] [$($d),*] $N [] $($body)*);
+    };
+    (@one $(#[$m:meta])* uniffi($un:literal) $N:ident { $($body:tt)* }) => {
+        client_records!(@one $(#[$m])* [Clone, PartialEq, Eq, Hash] uniffi($un) $N { $($body)* });
+    };
+    (@one $(#[$m:meta])* uniffi $N:ident { $($body:tt)* }) => {
+        client_records!(@one $(#[$m])* [Clone, PartialEq, Eq, Hash] uniffi $N { $($body)* });
+    };
+    (@one $(#[$m:meta])* $N:ident { $($body:tt)* }) => {
+        client_records!(@one $(#[$m])* [Clone, PartialEq, Eq, Hash] $N { $($body)* });
+    };
+    ($( $(#[$m:meta])* $([$($d:path),* $(,)?])? $(uniffi $(($un:literal))?)? pub struct $N:ident { $($body:tt)* } )+) => {
+        $(client_records!(@one $(#[$m])* $([$($d),*])? $(uniffi $(($un))?)? $N { $($body)* });)+
+    };
+}
+macro_rules! decoders {
+    ($( $v:vis fn $n:ident($o:ident, $ctx:expr) -> $($ty:ident)::+ { $($body:tt)* } )+) => {
+        $($v fn $n(value: &::serde_json::Value) -> Result<$($ty)::+, String> {
+            let $o = $crate::client::json::Obj::of(value, $ctx)?;
+            decode_obj! { $o => $($ty)::+ { $($body)* } }
+        })+
+    };
+}
+macro_rules! client_methods {
+    (@munch [$($out:tt)*]) => {
+        impl<T: $crate::http::HttpTransport> $crate::client::ClientCore<T> { $($out)* }
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis dispatched $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { dispatched!($this, { $b }) }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis async fn $n:ident [$($g:tt)+] (&$this:ident $(, $($a:tt)*)?) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n<$($g)+>(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis async fn $n:ident(&$this:ident $(, $($a:tt)*)?) -> raw $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> $r { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis async fn $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis get $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($p:expr, $q:expr, $dec:expr $(,)?); $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $this.get_decoded($p, $q, $dec).await }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis get_list $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($p:expr, $q:expr, $k:expr, $dec:expr $(,)?); $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<Vec<$r>, $crate::client::SessionError> { $this.get_list($p, $q, $k, $dec).await }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis delete $n:ident(&$this:ident $(, $($a:tt)*)?) => $p:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<(), $crate::client::SessionError> { $this.delete($p).await }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis write_dec $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($meth:expr, $p:expr, $body:expr, $dec:expr $(,)?); $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $this.write_decoded($meth, $p, $body, $dec).await }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis write_ack $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($meth:expr, $p:expr, $body:expr, $dec:expr $(,)?); $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $this.write_acked($meth, $p, $body, $dec).await }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v const fn $n($($a)*) -> $r { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis fn $n:ident [$($g:tt)+] ($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v fn $n<$($g)+>($($a)*) -> $r { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v fn $n($($a)*) -> $r { $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) => $b:expr; $($rest:tt)*) => {
+        client_methods!(@munch [$($out)* $(#[$m])* $v fn $n($($a)*) { $b }] $($rest)*);
+    };
+    (@munch $($bad:tt)*) => { compile_error!("invalid client_methods! item"); };
+    ($($item:tt)*) => { client_methods!(@munch [] $($item)*); };
+}
+macro_rules! impl_fns {
+    (@m $(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr) => { $(#[$m])* $v const fn $n($($a)*) -> $r { $b } };
+    (@m $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) -> $r:ty => $b:expr) => { $(#[$m])* $v fn $n($($a)*) -> $r { $b } };
+    (@m $(#[$m:meta])* $v:vis fn $n:ident($($a:tt)*) => $b:expr) => { $(#[$m])* $v fn $n($($a)*) { $b } };
+    ($( $ty:ident $(<$($g:tt),+>)? { $( $(#[$m:meta])* $v:vis $(const $(@$c:tt)?)? fn $n:ident($($a:tt)*) $(-> $r:ty)? => $b:expr; )+ } )+) => {
+        $(impl $(<$($g),+>)? $ty $(<$($g),+>)? { $( impl_fns!(@m $(#[$m])* $v $(const $($c)?)? fn $n($($a)*) $(-> $r)? => $b); )+ })+
+    };
+}
+macro_rules! fns {
+    () => {};
+    ($(#[$m:meta])* $v:vis const fn $n:ident($($a:tt)*) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v const fn $n($($a)*) -> $r { $b } fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident [$($g:tt)+] ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v fn $n <$($g)+> ($($a)*) $(-> $r)? { $b } fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident $(<$($g:ident $(: $b_ty:path)?),+>)? ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v fn $n $(<$($g $(: $b_ty)?),+>)? ($($a)*) $(-> $r)? { $b } fns! { $($rest)* }
+    };
+    ($(#[$m:meta])* $v:vis fn $n:ident <$($lt:lifetime),+> ($($a:tt)*) $(-> $r:ty)? => $b:expr; $($rest:tt)*) => {
+        $(#[$m])* $v fn $n <$($lt),+> ($($a)*) $(-> $r)? { $b } fns! { $($rest)* }
     };
 }
 
@@ -186,20 +284,13 @@ use crate::auth::hosted::{ConnectedServer, HostedConnection};
 use crate::auth::mode::ServerInfo;
 use crate::discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 use crate::error::CoreError;
-use crate::http::HttpTransport;
 use crate::intents::{IntentLedger, IntentTimer};
 use crate::ledger::SubmissionLedger;
 use crate::server_url;
 
-/// Host policy for the core.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CoreConfig {
-    /// Whether to accept `http://` server URLs.
-    pub allows_insecure_http: bool,
-}
-
+client_records! { [Clone, Copy, PartialEq, Eq] pub struct CoreConfig { allows_insecure_http: bool } }
 client_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientEvent => "UI change event emitted in order after state updates." {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientEvent {
         ConnectionChanged { connected: bool },
         SessionsChanged { sessions: Vec<SessionSummary> },
         SessionsRemoved { ids: Vec<String> },
@@ -211,24 +302,12 @@ client_enums! {
         TurnExpectationEnded { session_id: String, expectation: u64 },
     }
 }
-
-/// Non-blocking listener for [`ClientEvent`]s.
 pub trait ClientListener: Send + Sync {
-    /// Handles one event.
     fn on_event(&self, event: ClientEvent);
 }
-
-/// Registration identifier from [`ClientCore::subscribe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubscriptionId(u64);
-
-impl SubscriptionId {
-    /// Raw id for FFI mirrors.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
+impl_fns! { SubscriptionId { #[must_use] pub const fn get(self) -> u64 => self.0; } }
 
 #[derive(Debug, Default)]
 struct State {
@@ -266,161 +345,81 @@ struct State {
     background_titles_off: bool,
     workspace_pull_requests: workspace_pull_requests::PageRoutes,
 }
-
 #[derive(Debug, Default, Clone, Copy)]
 struct ChangedFilesFetch {
     epoch: u64,
     in_flight: bool,
 }
-
-impl State {
-    fn reset_connection_state(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.connected = None;
-        self.info_read = std::sync::Weak::new();
-        self.link_watched = false;
-        self.link_down = false;
-        self.summaries.clear();
-        self.metadata_epochs.clear();
-        self.removal_epochs.clear();
-        self.configuration_mutations.clear();
-        self.changed_files.clear();
-        self.workspace_pull_requests = workspace_pull_requests::PageRoutes::default();
-        self.live_sessions.clear();
-        self.awaiting_first_message.clear();
-        self.unlisted_creations.clear();
-        self.first_message_titles.clear();
-        self.routing = routing::ReplicaRouting::default();
-        self.side_chats.clear();
-        self.attachment_policy = FilesystemAttachments::default();
-    }
-
-    fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) {
-        self.events.push(ClientEvent::TurnExpectationEnded {
-            session_id: session_id.to_owned(),
-            expectation,
-        });
-    }
-
-    fn take_events(&mut self) -> Vec<ClientEvent> {
-        let mut events = std::mem::take(&mut self.events);
-        if self.side_chats.is_empty() && self.intents.is_empty() {
-            return events;
-        }
-        for event in &mut events {
-            if let ClientEvent::SessionsChanged { sessions } = event {
-                sessions.retain(|summary| !self.side_chats.contains(&summary.id));
-                *sessions = self.shown_rows(std::mem::take(sessions));
+impl_fns! {
+    State {
+        fn reset_connection_state(&mut self) => {
+            self.epoch = self.epoch.wrapping_add(1);
+            (self.connected, self.info_read, self.link_watched, self.link_down) = (None, std::sync::Weak::new(), false, false);
+            self.summaries.clear(); self.metadata_epochs.clear(); self.removal_epochs.clear();
+            self.configuration_mutations.clear(); self.changed_files.clear();
+            self.workspace_pull_requests = workspace_pull_requests::PageRoutes::default();
+            self.live_sessions.clear(); self.awaiting_first_message.clear(); self.unlisted_creations.clear();
+            self.first_message_titles.clear(); self.routing = routing::ReplicaRouting::default();
+            self.side_chats.clear(); self.attachment_policy = FilesystemAttachments::default();
+        };
+        fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) =>
+            self.events.push(ClientEvent::TurnExpectationEnded { session_id: session_id.to_owned(), expectation });
+        fn take_events(&mut self) -> Vec<ClientEvent> => {
+            let mut events = std::mem::take(&mut self.events);
+            if self.side_chats.is_empty() && self.intents.is_empty() { return events; }
+            for event in &mut events {
+                if let ClientEvent::SessionsChanged { sessions } = event {
+                    sessions.retain(|s| !self.side_chats.contains(&s.id));
+                    *sessions = self.shown_rows(std::mem::take(sessions));
+                }
             }
-        }
-        events.retain(|event| {
-            !matches!(event, ClientEvent::SessionsChanged { sessions } if sessions.is_empty())
-        });
-        events
-    }
-
-    fn routes_by_host(&self) -> bool {
-        self.connection
-            .as_ref()
-            .is_some_and(|connection| connection.endpoint().routes_by_host())
-    }
-
-    fn is_connected(&self) -> bool {
-        self.connection
-            .as_ref()
-            .is_some_and(HostedConnection::is_connected)
-    }
-
-    fn metadata_epoch(&self, id: &str) -> u64 {
-        self.metadata_epochs.get(id).copied().unwrap_or(0)
-    }
-
-    fn bump_metadata_epoch(&mut self, id: &str) {
-        let epoch = self.metadata_epochs.entry(id.to_owned()).or_insert(0);
-        *epoch = epoch.wrapping_add(1);
-    }
-
-    fn remove_summary(&mut self, id: &str) {
-        self.bump_metadata_epoch(id);
-        self.removal_epochs
-            .insert(id.to_owned(), self.metadata_epoch(id));
-        self.summaries.remove(id);
-        self.drop_intents(id);
-    }
-
-    fn record_summary(&mut self, mut summary: SessionSummary) -> SessionSummary {
-        if let Some(title) = self.first_message_titles.get(&summary.id) {
-            if summary.title == crate::reconcile::UNTITLED_SESSION {
-                summary.title.clone_from(title);
-            } else if summary.title != *title {
-                self.first_message_titles.remove(&summary.id);
+            events.retain(|e| !matches!(e, ClientEvent::SessionsChanged { sessions } if sessions.is_empty()));
+            events
+        };
+        fn routes_by_host(&self) -> bool => self.connection.as_ref().is_some_and(|c| c.endpoint().routes_by_host());
+        fn is_connected(&self) -> bool => self.connection.as_ref().is_some_and(HostedConnection::is_connected);
+        fn metadata_epoch(&self, id: &str) -> u64 => self.metadata_epochs.get(id).copied().unwrap_or(0);
+        fn bump_metadata_epoch(&mut self, id: &str) => {
+            let epoch = self.metadata_epochs.entry(id.to_owned()).or_insert(0);
+            *epoch = epoch.wrapping_add(1);
+        };
+        fn remove_summary(&mut self, id: &str) => {
+            self.bump_metadata_epoch(id);
+            self.removal_epochs.insert(id.to_owned(), self.metadata_epoch(id));
+            self.summaries.remove(id);
+            self.drop_intents(id);
+        };
+        fn record_summary(&mut self, mut summary: SessionSummary) -> SessionSummary => {
+            if let Some(title) = self.first_message_titles.get(&summary.id) {
+                if summary.title == crate::reconcile::UNTITLED_SESSION { summary.title.clone_from(title); }
+                else if summary.title != *title { self.first_message_titles.remove(&summary.id); }
             }
-        }
-        let changed = self.summaries.get(&summary.id).is_none_or(|previous| {
-            previous.configuration != summary.configuration
-                || previous.status != summary.status
-                || previous.is_read_only != summary.is_read_only
-                || previous.is_archived != summary.is_archived
-        });
-        if changed {
-            self.bump_metadata_epoch(&summary.id);
-        }
-        self.metadata_revision = self.metadata_revision.wrapping_add(1);
-        summary.configuration_revision = Some(self.metadata_revision);
-        summary
-    }
-
-    fn cache_summary(&mut self, summary: &SessionSummary) {
-        self.summaries.insert(summary.id.clone(), summary.clone());
-    }
-
-    pub(super) fn record_created_session(
-        &mut self,
-        id: String,
-        decoded: Option<sessions::DecodedSnapshot>,
-        awaiting_first_message: bool,
-    ) -> crate::creation::CreationReceipt {
-        let summary = decoded.and_then(|decoded| {
-            let epoch = self.metadata_epoch(&id);
-            self.accept_projection(&decoded.projection, epoch).ok()
-        });
-        if let Some(summary) = &summary {
-            self.events.push(ClientEvent::SessionsChanged {
-                sessions: vec![summary.clone()],
+            let changed = self.summaries.get(&summary.id).is_none_or(|p| {
+                p.configuration != summary.configuration || p.status != summary.status || p.is_read_only != summary.is_read_only || p.is_archived != summary.is_archived
             });
-        }
-        self.events.push(ClientEvent::InventoryInvalidated);
-        if awaiting_first_message {
-            self.awaiting_first_message.insert(id.clone());
-        }
-        self.unlisted_creations.insert(id.clone());
-        crate::creation::CreationReceipt {
-            session_id: id,
-            summary,
-        }
-    }
-
-    fn scope(&self) -> Result<String, SessionError> {
-        self.scope_id().ok_or(SessionError::NotConnected)
-    }
-
-    fn scope_id(&self) -> Option<String> {
-        self.connected
-            .as_ref()
-            .map(|server| server.scope.account_id())
-    }
-
-    fn authentication_failed(&mut self) {
-        if let Some(connection) = self.connection.as_mut() {
-            connection.disconnect();
-        }
-        self.reset_connection_state();
-        self.events
-            .push(ClientEvent::ConnectionChanged { connected: false });
+            if changed { self.bump_metadata_epoch(&summary.id); }
+            self.metadata_revision = self.metadata_revision.wrapping_add(1);
+            summary.configuration_revision = Some(self.metadata_revision);
+            summary
+        };
+        fn cache_summary(&mut self, summary: &SessionSummary) => { self.summaries.insert(summary.id.clone(), summary.clone()); };
+        pub(super) fn record_created_session(&mut self, id: String, decoded: Option<sessions::DecodedSnapshot>, awaiting_first_message: bool) -> crate::creation::CreationReceipt => {
+            let summary = decoded.and_then(|d| { let e = self.metadata_epoch(&id); self.accept_projection(&d.projection, e).ok() });
+            if let Some(summary) = &summary { self.events.push(ClientEvent::SessionsChanged { sessions: vec![summary.clone()] }); }
+            self.events.push(ClientEvent::InventoryInvalidated);
+            if awaiting_first_message { self.awaiting_first_message.insert(id.clone()); }
+            self.unlisted_creations.insert(id.clone());
+            crate::creation::CreationReceipt { session_id: id, summary }
+        };
+        fn scope(&self) -> Result<String, SessionError> => self.scope_id().ok_or(SessionError::NotConnected);
+        fn scope_id(&self) -> Option<String> => self.connected.as_ref().map(|s| s.scope.account_id());
+        fn authentication_failed(&mut self) => {
+            if let Some(connection) = self.connection.as_mut() { connection.disconnect(); }
+            self.reset_connection_state();
+            self.events.push(ClientEvent::ConnectionChanged { connected: false });
+        };
     }
 }
-
-/// Client core generic over the host transport.
 #[derive(Debug)]
 pub struct ClientCore<T> {
     transport: T,
@@ -431,15 +430,12 @@ pub struct ClientCore<T> {
     timezone: Mutex<Option<String>>,
     native_browser_relay: Mutex<Option<bool>>,
 }
-
 const TIMEZONE_HEADER: &str = "X-Omnigent-Timezone";
-
 #[derive(Default)]
 struct Listeners {
     next_id: u64,
     entries: Vec<(SubscriptionId, Arc<dyn ClientListener>)>,
 }
-
 impl std::fmt::Debug for Listeners {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Listeners")
@@ -448,271 +444,117 @@ impl std::fmt::Debug for Listeners {
             .finish()
     }
 }
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A poisoned lock means an earlier panic; the state itself is still consistent because no
-    // method leaves it half-updated across a panic point.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-impl<T: HttpTransport> ClientCore<T> {
-    /// Creates a core using `transport`.
-    pub fn new(transport: T, config: CoreConfig) -> Self {
-        Self {
-            transport,
-            config,
-            submission_seed: None,
-            state: Mutex::new(State::default()),
-            listeners: Mutex::new(Listeners::default()),
-            timezone: Mutex::new(None),
-            native_browser_relay: Mutex::new(None),
-        }
-    }
-
-    /// Sets a random per-client seed for stable outgoing message ids.
-    #[must_use]
-    pub const fn with_submission_seed(mut self, seed: u64) -> Self {
-        self.submission_seed = Some(seed);
-        self
-    }
-
-    /// Policy this core was created with.
-    pub const fn config(&self) -> CoreConfig {
-        self.config
-    }
-
-    /// Sets the device IANA time zone sent with session creates.
-    pub fn set_timezone(&self, timezone: Option<&str>) {
-        let valid = timezone.filter(|zone| {
-            !zone.is_empty()
-                && zone.len() <= 64
-                && zone
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte))
-        });
+client_methods! {
+    pub fn new(transport: T, config: CoreConfig) -> Self => Self {
+        transport, config, submission_seed: None, state: Mutex::new(State::default()),
+        listeners: Mutex::new(Listeners::default()), timezone: Mutex::new(None), native_browser_relay: Mutex::new(None),
+    };
+    #[must_use] pub const fn with_submission_seed(mut self, seed: u64) -> Self => { self.submission_seed = Some(seed); self };
+    pub const fn config(&self) -> CoreConfig => self.config;
+    pub fn set_timezone(&self, timezone: Option<&str>) => {
+        let valid = timezone.filter(|z| !z.is_empty() && z.len() <= 64 && z.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b)));
         *lock(&self.timezone) = valid.map(str::to_owned);
-    }
-
-    /// Time zone sent with session creates, if any.
-    pub fn timezone(&self) -> Option<String> {
-        lock(&self.timezone).clone()
-    }
-
-    /// Host transport.
-    pub const fn transport(&self) -> &T {
-        &self.transport
-    }
-
-    /// Normalizes `server_url` and reads the server manifest.
-    pub async fn discover_server(&self, server_url: &str) -> Result<ServerDiscovery, CoreError> {
-        let url = server_url::normalize(server_url, self.config.allows_insecure_http).map_err(
-            |error| CoreError::InvalidUrl {
-                message: error.to_string(),
-            },
-        )?;
+    };
+    pub fn timezone(&self) -> Option<String> => lock(&self.timezone).clone();
+    pub const fn transport(&self) -> &T => &self.transport;
+    pub async fn discover_server(&self, server_url: &str) -> raw Result<ServerDiscovery, CoreError> => {
+        let url = server_url::normalize(server_url, self.config.allows_insecure_http)
+            .map_err(|e| CoreError::InvalidUrl { message: e.to_string() })?;
         discovery_from_response(&url, &self.transport.send(manifest_request(&url)).await?)
-    }
-
-    /// Registers `listener` for future [`ClientEvent`]s.
-    pub fn subscribe(&self, listener: Arc<dyn ClientListener>) -> SubscriptionId {
+    };
+    pub fn subscribe(&self, listener: Arc<dyn ClientListener>) -> SubscriptionId => {
         let mut listeners = lock(&self.listeners);
         let id = SubscriptionId(listeners.next_id);
         listeners.next_id = listeners.next_id.wrapping_add(1);
         listeners.entries.push((id, listener));
         id
-    }
-
-    /// Removes a registration and returns whether it existed.
-    pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
+    };
+    pub fn unsubscribe(&self, id: SubscriptionId) -> bool => {
         let mut listeners = lock(&self.listeners);
         let before = listeners.entries.len();
         listeners.entries.retain(|(entry, _)| *entry != id);
         listeners.entries.len() != before
-    }
-
-    /// Count of registered listeners.
-    pub fn listener_count(&self) -> usize {
-        lock(&self.listeners).entries.len()
-    }
-
-    fn dispatch(&self) {
+    };
+    pub fn listener_count(&self) -> usize => lock(&self.listeners).entries.len();
+    fn dispatch(&self) => {
         let events = lock(&self.state).take_events();
-        if events.is_empty() {
-            return;
-        }
-        let listeners: Vec<Arc<dyn ClientListener>> = lock(&self.listeners)
-            .entries
-            .iter()
-            .map(|(_, listener)| Arc::clone(listener))
-            .collect();
-        for event in events {
-            for listener in &listeners {
-                listener.on_event(event.clone());
-            }
-        }
-    }
-
-    /// Connects and confirms identity, replacing any previous connection.
-    pub async fn connect(
-        &self,
-        endpoint: ServerEndpoint,
-        bearer: Option<SecretString>,
-        expected_user_id: Option<String>,
-    ) -> Result<ConnectedServer, SessionError> {
-        self.connect_knowing(endpoint, bearer, expected_user_id, None)
-            .await
-    }
-
-    /// Connects using a recently fetched `/v1/info` body to avoid an extra round trip.
-    pub async fn connect_knowing(
-        &self,
-        endpoint: ServerEndpoint,
-        bearer: Option<SecretString>,
-        expected_user_id: Option<String>,
-        info: Option<ServerInfo>,
-    ) -> Result<ConnectedServer, SessionError> {
+        if events.is_empty() { return; }
+        let listeners: Vec<_> = lock(&self.listeners).entries.iter().map(|(_, l)| Arc::clone(l)).collect();
+        for event in events { for listener in &listeners { listener.on_event(event.clone()); } }
+    };
+    pub async fn connect(&self, endpoint: ServerEndpoint, bearer: Option<SecretString>, expected_user_id: Option<String>) -> ConnectedServer =>
+        self.connect_knowing(endpoint, bearer, expected_user_id, None).await;
+    pub async fn connect_knowing(&self, endpoint: ServerEndpoint, bearer: Option<SecretString>, expected_user_id: Option<String>, info: Option<ServerInfo>) -> ConnectedServer => {
         let connection = HostedConnection::new(endpoint, bearer, expected_user_id)?;
         dispatch!(self, self.run_connect(connection, info).await)
-    }
-
-    /// Reconnects with the current connection credentials and pinned identity.
-    pub async fn reconnect(&self) -> Result<ConnectedServer, SessionError> {
-        let connection = lock(&self.state)
-            .connection
-            .take()
-            .ok_or(SessionError::NotConnected)?;
+    };
+    pub async fn reconnect(&self) -> ConnectedServer => {
+        let connection = lock(&self.state).connection.take().ok_or(SessionError::NotConnected)?;
         dispatch!(self, self.run_connect(connection, None).await)
-    }
-
-    async fn run_connect(
-        &self,
-        mut connection: HostedConnection,
-        info: Option<ServerInfo>,
-    ) -> Result<ConnectedServer, SessionError> {
+    };
+    async fn run_connect(&self, mut connection: HostedConnection, info: Option<ServerInfo>) -> ConnectedServer => {
         let epoch = {
             let mut state = lock(&self.state);
             let was_connected = state.is_connected();
             state.connection = None;
             state.reset_connection_state();
-            if was_connected {
-                state
-                    .events
-                    .push(ClientEvent::ConnectionChanged { connected: false });
-            }
+            if was_connected { state.events.push(ClientEvent::ConnectionChanged { connected: false }); }
             state.epoch
         };
         let result = connection.connect_knowing(&self.transport, info).await;
         let mut state = lock(&self.state);
-        if state.epoch != epoch {
-            return Err(SessionError::NotConnected);
-        }
+        if state.epoch != epoch { return Err(SessionError::NotConnected); }
         state.connection = Some(connection);
         let server = result?;
         state.connected = Some(server.clone());
-        state
-            .events
-            .push(ClientEvent::ConnectionChanged { connected: true });
+        state.events.push(ClientEvent::ConnectionChanged { connected: true });
         Ok(server)
-    }
-
-    /// Ends the current connection and clears connection-scoped state.
-    pub fn disconnect(&self) {
+    };
+    pub fn disconnect(&self) => {
         {
             let mut state = lock(&self.state);
             let was_connected = state.is_connected();
-            if let Some(connection) = state.connection.as_mut() {
-                connection.disconnect();
-            }
+            if let Some(c) = state.connection.as_mut() { c.disconnect(); }
             state.reset_connection_state();
-            if was_connected {
-                state
-                    .events
-                    .push(ClientEvent::ConnectionChanged { connected: false });
-            }
+            if was_connected { state.events.push(ClientEvent::ConnectionChanged { connected: false }); }
         }
         self.dispatch();
-    }
-
-    /// Replaces the bearer token for the active connection without reconnecting.
-    pub fn rotate_bearer(&self, bearer: SecretString) -> Result<(), SessionError> {
+    };
+    pub fn rotate_bearer(&self, bearer: SecretString) -> Result<(), SessionError> => {
         let mut state = lock(&self.state);
-        let connection = state
-            .connection
-            .as_mut()
-            .filter(|connection| connection.is_connected())
-            .ok_or(SessionError::NotConnected)?;
+        let connection = state.connection.as_mut().filter(|c| c.is_connected()).ok_or(SessionError::NotConnected)?;
         connection.rotate_bearer(bearer)?;
         state.bearer_revision = state.bearer_revision.wrapping_add(1);
         state.info_read = std::sync::Weak::new();
         Ok(())
-    }
-
-    /// Whether the core is connected.
-    pub fn is_connected(&self) -> bool {
-        lock(&self.state).is_connected()
-    }
-
-    /// Last confirmed server info while connected.
-    pub fn connected_server(&self) -> Option<ConnectedServer> {
-        lock(&self.state).connected.clone()
-    }
-
-    /// Filesystem attachment policy from the last `/v1/info` read.
-    pub fn attachment_policy(&self) -> FilesystemAttachments {
-        lock(&self.state).attachment_policy.clone()
-    }
-
-    pub(crate) fn record_attachment_policy(&self, info: &serde_json::Value) {
-        lock(&self.state).attachment_policy = FilesystemAttachments::from_info(info);
-    }
-
-    /// Cached summary for `session_id`.
-    pub fn cached_summary(&self, session_id: &str) -> Option<SessionSummary> {
-        lock(&self.state).summaries.get(session_id).cloned()
-    }
-
-    /// Shown summaries for `ids` in order, with pending edits applied.
-    pub fn shown_summaries(&self, ids: &[String]) -> Vec<SessionSummary> {
+    };
+    pub fn is_connected(&self) -> bool => lock(&self.state).is_connected();
+    pub fn connected_server(&self) -> Option<ConnectedServer> => lock(&self.state).connected.clone();
+    pub fn attachment_policy(&self) -> FilesystemAttachments => lock(&self.state).attachment_policy.clone();
+    pub(crate) fn record_attachment_policy(&self, info: &serde_json::Value) => lock(&self.state).attachment_policy = FilesystemAttachments::from_info(info);
+    pub fn cached_summary(&self, session_id: &str) -> Option<SessionSummary> => lock(&self.state).summaries.get(session_id).cloned();
+    pub fn shown_summaries(&self, ids: &[String]) -> Vec<SessionSummary> => {
         let state = lock(&self.state);
-        let rows = ids
-            .iter()
-            .filter_map(|id| state.summaries.get(id).cloned())
-            .collect();
+        let rows = ids.iter().filter_map(|id| state.summaries.get(id).cloned()).collect();
         state.shown_rows(rows)
-    }
-
-    /// All cached summaries.
-    pub fn cached_summaries(&self) -> Vec<SessionSummary> {
-        lock(&self.state).summaries.values().cloned().collect()
-    }
-
-    /// Marks whether `session_id` has an open, hydrated live stream.
-    pub fn set_live_session(&self, session_id: &str, live: bool) {
+    };
+    pub fn cached_summaries(&self) -> Vec<SessionSummary> => lock(&self.state).summaries.values().cloned().collect();
+    pub fn set_live_session(&self, session_id: &str, live: bool) => {
         let mut state = lock(&self.state);
-        if live {
-            state.live_sessions.insert(session_id.to_owned());
-        } else {
-            state.live_sessions.remove(session_id);
-        }
-    }
-
-    /// Clears all live session markers.
-    pub fn clear_live_sessions(&self) {
-        lock(&self.state).live_sessions.clear();
-    }
-
-    /// Whether `session_id` has an open, hydrated live stream.
-    pub fn is_live_session(&self, session_id: &str) -> bool {
-        lock(&self.state).live_sessions.contains(session_id)
-    }
+        if live { state.live_sessions.insert(session_id.to_owned()); } else { state.live_sessions.remove(session_id); }
+    };
+    pub fn clear_live_sessions(&self) => lock(&self.state).live_sessions.clear();
+    pub fn is_live_session(&self, session_id: &str) -> bool => lock(&self.state).live_sessions.contains(session_id);
 }
 
 #[cfg(test)]
+use crate::http::HttpTransport;
+#[cfg(test)]
 pub(crate) mod test_support;
-
-macro_rules! test_mods {
-    ($($m:ident),+ $(,)?) => { $(#[cfg(test)] mod $m;)+ };
-}
+macro_rules! test_mods { ($($m:ident),+ $(,)?) => { $(#[cfg(test)] mod $m;)+ }; }
 test_mods! {
     discovery_tests, helpers_tests, client_tests, create_tests, configure_tests, fork_tests,
     routing_tests, skills_tests, queue_tests, external_send_tests, export_tests,

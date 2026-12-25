@@ -11,8 +11,6 @@ use omnigent_protocol::events::{
 use omnigent_protocol::sessions::{McpStartupStatus, SandboxStage, SandboxStatus};
 use serde_json::{Map, Value};
 
-use crate::failure_copy::failure_headline;
-
 use super::live::{Effects, LiveReducer};
 use super::ops::ChangeSet;
 use super::presentation::{
@@ -23,27 +21,16 @@ use super::state::{
     Activity, ActivityKind, Attachment, AttachmentKind, ChangedFiles, DetailSection, QuickAnswer,
     Row, RowRole, update_record,
 };
-
-const MAX_UNKNOWN_ROWS: usize = 80;
-const TOOL_OUTPUT_CHARS: usize = 65_536;
-const REASONING_CHARS: usize = 16_000;
-const REASONING_SUMMARY_CHARS: usize = 180;
-const SKILLS_EVENT: &str = "session.skills";
-const DEVTOOLS_ACTION_PREFIX: &str = "devtools.";
-
-fn browser_request(
-    session_id: &str,
-    request: &BrowserActionRequestEvent,
-    action: String,
-) -> super::live::BrowserActionRequest {
-    super::live::BrowserActionRequest {
-        session_id: session_id.to_owned(),
-        action_id: request.action_id.clone(),
-        action,
-        args: request.args.clone(),
-    }
+use crate::failure_copy::failure_headline;
+use crate::macros::{build, choose, lut, methods, pub_consts};
+pub_consts! {
+    const MAX_UNKNOWN_ROWS: usize = 80;
+    const TOOL_OUTPUT_CHARS: usize = 65_536;
+    const REASONING_CHARS: usize = 16_000;
+    const REASONING_SUMMARY_CHARS: usize = 180;
+    const SKILLS_EVENT: &str = "session.skills";
+    const DEVTOOLS_ACTION_PREFIX: &str = "devtools.";
 }
-
 struct ActivityUpdate<'a> {
     id: String,
     kind: ActivityKind,
@@ -55,741 +42,277 @@ struct ActivityUpdate<'a> {
     streaming: bool,
     attachments: Option<Vec<Attachment>>,
 }
-
 impl<'a> ActivityUpdate<'a> {
-    const fn new(id: String, kind: ActivityKind, title: &'a str, summary: &'a str) -> Self {
-        Self {
-            id,
-            kind,
-            title,
-            summary,
-            status: None,
-            details: Vec::new(),
-            call_id: None,
-            streaming: false,
-            attachments: None,
+    methods! {
+        const fn new(id: String, kind: ActivityKind, title: &'a str, summary: &'a str) -> Self {
+            build! { Self { id, kind, title, summary, status: None, details: Vec::new(), call_id: None, streaming: false, attachments: None } }
         }
-    }
-
-    const fn status(mut self, status: &'a str) -> Self {
-        self.status = Some(status);
-        self
-    }
-
-    fn details(mut self, details: Vec<DetailSection>) -> Self {
-        self.details = details;
-        self
-    }
-
-    const fn streaming(mut self) -> Self {
-        self.streaming = true;
-        self
+        const fn status(mut self, status: &'a str) -> Self { self.status = Some(status); self }
+        fn details(mut self, details: Vec<DetailSection>) -> Self { self.details = details; self }
+        const fn streaming(mut self) -> Self { self.streaming = true; self }
     }
 }
-
-fn error_value(error: &StreamErrorDetail) -> Value {
-    let mut fields = Map::new();
-    // A blank code or message would otherwise show as a bare "code:" label.
-    for (name, text) in [("code", &error.code), ("message", &error.message)] {
-        if !text.trim().is_empty() {
-            fields.insert(name.to_owned(), Value::String(text.clone()));
-        }
+methods! {
+    fn browser_request(session_id: &str, request: &BrowserActionRequestEvent, action: String) -> super::live::BrowserActionRequest {
+        build! { super::live::BrowserActionRequest { session_id: session_id.to_owned(), action_id: request.action_id.clone(), action, args: request.args.clone() } }
     }
-    if let Some(detail) = &error.detail {
-        fields.insert("detail".to_owned(), Value::Object(detail.clone()));
+    fn error_value(error: &StreamErrorDetail) -> Value {
+        let mut fields = Map::new();
+        for (name, text) in [("code", &error.code), ("message", &error.message)] { if !text.trim().is_empty() { fields.insert(name.to_owned(), Value::String(text.clone())); } }
+        if let Some(detail) = &error.detail { fields.insert("detail".to_owned(), Value::Object(detail.clone())); }
+        Value::Object(fields)
     }
-    Value::Object(fields)
 }
-
 impl LiveReducer {
-    pub(super) fn apply_presentation_event(&mut self, event: &ServerStreamEvent) -> Effects {
-        use ServerStreamEvent as E;
-        match event {
-            E::ToolOutputDelta(delta) => self.tool_output_delta(delta),
-            E::ReasoningStarted(started) => self.reasoning(
-                event.event_type(),
-                started.item_id.as_deref(),
-                None,
-                ReasoningInput::Started,
-            ),
-            E::ReasoningTextDelta(delta) => {
-                self.reasoning_delta(event.event_type(), delta, ReasoningInput::Private)
+    methods! {
+        pub(super) fn apply_presentation_event(&mut self, event: &ServerStreamEvent) -> Effects {
+            use ServerStreamEvent as E;
+            lut! { event;
+                E::ToolOutputDelta(d) => self.tool_output_delta(d);
+                E::ReasoningStarted(s) => self.reasoning(event.event_type(), s.item_id.as_deref(), None, ReasoningInput::Started);
+                E::ReasoningTextDelta(d) => self.reasoning_delta(event.event_type(), d, ReasoningInput::Private);
+                E::ReasoningSummaryTextDelta(d) => self.reasoning_delta(event.event_type(), d, ReasoningInput::Summary(&d.delta));
+                E::OutputFileDone(f) => self.output_file(f);
+                E::Retry(r) => self.retry(r);
+                E::Error(e) => self.response_error(e);
+                E::PolicyDenied(d) => self.policy_denied(d);
+                E::CompactionInProgress(_) => self.compaction(Compaction::InProgress, None);
+                E::CompactionCompleted(d) => self.compaction(Compaction::Completed, d.total_tokens);
+                E::CompactionFailed(_) => self.compaction(Compaction::Failed, None);
+                E::ClientTaskCancel(c) => self.client_task(c);
+                E::BrowserActionRequest(r) => self.browser(r);
+                E::BrowserDevtoolsRequest(r) => Self::browser_devtools(&self.snap.header.id, r);
+                E::SessionBtwSidechat(s) => self.sidechat(s);
+                E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => Effects::reconcile();
+                E::Unknown { event_type, raw } => self.present_unknown(event_type, raw);
+                other => self.apply_metadata_event(other);
             }
-            E::ReasoningSummaryTextDelta(delta) => self.reasoning_delta(
-                event.event_type(),
-                delta,
-                ReasoningInput::Summary(&delta.delta),
-            ),
-            E::OutputFileDone(file) => self.output_file(file),
-            E::Retry(retry) => self.retry(retry),
-            E::Error(error) => self.response_error(error),
-            E::PolicyDenied(denied) => self.policy_denied(denied),
-            E::CompactionInProgress(_) => self.compaction(Compaction::InProgress, None),
-            E::CompactionCompleted(done) => {
-                self.compaction(Compaction::Completed, done.total_tokens)
-            }
-            E::CompactionFailed(_) => self.compaction(Compaction::Failed, None),
-            E::ClientTaskCancel(cancel) => self.client_task(cancel),
-            E::BrowserActionRequest(request) => self.browser(request),
-            E::BrowserDevtoolsRequest(request) => {
-                Self::browser_devtools(&self.snap.header.id, request)
-            }
-            E::SessionBtwSidechat(sidechat) => self.sidechat(sidechat),
-            E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => Effects::reconcile(),
-            E::Unknown { event_type, raw } => self.present_unknown(event_type, raw),
-            other => self.apply_metadata_event(other),
         }
-    }
-
-    fn apply_metadata_event(&mut self, event: &ServerStreamEvent) -> Effects {
-        use ServerStreamEvent as E;
-        match event {
-            E::SessionUsage(usage) => return self.usage(usage),
-            E::SessionTodos(todos) => self.state().todos = Some(todos.valid_todos()),
-            E::SessionPresence(presence) => self.state().viewers = Some(presence.viewers.clone()),
-            E::SessionMcpStartup(startup) => {
-                let mut servers = startup.servers.clone();
-                servers.retain(|_, s| !matches!(s.status, McpStartupStatus::Unknown { .. }));
-                self.state().mcp_startup = Some(servers);
-            }
-            E::SessionTerminalPending(pending) => {
-                self.state().terminal_pending = Some(pending.pending);
-            }
-            E::SessionSandboxStatus(sandbox) => {
-                if matches!(sandbox.stage, SandboxStage::Unknown { .. }) {
-                    return Effects::default();
-                }
-                self.state().sandbox = Some(SandboxStatus {
-                    stage: sandbox.stage.clone(),
-                    error: sandbox.error.clone(),
-                    provider: sandbox.provider.clone(),
-                    details: sandbox.details.clone(),
-                });
-                // The session's row learns the stage from the read this asks for.
-                return Effects::reconcile();
-            }
-            E::SessionCollaborationMode(mode) => {
-                self.state().collaboration_mode = Some(mode.mode.clone());
-            }
-            E::SessionPermissionMode(mode) => {
-                self.state().permission_mode = Some(mode.permission_mode.clone());
-            }
-            // The count is authoritative and carries its detail, as on a `session.status` edge.
-            E::SessionBackgroundTasks(tasks) => {
-                let state = self.state();
-                state.background_task_count = Some(tasks.background_task_count);
-                state.background_tasks = Some(tasks.background_tasks.clone());
-            }
-            // The Tasks tab adds the entry to the journal it read; transcript markers arrive as items.
-            E::SessionJournalAppended(appended) => {
-                return Effects {
-                    journal_entry: Some(appended.entry.to_value()),
-                    ..Effects::default()
+        fn apply_metadata_event(&mut self, event: &ServerStreamEvent) -> Effects {
+            use ServerStreamEvent as E;
+            lut! { event;
+                E::SessionUsage(u) => return self.usage(u);
+                E::SessionTodos(t) => self.state().todos = Some(t.valid_todos());
+                E::SessionPresence(p) => self.state().viewers = Some(p.viewers.clone());
+                E::SessionMcpStartup(s) => { let mut srv = s.servers.clone(); srv.retain(|_, v| !matches!(v.status, McpStartupStatus::Unknown { .. })); self.state().mcp_startup = Some(srv); };
+                E::SessionTerminalPending(p) => self.state().terminal_pending = Some(p.pending);
+                E::SessionSandboxStatus(s) => {
+                    if matches!(s.stage, SandboxStage::Unknown { .. }) { return Effects::default(); }
+                    self.state().sandbox = Some(build! { SandboxStatus { stage: s.stage.clone(), error: s.error.clone(), provider: s.provider.clone(), details: s.details.clone() } });
+                    return Effects::reconcile();
                 };
+                E::SessionCollaborationMode(m) => self.state().collaboration_mode = Some(m.mode.clone());
+                E::SessionPermissionMode(m) => self.state().permission_mode = Some(m.permission_mode.clone());
+                E::SessionBackgroundTasks(t) => { let s = self.state(); (s.background_task_count, s.background_tasks) = (Some(t.background_task_count), Some(t.background_tasks.clone())); };
+                E::SessionJournalAppended(a) => return Effects { journal_entry: Some(a.entry.to_value()), ..Effects::default() };
+                E::SessionCodexApprovalMode(m) => self.state().approval_mode = Some(m.approval_mode.as_str().to_owned());
+                E::SessionTitle(t) => self.snap.header.title.clone_from(&t.title);
+                other => return self.apply_resource_event(other);
             }
-            E::SessionCodexApprovalMode(mode) => {
-                self.state().approval_mode = Some(mode.approval_mode.as_str().to_owned());
+            Effects::changed()
+        }
+        fn apply_resource_event(&mut self, event: &ServerStreamEvent) -> Effects {
+            use ServerStreamEvent as E;
+            lut! { event;
+                E::SessionResourceCreated(c) => self.resource_created(c);
+                E::SessionResourceDeleted(d) => {
+                    let s = self.state();
+                    update_record(&mut s.resources, &d.resource_id, None);
+                    if let Some(ts) = &mut s.terminal_activity { ts.remove(&d.resource_id); }
+                    Effects::reconcile()
+                };
+                E::SessionTerminalActivity(a) => {
+                    if !a.terminal_id.is_empty() { self.state().terminal_activity.get_or_insert_with(Default::default).insert(a.terminal_id.clone()); }
+                    Effects::changed()
+                };
+                E::SessionCreated(c) => self.child_created(c);
+                E::SessionChildSessionUpdated(u) => self.child_updated(u);
+                E::SessionSuperseded(s) => {
+                    if s.target_conversation_id.is_empty() { return Effects::default(); }
+                    self.state().superseded_by = Some(s.target_conversation_id.clone());
+                    Effects::reconcile()
+                };
+                E::SessionChangedFilesInvalidated(i) => {
+                    let env = i.environment_id().to_owned();
+                    if env.is_empty() { return Effects::default(); }
+                    update_record(&mut self.state().changed_files, &env, Some(ChangedFiles::Loading));
+                    Effects { changed: true, changed_files_environment: Some(env), ..Effects::default() }
+                };
+                _ => Effects::default();
             }
-            E::SessionTitle(title) => self.snap.header.title.clone_from(&title.title),
-            other => return self.apply_resource_event(other),
         }
-        Effects::changed()
-    }
-
-    fn apply_resource_event(&mut self, event: &ServerStreamEvent) -> Effects {
-        use ServerStreamEvent as E;
-        match event {
-            E::SessionResourceCreated(created) => self.resource_created(created),
-            E::SessionResourceDeleted(deleted) => {
-                let state = self.state();
-                update_record(&mut state.resources, &deleted.resource_id, None);
-                if let Some(terminals) = &mut state.terminal_activity {
-                    terminals.remove(&deleted.resource_id);
-                }
-                Effects::reconcile()
+        fn usage(&mut self, usage: &SessionUsageEvent) -> Effects {
+            let invalid = |c: f64| !c.is_finite() || c < 0.0;
+            if usage.context_window == Some(0) || usage.total_cost_usd.is_some_and(invalid) || usage.usage_by_model.as_ref().is_some_and(|ms| ms.values().any(|m| m.total_cost_usd.is_some_and(invalid))) { return Effects::default(); }
+            let state = self.state();
+            if let Some(t) = usage.context_tokens { state.context_tokens = Some(t); }
+            if let Some(w) = usage.context_window { state.context_window = Some(w); }
+            if let Some(c) = usage.total_cost_usd { state.total_cost_usd = Some(c); }
+            if let Some(ms) = &usage.usage_by_model { state.usage_by_model = Some(ms.clone()); }
+            if usage.cost_hidden == Some(true) { state.hide_costs(); }
+            Effects::changed()
+        }
+        fn resource_created(&mut self, created: &SessionResourceCreatedEvent) -> Effects {
+            let Some(id) = created.resource_id().map(str::to_owned) else { return Effects::default(); };
+            if created.session_id().is_some_and(|s| s != self.snap.header.id) { return Effects::default(); }
+            update_record(&mut self.state().resources, &id, Some(created.resource.clone()));
+            Effects::reconcile()
+        }
+        fn child_created(&mut self, created: &SessionCreatedEvent) -> Effects {
+            if created.child_session_id.is_empty() { return Effects::default(); }
+            let mut update = Map::new();
+            update.insert("agent_name".to_owned(), Value::String(created.agent_id.as_deref().unwrap_or("Subagent").to_owned()));
+            self.merge_child(&created.child_session_id, update)
+        }
+        fn child_updated(&mut self, updated: &SessionChildSessionUpdatedEvent) -> Effects {
+            if updated.child_session_id.is_empty() { return Effects::default(); }
+            self.merge_child(&updated.child_session_id, updated.child.clone())
+        }
+        fn merge_child(&mut self, id: &str, update: Map<String, Value>) -> Effects {
+            let state = self.state();
+            let mut child = state.children.as_ref().and_then(|cs| cs.get(id)).cloned().unwrap_or_default();
+            child.extend(update);
+            update_record(&mut state.children, id, Some(child));
+            Effects::changed()
+        }
+        fn tool_output_delta(&mut self, delta: &ToolOutputDeltaEvent) -> Effects {
+            if !self.accepts_response_deltas || delta.call_id.is_empty() || self.is_handback_call(&delta.call_id) { return Effects::default(); }
+            let id = format!("live:tool:{}:{}", self.scope_id(), delta.call_id);
+            if self.retired_activity.contains(&id) || !self.accepts_chunk(delta.index, &id) { return Effects::default(); }
+            if self.snap.rows.iter().any(|r| !r.is_ephemeral() && r.call_id.as_deref() == Some(delta.call_id.as_str()) && r.activity_kind() == Some(ActivityKind::ToolResult) && r.response_id == self.response_id) { return Effects::default(); }
+            let output = prefix_chars(&(self.activity_buffers.get(&id).cloned().unwrap_or_default() + &delta.delta), TOOL_OUTPUT_CHARS);
+            self.activity_buffers.insert(id.clone(), output.clone());
+            let mut update = ActivityUpdate::new(id, ActivityKind::ToolResult, "Tool output", "Receiving output…")
+                .status("in_progress").details(vec![DetailSection::new("output", "Output", display::safe_display_str(&output), true)]).streaming();
+            update.call_id = Some(delta.call_id.clone());
+            self.upsert_activity(update);
+            Effects::changed()
+        }
+        fn reasoning_delta(&mut self, event_type: &str, delta: &ReasoningDeltaEvent, input: ReasoningInput<'_>) -> Effects { self.reasoning(event_type, delta.item_id.as_deref(), delta.index, input) }
+        fn reasoning(&mut self, event_type: &str, source: Option<&str>, index: Option<u64>, input: ReasoningInput<'_>) -> Effects {
+            if !self.accepts_response_deltas { return Effects::default(); }
+            let scope = self.scope_id();
+            let id = source.map_or_else(|| self.active_reasoning.clone().unwrap_or_else(|| format!("live:reasoning:{scope}:{}", self.activity_sequence)), |s| format!("live:reasoning:{scope}:item:{s}"));
+            if source.is_some_and(|s| self.position(s).is_some()) || self.retired_activity.contains(&id) || !self.accepts_chunk(index, &format!("{id}:{event_type}")) { return Effects::default(); }
+            if self.active_reasoning.as_deref() != Some(id.as_str()) { self.close_reasoning_section(); self.close_text_section(); self.active_reasoning = Some(id.clone()); }
+            if let Some(src) = source { self.activity_item_ids.insert(id.clone(), src.to_owned()); }
+            let mut summary = self.activity_buffers.get(&id).cloned().unwrap_or_default();
+            lut! { input;
+                ReasoningInput::Summary(delta) => summary = prefix_chars(&(summary + delta), REASONING_CHARS);
+                ReasoningInput::Started if !summary.is_empty() && !summary.ends_with("\n\n") => summary.push_str("\n\n");
+                ReasoningInput::Started | ReasoningInput::Private => {};
             }
-            E::SessionTerminalActivity(activity) => {
-                if !activity.terminal_id.is_empty() {
-                    self.state()
-                        .terminal_activity
-                        .get_or_insert_with(Default::default)
-                        .insert(activity.terminal_id.clone());
-                }
-                Effects::changed()
-            }
-            E::SessionCreated(created) => self.child_created(created),
-            E::SessionChildSessionUpdated(updated) => self.child_updated(updated),
-            E::SessionSuperseded(superseded) => {
-                if superseded.target_conversation_id.is_empty() {
-                    return Effects::default();
-                }
-                self.state().superseded_by = Some(superseded.target_conversation_id.clone());
-                Effects::reconcile()
-            }
-            E::SessionChangedFilesInvalidated(invalidated) => {
-                let environment = invalidated.environment_id().to_owned();
-                if environment.is_empty() {
-                    return Effects::default();
-                }
-                update_record(
-                    &mut self.state().changed_files,
-                    &environment,
-                    Some(ChangedFiles::Loading),
-                );
-                Effects {
-                    changed: true,
-                    changed_files_environment: Some(environment),
-                    ..Effects::default()
-                }
-            }
-            // Heartbeats, UI hints, turn edges; lifecycle, text, commits and decisions are handled by `dispatch`.
-            _ => Effects::default(),
+            self.activity_buffers.insert(id.clone(), summary.clone());
+            let line = choose! { summary.trim().is_empty() => "Working…".to_owned(); prefix_chars(&reasoning_preview(&summary), REASONING_SUMMARY_CHARS) };
+            let details = choose! { summary.is_empty() => Vec::new(); vec![DetailSection::new("summary", "Summary", summary, false)] };
+            self.upsert_activity(ActivityUpdate::new(id, ActivityKind::Reasoning, "Reasoning", &line).status("in_progress").details(details).streaming());
+            Effects::changed()
         }
-    }
-
-    fn usage(&mut self, usage: &SessionUsageEvent) -> Effects {
-        let invalid_cost = |cost: f64| !cost.is_finite() || cost < 0.0;
-        let invalid_models = usage.usage_by_model.as_ref().is_some_and(|models| {
-            models
-                .values()
-                .any(|model| model.total_cost_usd.is_some_and(invalid_cost))
-        });
-        if usage.context_window == Some(0)
-            || usage.total_cost_usd.is_some_and(invalid_cost)
-            || invalid_models
-        {
-            return Effects::default();
+        fn output_file(&mut self, file: &OutputFileDoneEvent) -> Effects {
+            if file.file_id.is_empty() { return Effects::default(); }
+            let title = file.filename.as_deref().unwrap_or("Generated file");
+            let mut update = ActivityUpdate::new(format!("event:file:{}", file.file_id), ActivityKind::File, "File ready", title).status("completed");
+            update.attachments = Some(vec![build! { Attachment { id: file.file_id.clone(), kind: AttachmentKind::File, title: title.to_owned(), reference: Some(file.file_id.clone()), mime_type: file.content_type.clone(), is_embedded: false } }]);
+            self.upsert_activity(update);
+            Effects::changed()
         }
-        let state = self.state();
-        if let Some(tokens) = usage.context_tokens {
-            state.context_tokens = Some(tokens);
+        fn retry(&mut self, retry: &RetryEvent) -> Effects {
+            let delay = choose! { retry.delay_seconds.is_finite() && retry.delay_seconds >= 0.0 => retry.delay_seconds; 0.0 };
+            let summary = format!("Attempt {} of {} · retry in {} seconds", retry.attempt, retry.max_attempts, swift_number(delay));
+            let target = retry.tool_name.as_deref();
+            let title = format!("Retrying {}", target.unwrap_or("response"));
+            let id = format!("event:retry:{}:{}:{}", self.scope_id(), target.unwrap_or("model"), retry.attempt);
+            let cause = display::safe_display_text(&error_value(&retry.error));
+            let cause = choose! { cause.is_empty() => "No details reported".to_owned(); cause };
+            self.upsert_activity(ActivityUpdate::new(id, ActivityKind::Retry, &title, &summary).status("retrying").details(vec![DetailSection::new("error", "Cause", cause, false)]));
+            Effects::changed()
         }
-        if let Some(window) = usage.context_window {
-            state.context_window = Some(window);
+        fn response_error(&mut self, error: &ErrorEvent) -> Effects {
+            let message = error.error.message.clone();
+            let source = error.source.as_ref().map(|s| s.as_str().to_owned());
+            self.present_error(&message, Some(&error.error.code), source.as_deref());
+            self.snap.header.failure_message = Some(message.clone());
+            Effects { error: Some(message), ..Effects::changed() }
         }
-        if let Some(cost) = usage.total_cost_usd {
-            state.total_cost_usd = Some(cost);
+        fn policy_denied(&mut self, denied: &PolicyDeniedEvent) -> Effects {
+            let reason = choose! { denied.reason.is_empty() => "The server declined this action.".to_owned(); display::safe_display_str(&denied.reason) };
+            let id = format!("event:policy:{}:{}", self.scope_id(), fingerprint(&reason));
+            self.upsert_activity(ActivityUpdate::new(id, ActivityKind::Policy, "Action declined by policy", &reason).status("denied").details(vec![DetailSection::new("phase", "Phase", display::safe_display_str(&denied.phase), false)]));
+            self.snap.header.failure_message = Some(reason.clone());
+            Effects { error: Some(reason), ..Effects::reconcile() }
         }
-        if let Some(models) = &usage.usage_by_model {
-            state.usage_by_model = Some(models.clone());
+        fn compaction(&mut self, stage: Compaction, total_tokens: Option<u64>) -> Effects {
+            if let Some(tokens) = total_tokens { self.state().context_tokens = Some(tokens); }
+            let (title, summary, status) = lut! { stage;
+                Compaction::InProgress => ("Compacting context", "Summarizing earlier context…", "in_progress");
+                Compaction::Completed => ("Conversation compacted", "Earlier context was summarized.", "completed");
+                Compaction::Failed => ("Compaction failed", "History is unchanged.", "failed");
+            };
+            let details = choose! { stage == Compaction::Failed => vec![DetailSection::new("error", "Error", "Compaction failed.", false)]; Vec::new() };
+            let mut update = ActivityUpdate::new(format!("event:compaction:{}", self.scope_id()), ActivityKind::Compaction, title, summary).status(status).details(details);
+            update.streaming = stage == Compaction::InProgress;
+            self.upsert_activity(update);
+            Effects { changed: true, reconcile: stage != Compaction::InProgress, ..Effects::default() }
         }
-        if usage.cost_hidden == Some(true) {
-            state.hide_costs();
+        fn client_task(&mut self, cancel: &ClientTaskCancelEvent) -> Effects {
+            if cancel.task_id.is_empty() { return Effects::default(); }
+            let mut update = ActivityUpdate::new(format!("event:client:{}", cancel.task_id), ActivityKind::ClientTask, "Client task cancelled", "The server cancelled this client-side task.")
+                .status("cancelled").details(vec![DetailSection::new("task", "Task ID", cancel.task_id.clone(), false)]);
+            update.call_id.clone_from(&cancel.call_id);
+            self.upsert_activity(update);
+            Effects::changed()
         }
-        Effects::changed()
-    }
-
-    fn resource_created(&mut self, created: &SessionResourceCreatedEvent) -> Effects {
-        let Some(id) = created.resource_id().map(str::to_owned) else {
-            return Effects::default();
-        };
-        if created
-            .session_id()
-            .is_some_and(|session| session != self.snap.header.id)
-        {
-            return Effects::default();
+        fn browser(&mut self, request: &BrowserActionRequestEvent) -> Effects {
+            let (title, args) = (format!("Desktop browser: {}", request.action), display::safe_display_text(&Value::Object(request.args.clone())));
+            self.upsert_activity(ActivityUpdate::new(format!("event:browser:{}", request.action_id), ActivityKind::Browser, &title, "Waiting for a desktop client with a browser to run this action.").status("desktop_required").details(vec![DetailSection::new("request", "Request", args, false)]));
+            Effects { browser_action: Some(browser_request(&self.snap.header.id, request, request.action.clone())), ..Effects::changed() }
         }
-        update_record(
-            &mut self.state().resources,
-            &id,
-            Some(created.resource.clone()),
-        );
-        Effects::reconcile()
-    }
-
-    fn child_created(&mut self, created: &SessionCreatedEvent) -> Effects {
-        if created.child_session_id.is_empty() {
-            return Effects::default();
+        fn browser_devtools(session_id: &str, request: &BrowserActionRequestEvent) -> Effects {
+            Effects { browser_action: Some(browser_request(session_id, request, format!("{DEVTOOLS_ACTION_PREFIX}{}", request.action))), ..Effects::default() }
         }
-        let mut update = Map::new();
-        let agent = created.agent_id.as_deref().unwrap_or("Subagent");
-        update.insert("agent_name".to_owned(), Value::String(agent.to_owned()));
-        self.merge_child(&created.child_session_id, update)
-    }
-
-    fn child_updated(&mut self, updated: &SessionChildSessionUpdatedEvent) -> Effects {
-        if updated.child_session_id.is_empty() {
-            return Effects::default();
+        fn sidechat(&mut self, sidechat: &SessionBtwSidechatEvent) -> Effects {
+            self.state().quick_answer = Some(QuickAnswer { question: display::safe_display_str(&sidechat.question), answer: display::safe_display_str(&sidechat.answer), truncated: sidechat.truncated });
+            Effects::changed()
         }
-        self.merge_child(&updated.child_session_id, updated.child.clone())
-    }
-
-    fn merge_child(&mut self, id: &str, update: Map<String, Value>) -> Effects {
-        let state = self.state();
-        let mut child = state
-            .children
-            .as_ref()
-            .and_then(|children| children.get(id))
-            .cloned()
-            .unwrap_or_default();
-        child.extend(update);
-        update_record(&mut state.children, id, Some(child));
-        Effects::changed()
-    }
-
-    fn tool_output_delta(&mut self, delta: &ToolOutputDeltaEvent) -> Effects {
-        // A handback's output only confirms delivery of the report shown as the answer.
-        if !self.accepts_response_deltas
-            || delta.call_id.is_empty()
-            || self.is_handback_call(&delta.call_id)
-        {
-            return Effects::default();
+        fn present_unknown(&mut self, event_type: &str, raw: &Value) -> Effects {
+            let text = display::safe_display_text(raw);
+            let id = format!("event:unknown:{}:{event_type}:{}", self.scope_id(), fingerprint(&text));
+            if let Some(src) = raw.get("item_id").or_else(|| raw.get("id")).and_then(Value::as_str) { self.activity_item_ids.insert(id.clone(), src.to_owned()); }
+            if self.activity_item_ids.get(&id).is_some_and(|s| self.position(s).is_some()) { return Effects::default(); }
+            self.upsert_activity(ActivityUpdate::new(id, ActivityKind::Unknown, "Session event", event_type).details(vec![DetailSection::new("payload", "Event details", text, true)]));
+            let unknown: Vec<usize> = self.snap.rows.iter().enumerate().filter(|(_, r)| r.id.starts_with("event:unknown:")).map(|(i, _)| i).collect();
+            if unknown.len() > MAX_UNKNOWN_ROWS && let Some(first) = unknown.first() { self.remove_row(*first); }
+            Effects::changed()
         }
-        let id = format!("live:tool:{}:{}", self.scope_id(), delta.call_id);
-        if self.retired_activity.contains(&id) || !self.accepts_chunk(delta.index, &id) {
-            return Effects::default();
+        pub(super) fn present_error(&mut self, message: &str, code: Option<&str>, source: Option<&str>) {
+            let id = format!("event:error:{}:{}:{}", self.scope_id(), code.unwrap_or("unknown"), fingerprint(message));
+            let mut details = vec![DetailSection::new("message", "Error", bounded(message, display::MAX_DISPLAY_CHARS), false)];
+            if let Some(c) = code { details.push(DetailSection::new("code", "Code", bounded(c, TITLE_CHARS), true)); }
+            if let Some(s) = source { details.push(DetailSection::new("source", "Source", bounded(s, TITLE_CHARS), false)); }
+            let headline = failure_headline(None, code.unwrap_or(""), false);
+            let mut preview = Row::text(id.clone(), RowRole::Tool, message);
+            preview.activity = Some(build! { Activity { kind: ActivityKind::Error, title: headline.clone(), summary: bounded(message, SUMMARY_CHARS), status: Some("failed".to_owned()), details: details.clone() } });
+            preview.response_id.clone_from(&self.response_id);
+            if self.snap.rows.iter().any(|r| !r.is_ephemeral() && self.matches_activity(&preview, r)) { return; }
+            self.upsert_activity(ActivityUpdate::new(id, ActivityKind::Error, &headline, message).status("failed").details(details));
         }
-        // A late replay must not resurrect output already committed to history.
-        let committed = self.snap.rows.iter().any(|row| {
-            !row.is_ephemeral()
-                && row.call_id.as_deref() == Some(delta.call_id.as_str())
-                && row.activity_kind() == Some(ActivityKind::ToolResult)
-                && row.response_id == self.response_id
-        });
-        if committed {
-            return Effects::default();
+        fn upsert_activity(&mut self, update: ActivityUpdate<'_>) {
+            let (title, summary) = (bounded(update.title, TITLE_CHARS), bounded(update.summary, SUMMARY_CHARS));
+            let mut row = Row::text(update.id, RowRole::Tool, format!("{title}\n{summary}"));
+            (row.is_streaming, row.call_id) = (update.streaming, update.call_id);
+            row.response_id.clone_from(&self.response_id);
+            row.activity = Some(build! { Activity { kind: update.kind, title, summary, status: update.status.map(str::to_owned), details: update.details } });
+            let Some(at) = self.position(&row.id) else { row.attachments = update.attachments.unwrap_or_default(); self.push_row(row); return; };
+            row.attachments = update.attachments.unwrap_or_else(|| self.snap.rows.get(at).map(|e| e.attachments.clone()).unwrap_or_default());
+            self.replace_row(at, row);
         }
-        let buffered = self.activity_buffers.get(&id).cloned().unwrap_or_default();
-        let output = prefix_chars(&(buffered + &delta.delta), TOOL_OUTPUT_CHARS);
-        self.activity_buffers.insert(id.clone(), output.clone());
-        let detail =
-            DetailSection::new("output", "Output", display::safe_display_str(&output), true);
-        let mut update = ActivityUpdate::new(
-            id,
-            ActivityKind::ToolResult,
-            "Tool output",
-            "Receiving output…",
-        )
-        .status("in_progress")
-        .details(vec![detail])
-        .streaming();
-        update.call_id = Some(delta.call_id.clone());
-        self.upsert_activity(update);
-        Effects::changed()
-    }
-
-    fn reasoning_delta(
-        &mut self,
-        event_type: &str,
-        delta: &ReasoningDeltaEvent,
-        input: ReasoningInput<'_>,
-    ) -> Effects {
-        self.reasoning(event_type, delta.item_id.as_deref(), delta.index, input)
-    }
-
-    fn reasoning(
-        &mut self,
-        event_type: &str,
-        source: Option<&str>,
-        index: Option<u64>,
-        input: ReasoningInput<'_>,
-    ) -> Effects {
-        if !self.accepts_response_deltas {
-            return Effects::default();
+        pub fn set_changed_files(&mut self, environment: &str, files: ChangedFiles) -> ChangeSet => "Records the result of a changed-files fetch for `environment`." {
+            let cp = self.checkpoint();
+            update_record(&mut self.state().changed_files, environment, Some(files));
+            self.finish(&cp)
         }
-        let scope = self.scope_id();
-        let id = source.map_or_else(
-            || {
-                self.active_reasoning
-                    .clone()
-                    .unwrap_or_else(|| format!("live:reasoning:{scope}:{}", self.activity_sequence))
-            },
-            |source| format!("live:reasoning:{scope}:item:{source}"),
-        );
-        if source.is_some_and(|source| self.position(source).is_some()) {
-            return Effects::default();
-        }
-        if self.retired_activity.contains(&id)
-            || !self.accepts_chunk(index, &format!("{id}:{event_type}"))
-        {
-            return Effects::default();
-        }
-        if self.active_reasoning.as_deref() != Some(id.as_str()) {
-            self.close_reasoning_section();
-            self.close_text_section();
-            self.active_reasoning = Some(id.clone());
-        }
-        if let Some(source) = source {
-            self.activity_item_ids.insert(id.clone(), source.to_owned());
-        }
-        // Raw or private reasoning is never substituted for an explicitly exposed summary.
-        let mut summary = self.activity_buffers.get(&id).cloned().unwrap_or_default();
-        match input {
-            ReasoningInput::Summary(delta) => {
-                summary = prefix_chars(&(summary + delta), REASONING_CHARS);
-            }
-            ReasoningInput::Started if !summary.is_empty() && !summary.ends_with("\n\n") => {
-                summary.push_str("\n\n");
-            }
-            ReasoningInput::Started | ReasoningInput::Private => {}
-        }
-        self.activity_buffers.insert(id.clone(), summary.clone());
-        // The line a settled thought previews in its header: its first prose line.
-        let line = if summary.trim().is_empty() {
-            "Working…".to_owned()
-        } else {
-            prefix_chars(&reasoning_preview(&summary), REASONING_SUMMARY_CHARS)
-        };
-        let details = if summary.is_empty() {
-            Vec::new()
-        } else {
-            vec![DetailSection::new("summary", "Summary", summary, false)]
-        };
-        self.upsert_activity(
-            ActivityUpdate::new(id, ActivityKind::Reasoning, "Reasoning", &line)
-                .status("in_progress")
-                .details(details)
-                .streaming(),
-        );
-        Effects::changed()
-    }
-
-    fn output_file(&mut self, file: &OutputFileDoneEvent) -> Effects {
-        if file.file_id.is_empty() {
-            return Effects::default();
-        }
-        let title = file.filename.as_deref().unwrap_or("Generated file");
-        let attachment = Attachment {
-            id: file.file_id.clone(),
-            kind: AttachmentKind::File,
-            title: title.to_owned(),
-            reference: Some(file.file_id.clone()),
-            mime_type: file.content_type.clone(),
-            is_embedded: false,
-        };
-        let mut update = ActivityUpdate::new(
-            format!("event:file:{}", file.file_id),
-            ActivityKind::File,
-            "File ready",
-            title,
-        )
-        .status("completed");
-        update.attachments = Some(vec![attachment]);
-        self.upsert_activity(update);
-        Effects::changed()
-    }
-
-    fn retry(&mut self, retry: &RetryEvent) -> Effects {
-        let delay = if retry.delay_seconds.is_finite() && retry.delay_seconds >= 0.0 {
-            retry.delay_seconds
-        } else {
-            0.0
-        };
-        let summary = format!(
-            "Attempt {} of {} · retry in {} seconds",
-            retry.attempt,
-            retry.max_attempts,
-            swift_number(delay)
-        );
-        let target = retry.tool_name.as_deref();
-        let title = format!("Retrying {}", target.unwrap_or("response"));
-        let id = format!(
-            "event:retry:{}:{}:{}",
-            self.scope_id(),
-            target.unwrap_or("model"),
-            retry.attempt
-        );
-        let cause = display::safe_display_text(&error_value(&retry.error));
-        let cause = if cause.is_empty() {
-            "No details reported".to_owned()
-        } else {
-            cause
-        };
-        self.upsert_activity(
-            ActivityUpdate::new(id, ActivityKind::Retry, &title, &summary)
-                .status("retrying")
-                .details(vec![DetailSection::new("error", "Cause", cause, false)]),
-        );
-        Effects::changed()
-    }
-
-    fn response_error(&mut self, error: &ErrorEvent) -> Effects {
-        let message = error.error.message.clone();
-        let source = error
-            .source
-            .as_ref()
-            .map(|source| source.as_str().to_owned());
-        self.present_error(&message, Some(&error.error.code), source.as_deref());
-        self.snap.header.failure_message = Some(message.clone());
-        Effects {
-            error: Some(message),
-            ..Effects::changed()
-        }
-    }
-
-    fn policy_denied(&mut self, denied: &PolicyDeniedEvent) -> Effects {
-        let reason = if denied.reason.is_empty() {
-            "The server declined this action.".to_owned()
-        } else {
-            display::safe_display_str(&denied.reason)
-        };
-        let phase = display::safe_display_str(&denied.phase);
-        let id = format!("event:policy:{}:{}", self.scope_id(), fingerprint(&reason));
-        self.upsert_activity(
-            ActivityUpdate::new(
-                id,
-                ActivityKind::Policy,
-                "Action declined by policy",
-                &reason,
-            )
-            .status("denied")
-            .details(vec![DetailSection::new("phase", "Phase", phase, false)]),
-        );
-        self.snap.header.failure_message = Some(reason.clone());
-        Effects {
-            error: Some(reason),
-            ..Effects::reconcile()
-        }
-    }
-
-    fn compaction(&mut self, stage: Compaction, total_tokens: Option<u64>) -> Effects {
-        if let Some(tokens) = total_tokens {
-            self.state().context_tokens = Some(tokens);
-        }
-        let (title, summary, status) = match stage {
-            Compaction::InProgress => (
-                "Compacting context",
-                "Summarizing earlier context…",
-                "in_progress",
-            ),
-            Compaction::Completed => (
-                "Conversation compacted",
-                "Earlier context was summarized.",
-                "completed",
-            ),
-            Compaction::Failed => ("Compaction failed", "History is unchanged.", "failed"),
-        };
-        let details = if stage == Compaction::Failed {
-            vec![DetailSection::new(
-                "error",
-                "Error",
-                "Compaction failed.",
-                false,
-            )]
-        } else {
-            Vec::new()
-        };
-        let mut update = ActivityUpdate::new(
-            format!("event:compaction:{}", self.scope_id()),
-            ActivityKind::Compaction,
-            title,
-            summary,
-        )
-        .status(status)
-        .details(details);
-        update.streaming = stage == Compaction::InProgress;
-        self.upsert_activity(update);
-        Effects {
-            changed: true,
-            reconcile: stage != Compaction::InProgress,
-            ..Effects::default()
-        }
-    }
-
-    fn client_task(&mut self, cancel: &ClientTaskCancelEvent) -> Effects {
-        if cancel.task_id.is_empty() {
-            return Effects::default();
-        }
-        let mut update = ActivityUpdate::new(
-            format!("event:client:{}", cancel.task_id),
-            ActivityKind::ClientTask,
-            "Client task cancelled",
-            "The server cancelled this client-side task.",
-        )
-        .status("cancelled")
-        .details(vec![DetailSection::new(
-            "task",
-            "Task ID",
-            cancel.task_id.clone(),
-            false,
-        )]);
-        update.call_id.clone_from(&cancel.call_id);
-        self.upsert_activity(update);
-        Effects::changed()
-    }
-
-    fn browser(&mut self, request: &BrowserActionRequestEvent) -> Effects {
-        let title = format!("Desktop browser: {}", request.action);
-        let args = display::safe_display_text(&Value::Object(request.args.clone()));
-        self.upsert_activity(
-            ActivityUpdate::new(
-                format!("event:browser:{}", request.action_id),
-                ActivityKind::Browser,
-                &title,
-                "Waiting for a desktop client with a browser to run this action.",
-            )
-            .status("desktop_required")
-            .details(vec![DetailSection::new("request", "Request", args, false)]),
-        );
-        Effects {
-            browser_action: Some(browser_request(
-                &self.snap.header.id,
-                request,
-                request.action.clone(),
-            )),
-            ..Effects::changed()
-        }
-    }
-
-    fn browser_devtools(session_id: &str, request: &BrowserActionRequestEvent) -> Effects {
-        Effects {
-            browser_action: Some(browser_request(
-                session_id,
-                request,
-                format!("{DEVTOOLS_ACTION_PREFIX}{}", request.action),
-            )),
-            ..Effects::default()
-        }
-    }
-
-    fn sidechat(&mut self, sidechat: &SessionBtwSidechatEvent) -> Effects {
-        self.state().quick_answer = Some(QuickAnswer {
-            question: display::safe_display_str(&sidechat.question),
-            answer: display::safe_display_str(&sidechat.answer),
-            truncated: sidechat.truncated,
-        });
-        Effects::changed()
-    }
-
-    fn present_unknown(&mut self, event_type: &str, raw: &Value) -> Effects {
-        let text = display::safe_display_text(raw);
-        let id = format!(
-            "event:unknown:{}:{event_type}:{}",
-            self.scope_id(),
-            fingerprint(&text)
-        );
-        let source = raw
-            .get("item_id")
-            .or_else(|| raw.get("id"))
-            .and_then(Value::as_str);
-        if let Some(source) = source {
-            self.activity_item_ids.insert(id.clone(), source.to_owned());
-        }
-        let committed = self
-            .activity_item_ids
-            .get(&id)
-            .is_some_and(|source| self.position(source).is_some());
-        if committed {
-            return Effects::default();
-        }
-        self.upsert_activity(
-            ActivityUpdate::new(id, ActivityKind::Unknown, "Session event", event_type).details(
-                vec![DetailSection::new("payload", "Event details", text, true)],
-            ),
-        );
-        let unknown: Vec<usize> = self
-            .snap
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.id.starts_with("event:unknown:"))
-            .map(|(at, _)| at)
-            .collect();
-        if unknown.len() > MAX_UNKNOWN_ROWS
-            && let Some(first) = unknown.first()
-        {
-            self.remove_row(*first);
-        }
-        Effects::changed()
-    }
-
-    pub(super) fn present_error(
-        &mut self,
-        message: &str,
-        code: Option<&str>,
-        source: Option<&str>,
-    ) {
-        let id = format!(
-            "event:error:{}:{}:{}",
-            self.scope_id(),
-            code.unwrap_or("unknown"),
-            fingerprint(message)
-        );
-        let mut details = vec![DetailSection::new(
-            "message",
-            "Error",
-            bounded(message, display::MAX_DISPLAY_CHARS),
-            false,
-        )];
-        if let Some(code) = code {
-            details.push(DetailSection::new(
-                "code",
-                "Code",
-                bounded(code, TITLE_CHARS),
-                true,
-            ));
-        }
-        if let Some(source) = source {
-            details.push(DetailSection::new(
-                "source",
-                "Source",
-                bounded(source, TITLE_CHARS),
-                false,
-            ));
-        }
-        let headline = failure_headline(None, code.unwrap_or(""), false);
-        let mut preview = Row::text(id.clone(), RowRole::Tool, message);
-        preview.activity = Some(Activity {
-            kind: ActivityKind::Error,
-            title: headline.clone(),
-            summary: bounded(message, SUMMARY_CHARS),
-            status: Some("failed".to_owned()),
-            details: details.clone(),
-        });
-        preview.response_id.clone_from(&self.response_id);
-        let shown = self
-            .snap
-            .rows
-            .iter()
-            .any(|row| !row.is_ephemeral() && self.matches_activity(&preview, row));
-        if shown {
-            return;
-        }
-        self.upsert_activity(
-            ActivityUpdate::new(id, ActivityKind::Error, &headline, message)
-                .status("failed")
-                .details(details),
-        );
-    }
-
-    fn upsert_activity(&mut self, update: ActivityUpdate<'_>) {
-        let title = bounded(update.title, TITLE_CHARS);
-        let summary = bounded(update.summary, SUMMARY_CHARS);
-        let mut row = Row::text(update.id, RowRole::Tool, format!("{title}\n{summary}"));
-        row.is_streaming = update.streaming;
-        row.call_id = update.call_id;
-        row.response_id.clone_from(&self.response_id);
-        row.activity = Some(Activity {
-            kind: update.kind,
-            title,
-            summary,
-            status: update.status.map(str::to_owned),
-            details: update.details,
-        });
-        let Some(at) = self.position(&row.id) else {
-            row.attachments = update.attachments.unwrap_or_default();
-            self.push_row(row);
-            return;
-        };
-        row.attachments = update.attachments.unwrap_or_else(|| {
-            self.snap
-                .rows
-                .get(at)
-                .map(|existing| existing.attachments.clone())
-                .unwrap_or_default()
-        });
-        self.replace_row(at, row);
-    }
-
-    /// Records the result of a changed-files fetch for `environment`.
-    pub fn set_changed_files(&mut self, environment: &str, files: ChangedFiles) -> ChangeSet {
-        let checkpoint = self.checkpoint();
-        let state = self.state();
-        update_record(&mut state.changed_files, environment, Some(files));
-        self.finish(&checkpoint)
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReasoningInput<'a> {
     Started,

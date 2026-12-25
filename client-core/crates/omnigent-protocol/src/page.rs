@@ -1,10 +1,8 @@
 //! Cursor pages (`GET /v1/sessions`, `GET /v1/sessions/{id}/items`).
-
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
-
 use crate::error::{DecodeError, FromWire};
-
+use crate::wire_enum::{de_from_wire, impl_fns, pub_structs};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Page<T> {
     pub data: Vec<T>,
@@ -16,14 +14,10 @@ pub struct Page<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_boundary: Option<PageBoundary>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PageBoundary {
-    pub id: String,
-    pub created_at: i64,
-    pub updated_at: i64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PageBoundary { id: String, created_at: i64, updated_at: i64 }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageCursorError {
     #[error("page has more rows but no cursor")]
@@ -31,35 +25,22 @@ pub enum PageCursorError {
     #[error("page repeated cursor {cursor:?}")]
     RepeatedCursor { cursor: String },
 }
-
-impl<T> Page<T> {
-    #[must_use]
-    pub fn selected_rows(&self, id_of: impl Fn(&T) -> &str) -> usize {
-        self.page_boundary
-            .as_ref()
-            .map(|b| b.id.as_str())
-            .or(self.last_id.as_deref())
+impl_fns! {
+    Page<T> {
+        #[must_use] pub fn selected_rows(&self, id_of: impl Fn(&T) -> &str) -> usize => self
+            .page_boundary.as_ref().map(|b| b.id.as_str()).or(self.last_id.as_deref())
             .and_then(|id| self.data.iter().position(|row| id_of(row) == id))
-            .map_or(self.data.len(), |index| index + 1)
-    }
-
-    pub fn next_cursor(
-        &self,
-        requested_after: Option<&str>,
-    ) -> Result<Option<&str>, PageCursorError> {
-        if !self.has_more {
-            return Ok(None);
-        }
-        match self.last_id.as_deref() {
-            None | Some("") => Err(PageCursorError::MissingCursor),
-            Some(c) if Some(c) == requested_after => Err(PageCursorError::RepeatedCursor {
-                cursor: c.to_owned(),
-            }),
-            Some(c) => Ok(Some(c)),
-        }
+            .map_or(self.data.len(), |index| index + 1);
+        pub fn next_cursor(&self, requested_after: Option<&str>) -> Result<Option<&str>, PageCursorError> => {
+            if !self.has_more { return Ok(None); }
+            match self.last_id.as_deref() {
+                None | Some("") => Err(PageCursorError::MissingCursor),
+                Some(c) if Some(c) == requested_after => Err(PageCursorError::RepeatedCursor { cursor: c.to_owned() }),
+                Some(c) => Ok(Some(c)),
+            }
+        };
     }
 }
-
 #[derive(Deserialize)]
 struct RawPage {
     data: Vec<Value>,
@@ -71,7 +52,6 @@ struct RawPage {
     #[serde(default)]
     page_boundary: Option<PageBoundary>,
 }
-
 impl<T: FromWire> FromWire for Page<T> {
     fn from_value(value: Value) -> Result<Self, DecodeError> {
         if !value.is_object() {
@@ -100,9 +80,4 @@ impl<T: FromWire> FromWire for Page<T> {
         })
     }
 }
-
-impl<'de, T: FromWire> Deserialize<'de> for Page<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
+de_from_wire!(Page<T: FromWire>);

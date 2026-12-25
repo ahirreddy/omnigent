@@ -1,23 +1,19 @@
 //! Input validation and coalescing.
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{choose, methods, pub_consts, pub_enums, pub_structs};
 use omnigent_protocol::remote_browser::{
     EditCommand, EditOp, ImeEvent, ImeOp, KeyEvent, MAX_PASTE_BYTES, MouseEvent, MouseKind,
     NavCommand, NavOp, TouchEvent, Viewport, modifiers,
 };
 
-/// Default coalescing interval, about one 60 Hz display frame.
-pub const DEFAULT_INTERVAL_MS: u64 = 16;
-/// Smallest viewport edge a `resize` may ask for.
-pub const MIN_VIEWPORT_EDGE: u32 = 200;
-/// Largest viewport edge a `resize` may ask for.
-pub const MAX_VIEWPORT_EDGE: u32 = 3840;
-/// Smallest device pixel ratio.
-pub const MIN_DPR: f64 = 1.0;
-/// Largest device pixel ratio.
-pub const MAX_DPR: f64 = 3.0;
-/// Longest URL a `navigate` may carry.
-pub const MAX_URL_LEN: usize = 8 * 1024;
+pub_consts! {
+    pub const DEFAULT_INTERVAL_MS: u64 = 16 => "Default coalescing interval, about one 60 Hz display frame.";
+    pub const MIN_VIEWPORT_EDGE: u32 = 200 => "Smallest viewport edge a `resize` may ask for.";
+    pub const MAX_VIEWPORT_EDGE: u32 = 3840 => "Largest viewport edge a `resize` may ask for.";
+    pub const MIN_DPR: f64 = 1.0 => "Smallest device pixel ratio.";
+    pub const MAX_DPR: f64 = 3.0 => "Largest device pixel ratio.";
+    pub const MAX_URL_LEN: usize = 8 * 1024 => "Longest URL a `navigate` may carry.";
+}
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum InputError {
@@ -31,151 +27,7 @@ pub_enums! {
         #[error("touch {field} is out of range")] BadTouch { field: &'static str },
         #[error("viewport {w}x{h} at DPR {dpr} is outside 200-3840 px and DPR 1-3")] BadViewport { w: u32, h: u32, dpr: f64 },
     }
-}
-
-const fn finite(value: f64, field: &'static str) -> Result<(), InputError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(InputError::NotFinite { field })
-    }
-}
-
-const fn known_modifiers(bits: u32) -> Result<(), InputError> {
-    let unknown = bits & !modifiers::ALL;
-    if unknown == 0 {
-        Ok(())
-    } else {
-        Err(InputError::UnknownModifiers { bits: unknown })
-    }
-}
-
-/// Checks a mouse event against the protocol.
-/// # Errors
-/// [`InputError`].
-pub fn validate_mouse(event: &MouseEvent) -> Result<(), InputError> {
-    finite(event.x, "x")?;
-    finite(event.y, "y")?;
-    finite(event.dx.unwrap_or_default(), "dx")?;
-    finite(event.dy.unwrap_or_default(), "dy")?;
-    known_modifiers(event.modifiers)?;
-    if matches!(event.kind, MouseKind::Down | MouseKind::Up)
-        && (event.button.is_none() || !matches!(event.clicks, Some(1..=3)))
-    {
-        return Err(InputError::MissingButton {
-            kind: event.kind.to_string(),
-        });
-    }
-    Ok(())
-}
-
-/// Checks a key event against the protocol.
-/// # Errors
-/// [`InputError`].
-pub fn validate_key(event: &KeyEvent) -> Result<(), InputError> {
-    known_modifiers(event.modifiers)?;
-    if event.kind == omnigent_protocol::remote_browser::KeyKind::Char
-        && event.text.as_deref().is_none_or(str::is_empty)
-    {
-        return Err(InputError::MissingText);
-    }
-    Ok(())
-}
-
-/// Checks an IME event against the protocol.
-/// # Errors
-/// [`InputError::BadRange`].
-pub fn validate_ime(event: &ImeEvent) -> Result<(), InputError> {
-    for (range, field) in [
-        (event.selection, "selection"),
-        (event.replacement, "replacement"),
-    ] {
-        if range.is_some_and(|range| range.end < range.start) {
-            return Err(InputError::BadRange { field });
-        }
-    }
-    if matches!(event.op, ImeOp::SetComposition | ImeOp::Commit) && event.text.is_none() {
-        return Err(InputError::MissingText);
-    }
-    Ok(())
-}
-
-/// Checks a navigation command.
-/// # Errors
-/// [`InputError::BadUrl`] for `navigate` without a usable URL.
-pub fn validate_nav(command: &NavCommand) -> Result<(), InputError> {
-    if command.op != NavOp::Navigate {
-        return Ok(());
-    }
-    let usable = command.url.as_deref().is_some_and(|url| {
-        url.len() <= MAX_URL_LEN
-            && !url.chars().any(char::is_control)
-            && url::Url::parse(url)
-                .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https" | "about"))
-    });
-    if usable {
-        Ok(())
-    } else {
-        Err(InputError::BadUrl {
-            url: command.url.clone(),
-        })
-    }
-}
-
-/// Checks an `edit` command (v1.1).
-/// # Errors
-/// [`InputError::BadPaste`] for a paste without text or with more than 512 KiB.
-pub fn validate_edit(command: &EditCommand) -> Result<(), InputError> {
-    if command.op != EditOp::Paste {
-        return Ok(());
-    }
-    let bytes = command.text.as_deref().map_or(0, str::len);
-    if command.text.is_some() && bytes <= MAX_PASTE_BYTES {
-        Ok(())
-    } else {
-        Err(InputError::BadPaste { bytes })
-    }
-}
-
-/// Checks a `touch` event (v1.1).
-/// # Errors
-/// [`InputError::NotFinite`], [`InputError::BadTouch`] or [`InputError::UnknownModifiers`].
-pub fn validate_touch(event: &TouchEvent) -> Result<(), InputError> {
-    finite(event.x, "x")?;
-    finite(event.y, "y")?;
-    known_modifiers(event.modifiers)?;
-    if event
-        .pressure
-        .is_some_and(|pressure| !(0.0..=1.0).contains(&pressure))
-    {
-        return Err(InputError::BadTouch { field: "pressure" });
-    }
-    if event
-        .radius
-        .is_some_and(|radius| !radius.is_finite() || radius < 0.0)
-    {
-        return Err(InputError::BadTouch { field: "radius" });
-    }
-    Ok(())
-}
-
-/// Checks a `resize` request.
-/// # Errors
-/// [`InputError::BadViewport`].
-pub fn validate_viewport(viewport: &Viewport) -> Result<(), InputError> {
-    let edge = MIN_VIEWPORT_EDGE..=MAX_VIEWPORT_EDGE;
-    if edge.contains(&viewport.w)
-        && edge.contains(&viewport.h)
-        && (MIN_DPR..=MAX_DPR).contains(&viewport.dpr)
-    {
-        Ok(())
-    } else {
-        Err(InputError::BadViewport {
-            w: viewport.w,
-            h: viewport.h,
-            dpr: viewport.dpr,
-        })
-    }
+    enum Merge { Merged(MouseEvent), Separate(MouseEvent, MouseEvent) }
 }
 
 pub_structs! {
@@ -183,231 +35,151 @@ pub_structs! {
     #[derive(Debug, Clone)] pub struct InputCoalescer { interval_ms: u64, pending: Option<MouseEvent>, last_sent_ms: Option<u64>, timer_armed: bool }
 }
 
-const fn coalescible(kind: &MouseKind) -> bool {
-    matches!(kind, MouseKind::Move | MouseKind::Wheel)
-}
-
 impl InputCoalescer {
-    /// A coalescer sending at most one move or wheel per `interval_ms`.
-    #[must_use]
-    pub const fn new(interval_ms: u64) -> Self {
-        Self {
-            interval_ms,
-            pending: None,
-            last_sent_ms: None,
-            timer_armed: false,
+    methods! {
+        #[must_use] pub const fn new(interval_ms: u64) -> Self => "A coalescer sending at most one move or wheel per `interval_ms`." {
+            Self { interval_ms, pending: None, last_sent_ms: None, timer_armed: false }
         }
-    }
-
-    /// The coalescing interval.
-    #[must_use]
-    pub const fn interval_ms(&self) -> u64 {
-        self.interval_ms
-    }
-
-    /// Feeds one mouse event at `now_ms`.
-    pub fn mouse(&mut self, now_ms: u64, event: MouseEvent) -> Coalesced {
-        let mut out = Coalesced::default();
-        if !coalescible(&event.kind) {
-            out.send.extend(self.pending.take());
-            out.send.push(event);
-            return out;
-        }
-        if let Some(pending) = self.pending.take() {
-            match merge(pending, event) {
-                Merge::Merged(merged) => self.pending = Some(merged),
-                Merge::Separate(previous, next) => {
-                    out.send.push(previous);
-                    self.last_sent_ms = Some(now_ms);
-                    self.pending = Some(next);
+        #[must_use] pub const fn interval_ms(&self) -> u64 => "The coalescing interval." { self.interval_ms }
+        pub fn mouse(&mut self, now_ms: u64, event: MouseEvent) -> Coalesced => "Feeds one mouse event at `now_ms`." {
+            let mut out = Coalesced::default();
+            if !coalescible(&event.kind) { out.send.extend(self.pending.take()); out.send.push(event); return out; }
+            if let Some(pending) = self.pending.take() {
+                match merge(pending, event) {
+                    Merge::Merged(m) => self.pending = Some(m),
+                    Merge::Separate(prev, next) => { out.send.push(prev); self.last_sent_ms = Some(now_ms); self.pending = Some(next); }
                 }
+            } else if self.last_sent_ms.is_none_or(|last| now_ms.saturating_sub(last) >= self.interval_ms) {
+                self.last_sent_ms = Some(now_ms); out.send.push(event); return out;
+            } else { self.pending = Some(event); }
+            if !self.timer_armed {
+                self.timer_armed = true;
+                let since = self.last_sent_ms.map_or(0, |last| now_ms.saturating_sub(last));
+                out.arm_timer_ms = Some(self.interval_ms.saturating_sub(since).max(1));
             }
-        } else if self
-            .last_sent_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= self.interval_ms)
-        {
+            out
+        }
+        pub fn flush(&mut self, now_ms: u64) -> Option<MouseEvent> => "Something other than mouse input is about to go out: the pending move or wheel first." {
+            let pending = self.pending.take()?;
             self.last_sent_ms = Some(now_ms);
-            out.send.push(event);
-            return out;
-        } else {
-            self.pending = Some(event);
+            Some(pending)
         }
-        if !self.timer_armed {
-            self.timer_armed = true;
-            let since = self
-                .last_sent_ms
-                .map_or(0, |last| now_ms.saturating_sub(last));
-            out.arm_timer_ms = Some(self.interval_ms.saturating_sub(since).max(1));
-        }
-        out
-    }
-
-    /// Something other than mouse input is about to go out: the pending move or wheel first.
-    pub fn flush(&mut self, now_ms: u64) -> Option<MouseEvent> {
-        let pending = self.pending.take()?;
-        self.last_sent_ms = Some(now_ms);
-        Some(pending)
-    }
-
-    /// The flush timer fired.
-    pub fn timer_fired(&mut self, now_ms: u64) -> Option<MouseEvent> {
-        self.timer_armed = false;
-        self.flush(now_ms)
-    }
-
-    /// Drops pending input (the connection ended).
-    pub fn reset(&mut self) {
-        self.pending = None;
-        self.last_sent_ms = None;
-        self.timer_armed = false;
+        pub fn timer_fired(&mut self, now_ms: u64) -> Option<MouseEvent> => "The flush timer fired." { self.timer_armed = false; self.flush(now_ms) }
+        pub fn reset(&mut self) => "Drops pending input (the connection ended)." { self.pending = None; self.last_sent_ms = None; self.timer_armed = false; }
     }
 }
 
-enum Merge {
-    Merged(MouseEvent),
-    Separate(MouseEvent, MouseEvent),
-}
-
-fn merge(pending: MouseEvent, next: MouseEvent) -> Merge {
-    if pending.kind != next.kind || pending.modifiers != next.modifiers {
-        return Merge::Separate(pending, next);
+methods! {
+    const fn finite(value: f64, field: &'static str) -> Result<(), InputError> { choose! { value.is_finite() => Ok(()); Err(InputError::NotFinite { field }) } }
+    const fn known_modifiers(bits: u32) -> Result<(), InputError> { let unknown = bits & !modifiers::ALL; choose! { unknown == 0 => Ok(()); Err(InputError::UnknownModifiers { bits: unknown }) } }
+    const fn coalescible(kind: &MouseKind) -> bool { matches!(kind, MouseKind::Move | MouseKind::Wheel) }
+    pub fn validate_mouse(event: &MouseEvent) -> Result<(), InputError> => "Checks a mouse event against the protocol.\n# Errors\n[`InputError`]." {
+        finite(event.x, "x")?; finite(event.y, "y")?;
+        finite(event.dx.unwrap_or_default(), "dx")?; finite(event.dy.unwrap_or_default(), "dy")?;
+        known_modifiers(event.modifiers)?;
+        if matches!(event.kind, MouseKind::Down | MouseKind::Up) && (event.button.is_none() || !matches!(event.clicks, Some(1..=3))) {
+            return Err(InputError::MissingButton { kind: event.kind.to_string() });
+        }
+        Ok(())
     }
-    if next.kind == MouseKind::Wheel {
-        let sum = |a: Option<f64>, b: Option<f64>| match (a, b) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or_default() + b.unwrap_or_default()),
-        };
-        return Merge::Merged(MouseEvent {
-            dx: sum(pending.dx, next.dx),
-            dy: sum(pending.dy, next.dy),
-            ..next
-        });
+    pub fn validate_key(event: &KeyEvent) -> Result<(), InputError> => "Checks a key event against the protocol.\n# Errors\n[`InputError`]." {
+        known_modifiers(event.modifiers)?;
+        choose! { event.kind == omnigent_protocol::remote_browser::KeyKind::Char && event.text.as_deref().is_none_or(str::is_empty) => Err(InputError::MissingText); Ok(()) }
     }
-    Merge::Merged(next)
+    pub fn validate_ime(event: &ImeEvent) -> Result<(), InputError> => "Checks an IME event against the protocol.\n# Errors\n[`InputError::BadRange`]." {
+        for (range, field) in [(event.selection, "selection"), (event.replacement, "replacement")] {
+            if range.is_some_and(|r| r.end < r.start) { return Err(InputError::BadRange { field }); }
+        }
+        choose! { matches!(event.op, ImeOp::SetComposition | ImeOp::Commit) && event.text.is_none() => Err(InputError::MissingText); Ok(()) }
+    }
+    pub fn validate_nav(command: &NavCommand) -> Result<(), InputError> => "Checks a navigation command.\n# Errors\n[`InputError::BadUrl`] for `navigate` without a usable URL." {
+        if command.op != NavOp::Navigate { return Ok(()); }
+        let usable = command.url.as_deref().is_some_and(|u| u.len() <= MAX_URL_LEN && !u.chars().any(char::is_control) && url::Url::parse(u).is_ok_and(|p| matches!(p.scheme(), "http" | "https" | "about")));
+        choose! { usable => Ok(()); Err(InputError::BadUrl { url: command.url.clone() }) }
+    }
+    pub fn validate_edit(command: &EditCommand) -> Result<(), InputError> => "Checks an `edit` command (v1.1).\n# Errors\n[`InputError::BadPaste`] for a paste without text or with more than 512 KiB." {
+        if command.op != EditOp::Paste { return Ok(()); }
+        let bytes = command.text.as_deref().map_or(0, str::len);
+        choose! { command.text.is_some() && bytes <= MAX_PASTE_BYTES => Ok(()); Err(InputError::BadPaste { bytes }) }
+    }
+    pub fn validate_touch(event: &TouchEvent) -> Result<(), InputError> => "Checks a `touch` event (v1.1).\n# Errors\n[`InputError::NotFinite`], [`InputError::BadTouch`] or [`InputError::UnknownModifiers`]." {
+        finite(event.x, "x")?; finite(event.y, "y")?; known_modifiers(event.modifiers)?;
+        if event.pressure.is_some_and(|p| !(0.0..=1.0).contains(&p)) { return Err(InputError::BadTouch { field: "pressure" }); }
+        if event.radius.is_some_and(|r| !r.is_finite() || r < 0.0) { return Err(InputError::BadTouch { field: "radius" }); }
+        Ok(())
+    }
+    pub fn validate_viewport(viewport: &Viewport) -> Result<(), InputError> => "Checks a `resize` request.\n# Errors\n[`InputError::BadViewport`]." {
+        let edge = MIN_VIEWPORT_EDGE..=MAX_VIEWPORT_EDGE;
+        choose! { edge.contains(&viewport.w) && edge.contains(&viewport.h) && (MIN_DPR..=MAX_DPR).contains(&viewport.dpr) => Ok(()); Err(InputError::BadViewport { w: viewport.w, h: viewport.h, dpr: viewport.dpr }) }
+    }
+    fn merge(pending: MouseEvent, next: MouseEvent) -> Merge {
+        if pending.kind != next.kind || pending.modifiers != next.modifiers { return Merge::Separate(pending, next); }
+        if next.kind == MouseKind::Wheel {
+            let sum = |a: Option<f64>, b: Option<f64>| match (a, b) { (None, None) => None, (a, b) => Some(a.unwrap_or_default() + b.unwrap_or_default()) };
+            return Merge::Merged(MouseEvent { dx: sum(pending.dx, next.dx), dy: sum(pending.dy, next.dy), ..next });
+        }
+        Merge::Merged(next)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macros::build;
     use crate::testing::{asserts, chk, eqs, for_cases};
     use omnigent_protocol::remote_browser::{KeyKind, MouseButton, TextRange, TouchKind};
-    fn mouse(kind: MouseKind, x: f64) -> MouseEvent {
-        MouseEvent {
-            kind,
-            x,
-            y: 0.0,
-            button: None,
-            clicks: None,
-            modifiers: 0,
-            dx: None,
-            dy: None,
+    methods! {
+        fn mouse(kind: MouseKind, x: f64) -> MouseEvent { build! { MouseEvent { kind, x, y: 0.0, button: None, clicks: None, modifiers: 0, dx: None, dy: None } } }
+        fn wheel(dy: f64) -> MouseEvent { MouseEvent { dy: Some(dy), dx: Some(0.0), ..mouse(MouseKind::Wheel, 5.0) } }
+        #[test] fn coalescer_moves_wheels_and_flushes() {
+            let mut c = InputCoalescer::new(16);
+            let (first, second) = (c.mouse(100, mouse(MouseKind::Move, 1.0)), c.mouse(104, mouse(MouseKind::Move, 2.0)));
+            eqs! { c.interval_ms() => 16; (first.send.len(), first.arm_timer_ms) => (1, None); (second.send, second.arm_timer_ms) => (vec![], Some(12)); c.mouse(108, mouse(MouseKind::Move, 3.0)) => Coalesced::default(); }
+            asserts! { (c.timer_fired(116).unwrap().x - 3.0).abs() < f64::EPSILON; c.timer_fired(132).is_none(); c.mouse(140, mouse(MouseKind::Move, 4.0)).send.len() == 1; }
+            let mut w = InputCoalescer::new(16);
+            for (t, dy) in [(0, 10.0), (2, 15.0), (4, -5.0)] { w.mouse(t, wheel(dy)); }
+            let mut down = mouse(MouseKind::Down, 5.0);
+            (down.button, down.clicks) = (Some(MouseButton::Left), Some(1));
+            let out = w.mouse(6, down.clone());
+            let mut m = InputCoalescer::new(16);
+            m.mouse(0, wheel(1.0)); m.mouse(1, wheel(2.0));
+            let o = m.mouse(2, mouse(MouseKind::Move, 9.0));
+            let mut quiet = wheel(0.0); (quiet.dx, quiet.dy) = (None, None);
+            let Merge::Merged(mg) = merge(quiet.clone(), quiet) else { panic!("merge") };
+            eqs! {
+                (out.send.len(), out.send[0].dy) => (2, Some(10.0)); out.send[1] => down;
+                (o.send.len(), &o.send[0].kind, o.send[0].dy) => (1, &MouseKind::Wheel, Some(2.0));
+                m.flush(3).unwrap().kind => MouseKind::Move; (mg.dx, mg.dy) => (None, None);
+            }
+            assert!(w.timer_fired(16).is_none());
         }
-    }
-    fn wheel(dy: f64) -> MouseEvent {
-        MouseEvent {
-            dy: Some(dy),
-            dx: Some(0.0),
-            ..mouse(MouseKind::Wheel, 5.0)
-        }
-    }
-
-    #[test]
-    fn coalescer_moves_wheels_and_flushes() {
-        let mut c = InputCoalescer::new(16);
-        let first = c.mouse(100, mouse(MouseKind::Move, 1.0));
-        let second = c.mouse(104, mouse(MouseKind::Move, 2.0));
-        eqs! {
-            c.interval_ms() => 16; (first.send.len(), first.arm_timer_ms) => (1, None);
-            (second.send, second.arm_timer_ms) => (vec![], Some(12));
-            c.mouse(108, mouse(MouseKind::Move, 3.0)) => Coalesced::default();
-        }
-        asserts! { (c.timer_fired(116).unwrap().x - 3.0).abs() < f64::EPSILON; c.timer_fired(132).is_none(); c.mouse(140, mouse(MouseKind::Move, 4.0)).send.len() == 1; }
-        let mut w = InputCoalescer::new(16);
-        for (t, dy) in [(0, 10.0), (2, 15.0), (4, -5.0)] {
-            w.mouse(t, wheel(dy));
-        }
-        let mut down = mouse(MouseKind::Down, 5.0);
-        (down.button, down.clicks) = (Some(MouseButton::Left), Some(1));
-        let out = w.mouse(6, down.clone());
-        let mut m = InputCoalescer::new(16);
-        m.mouse(0, wheel(1.0));
-        m.mouse(1, wheel(2.0));
-        let o = m.mouse(2, mouse(MouseKind::Move, 9.0));
-        let mut quiet = wheel(0.0);
-        (quiet.dx, quiet.dy) = (None, None);
-        let Merge::Merged(mg) = merge(quiet.clone(), quiet) else {
-            panic!("merge")
-        };
-        eqs! {
-            (out.send.len(), out.send[0].dy) => (2, Some(10.0)); out.send[1] => down;
-            (o.send.len(), &o.send[0].kind, o.send[0].dy) => (1, &MouseKind::Wheel, Some(2.0));
-            m.flush(3).unwrap().kind => MouseKind::Move; (mg.dx, mg.dy) => (None, None);
-        }
-        assert!(w.timer_fired(16).is_none());
-    }
-
-    #[test]
-    fn input_validation() {
-        let mut down = mouse(MouseKind::Down, 1.0);
-        assert!(validate_mouse(&down).is_err());
-        (down.button, down.clicks) = (Some(MouseButton::Right), Some(1));
-        assert_eq!(validate_mouse(&down), Ok(()));
-        down.modifiers = 1 << 20;
-        let ch = KeyEvent {
-            kind: KeyKind::Char,
-            code: "KeyA".into(),
-            key: "a".into(),
-            text: None,
-            modifiers: 0,
-            repeat: false,
-        };
-        let ime = |op, text: Option<&str>, selection| {
-            validate_ime(&ImeEvent {
-                op,
-                text: text.map(str::to_owned),
-                selection,
-                replacement: None,
-            })
-        };
-        let nav = |op, u: Option<&str>| {
-            validate_nav(&NavCommand {
-                op,
-                url: u.map(str::to_owned),
-            })
-        };
-        let touch = TouchEvent {
-            kind: TouchKind::Start,
-            id: 1,
-            x: 1.0,
-            y: 1.0,
-            pressure: None,
-            radius: None,
-            modifiers: 0,
-        };
-        chk! { validate_mouse(&down) => Err(InputError::UnknownModifiers { .. }); }
-        asserts! {
-            validate_mouse(&mouse(MouseKind::Move, f64::NAN)).is_err();
-            ime(ImeOp::SetComposition, Some("a"), Some(TextRange { start: 2, end: 1 })).is_err();
-            nav(NavOp::Navigate, Some("https://example.com")).is_ok();
-            nav(NavOp::Navigate, Some("javascript:alert(1)")).is_err();
-            nav(NavOp::Navigate, None).is_err();
-        }
-        eqs! {
-            validate_key(&ch) => Err(InputError::MissingText);
-            ime(ImeOp::Commit, None, None) => Err(InputError::MissingText);
-            nav(NavOp::Reload, None) => Ok(());
-            validate_edit(&EditCommand { op: EditOp::Paste, text: Some("hi".into()) }) => Ok(());
-            validate_touch(&touch) => Ok(());
-        }
-        for_cases! { (pressure, radius, field) in {
-            (Some(-0.5), None, "pressure"); (Some(1.5), None, "pressure"); (Some(f64::NAN), None, "pressure");
-            (None, Some(-1.0), "radius"); (None, Some(f64::INFINITY), "radius"); (None, Some(f64::NAN), "radius");
-        } {
-            assert_eq!(validate_touch(&TouchEvent { pressure, radius, ..touch.clone() }), Err(InputError::BadTouch { field }));
-        }}
-        eqs! {
-            validate_viewport(&Viewport { w: 1280, h: 800, dpr: 2.0 }).is_ok() => true;
-            validate_viewport(&Viewport { w: 100, h: 800, dpr: 1.0 }).is_ok() => false;
+        #[test] fn input_validation() {
+            let mut down = mouse(MouseKind::Down, 1.0);
+            assert!(validate_mouse(&down).is_err());
+            (down.button, down.clicks) = (Some(MouseButton::Right), Some(1));
+            assert_eq!(validate_mouse(&down), Ok(()));
+            down.modifiers = 1 << 20;
+            let ch = build! { KeyEvent { kind: KeyKind::Char, code: "KeyA".into(), key: "a".into(), text: None, modifiers: 0, repeat: false } };
+            let ime = |op, text: Option<&str>, selection| validate_ime(&ImeEvent { op, text: text.map(str::to_owned), selection, replacement: None });
+            let nav = |op, u: Option<&str>| validate_nav(&NavCommand { op, url: u.map(str::to_owned) });
+            let touch = build! { TouchEvent { kind: TouchKind::Start, id: 1, x: 1.0, y: 1.0, pressure: None, radius: None, modifiers: 0 } };
+            chk! { validate_mouse(&down) => Err(InputError::UnknownModifiers { .. }); }
+            asserts! {
+                validate_mouse(&mouse(MouseKind::Move, f64::NAN)).is_err();
+                ime(ImeOp::SetComposition, Some("a"), Some(TextRange { start: 2, end: 1 })).is_err();
+                nav(NavOp::Navigate, Some("https://example.com")).is_ok();
+                nav(NavOp::Navigate, Some("javascript:alert(1)")).is_err(); nav(NavOp::Navigate, None).is_err();
+            }
+            eqs! {
+                validate_key(&ch) => Err(InputError::MissingText); ime(ImeOp::Commit, None, None) => Err(InputError::MissingText);
+                nav(NavOp::Reload, None) => Ok(()); validate_edit(&EditCommand { op: EditOp::Paste, text: Some("hi".into()) }) => Ok(());
+                validate_touch(&touch) => Ok(());
+            }
+            for_cases! { (pressure, radius, field) in {
+                (Some(-0.5), None, "pressure"); (Some(1.5), None, "pressure"); (Some(f64::NAN), None, "pressure");
+                (None, Some(-1.0), "radius"); (None, Some(f64::INFINITY), "radius"); (None, Some(f64::NAN), "radius");
+            } { assert_eq!(validate_touch(&TouchEvent { pressure, radius, ..touch.clone() }), Err(InputError::BadTouch { field })); }}
+            eqs! { validate_viewport(&Viewport { w: 1280, h: 800, dpr: 2.0 }).is_ok() => true; validate_viewport(&Viewport { w: 100, h: 800, dpr: 1.0 }).is_ok() => false; }
         }
     }
 }

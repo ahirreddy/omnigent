@@ -10,84 +10,93 @@ import OmnigentPlatform
   import UIKit
   typealias TranscriptCollectionTextStyle = TranscriptNativeTextStyle
 #endif
+
+private typealias TextMsg = TranscriptTableTextMessage
+private typealias Metrics = TranscriptTableTextMetrics
+private typealias Doc = MessageTextDocument
+private typealias Ras = MessageTextRaster
+private typealias Palette = MessageTextPalette
+private typealias Acc = TranscriptTableAccessory
+private typealias RasKey = MessageTextRasterKey
+private typealias Rasters = MessageTextRasters
+private typealias Sizes = MessageTextSizes
+
 @MainActor final class TranscriptNativeTextStyle {
-  let environment: TranscriptTableEnvironment
-  let disclosures: TranscriptDisclosures
-  let streaming = TranscriptTableStreamingText()
-  private(set) var ramp = TypeRamp(body: TypeRamp.defaultBody)
-  private(set) var style: MessageTextStyle?
-  private(set) var palette: MessageTextPalette?
-  private(set) var layoutDirection = InterfaceDirection.leftToRight
-  private(set) var maxWidth = Theme.transcriptWidth
-  private(set) var promptCommands: [SlashCommand] = []
-  private(set) var canOpenAttachments = false
-  private(set) var bubble = NativeColor.clear
-  private(set) var locale = Locale.current
-  private(set) var isEnabled = false
-  private(set) var scale: CGFloat = 0
-  private(set) var rasterStyle: MessageTextRasterStyle?
-  private(set) var serial = 0
+  let (environment, disclosures, streaming):
+    (TranscriptTableEnvironment, TranscriptDisclosures, TranscriptTableStreamingText)
+  private(set) var (ramp, style, palette) = (
+    TypeRamp(body: TypeRamp.defaultBody), nil as MessageTextStyle?, nil as MessageTextPalette?
+  )
+  private(set) var (layoutDirection, maxWidth, promptCommands) = (
+    InterfaceDirection.leftToRight, Theme.transcriptWidth, [] as [SlashCommand]
+  )
+  private(set) var (canOpenAttachments, bubble, locale, isEnabled) = (
+    false, NativeColor.clear, Locale.current, false
+  )
+  private(set) var (scale, rasterStyle, serial) = (CGFloat(0), nil as MessageTextRasterStyle?, 0)
   #if os(macOS)
     let markdownImages = TranscriptTableImageSizes()
-    private(set) var layoutWidth = LayoutWidth.regular
-    private(set) var usesNativeTableGrid = false
-    var defersTableFields = false
-    var spareGrid: TranscriptTableGridView?
-    private(set) var increasedContrast = false
-    private var previews: AttachmentPreviews?
-    private(set) var controlsEnabled = true
-    private var textSize: InterfaceTextSize?
-    private var textWeight: InterfaceTextWeight?
-    private(set) var labelSize = TypeRamp.defaultBody
-    var surface = MessageTextSurface.launchValue
-    var liveDocuments: Set<UInt64> = []
-    private(set) var isLiveResizing = false
+    private(set) var (layoutWidth, usesNativeTableGrid, increasedContrast, controlsEnabled) = (
+      LayoutWidth.regular, false, false, true
+    )
+    var (defersTableFields, spareGrid, surface, liveDocuments, columnCeiling) = (
+      false, nil as TranscriptTableGridView?, MessageTextSurface.launchValue, Set<UInt64>(),
+      nil as CGFloat?
+    )
+    private var (previews, textSize, textWeight) = (
+      nil as AttachmentPreviews?, nil as InterfaceTextSize?, nil as InterfaceTextWeight?
+    )
+    private(set) var (labelSize, isLiveResizing) = (TypeRamp.defaultBody, false)
     static let liveResizeSnap: CGFloat = 32
-    var columnCeiling: CGFloat?
+    var codeWrapBinding: NativeValue<Bool> { environment.toolCodeWrapBinding }
   #else
     let images = TranscriptCollectionImageSizes()
-    private(set) var layoutWidth = LayoutWidth.compact
-    private(set) var cli: TranscriptCollectionCLIStyle?
-    private(set) var hasHinge = false
-    private(set) var captionFont = UIFont.preferredFont(forTextStyle: .caption1)
-    private(set) var captionHeight: CGFloat = 0
-    private(set) var wrapsCode = true
-    var setCodeWrap: (Bool) -> Void = { _ in }
-    private(set) var drawnNow = 0
-    var redraws = MessageTextRunRedraws.shared
-    private var messages: [String: (version: Int, content: MessageContent?)] = [:]
-    private var answerColumnWidth: CGFloat = .infinity
+    private(set) var (layoutWidth, cli, hasHinge, wrapsCode, drawnNow) = (
+      LayoutWidth.compact, nil as TranscriptCollectionCLIStyle?, false, true, 0
+    )
+    private(set) var (captionFont, captionHeight) = (
+      UIFont.preferredFont(forTextStyle: .caption1), CGFloat(0)
+    )
+    var (setCodeWrap, redraws) = ({ (_: Bool) in }, MessageTextRunRedraws.shared)
+    private var (messages, answerColumnWidth) = (
+      [:] as [String: (version: Int, content: MessageContent?)], CGFloat.infinity
+    )
     var cliMessages = BoundedCache<TranscriptCollectionCLIStyle.Version, TranscriptTableCLIText?>(
       limit: 256)
     static let tallestDrawing: CGFloat = 16_384
+    var codeWrapBinding: NativeValue<Bool> {
+      NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) })
+    }
   #endif
   init(environment: TranscriptTableEnvironment, disclosures: TranscriptDisclosures = .init()) {
-    (self.environment, self.disclosures) = (environment, disclosures)
+    (self.environment, self.disclosures, streaming) = (
+      environment, disclosures, TranscriptTableStreamingText()
+    )
   }
   static func typesetMath(_ math: [String], ramp: TypeRamp) -> [String: RenderedRichBlock] {
     var typeset: [String: RenderedRichBlock] = [:]
     for tex in math {
-      let request = mathRequest(tex, ramp: ramp)
-      if let image = RichBlockRenderer.shared.cached(request) {
-        MessageTextTypesetMath.shared.store(image, for: request)
-        typeset[tex] = image
-      } else if let image = MessageTextTypesetMath.shared.image(for: request) {
-        typeset[tex] = image
+      let req = mathRequest(tex, ramp: ramp)
+      if let img = RichBlockRenderer.shared.cached(req) {
+        MessageTextTypesetMath.shared.store(img, for: req)
+        typeset[tex] = img
+      } else if let img = MessageTextTypesetMath.shared.image(for: req) {
+        typeset[tex] = img
       }
     }
     return typeset
   }
-  static func typesetTask(_ math: [String], ramp: TypeRamp, onDone: @escaping @MainActor () -> Void)
-    -> Task<Void, Never>?
-  {
+  static func typesetTask(
+    _ math: [String], ramp: TypeRamp, onDone: @escaping @MainActor () -> Void
+  ) -> Task<Void, Never>? {
     guard !math.isEmpty else { return nil }
     return Task {
       var typeset = false
       for tex in math {
-        let request = mathRequest(tex, ramp: ramp)
+        let req = mathRequest(tex, ramp: ramp)
         do {
           MessageTextTypesetMath.shared.store(
-            try await RichBlockRenderer.shared.render(request), for: request)
+            try await RichBlockRenderer.shared.render(req), for: req)
           typeset = true
         } catch is CancellationError { return } catch { continue }
       }
@@ -97,26 +106,49 @@ import OmnigentPlatform
   nonisolated static func mathRequest(_ tex: String, ramp: TypeRamp) -> RichBlockRequest {
     RichBlockRequest(kind: .math(display: false, size: ramp.body), source: tex)
   }
-  fileprivate func applyCommonStyle(
-    _ nextStyle: MessageTextStyle, isEnabled: Bool, canOpenAttachments: Bool, maxWidth: CGFloat,
-    bubble: NativeColor, values: NativeViewContext
-  ) {
-    if nextStyle != style {
-      palette = MessageTextPalette(nextStyle)
+  fileprivate struct CommonInputs {
+    let (style, enabled, canOpen, maxW, bubble, ctx):
+      (MessageTextStyle, Bool, Bool, CGFloat, NativeColor, TabCtx)
+    init(_ ctx: TabCtx, bodySize: CGFloat, compactLeading: Bool, canOpen: Bool) {
+      let app = ctx.transcriptAppearance
+      var reading = ctx
+      reading.typeRamp = TypeRamp(body: bodySize, usesCompactLeading: compactLeading)
+      (style, enabled, self.canOpen, maxW, bubble, self.ctx) = (
+        MessageTextStyle(environment: reading, code: MessageCodeFont()),
+        !app.isCLI && app.outputRendering == .rich, canOpen, app.contentWidth.maxWidth,
+        ThemeColor.userBubble.resolve(in: ctx), ctx
+      )
+    }
+  }
+  fileprivate func commonStyleChanged(_ next: CommonInputs) -> Bool {
+    next.style != style || next.enabled != isEnabled || next.canOpen != canOpenAttachments
+      || next.ctx.layoutWidth != layoutWidth || next.ctx.locale != locale
+      || next.ctx.layoutDirection != layoutDirection || next.maxW != maxWidth
+      || next.bubble != bubble || next.ctx.promptCommands != promptCommands
+  }
+  fileprivate func applyCommonStyle(_ next: CommonInputs) {
+    if next.style != style {
+      palette = Palette(next.style)
       makeRasterStyle()
     }
-    (style, ramp, self.isEnabled, self.canOpenAttachments) = (
-      nextStyle, nextStyle.ramp, isEnabled, canOpenAttachments
+    (style, ramp, isEnabled, canOpenAttachments) = (
+      next.style, next.style.ramp, next.enabled, next.canOpen
     )
-    (layoutWidth, layoutDirection, locale, self.maxWidth, self.bubble, promptCommands) = (
-      values.layoutWidth, values.layoutDirection, values.locale, maxWidth, bubble,
-      values.promptCommands
+    (layoutWidth, layoutDirection, locale, maxWidth, bubble, promptCommands) = (
+      next.ctx.layoutWidth, next.ctx.layoutDirection, next.ctx.locale, next.maxW, next.bubble,
+      next.ctx.promptCommands
     )
     serial += 1
   }
   fileprivate func makeRasterStyle() {
     guard let palette else { return }
-    let (codeChrome, tableChrome) = rasterChromeStamps(for: palette)
+    #if os(macOS)
+      let stamps =
+        surface == .raster ? MessageTextChromeStamps.stamps(for: palette, scale: scale) : nil
+      let (codeChrome, tableChrome) = (stamps?.code, stamps?.table)
+    #else
+      let (codeChrome, tableChrome): (MessageTextChromeStamp?, MessageTextChromeStamp?) = (nil, nil)
+    #endif
     rasterStyle = MessageTextRasterStyle(
       codeSurface: palette.codeSurface.cgColor, codeHeader: palette.hover.cgColor,
       separator: palette.separator.cgColor, border: palette.border.cgColor,
@@ -124,51 +156,32 @@ import OmnigentPlatform
       codeRadius: Theme.Radius.large, codeChrome: codeChrome, tableChrome: tableChrome)
   }
 }
+private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
+  let bold = NativeFont.systemFont(ofSize: size, weight: .bold)
+  return bold.fontDescriptor.withDesign(.rounded).flatMap { NativeFont(descriptor: $0, size: size) }
+    ?? bold
+}
 #if os(macOS)
   extension TranscriptNativeTextStyle {
-    var codeWrapBinding: NativeValue<Bool> { environment.toolCodeWrapBinding }
-    fileprivate func rasterChromeStamps(for palette: MessageTextPalette) -> (
-      MessageTextChromeStamp?, MessageTextChromeStamp?
-    ) {
-      guard surface == .raster else { return (nil, nil) }
-      let stamps = MessageTextChromeStamps.stamps(for: palette, scale: scale)
-      return (stamps.code, stamps.table)
-    }
     @discardableResult func refresh() -> Bool {
-      guard let values = environment.values else { return false }
-      let imageScopeChanged = markdownImages.refreshScope(values)
-      let appearance = values.transcriptAppearance
-      var reading = values
-      reading.typeRamp = TypeRamp(body: CGFloat(appearance.chatFontSize))
-      let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
-      let isEnabled = !appearance.isCLI && appearance.outputRendering == .rich
-      let usesNativeTableGrid =
-        values.layoutDirection == .leftToRight && values.dynamicTypeSize == .large
-      let canOpenAttachments = values.isEnabled && values.conversationActions.openAttachment != nil
-      let increasedContrast = values.colorSchemeContrast == .increased
-      let maxWidth = appearance.contentWidth.maxWidth
-      let bubble = ThemeColor.userBubble.resolve(in: values)
-      let labelSize = values.typeRamp.body
+      guard let ctx = environment.values else { return false }
+      let scopeChanged = markdownImages.refreshScope(ctx)
+      let next = CommonInputs(
+        ctx, bodySize: CGFloat(ctx.transcriptAppearance.chatFontSize), compactLeading: false,
+        canOpen: ctx.isEnabled && ctx.conversationActions.openAttachment != nil)
+      let usesGrid = ctx.layoutDirection == .leftToRight && ctx.dynamicTypeSize == .large
+      let (contrast, lblSize) = (ctx.colorSchemeContrast == .increased, ctx.typeRamp.body)
       guard
-        imageScopeChanged || style != self.style || isEnabled != self.isEnabled
-          || values.attachmentPreviews !== previews || values.isEnabled != controlsEnabled
-          || canOpenAttachments != self.canOpenAttachments
-          || increasedContrast != self.increasedContrast || values.layoutWidth != layoutWidth
-          || usesNativeTableGrid != self.usesNativeTableGrid || values.locale != locale
-          || values.layoutDirection != layoutDirection || values.dynamicTypeSize != textSize
-          || values.legibilityWeight != textWeight || maxWidth != self.maxWidth
-          || bubble != self.bubble || labelSize != self.labelSize
-          || values.promptCommands != promptCommands
+        scopeChanged || ctx.attachmentPreviews !== previews || ctx.isEnabled != controlsEnabled
+          || contrast != increasedContrast || usesGrid != usesNativeTableGrid
+          || ctx.dynamicTypeSize != textSize || ctx.legibilityWeight != textWeight
+          || lblSize != labelSize || commonStyleChanged(next)
       else { return false }
-      (previews, controlsEnabled, self.increasedContrast, self.usesNativeTableGrid) = (
-        values.attachmentPreviews, values.isEnabled, increasedContrast, usesNativeTableGrid
+      (previews, controlsEnabled, increasedContrast, usesNativeTableGrid) = (
+        ctx.attachmentPreviews, ctx.isEnabled, contrast, usesGrid
       )
-      (textSize, textWeight, self.labelSize) = (
-        values.dynamicTypeSize, values.legibilityWeight, labelSize
-      )
-      applyCommonStyle(
-        style, isEnabled: isEnabled, canOpenAttachments: canOpenAttachments, maxWidth: maxWidth,
-        bubble: bubble, values: values)
+      (textSize, textWeight, labelSize) = (ctx.dynamicTypeSize, ctx.legibilityWeight, lblSize)
+      applyCommonStyle(next)
       return true
     }
     @discardableResult func setScale(_ scale: CGFloat) -> Bool {
@@ -186,19 +199,18 @@ import OmnigentPlatform
     }
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
       isLiveResizing
-        ? TranscriptTableTextMetrics(
+        ? Metrics(
           width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, snap: Self.liveResizeSnap,
           ceiling: columnCeiling ?? .infinity) : exactMetrics(width: width)
     }
     func exactMetrics(width: CGFloat) -> TranscriptTableTextMetrics {
-      TranscriptTableTextMetrics(width: width, layoutWidth: layoutWidth, maxWidth: maxWidth)
+      Metrics(width: width, layoutWidth: layoutWidth, maxWidth: maxWidth)
     }
     var drawsAhead: Bool { surface == .raster && scale > 0 && rasterStyle != nil }
-    func raster(for document: MessageTextDocument, width: CGFloat) -> MessageTextRaster? {
+    func raster(for doc: MessageTextDocument, width: CGFloat) -> MessageTextRaster? {
       guard drawsAhead else { return nil }
-      let raster = MessageTextRasters.shared.raster(
-        for: MessageTextRasterKey(document: document.serial, width: width, scale: scale))
-      return raster?.overflows == false ? raster : nil
+      let ras = Rasters.shared.raster(for: RasKey(document: doc.serial, width: width, scale: scale))
+      return ras?.overflows == false ? ras : nil
     }
   }
   enum TranscriptTableTextRun {
@@ -223,26 +235,24 @@ import OmnigentPlatform
       switch self {
       case .live(let view): view.fittingSize(for: width, fillsWidth: fillsWidth)
       case .raster(let view):
-        CGSize(
-          width: !fillsWidth && !view.document.hasWideBlocks
-            ? min(width, view.raster.size.usedWidth) : width, height: view.raster.size.height)
-      case .block(let view): CGSize(width: width, height: view.idealHeight)
+        cgSize(
+          !fillsWidth && !view.document.hasWideBlocks
+            ? min(width, view.raster.size.usedWidth) : width, view.raster.size.height)
+      case .block(let view): cgSize(width, view.idealHeight)
       }
     }
-    func keeps(_ raster: MessageTextRaster?, width: CGFloat, style: TranscriptTableTextStyle)
-      -> Bool
-    {
+    func keeps(_ ras: MessageTextRaster?, width: CGFloat, style: TranscriptTableTextStyle) -> Bool {
       switch self {
       case .raster(let view):
         guard !style.liveDocuments.contains(view.document.serial) else { return false }
-        if let raster {
-          if raster !== view.raster { view.show(raster) }
+        if let ras {
+          if ras !== view.raster { view.show(ras) }
           return true
         }
         return style.drawsAhead && !view.isReleased && view.raster.width == width
           && view.raster.scale == style.scale
       case .live(let view):
-        return unsafe raster == nil || view.window?.firstResponder === view.textView
+        return unsafe ras == nil || view.window?.firstResponder === view.textView
           || view.textView.selectedRange().length > 0
       case .block: return true
       }
@@ -276,160 +286,141 @@ import OmnigentPlatform
   }
   struct TranscriptAwaitingPrompt: Equatable {
     let state: PromptRunState
-    let title: String
-    let attributedTitle: NSAttributedString
-    let identifier: String
-    let width: CGFloat
-    let captionHeight: CGFloat
+    let (title, identifier): (String, String)
+    let attributedTitle: AttrStr
+    let (width, captionHeight): (CGFloat, CGFloat)
     let labelFrame: CGRect
     let buttonFrame: CGRect?
     let submission: Submission?
     struct Submission: Equatable {
-      let title: String
-      let identifier: String
+      let (title, identifier): (String, String)
       let isEnabled: Bool
       let unavailableReason: String?
-      init?(rowID: String, values: NativeViewContext?) {
-        guard let values, let action = values.conversationActions.pendingSubmission?(rowID) else {
+      init?(rowID: String, values: TabCtx?) {
+        guard let values, let act = values.conversationActions.pendingSubmission?(rowID) else {
           return nil
         }
         (title, identifier, isEnabled, unavailableReason) = (
-          action.title(locale: values.locale), "message-submit-now-\(rowID)",
-          values.isEnabled && action.isEnabled, action.unavailableReason
+          act.title(locale: values.locale), "message-submit-now-\(rowID)",
+          values.isEnabled && act.isEnabled, act.unavailableReason
         )
       }
     }
-    private static let measuringButton = makeButton()
-    private static let measuringLabel = makeLabel()
+    private static let (measuringButton, measuringLabel) = (makeButton(), makeLabel())
     static func makeButton() -> NSButton {
-      let button = NSButton(title: "", target: nil, action: nil)
-      configure(button)
-      return button
+      let btn = NSButton(title: "", target: nil, action: nil)
+      configure(btn)
+      return btn
     }
-    static func configure(_ button: NSButton) {
-      (button.isBordered, button.controlSize, button.bezelStyle) = (true, .small, .rounded)
-      button.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+    static func configure(_ btn: NSButton) {
+      (btn.isBordered, btn.controlSize, btn.bezelStyle) = (true, .small, .rounded)
+      btn.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
     }
     static func makeLabel() -> NSTextField {
-      let label = NativeLabel("", secondary: true)
-      label.align(.right)
-      label.font = .preferredFont(forTextStyle: .caption1)
-      return label
+      let lbl = NativeLabel("", secondary: true)
+      lbl.align(.right)
+      lbl.font = .preferredFont(forTextStyle: .caption1)
+      return lbl
     }
-    var height: CGFloat { captionHeight + Theme.Spacing.tiny + Theme.Control.target }
-    init?(_ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat) {
-      guard message.row.awaitingAgentSince != nil else { return nil }
-      let values = style.environment.values ?? NativeViewContext()
-      let resolvedState =
-        message.decoration.promptState ?? (message.row.isQueuedPending ? .queued : .submitted)
-      submission = Submission(rowID: message.row.id, values: style.environment.values)
-      state = resolvedState
-      title = MessageActionRow.awaitingCaption(
-        state: resolvedState, locale: values.locale, reason: submission?.unavailableReason)
-      let attributed = NSMutableAttributedString(
+    var height: CGFloat { captionHeight + Gap.tiny + Theme.Control.target }
+    init?(_ msg: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat) {
+      guard msg.row.awaitingAgentSince != nil else { return nil }
+      let ctx = style.environment.values ?? TabCtx()
+      let resolved = msg.decoration.promptState ?? (msg.row.isQueuedPending ? .queued : .submitted)
+      submission = Submission(rowID: msg.row.id, values: style.environment.values)
+      (state, title) = (
+        resolved,
+        MessageActionRow.awaitingCaption(
+          state: resolved, locale: ctx.locale, reason: submission?.unavailableReason)
+      )
+      let attributed = MutAttrStr(
         attributedString: MessageActionRow.awaitingAttributed(
-          state: resolvedState, reason: submission?.unavailableReason,
-          font: values.font(.caption1), locale: values.locale, in: values))
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.alignment = values.isRightToLeft ? .left : .right
-      attributed.addAttribute(
-        .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attributed.length))
-      attributedTitle = attributed
-      (identifier, self.width) = ("awaiting-agent-\(message.row.id)", width)
+          state: resolved, reason: submission?.unavailableReason, font: ctx.font(.caption1),
+          locale: ctx.locale, in: ctx))
+      let para = NSMutableParagraphStyle()
+      para.alignment = ctx.isRightToLeft ? .left : .right
+      attributed.addAttribute(.paragraphStyle, value: para, range: nsRange(0, attributed.length))
+      (attributedTitle, identifier, self.width) = (
+        attributed, "awaiting-agent-\(msg.row.id)", width
+      )
       Self.measuringLabel.attributedStringValue = attributed
       guard let submission else {
         captionHeight = RoutingText.height(Self.measuringLabel, width: width)
-        (labelFrame, buttonFrame) = (CGRect(x: 0, y: 0, width: width, height: captionHeight), nil)
+        (labelFrame, buttonFrame) = (cgRect(0, 0, width, captionHeight), nil)
         return
       }
       Self.measuringButton.title = submission.title
       let size = Self.measuringButton.intrinsicContentSize
-      let (buttonWidth, buttonHeight) = (
+      let (btnW, btnH) = (
         min(width, ceil(size.width)), max(Theme.Control.target, ceil(size.height))
       )
-      let remaining = width - buttonWidth - Theme.Spacing.small
-      let stacked = remaining < 120
-      let textWidth = stacked ? width : remaining
-      let textHeight = RoutingText.height(Self.measuringLabel, width: textWidth)
-      captionHeight =
-        stacked ? textHeight + Theme.Spacing.tiny + buttonHeight : max(textHeight, buttonHeight)
-      labelFrame = CGRect(
-        x: 0, y: stacked ? 0 : floor((captionHeight - textHeight) / 2), width: textWidth,
-        height: textHeight)
-      buttonFrame = CGRect(
-        x: width - buttonWidth,
-        y: stacked ? captionHeight - buttonHeight : floor((captionHeight - buttonHeight) / 2),
-        width: buttonWidth, height: buttonHeight)
+      let rem = width - btnW - Gap.small
+      let stacked = rem < 120
+      let textW = stacked ? width : rem
+      let textH = RoutingText.height(Self.measuringLabel, width: textW)
+      captionHeight = stacked ? textH + Gap.tiny + btnH : max(textH, btnH)
+      labelFrame = cgRect(0, stacked ? 0 : floor((captionHeight - textH) / 2), textW, textH)
+      buttonFrame = cgRect(
+        width - btnW, stacked ? captionHeight - btnH : floor((captionHeight - btnH) / 2), btnW, btnH
+      )
     }
   }
   struct TranscriptTableTextFrames: Equatable {
-    var entries: [CGRect] = []
-    var bubble: CGRect?
-    var belowBubble: CGRect?
-    var avatar: CGRect?
-    var worked: CGRect?
-    var actionsTop: CGFloat = 0
-    var actionsLineHeight: CGFloat = 0
-    var actionsTrailing: CGFloat = 0
-    var content: CGRect = .zero
-    var height: CGFloat = 0
+    var (entries, bubble, belowBubble, avatar, worked) = (
+      [] as [CGRect], nil as CGRect?, nil as CGRect?, nil as CGRect?, nil as CGRect?
+    )
+    var (actionsTop, actionsLineHeight, actionsTrailing, content, height) = (
+      CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero, CGFloat(0)
+    )
     init(
       role: TranscriptTableTextMessage.Role, gaps: [CGFloat], sizes: [CGSize],
-      metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil,
-      hasAvatar: Bool = false, hasFooter: Bool = true, awaitingHeight: CGFloat = 0
+      metrics: TranscriptTableTextMetrics,
+      workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false,
+      hasFooter: Bool = true, awaitingHeight: CGFloat = 0
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
-      switch role {
-      case .answer:
-        var bottom: CGFloat = 0
-        for (index, size) in sizes.enumerated() {
-          bottom += gaps.indices.contains(index) ? gaps[index] : 0
-          entries.append(
-            CGRect(x: metrics.columnX, y: bottom, width: size.width, height: size.height))
+      func placeEntries(originX: CGFloat, startY: CGFloat) -> CGFloat {
+        var bottom = startY
+        for (idx, size) in sizes.enumerated() {
+          bottom += gaps.indices.contains(idx) ? gaps[idx] : 0
+          entries.append(cgRect(originX, bottom, size.width, size.height))
           bottom += size.height
         }
-        if hasFooter { bottom += Theme.Spacing.small }
+        return bottom
+      }
+      switch role {
+      case .answer:
+        var bottom = placeEntries(originX: metrics.columnX, startY: 0)
+        if hasFooter { bottom += Gap.small }
         if let workedHeight {
-          worked = CGRect(
-            x: metrics.columnX, y: bottom, width: metrics.columnWidth / 2, height: workedHeight)
+          worked = cgRect(metrics.columnX, bottom, metrics.columnWidth / 2, workedHeight)
           (actionsTop, actionsLineHeight) = (bottom, workedHeight)
           bottom += workedHeight
         } else {
-          actionsTop = bottom - Theme.Spacing.small
+          actionsTop = bottom - Gap.small
         }
-        content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
-        height = (bottom + Theme.Spacing.row).rounded(.up)
+        content = cgRect(metrics.columnX, 0, metrics.columnWidth, bottom)
+        height = (bottom + Gap.row).rounded(.up)
       case .user:
         if hasAvatar {
-          let size = TranscriptAvatarView.size
-          avatar = CGRect(x: actionsTrailing - size, y: 0, width: size, height: size)
+          let side = TranscriptAvatarView.size
+          avatar = cgRect(actionsTrailing - side, 0, side, side)
         }
-        let bubbleWidth = (sizes.map(\.width).max() ?? 0) + 2 * Theme.Spacing.large
-        let trailing = actionsTrailing - (avatar == nil ? 0 : TranscriptTableTextMetrics.avatarLane)
-        let bubbleX = trailing - bubbleWidth
-        var bottom = Theme.Spacing.bubbleVertical
-        for (index, size) in sizes.enumerated() {
-          bottom += gaps.indices.contains(index) ? gaps[index] : 0
-          entries.append(
-            CGRect(
-              x: bubbleX + Theme.Spacing.large, y: bottom, width: size.width, height: size.height))
-          bottom += size.height
-        }
-        let bubbleHeight = bottom + Theme.Spacing.bubbleVertical
-        bubble = CGRect(x: bubbleX, y: 0, width: bubbleWidth, height: bubbleHeight)
-        bottom = max(bubbleHeight, avatar?.maxY ?? 0)
-        if let belowBubbleSize {
-          bottom += Theme.Spacing.extraSmall
-          belowBubble = CGRect(
-            x: actionsTrailing - belowBubbleSize.width, y: bottom, width: belowBubbleSize.width,
-            height: belowBubbleSize.height)
-          bottom += belowBubbleSize.height
+        let bubbleW = (sizes.map(\.width).max() ?? 0) + 2 * Gap.large
+        let bubbleX = actionsTrailing - (avatar == nil ? 0 : Metrics.avatarLane) - bubbleW
+        let bubbleH =
+          placeEntries(originX: bubbleX + Gap.large, startY: Gap.bubbleVertical)
+          + Gap.bubbleVertical
+        bubble = cgRect(bubbleX, 0, bubbleW, bubbleH)
+        var bottom = max(bubbleH, avatar?.maxY ?? 0)
+        if let below = belowBubbleSize {
+          bottom += Gap.extraSmall
+          belowBubble = cgRect(actionsTrailing - below.width, bottom, below.width, below.height)
+          bottom += below.height
         }
         actionsTop = bottom
-        content = CGRect(
-          x: metrics.columnX, y: 0, width: metrics.columnWidth,
-          height: bottom + Theme.Spacing.extraSmall)
-        height = (bottom + Theme.Spacing.extraSmall + Theme.Spacing.row).rounded(.up)
+        content = cgRect(metrics.columnX, 0, metrics.columnWidth, bottom + Gap.extraSmall)
+        height = (bottom + Gap.extraSmall + Gap.row).rounded(.up)
         if awaitingHeight > 0 {
           actionsTop = content.maxY
           content.size.height += awaitingHeight
@@ -440,102 +431,88 @@ import OmnigentPlatform
   }
   extension TranscriptTableTextCell {
     static func measuredHeight(
-      of message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat,
-      version: Int = 0, blockHeight: (MarkdownBlock, Int, CGFloat) -> CGFloat,
+      of msg: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat,
+      version: Int = 0,
+      blockHeight: (MarkdownBlock, Int, CGFloat) -> CGFloat,
       accessorySize: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)? = nil
     ) -> CGFloat? {
       guard let textStyle = style.style else { return nil }
-      let metrics = style.metrics(width: width)
-      let isAnswer = message.role == .answer
-      let textWidth = message.textWidth(metrics, layoutWidth: style.layoutWidth)
-      func measureAccessory(_ accessory: TranscriptTableAccessory) -> CGSize {
+      let (metrics, isAnswer) = (style.metrics(width: width), msg.role == .answer)
+      let textW = msg.textWidth(metrics, layoutWidth: style.layoutWidth)
+      func measureAcc(_ acc: Acc) -> CGSize {
         Self.accessorySize(
-          accessory, rowID: message.row.id, width: textWidth, style: style, measuring: accessorySize
-        )
+          acc, rowID: msg.row.id, width: textW, style: style, measuring: accessorySize)
       }
-      let sizes = message.entries.map { entry -> CGSize in
+      let sizes = msg.entries.map { entry -> CGSize in
         switch entry {
         case .piece(let piece):
           switch piece.content {
           case .text(let blocks):
-            let document = MessageTextBlocksView.document(
-              source: MessageTextSource(text: message.markdown, piece: piece.id), blocks: blocks,
-              linked: [], math: typesetMath(piece.inlineMath, ramp: textStyle.ramp),
+            let doc = MessageTextBlocksView.document(
+              source: MessageTextSource(text: msg.markdown, piece: piece.id), blocks: blocks,
+              linked: [],
+              math: TranscriptNativeTextStyle.typesetMath(piece.inlineMath, ramp: textStyle.ramp),
               style: textStyle, links: nil)
-            let size = runSize(document, width: textWidth)
-            let hugs = !isAnswer && !document.hasWideBlocks
-            return CGSize(
-              width: hugs ? min(textWidth, size.usedWidth) : textWidth, height: size.height)
-          case .block(let block):
-            let equation = TranscriptTableMathView.Equation.cached(block, style: style)
-            let height =
-              equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
-              ?? MacMermaidCard.cachedHeight(for: block, style: style, width: textWidth)
-              ?? MacPullRequestImage.linkHeight(block, width: textWidth, style: style) ?? style
-              .markdownImages.height(
-                for: block, key: .init(row: message.row.id, version: version, piece: piece.id),
-                width: textWidth, environment: style.environment)
-              ?? blockHeight(block, piece.id, textWidth)
-            return CGSize(width: textWidth, height: height)
+            let size = runSize(doc, width: textW)
+            return cgSize(
+              !isAnswer && !doc.hasWideBlocks ? min(textW, size.usedWidth) : textW, size.height)
+          case .block(let blk):
+            let hgt =
+              TranscriptTableMathView.Equation.cached(blk, style: style)?.height(
+                width: textW, scroller: NSScroller.preferredScrollerStyle)
+              ?? MacMermaidCard.cachedHeight(for: blk, style: style, width: textW)
+              ?? MacPullRequestImage.linkHeight(blk, width: textW, style: style)
+              ?? style.markdownImages.height(
+                for: blk, key: .init(row: msg.row.id, version: version, piece: piece.id),
+                width: textW, environment: style.environment) ?? blockHeight(blk, piece.id, textW)
+            return cgSize(textW, hgt)
           }
-        case .accessory(let accessory):
-          let size = measureAccessory(accessory)
-          return CGSize(
-            width: isAnswer ? textWidth : min(textWidth, size.width), height: size.height)
+        case .accessory(let acc):
+          let size = measureAcc(acc)
+          return cgSize(isAnswer ? textW : min(textW, size.width), size.height)
         case .empty: return .zero
         }
       }
       return TranscriptTableTextFrames(
-        role: message.role, gaps: message.gaps, sizes: sizes, metrics: metrics,
-        workedHeight: isAnswer ? message.decoration.workedFor.map { _ in workedLabelHeight } : nil,
-        belowBubbleSize: message.belowBubble.map(measureAccessory),
-        hasAvatar: message.avatar != nil,
-        awaitingHeight: TranscriptAwaitingPrompt(message, style: style, width: metrics.columnWidth)?
+        role: msg.role, gaps: msg.gaps, sizes: sizes, metrics: metrics,
+        workedHeight: isAnswer ? msg.decoration.workedFor.map { _ in workedLabelHeight } : nil,
+        belowBubbleSize: msg.belowBubble.map(measureAcc), hasAvatar: msg.avatar != nil,
+        awaitingHeight: TranscriptAwaitingPrompt(msg, style: style, width: metrics.columnWidth)?
           .height ?? 0
       ).height
     }
-    static func typesetMath(_ math: [String], ramp: TypeRamp) -> [String: RenderedRichBlock] {
-      TranscriptNativeTextStyle.typesetMath(math, ramp: ramp)
-    }
-    nonisolated static func mathRequest(_ tex: String, ramp: TypeRamp) -> RichBlockRequest {
-      TranscriptNativeTextStyle.mathRequest(tex, ramp: ramp)
-    }
     private static func accessorySize(
-      _ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat,
-      style: TranscriptTableTextStyle,
-      measuring: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)?
+      _ acc: Acc, rowID: String, width: CGFloat, style: TranscriptTableTextStyle,
+      measuring: ((Acc, String, CGFloat) -> CGSize)?
     ) -> CGSize {
-      let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
-      switch (renderer, accessory) {
+      let renderer = TranscriptTableAccessoryRenderer(acc, style: style, width: width)
+      switch (renderer, acc) {
       case (.fileAttachments, .attachments(let files)):
         return TranscriptFileCards.measure(
           files, width: width, previews: style.environment.values?.attachmentPreviews)
       case (.sessionOrigin, _):
         return TranscriptTableSessionOrigin.measure(
-          accessory, width: width, environment: style.environment)
+          acc, width: width, environment: style.environment)
       case (.mentions, .mentions(let mentions)):
         return TranscriptMentionChips.measure(mentions, width: width)
       default: break
       }
-      if let measuring { return measuring(accessory, rowID, width) }
+      if let measuring { return measuring(acc, rowID, width) }
       let view = renderer.make(style: style)
-      view.show(accessory, rowID: rowID, width: width)
+      view.show(acc, rowID: rowID, width: width)
       return view.idealSize
     }
-    static func runSize(_ document: MessageTextDocument, width: CGFloat) -> MessageTextSize {
-      if let size = MessageTextSizes.shared.size(document: document.serial, width: width) {
-        return size
-      }
-      let layout = MessageTextPreparedLayout(text: document.text, width: width)
-      let size = MessageTextSize.measure(layout.manager, width: width, topInset: document.topInset)
-      MessageTextSizes.shared.store(size, document: document.serial, width: width)
-      document.offer(layout)
+    static func runSize(_ doc: MessageTextDocument, width: CGFloat) -> MessageTextSize {
+      if let size = Sizes.shared.size(document: doc.serial, width: width) { return size }
+      let layout = MessageTextPreparedLayout(text: doc.text, width: width)
+      let size = MessageTextSize.measure(layout.manager, width: width, topInset: doc.topInset)
+      Sizes.shared.store(size, document: doc.serial, width: width)
+      doc.offer(layout)
       return size
     }
   }
   final class TranscriptAvatarView: TranscriptFlippedView {
-    static let size: CGFloat = 24
-    static let minimumScale: CGFloat = 0.8
+    static let (size, minimumScale): (CGFloat, CGFloat) = (24, 0.8)
     private(set) var initials = ""
     private var color = NSColor.clear
     override init(frame: CGRect = .zero) {
@@ -545,40 +522,33 @@ import OmnigentPlatform
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func show(author: String) {
-      let (initials, color) = (
+      let (nextInitials, nextColor) = (
         AuthorAvatar.initials(author), NativeColor(hex: AuthorAvatar.color(for: author))
       )
       setToolTip(author)
-      configureAccessibility(label: author)
-      guard initials != self.initials || color != self.color else { return }
-      (self.initials, self.color) = (initials, color)
+      a11y(label: author)
+      guard nextInitials != initials || nextColor != color else { return }
+      (initials, color) = (nextInitials, nextColor)
       setNeedsRedraw()
     }
-    static func font(scale: CGFloat) -> NSFont {
-      let size = 11 * scale
-      let bold = NSFont.systemFont(ofSize: size, weight: .bold)
-      return bold.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) }
-        ?? bold
-    }
-    func drawnInitials() -> NSAttributedString {
-      let full = Self.attributed(initials, scale: 1)
-      let width = full.size().width
-      guard width > bounds.width, width > 0 else { return full }
-      return Self.attributed(initials, scale: max(Self.minimumScale, bounds.width / width))
-    }
-    private static func attributed(_ text: String, scale: CGFloat) -> NSAttributedString {
-      NSAttributedString(
-        string: text, attributes: [.font: font(scale: scale), .foregroundColor: NSColor.white])
-    }
+    static func font(scale: CGFloat) -> NSFont { avatarRoundedBoldFont(size: 11 * scale) }
     override func draw(_ dirtyRect: NSRect) {
       color.setFill()
       NSBezierPath(ovalIn: bounds).fill()
-      let text = drawnInitials()
+      func label(_ scale: CGFloat) -> AttrStr {
+        .styled(initials, font: Self.font(scale: scale), color: .white)
+      }
+      let full = label(1)
+      let fullW = full.size().width
+      let text =
+        fullW > bounds.width && fullW > 0
+        ? label(max(Self.minimumScale, bounds.width / fullW)) : full
       let size = text.size()
       text.draw(
-        at: CGPoint(
-          x: ((bounds.width - size.width) / 2).rounded(),
-          y: ((bounds.height - size.height) / 2).rounded()))
+        at: cgPoint(
+          ((bounds.width - size.width) / 2).rounded(), ((bounds.height - size.height) / 2).rounded()
+        )
+      )
     }
   }
 #else
@@ -586,11 +556,8 @@ import OmnigentPlatform
     private var author = ""
     override init(frame: CGRect) {
       super.init(frame: frame)
-      let bold = UIFont.systemFont(ofSize: 11, weight: .bold)
-      font =
-        bold.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 11) } ?? bold
-      (textAlignment, textColor, adjustsFontSizeToFitWidth, minimumScaleFactor) = (
-        .center, .white, true, 0.8
+      (font, textAlignment, textColor, adjustsFontSizeToFitWidth, minimumScaleFactor) = (
+        avatarRoundedBoldFont(size: 11), .center, .white, true, 0.8
       )
       (baselineAdjustment, clipsToBounds) = (.alignCenters, true)
       setSurface(cornerRadius: frame.height / 2, continuous: false)
@@ -600,233 +567,197 @@ import OmnigentPlatform
     required init?(coder: NSCoder) { nil }
     func show(author: String) {
       guard self.author != author else { return }
-      self.author = author
-      text = AuthorAvatar.initials(author)
-      backgroundColor = NativeColor(hex: AuthorAvatar.color(for: author))
+      (self.author, text, backgroundColor) = (
+        author, AuthorAvatar.initials(author), NativeColor(hex: AuthorAvatar.color(for: author))
+      )
       setToolTip(author)
-      configureAccessibility(label: author)
+      a11y(label: author)
     }
   }
   extension TranscriptNativeTextStyle {
-    var codeWrapBinding: NativeValue<Bool> {
-      NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) })
-    }
-    fileprivate func rasterChromeStamps(for _: MessageTextPalette) -> (
-      MessageTextChromeStamp?, MessageTextChromeStamp?
-    ) { (nil, nil) }
-    func unwrapCode() { setCodeWrap(false) }
     @discardableResult func refresh() -> Bool {
       environment.values.map { refresh(from: $0, wrapsCode: wrapsCode) } ?? false
     }
-    @discardableResult func refresh(from values: NativeViewContext, wrapsCode: Bool) -> Bool {
-      let readerChanged = images.refresh(values)
-      let appearance = values.transcriptAppearance
-      let traits = UITraitCollection(preferredContentSizeCategory: values.dynamicTypeSize.category)
-      let percent = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
-      var reading = values
-      reading.typeRamp = TypeRamp(
-        body: CGFloat(appearance.chatFontSize) * percent / 100,
-        usesCompactLeading: values.hasDeviceHinge)
-      let style = MessageTextStyle(environment: reading, code: MessageCodeFont())
-      let isEnabled = !appearance.isCLI && appearance.outputRendering == .rich
-      let cli = TranscriptCollectionCLIStyle(values, bodyScale: percent / 100)
-      let maxWidth = appearance.contentWidth.maxWidth
-      let bubble = ThemeColor.userBubble.resolve(in: values)
-      let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      let canOpenAttachments = values.conversationActions.openAttachment != nil
+    @discardableResult func refresh(from ctx: TabCtx, wrapsCode: Bool) -> Bool {
+      let readerChanged = images.refresh(ctx)
+      let traits = UITraitCollection(preferredContentSizeCategory: ctx.dynamicTypeSize.category)
+      let pct = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
+      let next = CommonInputs(
+        ctx, bodySize: CGFloat(ctx.transcriptAppearance.chatFontSize) * pct / 100,
+        compactLeading: ctx.hasDeviceHinge, canOpen: ctx.conversationActions.openAttachment != nil)
+      let cli = TranscriptCollectionCLIStyle(ctx, bodyScale: pct / 100)
+      let capFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
       guard
-        readerChanged || style != self.style || cli != self.cli || isEnabled != self.isEnabled
-          || wrapsCode != self.wrapsCode || values.layoutWidth != layoutWidth
-          || values.hasDeviceHinge != hasHinge || values.layoutDirection != layoutDirection
-          || values.locale != locale || maxWidth != self.maxWidth || bubble != self.bubble
-          || values.promptCommands != promptCommands
-          || canOpenAttachments != self.canOpenAttachments
-          || captionFont.pointSize != self.captionFont.pointSize
+        readerChanged || cli != self.cli || wrapsCode != self.wrapsCode
+          || ctx.hasDeviceHinge != hasHinge || capFont.pointSize != captionFont.pointSize
+          || commonStyleChanged(next)
       else { return false }
       (self.cli, cliMessages, self.wrapsCode, hasHinge) = (
-        cli, BoundedCache(limit: 256), wrapsCode, values.hasDeviceHinge
+        cli, BoundedCache(limit: 256), wrapsCode, ctx.hasDeviceHinge
       )
-      (self.captionFont, captionHeight, scale, messages) = (
-        captionFont, captionFont.lineHeight.rounded(.up), style.scale, [:]
+      (captionFont, captionHeight, scale, messages) = (
+        capFont, capFont.lineHeight.rounded(.up), next.style.scale, [:]
       )
-      applyCommonStyle(
-        style, isEnabled: isEnabled, canOpenAttachments: canOpenAttachments, maxWidth: maxWidth,
-        bubble: bubble, values: values)
+      applyCommonStyle(next)
       return true
     }
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
-      TranscriptTableTextMetrics(
+      Metrics(
         width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, hasHinge: hasHinge,
         isRightToLeft: layoutDirection == .rightToLeft)
     }
     enum MessageContent {
-      case single(TranscriptTableTextMessage)
-      indirect case foldable(preview: TranscriptTableTextMessage, full: TranscriptTableTextMessage)
-      indirect case adaptiveTable(
-        inline: TranscriptTableTextMessage, scrolling: TranscriptTableTextMessage, minimum: CGFloat)
-      func selected(in disclosures: TranscriptDisclosures, columnWidth: CGFloat)
-        -> TranscriptTableTextMessage
-      {
+      case single(TextMsg)
+      indirect case foldable(preview: TextMsg, full: TextMsg)
+      indirect case adaptiveTable(inline: TextMsg, scrolling: TextMsg, minimum: CGFloat)
+      func selected(in disclosures: TranscriptDisclosures, columnWidth: CGFloat) -> TextMsg {
         switch self {
-        case .single(let message): message
-        case .adaptiveTable(let inline, let scrolling, let minimum):
-          minimum > columnWidth + 0.5 ? scrolling : inline
-        case .foldable(let preview, let full):
-          disclosures.madeChoice(preview.row.id) == true ? full : preview
+        case .single(let msg): msg
+        case .adaptiveTable(let inline, let scrolling, let minW):
+          minW > columnWidth + 0.5 ? scrolling : inline
+        case .foldable(let prev, let full):
+          disclosures.madeChoice(prev.row.id) == true ? full : prev
         }
       }
     }
-    func message(for row: TranscriptTableRow, version: Int) -> TranscriptTableTextMessage? {
+    func message(for row: TranscriptTableRow, version: Int) -> TextMsg? {
       guard isEnabled else { return nil }
       if let known = messages[row.id], known.version == version {
         return known.content?.selected(in: disclosures, columnWidth: answerColumnWidth)
       }
       let made =
         streaming.message(for: row, ramp: ramp, serial: serial)
-        ?? TranscriptTableTextMessage.make(
-          row, ramp: ramp, commands: promptCommands, awaitingPrompts: true)
-      let content = made.flatMap { message -> MessageContent? in
-        if message.promptFold != nil { return foldablePrompt(message, row: row) }
-        if message.collectionImage != nil { return .single(message) }
-        if message.row.isStreaming { return message.supportsProseEditor ? .single(message) : nil }
-        if message.role == .answer, message.entries.count == 1,
-          let minimum = message.split.inlineTable?.width,
-          let split = message.split.separatingTable(ramp: ramp)
-        {
-          let scrolling = TranscriptTableTextMessage(
-            role: .answer, row: message.row, decoration: message.decoration,
-            markdown: message.markdown, split: split, entries: split.pieces.map { .piece($0) })
-          return .adaptiveTable(inline: message, scrolling: scrolling, minimum: minimum)
+        ?? TextMsg.make(row, ramp: ramp, commands: promptCommands, awaitingPrompts: true)
+      let content = made.flatMap { msg -> MessageContent? in
+        if msg.promptFold != nil {
+          guard msg.supportsProseEditor,
+            let full = TextMsg.make(
+              row, ramp: ramp, expandsPrompt: true, commands: promptCommands, awaitingPrompts: true),
+            full.supportsProseEditor
+          else { return nil }
+          return .foldable(preview: msg, full: full)
         }
-        return Self.draws(message) || message.messageAccessory != nil || message.hasTrailingFigures
-          ? .single(message) : nil
+        if msg.collectionImage != nil { return .single(msg) }
+        if msg.row.isStreaming { return msg.supportsProseEditor ? .single(msg) : nil }
+        if msg.role == .answer, msg.entries.count == 1,
+          let minW = msg.split.inlineTable?.width,
+          let split = msg.split.separatingTable(ramp: ramp)
+        {
+          let scrolling = TextMsg(
+            role: .answer, row: msg.row, decoration: msg.decoration, markdown: msg.markdown,
+            split: split, entries: split.pieces.map { .piece($0) })
+          return .adaptiveTable(inline: msg, scrolling: scrolling, minimum: minW)
+        }
+        return Self.draws(msg) || msg.messageAccessory != nil || msg.hasTrailingFigures
+          ? .single(msg) : nil
       }
       messages[row.id] = (version, content)
       return content?.selected(in: disclosures, columnWidth: answerColumnWidth)
     }
     func keepHosted(_ id: String, version: Int) { messages[id] = (version, nil) }
-    static func draws(_ message: TranscriptTableTextMessage) -> Bool {
-      (message.role == .answer || !message.decoration.showsActions) && message.supportsPromptStatus
-        && message.promptFold == nil && message.hasSingleTextBody
+    static func draws(_ msg: TextMsg) -> Bool {
+      (msg.role == .answer || !msg.decoration.showsActions) && msg.supportsPromptStatus
+        && msg.promptFold == nil && msg.hasSingleTextBody
     }
-    func document(for message: TranscriptTableTextMessage, linked: [URL?] = [])
-      -> MessageTextDocument?
-    {
-      if message.row.isStreaming, let palette {
-        return streaming.document(for: message, palette: palette)
-      }
-      guard let palette, let run = message.runs.first,
-        let key = documentKey(for: message, linked: linked)
+    func document(for msg: TextMsg, linked: [URL?] = []) -> Doc? {
+      if msg.row.isStreaming, let palette { return streaming.document(for: msg, palette: palette) }
+      guard let palette, let run = msg.runs.first, let key = documentKey(for: msg, linked: linked)
       else { return nil }
-      let math = Self.typesetMath(run.inlineMath, ramp: palette.style.ramp)
-      let links = environment.values?.workspaceFileLinks
+      let (math, links) = (
+        Self.typesetMath(run.inlineMath, ramp: palette.style.ramp),
+        environment.values?.workspaceFileLinks
+      )
       return MessageTextDocuments.shared.document(for: key) {
-        var blocks = run.blocks
-        if !linked.isEmpty, let links { blocks = blocks.map { $0.linking(with: links) } }
+        let blocks =
+          !linked.isEmpty
+          ? links.map { lnk in run.blocks.map { $0.linking(with: lnk) } } ?? run.blocks : run.blocks
         var builder = MessageTextBuilder(palette: palette)
         builder.typesetMath = math
         return builder.document(blocks)
       }
     }
-    func documentKey(for message: TranscriptTableTextMessage, linked: [URL?] = [])
-      -> MessageTextDocumentKey?
-    {
-      guard let style, let run = message.runs.first else { return nil }
-      let math = Self.typesetMath(run.inlineMath, ramp: style.ramp)
+    func documentKey(for msg: TextMsg, linked: [URL?] = []) -> MessageTextDocumentKey? {
+      guard let style, let run = msg.runs.first else { return nil }
       return MessageTextDocumentKey(
-        text: message.markdown, piece: run.id, style: style, linked: linked,
-        math: math.keys.sorted(), separatesTable: message.split.separatesTable)
+        text: msg.markdown, piece: run.id, style: style, linked: linked,
+        math: Self.typesetMath(run.inlineMath, ramp: style.ramp).keys.sorted(),
+        separatesTable: msg.split.separatesTable)
     }
-    func isBuilt(_ message: TranscriptTableTextMessage) -> Bool {
-      documentKey(for: message).flatMap { MessageTextDocuments.shared.cached($0) } != nil
+    func isBuilt(_ msg: TextMsg) -> Bool {
+      documentKey(for: msg).flatMap { MessageTextDocuments.shared.cached($0) } != nil
     }
-    func textWidth(of message: TranscriptTableTextMessage, width: CGFloat) -> CGFloat {
-      message.textWidth(metrics(width: width), layoutWidth: layoutWidth)
+    func textWidth(of msg: TextMsg, width: CGFloat) -> CGFloat {
+      msg.textWidth(metrics(width: width), layoutWidth: layoutWidth)
     }
-    func rasterKey(for document: MessageTextDocument, width: CGFloat) -> MessageTextRasterKey {
-      MessageTextRasterKey(document: document.serial, width: width, scale: scale)
+    func rasterKey(for doc: Doc, width: CGFloat) -> RasKey {
+      RasKey(document: doc.serial, width: width, scale: scale)
     }
-    func keptRaster(for document: MessageTextDocument, width: CGFloat) -> MessageTextRaster? {
-      scale > 0
-        ? MessageTextRasters.shared.raster(for: rasterKey(for: document, width: width)) : nil
+    func keptRaster(for doc: Doc, width: CGFloat) -> Ras? {
+      scale > 0 ? Rasters.shared.raster(for: rasterKey(for: doc, width: width)) : nil
     }
-    func raster(for document: MessageTextDocument, width: CGFloat) -> MessageTextRaster? {
+    func raster(for doc: MessageTextDocument, width: CGFloat) -> MessageTextRaster? {
       guard scale > 0, let rasterStyle else { return nil }
-      let key = rasterKey(for: document, width: width)
-      if let kept = MessageTextRasters.shared.raster(for: key) { return kept }
+      let key = rasterKey(for: doc, width: width)
+      if let kept = Rasters.shared.raster(for: key) { return kept }
       drawnNow += 1
       #if DEBUG
         FrameMonitor.count("text drawn here")
       #endif
-      let raster = MessageTextRaster.make(
-        document.run, width: width, scale: scale, style: rasterStyle)
-      MessageTextRasters.shared.store(raster, for: key)
-      MessageTextSizes.shared.store(raster.size, document: document.serial, width: width)
-      return raster
+      let ras = Ras.make(doc.run, width: width, scale: scale, style: rasterStyle)
+      Rasters.shared.store(ras, for: key)
+      Sizes.shared.store(ras.size, document: doc.serial, width: width)
+      return ras
     }
     func redraw(
-      _ document: MessageTextDocument, width: CGFloat, at position: Double,
-      landed: @escaping MessageTextRunRedraws.Landed
+      _ doc: Doc, width: CGFloat, at pos: Double, landed: @escaping MessageTextRunRedraws.Landed
     ) -> Bool {
       guard scale > 0, let rasterStyle else { return false }
       redraws.draw(
-        document, as: rasterKey(for: document, width: width), style: rasterStyle, at: position,
-        landed: landed)
+        doc, as: rasterKey(for: doc, width: width), style: rasterStyle, at: pos, landed: landed)
       return true
     }
-    func size(of document: MessageTextDocument, width: CGFloat) -> MessageTextSize {
-      if let size = MessageTextSizes.shared.size(document: document.serial, width: width) {
-        return size
-      }
+    func size(of doc: Doc, width: CGFloat) -> MessageTextSize {
+      if let size = Sizes.shared.size(document: doc.serial, width: width) { return size }
       #if DEBUG
         FrameMonitor.count("text laid out here")
       #endif
-      let size = MessageTextSize.measure(document.run, width: width)
-      MessageTextSizes.shared.store(size, document: document.serial, width: width)
+      let size = MessageTextSize.measure(doc.run, width: width)
+      Sizes.shared.store(size, document: doc.serial, width: width)
       return size
     }
-    func canDraw(_ document: MessageTextDocument, width: CGFloat) -> Bool {
-      if document.hasWideBlocks
-        && document.run.needsHorizontalScroll(width: width, wrapsCode: wrapsCode)
-      {
-        return false
-      }
-      let size = MessageTextSizes.shared.size(document: document.serial, width: width)
-      return (size?.height ?? 0) * scale <= Self.tallestDrawing
+    func canDraw(_ doc: Doc, width: CGFloat) -> Bool {
+      !(doc.hasWideBlocks && doc.run.needsHorizontalScroll(width: width, wrapsCode: wrapsCode))
+        && (Sizes.shared.size(document: doc.serial, width: width)?.height ?? 0) * scale
+          <= Self.tallestDrawing
     }
-    func runSize(
-      _ size: MessageTextSize, of document: MessageTextDocument,
-      role: TranscriptTableTextMessage.Role, textWidth: CGFloat
-    ) -> CGSize {
-      CGSize(
-        width: role == .user && !document.hasWideBlocks
-          ? min(textWidth, size.usedWidth) : textWidth, height: size.height)
+    func runSize(_ size: MessageTextSize, of doc: Doc, role: TextMsg.Role, textWidth: CGFloat)
+      -> CGSize
+    {
+      cgSize(
+        role == .user && !doc.hasWideBlocks ? min(textWidth, size.usedWidth) : textWidth,
+        size.height
+      )
     }
-    func frames(of message: TranscriptTableTextMessage, runSize size: CGSize, width: CGFloat)
+    func frames(of msg: TextMsg, runSize size: CGSize, width: CGFloat)
       -> TranscriptCollectionTextFrames
     {
       TranscriptCollectionTextFrames(
-        role: message.role, runSize: size, metrics: metrics(width: width),
-        stripLayout: stripLayout(for: message, width: width),
-        mirrored: layoutDirection == .rightToLeft, hasAvatar: message.avatar != nil,
-        workedHeight: message.role == .answer && !message.decoration.showsActions
-          ? message.decoration.workedFor.map { _ in captionHeight } : nil)
+        role: msg.role, runSize: size, metrics: metrics(width: width),
+        stripLayout: stripLayout(for: msg, width: width),
+        mirrored: layoutDirection == .rightToLeft, hasAvatar: msg.avatar != nil,
+        workedHeight: msg.role == .answer && !msg.decoration.showsActions
+          ? msg.decoration.workedFor.map { _ in captionHeight } : nil)
     }
-    func measuredHeight(of message: TranscriptTableTextMessage, width: CGFloat, draws: Bool = false)
-      -> CGFloat?
-    {
-      guard message.usesDrawingHeight else { return nil }
-      let textWidth = self.textWidth(of: message, width: width)
-      guard let document = document(for: message), canDraw(document, width: textWidth) else {
-        return nil
-      }
-      let known = MessageTextSizes.shared.size(document: document.serial, width: textWidth)
-      let drawn = known == nil && draws ? raster(for: document, width: textWidth)?.size : nil
-      let size = known ?? drawn ?? self.size(of: document, width: textWidth)
+    func measuredHeight(of msg: TextMsg, width: CGFloat, draws: Bool = false) -> CGFloat? {
+      guard msg.usesDrawingHeight else { return nil }
+      let textW = textWidth(of: msg, width: width)
+      guard let doc = document(for: msg), canDraw(doc, width: textW) else { return nil }
+      let known = Sizes.shared.size(document: doc.serial, width: textW)
+      let drawn = known == nil && draws ? raster(for: doc, width: textW)?.size : nil
+      let size = known ?? drawn ?? self.size(of: doc, width: textW)
       guard size.height * scale <= Self.tallestDrawing else { return nil }
       return frames(
-        of: message, runSize: runSize(size, of: document, role: message.role, textWidth: textWidth),
-        width: width
+        of: msg, runSize: runSize(size, of: doc, role: msg.role, textWidth: textW), width: width
       ).height
     }
     var hasPrewarms: Bool { isEnabled && MessageTextRunPrewarm.answers.context != nil }
@@ -834,41 +765,28 @@ import OmnigentPlatform
       guard isEnabled, let palette, let rasterStyle, scale > 0, width > 0 else { return }
       let metrics = metrics(width: width)
       answerColumnWidth = metrics.columnWidth
-      MessageTextRunPrewarm.answers.note(
-        MessageTextRunPrewarm.Context(
-          palette: palette, width: metrics.columnWidth, scale: scale, raster: rasterStyle,
-          wrapsCode: wrapsCode, separatesWideTables: true))
-      MessageTextRunPrewarm.prompts.note(
-        MessageTextRunPrewarm.Context(
-          palette: palette, width: metrics.promptWidth(layoutWidth), scale: scale,
-          raster: rasterStyle, wrapsCode: wrapsCode))
+      func note(_ prewarm: MessageTextRunPrewarm, width: CGFloat, tables: Bool = false) {
+        prewarm.note(
+          MessageTextRunPrewarm.Context(
+            palette: palette, width: width, scale: scale, raster: rasterStyle,
+            wrapsCode: wrapsCode, separatesWideTables: tables))
+      }
+      note(.answers, width: metrics.columnWidth, tables: true)
+      note(.prompts, width: metrics.promptWidth(layoutWidth))
     }
-    func foldablePrompt(_ preview: TranscriptTableTextMessage, row: TranscriptTableRow)
-      -> MessageContent?
-    {
-      guard preview.supportsProseEditor,
-        let full = TranscriptTableTextMessage.make(
-          row, ramp: ramp, expandsPrompt: true, commands: promptCommands, awaitingPrompts: true),
-        full.supportsProseEditor
-      else { return nil }
-      return .foldable(preview: preview, full: full)
-    }
-    func promptChanged(_ message: TranscriptTableTextMessage?) -> Bool {
-      guard let message, let fold = message.promptFold else { return false }
-      return (fold == .expanded) != (disclosures.madeChoice(message.row.id) == true)
+    func promptChanged(_ msg: TextMsg?) -> Bool {
+      guard let msg, let fold = msg.promptFold else { return false }
+      return (fold == .expanded) != (disclosures.madeChoice(msg.row.id) == true)
     }
   }
   struct TranscriptCollectionTextFrames: Equatable {
-    var run: CGRect = .zero
-    var bubble: CGRect?
-    var avatar: CGRect?
-    var strip: CGRect?
+    var (run, bubble, avatar, strip, worked, content, height) = (
+      CGRect.zero, nil as CGRect?, nil as CGRect?, nil as CGRect?, nil as CGRect?, CGRect.zero,
+      CGFloat(0)
+    )
     var stripLayout: TranscriptCollectionStripLayout?
-    var worked: CGRect?
-    var content: CGRect = .zero
-    var height: CGFloat = 0
     init(
-      role: TranscriptTableTextMessage.Role, runSize: CGSize, metrics: TranscriptTableTextMetrics,
+      role: TextMsg.Role, runSize: CGSize, metrics: Metrics,
       stripLayout: TranscriptCollectionStripLayout? = nil, mirrored: Bool = false,
       hasAvatar: Bool = false, workedHeight: CGFloat?
     ) {
@@ -876,46 +794,43 @@ import OmnigentPlatform
       let bottom: CGFloat
       switch role {
       case .answer:
-        run = CGRect(origin: CGPoint(x: metrics.columnX, y: 0), size: runSize)
+        run = CGRect(origin: cgPoint(metrics.columnX, 0), size: runSize)
         strip = stripLayout?.below(run, mirrored: mirrored)
-        var height = strip?.maxY ?? run.maxY
+        var cursor = strip?.maxY ?? run.maxY
         if let workedHeight {
-          height += Theme.Spacing.small
-          worked = CGRect(
-            x: metrics.columnX, y: height, width: metrics.columnWidth, height: workedHeight)
-          height += workedHeight
+          cursor += Gap.small
+          worked = cgRect(metrics.columnX, cursor, metrics.columnWidth, workedHeight)
+          cursor += workedHeight
         }
-        bottom = height
+        bottom = cursor
       case .user:
-        let innerWidth = max(runSize.width, stripLayout?.size.width ?? 0)
-        let padding = Theme.Spacing.bubbleHorizontal(hasHinge: metrics.hasHinge)
-        let bubbleWidth = innerWidth + 2 * padding
-        let lane = hasAvatar ? TranscriptTableTextMetrics.avatarLane : 0
-        let right = metrics.columnX + metrics.columnWidth
+        let innerW = max(runSize.width, stripLayout?.size.width ?? 0)
+        let pad = Gap.bubbleHorizontal(hasHinge: metrics.hasHinge)
+        let (bubbleW, lane, right) = (
+          innerW + 2 * pad, hasAvatar ? Metrics.avatarLane : 0,
+          metrics.columnX + metrics.columnWidth
+        )
         if hasAvatar {
-          let size = lane - Theme.Spacing.small
-          avatar = CGRect(
-            x: mirrored ? metrics.columnX : right - size, y: 0, width: size, height: size)
+          let side = lane - Gap.small
+          avatar = cgRect(mirrored ? metrics.columnX : right - side, 0, side, side)
         }
-        let bubbleX = mirrored ? metrics.columnX + lane : right - lane - bubbleWidth
-        let leading = bubbleX + padding
-        let gap = stripLayout.map { $0.size.height + Theme.Spacing.small } ?? 0
+        let bubbleX = mirrored ? metrics.columnX + lane : right - lane - bubbleW
+        let (lead, gap) = (bubbleX + pad, stripLayout.map { $0.size.height + Gap.small } ?? 0)
         if let stripLayout {
-          strip = CGRect(
-            x: leading + (mirrored ? innerWidth - stripLayout.size.width : 0),
-            y: Theme.Spacing.bubbleVertical, width: stripLayout.size.width,
-            height: stripLayout.size.height)
+          strip = cgRect(
+            lead + (mirrored ? innerW - stripLayout.size.width : 0), Gap.bubbleVertical,
+            stripLayout.size.width, stripLayout.size.height)
         }
         run = CGRect(
-          origin: CGPoint(
-            x: leading + (mirrored ? innerWidth - runSize.width : 0),
-            y: Theme.Spacing.bubbleVertical + gap), size: runSize)
-        let bubbleHeight = runSize.height + gap + 2 * Theme.Spacing.bubbleVertical
-        bubble = CGRect(x: bubbleX, y: 0, width: bubbleWidth, height: bubbleHeight)
-        bottom = max(bubbleHeight, avatar?.maxY ?? 0)
+          origin: cgPoint(
+            lead + (mirrored ? innerW - runSize.width : 0), Gap.bubbleVertical + gap),
+          size: runSize)
+        let bubbleH = runSize.height + gap + 2 * Gap.bubbleVertical
+        bubble = cgRect(bubbleX, 0, bubbleW, bubbleH)
+        bottom = max(bubbleH, avatar?.maxY ?? 0)
       }
-      content = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: bottom)
-      height = (bottom + Theme.Spacing.row).rounded(.up)
+      content = cgRect(metrics.columnX, 0, metrics.columnWidth, bottom)
+      height = (bottom + Gap.row).rounded(.up)
     }
   }
   extension TranscriptTableTextMessage {
@@ -933,12 +848,14 @@ import OmnigentPlatform
     }
     var hasSingleTextBody: Bool {
       let hasStatus = role == .answer && (row.isStreaming || row.interrupted)
-      guard entries.count == (hasStatus ? 2 : 1), case .piece(let piece) = entries[0],
+      if entries.count == (hasStatus ? 2 : 1), case .piece(let piece) = entries[0],
         case .text = piece.content
-      else { return false }
-      return true
+      {
+        return true
+      }
+      return false
     }
-    var messageStatus: TranscriptTableAccessory? {
+    var messageStatus: Acc? {
       role == .user ? belowBubble : (row.interrupted ? .interrupted : nil)
     }
     var supportsPromptStatus: Bool {
@@ -949,10 +866,11 @@ import OmnigentPlatform
       }
     }
     var promptToggle: (title: String, collapses: Bool)? {
-      guard case .accessory(.promptToggle(let title, let collapses)) = entries.last else {
-        return nil
+      if case .accessory(.promptToggle(let title, let col)) = entries.last {
+        (title, col)
+      } else {
+        nil
       }
-      return (title, collapses)
     }
     var supportsPromptFold: Bool {
       guard promptFold != nil, promptToggle != nil, supportsPromptStatus, !decoration.showsActions
@@ -968,24 +886,19 @@ import OmnigentPlatform
       (isEditable, isSelectable, isScrollEnabled, backgroundColor) = (false, true, false, .clear)
       (textContainer.lineFragmentPadding, linkTextAttributes, self.delegate) = (0, [:], delegate)
     }
-    func updateTranscript(
-      _ next: MessageTextDocument, replacing previous: MessageTextDocument?, appends: Bool
-    ) {
-      guard previous !== next else { return }
-      let selected = selectedRange
+    func updateTranscript(_ next: Doc, replacing prev: Doc?, appends: Bool) {
+      guard prev !== next else { return }
+      let sel = selectedRange
       let start =
         appends
-        ? previous.map {
-          MessageTextDocument.unchangedPrefix(of: $0, and: next, upTo: textStorage.length)
-        } ?? 0 : 0
-      let tail = NSRange(location: start, length: next.text.length - start)
+        ? prev.map { Doc.unchangedPrefix(of: $0, and: next, upTo: textStorage.length) } ?? 0 : 0
+      let tail = nsRange(start, next.text.length - start)
       textStorage.replaceCharacters(
-        in: NSRange(location: start, length: textStorage.length - start),
+        in: nsRange(start, textStorage.length - start),
         with: next.text.attributedSubstring(from: tail))
-      if previous != nil, selected.location != NSNotFound, selected.length > 0 {
-        let start = min(selected.location, textStorage.length)
-        selectedRange = NSRange(
-          location: start, length: min(selected.length, textStorage.length - start))
+      if prev != nil, sel.location != NSNotFound, sel.length > 0 {
+        let clamped = min(sel.location, textStorage.length)
+        selectedRange = nsRange(clamped, min(sel.length, textStorage.length - clamped))
       }
       let insets = UIEdgeInsets(top: next.topInset, left: 0, bottom: 0, right: 0)
       if insets != textContainerInset { textContainerInset = insets }
@@ -994,9 +907,9 @@ import OmnigentPlatform
   final class TranscriptCollectionLiveProse: UIView, UITextViewDelegate {
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     private weak var owner: TranscriptCollectionTextView?
-    private var document: MessageTextDocument?
-    private var actionFooter: TranscriptCollectionAnswerFooter?
-    private var responding: TranscriptRespondingView?
+    private var (document, actionFooter, responding) = (
+      nil as Doc?, nil as TranscriptCollectionAnswerFooter?, nil as TranscriptRespondingView?
+    )
     init(owner: TranscriptCollectionTextView) {
       self.owner = owner
       super.init(frame: .zero)
@@ -1005,68 +918,59 @@ import OmnigentPlatform
     }
     required init?(coder: NSCoder) { nil }
     func show(
-      _ message: TranscriptTableTextMessage, document next: MessageTextDocument?, width: CGFloat,
-      sameAnswer: Bool, appends: Bool
+      _ msg: TextMsg, document next: Doc?, width: CGFloat, sameAnswer: Bool, appends: Bool
     ) {
       guard let owner else { return }
       if !sameAnswer { endSelecting() }
-      textView.isHidden = message.isPreparing
+      textView.isHidden = msg.isPreparing
       guard let next else {
         endSelecting()
         (document, textView.attributedText, textView.frame) = (nil, nil, .zero)
-        layoutFooter(message, owner: owner, width: width)
+        layoutFooter(msg, owner: owner, width: width)
         return
       }
       textView.updateTranscript(next, replacing: sameAnswer ? document : nil, appends: appends)
       document = next
-      textView.accessibilityIdentifier =
-        message.role == .answer ? "message-text-\(message.row.id)" : nil
+      textView.accessibilityIdentifier = msg.role == .answer ? "message-text-\(msg.row.id)" : nil
       textView.accessibilityCustomActions = owner.messageAccessibilityActions()
-      let textHeight = ceil(
-        textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-      textView.frame = CGRect(x: 0, y: 0, width: width, height: textHeight)
-      if message.role == .user {
+      let textH = ceil(textView.sizeThatFits(cgSize(width, .greatestFiniteMagnitude)).height)
+      textView.frame = cgRect(0, 0, width, textH)
+      if msg.role == .user {
         detachView(&responding)
         detachView(&actionFooter)
         (accessibilityElements, frame.size) = (nil, textView.frame.size)
       } else {
-        layoutFooter(message, owner: owner, width: width)
+        layoutFooter(msg, owner: owner, width: width)
       }
     }
-    private func layoutFooter(
-      _ message: TranscriptTableTextMessage, owner: TranscriptCollectionTextView, width: CGFloat
-    ) {
+    private func layoutFooter(_ msg: TextMsg, owner: TranscriptCollectionTextView, width: CGFloat) {
       let style = owner.style
-      let footer: UIView?
-      let height: CGFloat
-      if message.row.isStreaming {
+      let (footer, hgt): (UIView?, CGFloat)
+      if msg.row.isStreaming {
+        actionFooter?.sizeChanged = nil
         detachView(&actionFooter)
-        let status = mount(&responding) {
-          let view = TranscriptRespondingView(style: style)
-          view.sizeChanged = { [weak self] in self?.owner?.showAgain() }
-          return view
-        }
-        status.show(width: width, preparing: message.isPreparing)
+        let status = mount(&responding) { TranscriptRespondingView(style: style) }
+        status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+        status.show(width: width, preparing: msg.isPreparing)
         status.accessibilityCustomActions =
-          message.isPreparing ? owner.messageAccessibilityActions() : nil
-        (footer, height) = (status, status.lineHeight)
+          msg.isPreparing ? owner.messageAccessibilityActions() : nil
+        (footer, hgt) = (status, status.lineHeight)
       } else {
+        responding?.sizeChanged = nil
         detachView(&responding)
-        if message.decoration.showsActions || message.decoration.workedFor != nil {
-          let actions = mount(&actionFooter) {
-            let view = TranscriptCollectionAnswerFooter(style: style)
-            view.sizeChanged = { [weak self] in self?.owner?.showAgain() }
-            return view
-          }
-          height = actions.show(message.row, decoration: message.decoration, width: width)
+        if msg.decoration.showsActions || msg.decoration.workedFor != nil {
+          let actions = mount(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
+          actions.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+          hgt = actions.show(msg.row, decoration: msg.decoration, width: width)
         } else {
+          actionFooter?.sizeChanged = nil
           detachView(&actionFooter)
-          height = 0
+          hgt = 0
         }
         footer = actionFooter
       }
-      let column = owner.placeProseFiles(message, in: self, column: textView.frame)
-      let statusHeight = owner.placeStatus(message, in: self, column: column)
+      let col = owner.placeProseFiles(msg, in: self, column: textView.frame)
+      let statusH = owner.placeStatus(msg, in: self, column: col)
       if owner.fileCards != nil || owner.messageStatus != nil {
         setAccessibleElements(
           ([textView, owner.fileCards, owner.messageStatus, footer] as [NativeView?]).compactMap {
@@ -1075,10 +979,9 @@ import OmnigentPlatform
       } else if accessibilityElements != nil {
         accessibilityElements = nil
       }
-      let footerY =
-        column.maxY + statusHeight + (height > 0 && !message.isPreparing ? Theme.Spacing.small : 0)
-      footer?.frame = CGRect(x: 0, y: footerY, width: width, height: height)
-      frame.size = CGSize(width: width, height: footerY + height)
+      let footerY = col.maxY + statusH + (hgt > 0 && !msg.isPreparing ? Gap.small : 0)
+      footer?.frame = cgRect(0, footerY, width, hgt)
+      frame.size = cgSize(width, footerY + hgt)
     }
     func endSelecting() { textView.clearSelection() }
     func textView(

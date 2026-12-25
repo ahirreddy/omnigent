@@ -15,60 +15,131 @@ import OmnigentPlatform
   typealias MobileToolDetailSection = TranscriptToolDetailSection
   typealias ToolCodePanel = MobileBoundedCodeBlock.Panel
 #endif
+
+private typealias TextStyle = TranscriptNativeTextStyle
+private typealias DetailStyle = TranscriptToolDetailStyle
+private typealias DetailSec = TranscriptToolDetailSection
+private typealias DetailContent = TranscriptToolDetailValue.Content
+
+extension NativeView {
+  func addDecorative(_ views: [NativeView], interactive: Bool = true) {
+    for view in views {
+      view.configureAccessibility(isElement: false)
+      if !interactive { view.setInteractionEnabled(false) }
+      addSubview(view)
+    }
+  }
+  @discardableResult func stackFrame(
+    _ originX: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat
+  ) -> CGFloat {
+    frame = CGRect(x: originX, y: top, width: width, height: height)
+    return frame.maxY
+  }
+  @discardableResult func placeRTL(
+    _ lead: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat, in span: CGFloat,
+    _ rtl: Bool
+  ) -> CGFloat {
+    frame = CGRect.rtl(leading: lead, top: top, width: width, height: height, in: span, rtl: rtl)
+    return frame.maxY
+  }
+}
+extension NativeViewContext {
+  var isLiveAnimating: Bool { !accessibilityReduceMotion && appearsActive && windowIsActive }
+  func localized(_ resource: LocalizedStringResource) -> String {
+    var copy = resource
+    copy.locale = locale
+    return String(localized: copy)
+  }
+}
+extension TranscriptNativeCellView {
+  func resizeIfHeightChanged(tolerance: CGFloat = 0, _ update: () -> Void) {
+    let prev = idealHeight
+    update()
+    let delta = abs(idealHeight - prev)
+    if tolerance == 0 ? idealHeight != prev : delta >= tolerance { notifyRowSizeChanged() }
+  }
+}
+func styledText(_ text: String, font: NativeFont, color: NativeColor? = nil) -> NSAttributedString {
+  let attrs: [NSAttributedString.Key: Any] =
+    color.map { [.font: font, .foregroundColor: $0] } ?? [.font: font]
+  return NSAttributedString(string: text, attributes: attrs)
+}
+#if os(iOS)
+  func copyAccessibilityAction(_ title: String, _ text: String) -> (String, @MainActor () -> Bool) {
+    (
+      title,
+      {
+        Pasteboard.copy(text)
+        return true
+      }
+    )
+  }
+#endif
 struct TranscriptToolDetailStyle {
   let values: NativeViewContext
   let wrap: NativeValue<Bool>
   let text: MessageTextStyle
   init(_ values: NativeViewContext, wrap: NativeValue<Bool>) {
-    (self.values, self.wrap, text) = (
-      values, wrap, MessageTextStyle(environment: values, code: MessageCodeFont())
-    )
+    (self.values, self.wrap, text) = (values, wrap, .init(environment: values, code: .init()))
   }
   init(style: TranscriptNativeTextStyle) {
     self.init(style.environment.values ?? NativeViewContext(), wrap: style.codeWrapBinding)
   }
+  func showCode(_ code: String, language: String?, maxLines: Int, in panel: ToolCodePanel) {
+    #if os(macOS)
+      let block = MacCodeBlock(
+        code: code, language: language, maxLines: maxLines, wraps: wrap,
+        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
+      panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
+    #else
+      panel.applyLayoutDirection(values.isRightToLeft)
+      panel.setInteractionEnabled(values.isEnabled)
+      let block = MobileBoundedCodeBlock(
+        code: code, language: language, maxLines: maxLines, wraps: wrap,
+        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
+      panel.show(block, style: text)
+    #endif
+  }
+  #if os(macOS)
+    func label(_ label: NSTextField, _ title: String, font: NSFont?, secondary: Bool) {
+      if label.stringValue != title { label.stringValue = title }
+      (label.alignment, label.font, label.textColor) = (
+        values.isRightToLeft ? .right : .left, font ?? values.font(.callout),
+        secondary ? .secondaryLabelColor : .labelColor
+      )
+    }
+  #endif
 }
 final class TranscriptToolDetails: TranscriptFlippedView {
-  fileprivate enum Key: Hashable {
+  private enum Key: Hashable {
     case patch
     case input
     case result
-    case raw(result: Bool, id: TranscriptToolDetailSection.ID)
     case missing
+    case raw(result: Bool, id: DetailSec.ID)
   }
   private enum Page {
     case fields
     case raw
   }
-  fileprivate let textStyle: TranscriptNativeTextStyle
+  private let (textStyle, disclosures): (TextStyle, TranscriptDisclosures)
   private var environment: TranscriptTableEnvironment { textStyle.environment }
-  private let disclosures: TranscriptDisclosures
   let picker = NativeSegments(label: String(localized: "Tool call view"))
-  fileprivate var sections: [Key: TranscriptToolDetailSection] = [:]
-  fileprivate var order: [Key] = []
-  private var pageKeys: [Page: [Key]] = [:]
-  fileprivate var entry: ToolEntry?
-  private var found: (summary: DiffSummary, isInput: Bool)?
-  private var fields: [ToolField] = []
-  private var output: ToolFieldOutput?
-  private var isPlacing = false
-  fileprivate var lastWidth: CGFloat = 0
-  private var styleSerial = -1
-  private var renderedWrap = true
-  fileprivate(set) var idealHeight: CGFloat = 0
+  private var sections: [Key: DetailSec] = [:]
+  private var (order, pageKeys) = ([] as [Key], [:] as [Page: [Key]])
+  private var (entry, output) = (nil as ToolEntry?, nil as ToolFieldOutput?)
+  private var (found, fields) = (nil as (summary: DiffSummary, isInput: Bool)?, [] as [ToolField])
+  private var (files, fileCards) = ([] as [Attachment], nil as TranscriptFileCards?)
+  private var (isPlacing, lastWidth, styleSerial, renderedWrap) = (false, CGFloat(0), -1, true)
+  private(set) var idealHeight: CGFloat = 0
   var sizeChanged: (() -> Void)?
-  #if os(macOS)
-    fileprivate var attachments: TranscriptTableAccessory?
-    fileprivate var fileCards: (any TranscriptTableAccessorySurface)?
-  #else
-    fileprivate var files: [Attachment] = []
-    fileprivate var fileCards: TranscriptFileCards?
-  #endif
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     (textStyle, self.disclosures) = (style, disclosures)
     super.init(frame: .zero)
     picker.show([String(localized: "Fields"), String(localized: "Raw")], selected: 0)
-    configurePicker()
+    #if os(macOS)
+      picker.controlSize = .small
+    #endif
     picker.onSelect = { [weak self] in self?.changePresentation(raw: $0 == 1) }
     addSubview(picker)
     observeWrap()
@@ -86,7 +157,10 @@ final class TranscriptToolDetails: TranscriptFlippedView {
       if lastWidth != width { place(width: width) }
       return
     }
-    if entry?.id != next.id { clearAllSections() }
+    if entry?.id != next.id {
+      for sec in sections.values { sec.removeFromSuperview() }
+      (sections, order, pageKeys) = ([:], [], [:])
+    }
     let hadFields = !fields.isEmpty
     if entry?.call != next.call || found?.isInput != diff?.isInput {
       fields = diff?.isInput == true ? [] : next.inputFields
@@ -97,7 +171,28 @@ final class TranscriptToolDetails: TranscriptFlippedView {
     } else if !hadFields || entry?.result != next.result {
       output = next.outputToCopy.map(ToolFieldOutput.init)
     }
-    syncAttachments(for: next)
+    if entry != next, files != next.attachments {
+      files = next.attachments
+      if files.isEmpty {
+        fileCards?.sizeChanged = nil
+        fileCards?.retire()
+        detachView(&fileCards)
+      } else {
+        let cards = mount(&fileCards) {
+          let cards = TranscriptFileCards(style: textStyle)
+          #if os(iOS)
+            cards.addInteraction(UIContextMenuInteraction(delegate: self))
+          #endif
+          return cards
+        }
+        cards.sizeChanged = { [weak self] in
+          guard let self else { return }
+          let prev = idealHeight
+          place(width: lastWidth)
+          if idealHeight != prev { sizeChanged?() }
+        }
+      }
+    }
     (entry, self.styleSerial) = (next, serial)
     applyLayoutDirection(textStyle.layoutDirection == .rightToLeft)
     render(raw: raw)
@@ -117,39 +212,40 @@ final class TranscriptToolDetails: TranscriptFlippedView {
   }
   private func refresh() {
     guard let entry else { return }
-    let previous = idealHeight
+    let prev = idealHeight
     render(raw: disclosures.madeChoice("tool-raw-\(entry.id)") == true)
     place(width: lastWidth)
-    if idealHeight != previous { sizeChanged?() }
-  }
-  private func clearAllSections() {
-    for section in sections.values { section.removeFromSuperview() }
-    sections.removeAll()
-    order.removeAll()
-    pageKeys.removeAll()
+    if idealHeight != prev { sizeChanged?() }
   }
   private func render(raw: Bool) {
     guard let entry else { return }
-    let values = environment.values ?? NativeViewContext()
+    let ctx = environment.values ?? NativeViewContext()
     renderedWrap = environment.toolCodeWraps
-    let style = TranscriptToolDetailStyle(style: textStyle)
-    (picker.isHidden, picker.isEnabled) = (fields.isEmpty, values.isEnabled)
+    let style = DetailStyle(style: textStyle)
+    (picker.isHidden, picker.isEnabled) = (fields.isEmpty, ctx.isEnabled)
     picker.show([String(localized: "Fields"), String(localized: "Raw")], selected: raw ? 1 : 0)
-    let oldOrder = order
-    let page: Page = fields.isEmpty || raw ? .raw : .fields
+    let (oldOrder, page): ([Key], Page) = (order, fields.isEmpty || raw ? .raw : .fields)
     order.removeAll(keepingCapacity: true)
     if let found { add(.patch, nil, .diff(found.summary), style: style) }
     if page == .raw {
-      TranscriptToolDetailSection.renderRaw(
-        entry, includesInput: found?.isInput != true, style: style,
-        visit: { key, item in
-          section(for: .raw(result: key.result, id: key.id)).show(item, style: style)
-        },
-        missing: { section(for: .missing).showMissingNotice(style: style) })
+      if found?.isInput != true, let call = entry.call, call.activity != nil {
+        DetailSec.Item.forEach(entry.rawInputSections, row: call.id) { key, item in
+          section(for: .raw(result: false, id: key)).show(item, style: style)
+        }
+      }
+      if let res = entry.result, res.activity != nil {
+        DetailSec.Item.forEach(entry.rawResultSections, row: res.id) { key, item in
+          section(for: .raw(result: true, id: key)).show(item, style: style)
+        }
+      } else if entry.call != nil, !entry.isRunning {
+        add(
+          .missing, nil, .notice(String(localized: "No output recorded."), caption: true),
+          style: style)
+      }
     } else {
       add(.input, String(localized: "Input"), .grid(fields), style: style)
       if let output {
-        let content: TranscriptToolDetailValue.Content =
+        let content: DetailContent =
           switch output {
           case .grid(let fields): .grid(fields)
           case .empty: .notice(String(localized: "No output"))
@@ -165,52 +261,70 @@ final class TranscriptToolDetails: TranscriptFlippedView {
       sections.removeValue(forKey: key)
     }
     pageKeys[page] = order
-    updateAccessibilityOrder()
+    #if os(iOS)
+      let shownSecs = order.compactMap { sections[$0] }
+      accessibilityElements =
+        (picker.isHidden ? [] : [picker]) + shownSecs + [fileCards].compactMap { $0 }
+    #endif
   }
-  private func add(
-    _ key: Key, _ title: String?, _ value: TranscriptToolDetailValue.Content,
-    style: TranscriptToolDetailStyle
-  ) { section(for: key).show(title: title, value: value, copy: nil, id: nil, style: style) }
-  private func section(for key: Key) -> TranscriptToolDetailSection {
-    let section = sections[key] ?? TranscriptToolDetailSection()
-    sections[key] = section
-    if section.parentView == nil { addSubview(section) }
+  private func add(_ key: Key, _ title: String?, _ value: DetailContent, style: DetailStyle) {
+    section(for: key).show(title: title, value: value, copy: nil, id: nil, style: style)
+  }
+  private func section(for key: Key) -> DetailSec {
+    let sec = sections[key] ?? DetailSec()
+    sections[key] = sec
+    display(sec, when: true)
     order.append(key)
-    return section
+    return sec
   }
-  fileprivate func place(width: CGFloat) {
+  private func place(width: CGFloat) {
     guard !isPlacing else { return }
     isPlacing = true
     defer { isPlacing = false }
     lastWidth = width
-    let inset = Theme.Spacing.medium
-    let content = max(0, width - 2 * inset)
-    let rtl = environment.values?.layoutDirection == .rightToLeft
-    var top = Theme.Spacing.tiny
-    let placedLeadingPatch = placeLeadingPatch(inset: inset, content: content, top: &top)
+    let (pad, rtl) = (Theme.Spacing.medium, environment.values?.isRightToLeft ?? false)
+    let content = max(0, width - 2 * pad)
+    var (top, placedPatch) = (Theme.Spacing.tiny, false)
+    #if os(macOS)
+      if let patch = sections[.patch], order.first == .patch {
+        top = patch.stackFrame(pad, top, content, patch.place(width: content))
+        if !picker.isHidden || order.count > 1 { top += pad }
+        placedPatch = true
+      }
+    #endif
     if !picker.isHidden {
-      let natural = picker.contentSizeThatFits(width: content)
-      let pickerWidth = min(content, natural.width)
-      picker.frame = CGRect(
-        x: rtl ? inset : inset + content - pickerWidth, y: top, width: pickerWidth,
-        height: natural.height)
-      top = picker.frame.maxY + Theme.Spacing.medium
+      let nat = picker.contentSizeThatFits(width: content)
+      let pickW = min(content, nat.width)
+      top = picker.stackFrame(rtl ? pad : pad + content - pickW, top, pickW, nat.height) + pad
     }
-    let sectionGap =
-      picker.selectedIndex == 1 || fields.isEmpty ? Theme.Spacing.medium : Theme.Spacing.small
-    var placedSection = false
-    for key in order where !(placedLeadingPatch && key == .patch) {
-      guard let section = sections[key] else { continue }
-      if placedSection { top += sectionGap }
-      let height = section.place(width: content)
-      section.frame = CGRect(x: inset, y: top, width: content, height: height)
-      top += height
-      placedSection = true
+    let gap = picker.selectedIndex == 1 || fields.isEmpty ? pad : Theme.Spacing.small
+    var placedSec = false
+    for key in order where !(placedPatch && key == .patch) {
+      guard let sec = sections[key] else { continue }
+      if placedSec { top += gap }
+      top = sec.stackFrame(pad, top, content, sec.place(width: content))
+      placedSec = true
     }
-    top += placeAttachments(width: content, inset: inset, top: top, rtl: rtl)
-    idealHeight = ceil(top + inset)
+    if let fileCards, let entry {
+      let size = fileCards.showAttachments(files, rowID: entry.id, width: content, style: textStyle)
+      let cardGap = (!order.isEmpty || !picker.isHidden) ? pad : 0
+      let cardX = rtl ? pad + content - size.width : pad
+      top = fileCards.stackFrame(cardX, top + cardGap, size.width, size.height)
+    }
+    idealHeight = ceil(top + pad)
   }
 }
+#if os(iOS)
+  extension TranscriptToolDetails: UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+      guard let fileCards, interaction.view === fileCards, let menu = fileCards.menu(at: location)
+      else { return nil }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+  }
+#endif
 final class TranscriptToolDetailSection: TranscriptFlippedView {
   nonisolated enum ID: Hashable {
     case part(String, occurrence: Int)
@@ -222,147 +336,105 @@ final class TranscriptToolDetailSection: TranscriptFlippedView {
     static func forEach(_ parts: [DetailSection], row: String, visit: (ID, Self) -> Void) {
       var counts: [String: Int] = [:]
       for part in parts.prefix(DetailSectionsView.defaultLimit) {
-        let index = counts[part.id, default: 0]
-        counts[part.id] = index + 1
-        visit(.part(part.id, occurrence: index), .detail(row: row, part: part))
+        let idx = counts[part.id, default: 0]
+        counts[part.id] = idx + 1
+        visit(.part(part.id, occurrence: idx), .detail(row: row, part: part))
       }
       let more = parts.count - DetailSectionsView.defaultLimit
       if more > 0 { visit(.remainder, .remainder(more)) }
     }
   }
-  fileprivate static func renderRaw(
-    _ entry: ToolEntry, includesInput: Bool, style _: TranscriptToolDetailStyle,
-    visit: ((result: Bool, id: ID), Item) -> Void, missing: () -> Void
-  ) {
-    if includesInput, let call = entry.call, call.activity != nil {
-      Item.forEach(entry.rawInputSections, row: call.id) { visit((false, $0), $1) }
-    }
-    if let result = entry.result, result.activity != nil {
-      Item.forEach(entry.rawResultSections, row: result.id) { visit((true, $0), $1) }
-    } else if entry.call != nil, !entry.isRunning {
-      missing()
-    }
-  }
-  fileprivate let titleLabel = NativeLabel("", secondary: true)
-  fileprivate let value = TranscriptToolDetailValue()
-  fileprivate var copyButton: NativeToolCopyButton?
-  private var copyText: String?
-  private var rightToLeft = false
+  private let (titleLabel, value) = (NativeLabel("", secondary: true), TranscriptToolDetailValue())
+  private var (copyButton, copyText, rightToLeft) = (
+    nil as NativeToolCopyButton?, nil as String?, false
+  )
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([titleLabel, value])
     configureSemanticGroup()
   }
   required init?(coder: NSCoder) { nil }
+  #if os(iOS)
+    func show(_ item: Item, style: TranscriptCollectionTextStyle) {
+      show(item, style: DetailStyle(style: style))
+    }
+  #endif
   func show(_ item: Item, style: TranscriptToolDetailStyle) {
     switch item {
     case .detail(let row, let part):
-      let content: TranscriptToolDetailValue.Content =
+      let content: DetailContent =
         if !part.isCode { .text(part.text) } else if let diff = DiffSummary.parse(part.text) {
           .diff(diff)
         } else { .code(part.text, language: nil, lines: 30) }
+      let copy = part.isCode ? nil : part.text
       show(
-        title: part.title, value: content, copy: part.isCode ? nil : part.text,
-        id: "activity-detail-\(row)-\(part.id)", style: style)
+        title: part.title, value: content, copy: copy, id: "activity-detail-\(row)-\(part.id)",
+        style: style)
     case .remainder(let more):
-      show(
-        title: nil,
-        value: .notice(
-          String(localized: "\(more) more sections are available in the web app."), caption: true),
-        copy: nil, id: nil, style: style)
+      let note = String(localized: "\(more) more sections are available in the web app.")
+      show(title: nil, value: .notice(note, caption: true), copy: nil, id: nil, style: style)
     }
   }
-  fileprivate func showMissingNotice(style: TranscriptToolDetailStyle) {
-    show(
-      title: nil, value: .notice(String(localized: "No output recorded."), caption: true),
-      copy: nil, id: nil, style: style)
-  }
   fileprivate func show(
-    title: String?, value content: TranscriptToolDetailValue.Content, copy: String?, id: String?,
-    style: TranscriptToolDetailStyle
+    title: String?, value content: DetailContent, copy: String?, id: String?, style: DetailStyle
   ) {
-    rightToLeft = style.values.layoutDirection == .rightToLeft
-    titleLabel.isHidden = title == nil
+    (rightToLeft, titleLabel.isHidden) = (style.values.isRightToLeft, title == nil)
     if let title {
-      (titleLabel.value, titleLabel.font) = (
-        title.uppercased(with: style.values.locale), style.values.font(.caption1, weight: .semibold)
-      )
+      let font = style.values.font(.caption1, weight: .semibold)
+      (titleLabel.value, titleLabel.font) = (title.uppercased(with: style.values.locale), font)
       titleLabel.align(rightToLeft ? .right : .left)
     }
     identify(id)
     if let copy, let title {
-      let button = mount(&copyButton) { NativeToolCopyButton(frame: .zero) }
-      button.show(
-        label: String(localized: "Copy \(title)"), enabled: style.values.isEnabled,
-        sourceChanged: copyText != copy
-      ) { copy }
+      let btn = mount(&copyButton) { NativeToolCopyButton(frame: .zero) }
+      let lbl = String(localized: "Copy \(title)")
+      btn.show(label: lbl, enabled: style.values.isEnabled, sourceChanged: copyText != copy) {
+        copy
+      }
       copyText = copy
     } else {
       detachView(&copyButton)
       copyText = nil
     }
     value.show(content, style: style)
-    updateSectionAccessibility()
+    #if os(iOS)
+      let elems: [UIView?] = [titleLabel.isHidden ? nil : titleLabel, copyButton, value]
+      accessibilityElements = elems.compactMap { $0 }
+    #endif
   }
   func place(width: CGFloat) -> CGFloat {
     var top: CGFloat = 0
     if !titleLabel.isHidden {
-      let button = copyButton == nil ? 0 : min(width, Theme.Control.target)
-      let labelWidth = max(1, width - button - (copyButton == nil ? 0 : Theme.Spacing.small))
-      let labelHeight = titleLabel.height(for: labelWidth)
-      let heading = max(button, labelHeight)
-      titleLabel.frame = CGRect(
-        x: rightToLeft ? width - labelWidth : 0, y: (heading - labelHeight) / 2, width: labelWidth,
-        height: labelHeight)
-      copyButton?.frame = CGRect(
-        x: rightToLeft ? 0 : width - button, y: (heading - button) / 2, width: button,
-        height: button)
-      top = heading + Theme.Spacing.extraSmall
+      let btn = copyButton == nil ? 0 : min(width, Theme.Control.target)
+      let lblW = max(1, width - btn - (copyButton == nil ? 0 : Theme.Spacing.small))
+      let lblH = titleLabel.height(for: lblW)
+      let hdrH = max(btn, lblH)
+      titleLabel.placeRTL(0, (hdrH - lblH) / 2, lblW, lblH, in: width, rightToLeft)
+      copyButton?.placeRTL(width - btn, (hdrH - btn) / 2, btn, btn, in: width, rightToLeft)
+      top = hdrH + Theme.Spacing.extraSmall
     }
-    let height = value.place(width: width)
-    value.frame = CGRect(x: 0, y: top, width: width, height: height)
-    return top + height
+    return value.stackFrame(0, top, width, value.place(width: width))
   }
 }
-final class TranscriptToolRawSections: TranscriptFlippedView {
-  private enum Key: Hashable {
-    case part(result: Bool, id: TranscriptToolDetailSection.ID)
-    case missing
-  }
-  private var sections: [Key: TranscriptToolDetailSection] = [:]
-  private var order: [Key] = []
-  func show(_ entry: ToolEntry, includesInput: Bool, style: TranscriptToolDetailStyle) {
-    render(style: style) { visit, missing in
-      TranscriptToolDetailSection.renderRaw(
-        entry, includesInput: includesInput, style: style, visit: visit, missing: missing)
-    }
+final class TranscriptToolRawSections: TranscriptFlippedView, NativeMeasuring {
+  private var (sections, order) = ([:] as [DetailSec.ID: DetailSec], [] as [DetailSec.ID])
+  func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(width: width, height: place(width: width))
   }
   func show(_ parts: [DetailSection], row: String, style: TranscriptToolDetailStyle) {
-    render(style: style) { visit, _ in
-      TranscriptToolDetailSection.Item.forEach(parts, row: row) { visit((false, $0), $1) }
-    }
-  }
-  private func render(
-    style: TranscriptToolDetailStyle,
-    build: (
-      ((result: Bool, id: TranscriptToolDetailSection.ID), TranscriptToolDetailSection.Item) ->
-        Void, () -> Void
-    ) -> Void
-  ) {
-    var next: [Key] = []
-    func section(_ key: Key) -> TranscriptToolDetailSection {
+    var next: [DetailSec.ID] = []
+    DetailSec.Item.forEach(parts, row: row) { key, item in
       next.append(key)
-      if let view = sections[key] { return view }
-      let view = TranscriptToolDetailSection()
-      sections[key] = view
-      addSubview(view)
-      return view
+      let view = sections[key] ?? DetailSec()
+      if sections[key] == nil {
+        sections[key] = view
+        addSubview(view)
+      }
+      view.show(item, style: style)
     }
-    build(
-      { key, item in section(.part(result: key.result, id: key.id)).show(item, style: style) },
-      { section(.missing).showMissingNotice(style: style) })
-    let retained = Set(next)
-    for key in order where !retained.contains(key) {
+    let kept = Set(next)
+    for key in order where !kept.contains(key) {
       sections.removeValue(forKey: key)?.removeFromSuperview()
     }
     order = next
@@ -372,9 +444,7 @@ final class TranscriptToolRawSections: TranscriptFlippedView {
     for key in order {
       guard let view = sections[key] else { continue }
       if top > 0 { top += Theme.Spacing.medium }
-      let height = view.place(width: width)
-      view.frame = CGRect(x: 0, y: top, width: width, height: height)
-      top += height
+      top = view.stackFrame(0, top, width, view.place(width: width))
     }
     return top
   }
@@ -388,38 +458,42 @@ final class TranscriptToolDetailValue: TranscriptFlippedView {
     case grid([ToolField])
     case code(String, language: String?, lines: Int)
   }
-  private var content: Content?
-  private var bodyView: NativeView?
-  private var measuredWidth: CGFloat?
+  private var (bodyView, measuredWidth) = (nil as NativeView?, nil as CGFloat?)
   func show(_ next: Content, style: TranscriptToolDetailStyle) {
     measuredWidth = nil
-    let rtl = style.values.layoutDirection == .rightToLeft
+    let align: NSTextAlignment = style.values.isRightToLeft ? .right : .left
     switch next {
     case .text(let value):
       let view: NativeSelectableText = use { NativeSelectableText() }
-      (view.font, view.textColor, view.alignment) = (
-        style.values.font(.callout), .primaryLabel, rtl ? .right : .left
-      )
-      Self.assignText(value, to: view)
+      let font = style.values.font(.callout)
+      (view.font, view.textColor, view.alignment) = (font, .primaryLabel, align)
+      #if os(macOS)
+        view.text = value
+      #else
+        if view.textView.text != value {
+          let sel = view.textView.selectedRange
+          view.text = value
+          if sel.location != NSNotFound, NSMaxRange(sel) <= value.utf16.count {
+            view.textView.selectedRange = sel
+          }
+        }
+      #endif
     case .notice(let value, let caption):
-      let label: NativeLabel = use { NativeLabel("", secondary: true) }
-      (label.font, label.value) = (style.values.font(caption ? .caption1 : .callout), value)
-      label.align(rtl ? .right : .left)
+      showLabel(value, font: style.values.font(caption ? .caption1 : .callout), alignment: align)
     case .null:
-      let label: NativeLabel = use { NativeLabel("", secondary: true) }
-      (label.font, label.value) = (.monospaced(size: style.values.font(.callout).pointSize), "null")
-      label.align(rtl ? .right : .left)
+      let mono = NativeFont.monospaced(size: style.values.font(.callout).pointSize)
+      showLabel("null", font: mono, alignment: align)
     case .diff(let diff):
-      let panel: NativeToolDiffPanel = use { NativeToolDiffPanel(frame: .zero) }
-      panel.show(DiffView(diff: diff), in: style.values)
-    case .grid(let fields):
-      let grid: TranscriptToolFieldGrid = use { TranscriptToolFieldGrid() }
-      grid.show(fields, style: style)
-    case .code(let source, let language, let lines):
-      let panel: ToolCodePanel = use { ToolCodePanel() }
-      style.showCode(source, language: language, maxLines: lines, in: panel)
+      use { NativeToolDiffPanel(frame: .zero) }.show(DiffView(diff: diff), in: style.values)
+    case .grid(let fields): use { TranscriptToolFieldGrid() }.show(fields, style: style)
+    case .code(let src, let lang, let lines):
+      style.showCode(src, language: lang, maxLines: lines, in: use { ToolCodePanel() })
     }
-    content = next
+  }
+  private func showLabel(_ text: String, font: NativeFont, alignment: NSTextAlignment) {
+    let label: NativeLabel = use { NativeLabel("", secondary: true) }
+    (label.font, label.value) = (font, text)
+    label.align(alignment)
   }
   private func use<View: NativeView>(_ make: () -> View) -> View {
     if let view = bodyView as? View { return view }
@@ -435,27 +509,26 @@ final class TranscriptToolDetailValue: TranscriptFlippedView {
     if measuredWidth == width { return bodyView.frame.height }
     measuredWidth = width
     let height: CGFloat =
-      if let grid = bodyView as? TranscriptToolFieldGrid {
-        grid.place(width: width)
-      } else if let diff = bodyView as? NativeToolDiffPanel {
+      if let diff = bodyView as? NativeToolDiffPanel {
         diff.height(for: width)
       } else if let panel = bodyView as? ToolCodePanel { panel.height(for: width) } else {
         bodyView.contentSizeThatFits(width: width).height
       }
-    bodyView.frame = CGRect(x: 0, y: 0, width: width, height: height)
-    return height
+    return bodyView.stackFrame(0, 0, width, height)
   }
 }
-private final class TranscriptToolFieldGrid: TranscriptFlippedView {
-  fileprivate struct Row {
+private final class TranscriptToolFieldGrid: TranscriptFlippedView, NativeMeasuring {
+  private struct Row {
     let key = NativeLabel("", secondary: true)
     let value = TranscriptToolDetailValue()
   }
-  fileprivate var rows: [String: Row] = [:]
-  private var order: [String] = []
-  private var rightToLeft = false
-  func show(_ fields: [ToolField], style: TranscriptToolDetailStyle) {
-    rightToLeft = style.values.layoutDirection == .rightToLeft
+  private var (rows, order, rightToLeft) = ([:] as [String: Row], [] as [String], false)
+  func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(width: width, height: place(width: width))
+  }
+  func show(_ fields: [ToolField], style: DetailStyle) {
+    rightToLeft = style.values.isRightToLeft
     let next = fields.map(\.key)
     if order != next {
       let keep = Set(next)
@@ -469,85 +542,88 @@ private final class TranscriptToolFieldGrid: TranscriptFlippedView {
     }
     let keyFont = NativeFont.monospaced(size: style.values.font(.caption1).pointSize)
     for field in fields {
-      let row: Row
-      if let existing = rows[field.key] {
-        row = existing
-      } else {
-        row = Row()
+      let row = rows[field.key] ?? Row()
+      if rows[field.key] == nil {
         rows[field.key] = row
         addSubviews([row.key, row.value])
       }
       (row.key.font, row.key.value) = (keyFont, field.key)
       row.key.align(rightToLeft ? .right : .left)
-      let content: TranscriptToolDetailValue.Content =
+      let content: DetailContent =
         switch field.value {
-        case .scalar(let value): .text(value.isEmpty ? "\u{201C}\u{201D}" : value)
+        case .scalar(let val): .text(val.isEmpty ? "\u{201C}\u{201D}" : val)
         case .empty: .null
-        case .fields(let children): .grid(children)
+        case .fields(let kids): .grid(kids)
         case .code(let code): .code(code, language: "json", lines: 12)
         }
       row.value.show(content, style: style)
     }
-    updateGridAccessibility(fields)
+    #if os(iOS)
+      accessibilityElements = fields.flatMap { rows[$0.key].map { [$0.key, $0.value] } ?? [] }
+    #endif
   }
   func place(width: CGFloat) -> CGFloat {
     let gap = Theme.Spacing.medium
     let widest = rows.values.map { $0.key.intrinsicContentSize.width }.max() ?? 0
-    let keys = min(ceil(widest), Self.maxKeyWidth(for: width, gap: gap))
-    let column = max(1, width - keys - gap)
+    #if os(macOS)
+      let maxKey = max(0, (width - gap) / 2)
+    #else
+      let maxKey = floor(max(1, width - gap) * 0.45)
+    #endif
+    let keys = min(ceil(widest), maxKey)
+    let col = max(1, width - keys - gap)
     var top: CGFloat = 0
     for id in order {
       guard let row = rows[id] else { continue }
       if top > 0 { top += 6 }
-      let (keyHeight, valueHeight) = (row.key.height(for: keys), row.value.place(width: column))
-      row.key.frame = CGRect(
-        x: rightToLeft ? width - keys : 0, y: top, width: keys, height: keyHeight)
-      row.value.frame = CGRect(
-        x: rightToLeft ? 0 : keys + gap, y: top, width: column, height: valueHeight)
-      top += max(keyHeight, valueHeight)
+      let (keyH, valH) = (row.key.height(for: keys), row.value.place(width: col))
+      row.key.placeRTL(0, top, keys, keyH, in: width, rightToLeft)
+      row.value.placeRTL(keys + gap, top, col, valH, in: width, rightToLeft)
+      top += max(keyH, valH)
     }
     return top
   }
 }
 final class TranscriptReasoningFold: TranscriptFlippedView {
-  fileprivate let style: TranscriptNativeTextStyle
-  private let showsLeadingRule: Bool
-  private var leadingInset: CGFloat {
-    showsLeadingRule ? min(currentWidth, Theme.Spacing.medium) : 0
-  }
+  private let style: TextStyle
   private var state: TranscriptReasoningState
-  private let rule = NativeRule(.vertical)
-  private let icon = NativeIcon(symbol: "brain", tintColor: .secondaryLabel)
-  private let title = NativeLabel("", secondary: true)
-  private let chevron = NativeIcon(tintColor: .tertiaryLabel)
-  private let live = LoopingLayerHost()
+  private let (icon, title) = (
+    NativeIcon(symbol: "brain", tintColor: .secondaryLabel), NativeLabel("", secondary: true)
+  )
+  private let (chevron, live, detail) = (
+    NativeIcon(tintColor: .tertiaryLabel), LoopingLayerHost(), TranscriptHostedContent()
+  )
+  private let liveBox: SizedContent
+  private let headerRow = NativeStack(
+    .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
+    alignment: .center)
   let toggle = TranscriptOverlayToggle.makeOverlayToggle()
-  fileprivate let liveProse: TranscriptSecondaryProse
-  private var currentWidth: CGFloat = 0
-  private var rtl = false
+  private let liveProse: TranscriptSecondaryProse
+  private var (currentWidth, rtl, detailStreaming) = (CGFloat(0), false, false)
+  private var (detailSource, detailWidth) = (nil as String?, nil as CGFloat?)
   private(set) var height: CGFloat = 0
   var changed: (() -> Void)?
-  fileprivate let detail = TranscriptHostedContent()
-  fileprivate var detailSource: String?
-  fileprivate var detailWidth: CGFloat?
-  fileprivate var detailStreaming = false
   #if os(macOS)
-    fileprivate var prose: MacWorkedProse?
+    private var prose: MacWorkedProse?
   #endif
-  init(
-    style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures,
-    showsLeadingRule: Bool = false
-  ) {
-    (self.showsLeadingRule, self.style, liveProse, state) = (
-      showsLeadingRule, style, TranscriptSecondaryProse(style: style),
+  init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
+    (self.style, liveProse, state) = (
+      style, TranscriptSecondaryProse(style: style),
       TranscriptReasoningState(disclosures: disclosures)
     )
+    let size = LiveIndicator.size
+    liveBox = SizedContent(live, width: size.width, height: size.height)
     super.init(frame: .zero)
     configureAccessibility(role: .group)
-    addSubviews([rule, icon, title, chevron, toggle])
-    title.configureAccessibility(isElement: false)
-    live.configureAccessibility(isElement: false)
-    (rule.isHidden, title.lineBreakMode) = (!showsLeadingRule, .byTruncatingTail)
+    for view in [title, live, liveBox] as [NativeView] {
+      view.configureAccessibility(isElement: false)
+    }
+    (liveBox.isHidden, title.lineBreakMode) = (true, .byTruncatingTail)
+    headerRow.append(icon, fixed: Theme.Control.icon)
+    headerRow.append(title, share: 1)
+    headerRow.append(liveBox)
+    headerRow.append(chevron)
+    addSubviews([headerRow, toggle])
     toggle.setPointerInteractive(true)
     toggle.setPrimaryAction(target: self, action: #selector(disclose))
   }
@@ -565,208 +641,36 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
     state.toggle()
     resized()
   }
-  fileprivate func renderHostedDetail(
-    source: String, streaming: Bool, origin: CGPoint, width: CGFloat
-  ) -> CGFloat {
-    if source != detailSource || detailWidth != width || detailStreaming != streaming {
-      (detailSource, detailWidth, detailStreaming) = (source, width, streaming)
-      detail.show(
-        TranscriptReasoningDetail(
-          source: source, streaming: streaming, environment: style.environment, width: width),
-        in: self
-      ) { [weak self] in self?.resized() }
-    }
-    detail.place(at: origin, width: width)
-    return detail.height
-  }
-  fileprivate func closeHostedDetail() {
+  private func closeHostedDetail() {
     guard detailSource != nil else { return }
     detail.close()
     detailSource = nil
   }
-  fileprivate func resized() {
-    let previous = height
-    render()
-    if previous != height { changed?() }
-  }
-  private func render() {
-    guard let row = state.row, let activity = row.activity, let values = style.environment.values
-    else { return }
-    let source = ReasoningText.text(activity)
-    let enabled = row.isStreaming || source != nil
-    let open = enabled && state.isExpanded
-    let caption = values.font(.caption1)
-    let font = configureHeader(
-      row, activity: activity, values: values, caption: caption, enabled: enabled, open: open)
-    let headerHeight = layoutHeader(
-      font: font, caption: caption, streaming: row.isStreaming, enabled: enabled)
-    let inset = Theme.Spacing.small
-    let bodyX = leadingInset + Theme.Spacing.section
-    let bodyWidth = max(0, currentWidth - bodyX - inset)
-    let origin = rect(bodyX, headerHeight, bodyWidth, 0).origin
-    let bodyHeight = renderDetail(
-      open: open, source: source, streaming: row.isStreaming, origin: origin, width: bodyWidth)
-    height = headerHeight + (open ? bodyHeight + inset : 0)
-    rule.frame = rect(0, 0, min(1, currentWidth), height)
-  }
-  private func rect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat)
-    -> CGRect
-  {
-    CGRect.rtl(leading: leading, top: top, width: width, height: height, in: currentWidth, rtl: rtl)
-  }
-  private func configureHeader(
-    _ row: Row, activity: Activity, values: NativeViewContext, caption: NativeFont, enabled: Bool,
-    open: Bool
-  ) -> NativeFont {
-    let preview = ReasoningText.preview(activity, isStreaming: row.isStreaming)
-    let heading =
-      preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
-    let pointSize = values.font(.callout).pointSize
-    let font = NativeFont.systemFont(ofSize: pointSize, weight: .medium)
-    let text = NSMutableAttributedString(string: "")
-    if preview != nil {
-      text.append(
-        NSAttributedString(
-          string: "Thinking: ",
-          attributes: [.font: NativeFont.systemFont(ofSize: pointSize, weight: .semibold)]))
+  private func renderDetail(
+    open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat
+  ) -> CGFloat {
+    var usedProse = false
+    defer {
+      #if os(macOS)
+        if !usedProse { detachView(&prose) }
+      #endif
     }
-    text.append(NSAttributedString(string: heading, attributes: [.font: font]))
-    (title.attributedText, title.maximumNumberOfLines, title.lineBreakMode) = (
-      text, preview == nil ? 2 : 1, .byTruncatingTail
-    )
-    title.align(rtl ? .right : .left)
-    toggle.isEnabled = enabled && values.isEnabled
-    toggle.setToggleHover(style.palette?.hover)
-    toggle.configureAccessibility(label: text.string, role: enabled ? .button : .staticText)
-    toggle.identify(enabled ? "reasoning-toggle-\(row.id)" : nil)
-    toggle.setAccessibilityValueOptional(
-      enabled ? (open ? String(localized: "Expanded") : String(localized: "Collapsed")) : nil)
-    toggle.setAccessibilityHelpOptional(enabled ? String(localized: "Shows details") : nil)
-    identify("reasoning-\(row.id)")
-    if row.isStreaming {
-      if live.parentView == nil { insert(live, below: toggle) }
-      live.configure(
-        shape: LiveIndicator.shape, motion: LiveIndicator.motion,
-        colors: LoopingColors(.secondary, for: LiveIndicator.shape, in: values),
-        isAnimating: !values.accessibilityReduceMotion && values.appearsActive
-          && values.windowIsActive)
-    } else {
-      live.removeFromSuperview()
+    guard open else {
+      liveProse.close()
+      closeHostedDetail()
+      return 0
     }
-    chevron.isHidden = !enabled
-    chevron.showSymbol(
-      TranscriptChevron.symbol(expanded: open, rtl: rtl), pointSize: caption.pointSize,
-      weight: .semibold)
-    return font
-  }
-  private func layoutHeader(font: NativeFont, caption: NativeFont, streaming: Bool, enabled: Bool)
-    -> CGFloat
-  {
-    let inset = Theme.Spacing.small
-    let leading = leadingInset
-    let iconWidth = Theme.Control.icon
-    let textX = leading + 2 * inset + iconWidth
-    let indicatorWidth = streaming ? LiveIndicator.size.width + inset : 0
-    let chevronSpan = ceil(caption.lineHeight)
-    let chevronWidth = enabled ? chevronSpan + inset : 0
-    let textWidth = max(0, currentWidth - textX - indicatorWidth - chevronWidth - 2 * inset)
-    let textHeight = title.height(for: textWidth)
-    let headerHeight = max(iconWidth, textHeight) + 2 * inset
-    icon.frame = rect(
-      leading + inset, inset, iconWidth, min(font.lineHeight, headerHeight - 2 * inset))
-    title.frame = rect(textX, inset, textWidth, textHeight)
-    let center = inset + font.lineHeight / 2
-    live.frame = rect(
-      currentWidth - inset - chevronWidth - LiveIndicator.size.width,
-      center - LiveIndicator.size.height / 2, LiveIndicator.size.width, LiveIndicator.size.height)
-    chevron.frame = rect(
-      currentWidth - inset - chevronSpan, center - chevronSpan / 2, chevronSpan, chevronSpan)
-    toggle.frame = rect(leading, 0, max(0, currentWidth - leading), headerHeight)
-    return headerHeight
-  }
-}
-#if os(macOS)
-  extension TranscriptToolDetailStyle {
-    func showCode(_ code: String, language: String?, maxLines: Int, in panel: ToolCodePanel) {
-      let block = MacCodeBlock(
-        code: code, language: language, maxLines: maxLines, wraps: wrap,
-        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
-      panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
-    }
-    func label(_ label: NSTextField, _ title: String, font: NSFont?, secondary: Bool) {
-      if label.stringValue != title { label.stringValue = title }
-      (label.alignment, label.font, label.textColor) = (
-        values.layoutDirection == .rightToLeft ? .right : .left, font ?? values.font(.callout),
-        secondary ? .secondaryLabelColor : .labelColor
-      )
-    }
-  }
-  extension TranscriptToolDetails {
-    fileprivate func configurePicker() { picker.controlSize = .small }
-    fileprivate func syncAttachments(for next: ToolEntry) {
-      attachments = next.attachments.isEmpty ? nil : .attachments(next.attachments)
-    }
-    fileprivate func updateAccessibilityOrder() {}
-    fileprivate func placeLeadingPatch(inset: CGFloat, content: CGFloat, top: inout CGFloat) -> Bool
+    #if os(macOS)
+      let liveText = streaming && width >= MessageTextContentView.minimumWidth ? source : nil
+    #else
+      let liveText = source
+    #endif
+    if let span = liveProse.show(liveText, streaming: streaming, in: self, at: origin, width: width)
     {
-      guard let patch = sections[.patch], order.first == .patch else { return false }
-      let height = patch.place(width: content)
-      patch.frame = CGRect(x: inset, y: top, width: content, height: height)
-      top += height + (!picker.isHidden || order.count > 1 ? Theme.Spacing.medium : 0)
-      return true
+      closeHostedDetail()
+      return span
     }
-    fileprivate func placeAttachments(width: CGFloat, inset: CGFloat, top: CGFloat, rtl _: Bool)
-      -> CGFloat
-    {
-      guard let attachments, let entry else {
-        fileCards?.removeFromSuperview()
-        fileCards = nil
-        return 0
-      }
-      let renderer = TranscriptTableAccessoryRenderer(attachments, style: textStyle, width: width)
-      let cards = renderer.surface(keeping: fileCards, in: self, style: textStyle) { [weak self] in
-        guard let self else { return }
-        let previous = idealHeight
-        place(width: lastWidth)
-        if idealHeight != previous { sizeChanged?() }
-      }
-      fileCards = cards
-      cards.show(attachments, rowID: entry.id, width: width)
-      let gap = top > Theme.Spacing.tiny ? Theme.Spacing.medium : 0
-      cards.frame = CGRect(origin: CGPoint(x: inset, y: top + gap), size: cards.idealSize)
-      return gap + cards.idealSize.height
-    }
-  }
-  extension TranscriptToolDetailSection { fileprivate func updateSectionAccessibility() {} }
-  extension TranscriptToolDetailValue {
-    fileprivate static func assignText(_ value: String, to view: NativeSelectableText) {
-      view.text = value
-    }
-  }
-  extension TranscriptToolFieldGrid {
-    fileprivate func updateGridAccessibility(_ fields: [ToolField]) {}
-    fileprivate static func maxKeyWidth(for width: CGFloat, gap: CGFloat) -> CGFloat {
-      max(0, (width - gap) / 2)
-    }
-  }
-  extension TranscriptReasoningFold {
-    fileprivate func renderDetail(
-      open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat
-    ) -> CGFloat {
-      guard open else {
-        liveProse.close()
-        closeHostedDetail()
-        detachView(&prose)
-        return 0
-      }
-      let live = streaming && width >= MessageTextContentView.minimumWidth
-      if let measured = liveProse.show(
-        live ? source : nil, streaming: true, in: self, at: origin, width: width)
-      {
-        closeHostedDetail()
-        detachView(&prose)
-        return measured
-      }
+    #if os(macOS)
       if !streaming, let source, let palette = style.palette, style.isEnabled,
         style.environment.values?.markdownOutputRendering == .rich,
         width >= MessageTextContentView.minimumWidth
@@ -777,128 +681,86 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
           if let prose { addSubview(prose) }
         }
         if let prose {
+          usedProse = true
           closeHostedDetail()
-          let height = prose.place(width: width, top: origin.y)
+          let span = prose.place(width: width, top: origin.y)
           prose.frame.origin = origin
-          return height
+          return span
         }
       }
-      detachView(&prose)
-      return renderHostedDetail(
-        source: source ?? "", streaming: streaming, origin: origin, width: width)
-    }
-  }
-#else
-  extension TranscriptToolDetailStyle {
-    func showCode(_ code: String, language: String?, maxLines: Int, in panel: ToolCodePanel) {
-      panel.applyLayoutDirection(values.layoutDirection == .rightToLeft)
-      panel.setInteractionEnabled(values.isEnabled)
-      panel.show(
-        MobileBoundedCodeBlock(
-          code: code, language: language, maxLines: maxLines, wraps: wrap,
-          isOpen: values.markdownBlockIsOpen, codeFont: text.code), style: text)
-    }
-  }
-  extension TranscriptNativeTextStyle {
-    func showCode(
-      _ source: String, language: String?, maxLines: Int, in panel: MobileBoundedCodeBlock.Panel
-    ) {
-      TranscriptToolDetailStyle(style: self).showCode(
-        source, language: language, maxLines: maxLines, in: panel)
-    }
-  }
-  extension TranscriptToolDetails: UIContextMenuInteractionDelegate {
-    fileprivate func configurePicker() {}
-    fileprivate func syncAttachments(for next: ToolEntry) {
-      guard entry != next, files != next.attachments else { return }
-      files = next.attachments
-      if files.isEmpty {
-        fileCards?.retire()
-        detachView(&fileCards)
-      } else {
-        _ = mount(&fileCards) {
-          let cards = TranscriptFileCards()
-          cards.sizeChanged = { [weak self] in
-            guard let self else { return }
-            place(width: lastWidth)
-            sizeChanged?()
-          }
-          cards.addInteraction(UIContextMenuInteraction(delegate: self))
-          return cards
-        }
-      }
-    }
-    fileprivate func updateAccessibilityOrder() {
-      accessibilityElements =
-        (picker.isHidden ? [] : [picker as UIView]) + order.compactMap { sections[$0] }
-        + [fileCards].compactMap { $0 }
-    }
-    fileprivate func placeLeadingPatch(inset _: CGFloat, content _: CGFloat, top _: inout CGFloat)
-      -> Bool
-    { false }
-    fileprivate func placeAttachments(width: CGFloat, inset: CGFloat, top: CGFloat, rtl: Bool)
-      -> CGFloat
-    {
-      guard let fileCards else { return 0 }
-      let gap = (!order.isEmpty || !picker.isHidden) ? Theme.Spacing.medium : 0
-      let size = fileCards.show(files, width: width, style: textStyle)
-      fileCards.frame = CGRect(
-        origin: CGPoint(x: rtl ? inset + width - size.width : inset, y: top + gap), size: size)
-      return gap + size.height
-    }
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      guard let fileCards, interaction.view === fileCards, let menu = fileCards.menu(at: location)
-      else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
-    }
-  }
-  extension TranscriptToolDetailSection {
-    func show(_ item: Item, style: TranscriptCollectionTextStyle) {
-      show(item, style: TranscriptToolDetailStyle(style: style))
-    }
-    fileprivate func updateSectionAccessibility() {
-      accessibilityElements = [titleLabel.isHidden ? nil : titleLabel, copyButton, value].compactMap
-      { $0 }
-    }
-  }
-  extension TranscriptToolDetailValue {
-    fileprivate static func assignText(_ value: String, to view: NativeSelectableText) {
-      guard view.textView.text != value else { return }
-      let selection = view.textView.selectedRange
-      view.text = value
-      if selection.location != NSNotFound, NSMaxRange(selection) <= value.utf16.count {
-        view.textView.selectedRange = selection
-      }
-    }
-  }
-  extension TranscriptToolFieldGrid {
-    fileprivate func updateGridAccessibility(_ fields: [ToolField]) {
-      accessibilityElements = fields.flatMap { field -> [UIView] in
-        rows[field.key].map { [$0.key, $0.value] } ?? []
-      }
-    }
-    fileprivate static func maxKeyWidth(for width: CGFloat, gap: CGFloat) -> CGFloat {
-      floor(max(1, width - gap) * 0.45)
-    }
-  }
-  extension TranscriptReasoningFold {
-    fileprivate func renderDetail(
-      open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat
-    ) -> CGFloat {
-      if let measured = liveProse.show(
-        open ? source : nil, streaming: streaming, in: self, at: origin, width: width)
-      {
+      let hostedSrc = source ?? ""
+    #else
+      guard let hostedSrc = source else {
         closeHostedDetail()
-        return measured
+        return 0
       }
-      if open, let source {
-        return renderHostedDetail(
-          source: source, streaming: streaming, origin: origin, width: width)
-      }
-      closeHostedDetail()
-      return 0
+    #endif
+    if hostedSrc != detailSource || detailWidth != width || detailStreaming != streaming {
+      (detailSource, detailWidth, detailStreaming) = (hostedSrc, width, streaming)
+      let root = TranscriptReasoningDetail(
+        source: hostedSrc, streaming: streaming, environment: style.environment, width: width)
+      detail.show(root, in: self) { [weak self] in self?.resized() }
     }
+    detail.place(at: origin, width: width)
+    return detail.height
   }
-#endif
+  private func resized() {
+    let prev = height
+    render()
+    if prev != height { changed?() }
+  }
+  private func render() {
+    guard let row = state.row, let act = row.activity, let ctx = style.environment.values else {
+      return
+    }
+    let source = ReasoningText.text(act)
+    let enabled = row.isStreaming || source != nil
+    let open = enabled && state.isExpanded
+    let (caption, ptSz) = (ctx.font(.caption1), ctx.font(.callout).pointSize)
+    let preview = ReasoningText.preview(act, isStreaming: row.isStreaming)
+    let heading =
+      preview ?? ReasoningRowView.title(isStreaming: row.isStreaming, duration: state.duration)
+    let text = NSMutableAttributedString()
+    if preview != nil {
+      text.append(styledText("Thinking: ", font: .systemFont(ofSize: ptSz, weight: .semibold)))
+    }
+    text.append(styledText(heading, font: .systemFont(ofSize: ptSz, weight: .medium)))
+    (title.attributedText, title.maximumNumberOfLines, title.lineBreakMode) = (
+      text, preview == nil ? 2 : 1, .byTruncatingTail
+    )
+    title.align(rtl ? .right : .left)
+    (toggle.isEnabled, chevron.isHidden, liveBox.isHidden) = (
+      enabled && ctx.isEnabled, !enabled, !row.isStreaming
+    )
+    toggle.setToggleHover(style.palette?.hover)
+    let togRole: NativeAccessibilityRole = enabled ? .button : .staticText
+    toggle.configureAccessibility(label: text.string, role: togRole)
+    toggle.identify(enabled ? "reasoning-toggle-\(row.id)" : nil)
+    toggle.setAccessibilityValueOptional(
+      enabled ? ctx.localized(open ? "Expanded" : "Collapsed") : nil)
+    toggle.setAccessibilityHelpOptional(enabled ? String(localized: "Shows details") : nil)
+    identify("reasoning-\(row.id)")
+    if row.isStreaming {
+      let colors = LoopingColors(.secondary, for: LiveIndicator.shape, in: ctx)
+      live.configure(
+        shape: LiveIndicator.shape, motion: LiveIndicator.motion, colors: colors,
+        isAnimating: ctx.isLiveAnimating)
+    }
+    let sym = TranscriptChevron.symbol(expanded: open, rtl: rtl)
+    chevron.showSymbol(sym, pointSize: caption.pointSize, weight: .semibold)
+    let pad = Theme.Spacing.small
+    headerRow.applyLayoutDirection(ctx.layoutDirection)
+    let fitH = headerRow.preferredSize(in: .init(width: currentWidth)).height
+    let hdrH = ceil(max(Theme.Control.icon + 2 * pad, fitH))
+    headerRow.frame = CGRect(x: 0, y: 0, width: currentWidth, height: hdrH)
+    headerRow.layoutNow()
+    toggle.frame = headerRow.frame
+    let (bodyX, bodyW) = (Theme.Spacing.section, max(0, currentWidth - Theme.Spacing.section - pad))
+    let origin = CGRect.rtl(
+      leading: bodyX, top: hdrH, width: bodyW, height: 0, in: currentWidth, rtl: rtl
+    ).origin
+    let bodyH = renderDetail(
+      open: open, source: source, streaming: row.isStreaming, origin: origin, width: bodyW)
+    height = hdrH + (open ? bodyH + pad : 0)
+  }
+}

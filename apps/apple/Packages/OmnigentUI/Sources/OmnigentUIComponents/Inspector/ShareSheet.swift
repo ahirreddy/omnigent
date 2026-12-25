@@ -29,7 +29,7 @@ public struct ShareSheet {
   }
 }
 final class InspectorFormSheet: NativeLayoutView {
-  let fields = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+  let fields = NativeStack(spacing: Space.medium, insets: .large)
   let actions = NativeSlot()
   private let heading = NativeSlot()
   override init(frame: CGRect) {
@@ -42,74 +42,63 @@ final class InspectorFormSheet: NativeLayoutView {
   }
   func title(_ name: String, in ctx: NativeViewContext) {
     heading.content = vCol(
-      0, insets: .init(top: Theme.Spacing.large, leading: Theme.Spacing.large),
-      [ctx.formHeading(name)])
+      0, insets: .init(top: Space.large, leading: Space.large), [ctx.formHeading(name)])
     attachmentDidChange = { [weak self] _ in
       guard let self else { return }
-      heading.isHidden = hostTitle == name
+      #if os(macOS)
+        heading.isHidden = (unsafe window?.title) == name
+      #else
+        heading.isHidden = containingController?.title == name
+      #endif
       invalidateMeasurement()
     }
     if contentIsAttached { attachmentDidChange?(true) }
   }
-  static func strip() -> NativeStack {
-    hRow(
-      Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium),
-      alignment: .center, [])
-  }
+  static func strip() -> NativeStack { hRow(Space.small, insets: .sheetBar) }
   static func action(
     _ label: String, id: String, primary: Bool = false, cancel: Bool = false,
     in ctx: NativeViewContext, perform: @escaping @MainActor () -> Void
   ) -> ContentAction {
     let button = ContentAction(label, in: ctx, action: perform).named(id)
-    styleAction(button, primary: primary, cancel: cancel, in: ctx)
-    return button
-  }
-  #if os(macOS)
-    private var hostTitle: String? { unsafe window?.title }
-    private static func styleAction(
-      _ button: ContentAction, primary: Bool, cancel: Bool, in ctx: NativeViewContext
-    ) {
+    #if os(macOS)
       (button.isBordered, button.bezelStyle) = (true, .push)
       if primary { button.keyEquivalent = "\r" }
       if cancel { button.keyEquivalent = "\u{1b}" }
-    }
-    static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
+    #else
+      if primary {
+        button.configuration?.background.backgroundColor = ctx.controlAccent
+        button.configuration?.baseForegroundColor = .white
+      }
+    #endif
+    return button
+  }
+  static func alert(
+    _ text: String, symbol: String = "exclamationmark.triangle.fill", color: ThemeColor,
+    in ctx: NativeViewContext
+  ) -> NativeView { contentCaption(text, symbol: symbol, in: ctx, color: ctx.tint(color)) }
+  static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
+    #if os(macOS)
       let row = strip()
       row.appendSpace()
       if busy { row.append(inspectorSpinner(compact: true)) }
       row.append(cancel)
       row.append(primary)
       return row
-    }
-  #else
-    private var hostTitle: String? { containingController?.title }
-    private static func styleAction(
-      _ button: ContentAction, primary: Bool, cancel: Bool, in ctx: NativeViewContext
-    ) {
-      guard primary else { return }
-      button.configuration?.background.backgroundColor = ctx.controlAccent
-      button.configuration?.baseForegroundColor = .white
-    }
-    static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
+    #else
       primary.configuration?.showsActivityIndicator = busy
-      let stack = vCol(
-        Theme.Spacing.small,
-        insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium), [])
+      let stack = vCol(Space.small, insets: .sheetBar)
       stack.append(primary, fixed: 44)
       stack.append(cancel, fixed: 44)
       return stack
-    }
-  #endif
+    #endif
+  }
 }
 private final class ShareSheetContent: NativeLayoutView {
-  private let sheet = InspectorFormSheet()
-  private let (managed, access, mobile) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let (people, error, grant, add) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot())
-  private let (principal, role, copied) = (
-    NativeValue<String>.local(""), NativeValue<ShareGrant.Role>.local(.read),
-    NativeValue<Bool>.local(false)
-  )
+  private let (sheet, managed, access) = (InspectorFormSheet(), NativeSlot(), NativeSlot())
+  private let (mobile, people, error) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private let (grant, add) = (NativeSlot(), NativeSlot())
+  private let (principal, copied) = (NativeValue<String>.local(""), NativeValue<Bool>.local(false))
+  private let role = NativeValue<ShareGrant.Role>.local(.read)
   private let field: ContentField
   private var copyTask: Task<Void, Never>?
   init(in ctx: NativeViewContext) {
@@ -120,10 +109,9 @@ private final class ShareSheetContent: NativeLayoutView {
     field.field.configureAccessibility(id: "share-add-principal", label: "Add people")
     field.setVerbatim()
     field.setEmailInput()
-    let entry = NativeStack.spread(field, [grant, add])
-    sheet.fields.setViews([
-      managed, access, mobile, ctx.formSection("People", views: [people, entry]), error,
-    ])
+    let peopleSection = ctx.formSection(
+      "People", views: [people, NativeStack.spread(field, [grant, add])])
+    sheet.fields.setViews([managed, access, mobile, peopleSection, error])
     addSubview(sheet)
   }
   isolated deinit { copyTask?.cancel() }
@@ -132,9 +120,8 @@ private final class ShareSheetContent: NativeLayoutView {
     managed.display(state.managedBy.map { managedNotice($0, input: input, in: ctx) })
     access.content = sharing(input, in: ctx)
     if let session = state.mobileLink {
-      mobile.reuse(
-        { ShareMobileContent() },
-        { $0.show(session: session, state: state, actions: input.actions, in: ctx) })
+      mobile.reuse(ShareMobileContent.init).show(
+        session: session, state: state, actions: input.actions, in: ctx)
       mobile.isHidden = false
     } else {
       mobile.display(nil)
@@ -144,11 +131,11 @@ private final class ShareSheetContent: NativeLayoutView {
     entry(input, in: ctx)
     error.display(
       state.errorMessage.map { text in
-        let color = Theme.failure.resolve(in: ctx)
+        let color = ctx.tint(Theme.failure)
         return ctx.formSection(views: [
           NativeStack.iconRow(
             contentIcon("exclamationmark.triangle.fill", color: color),
-            reviewText(text, font: ctx.font(.body), color: color), spacing: Theme.Spacing.small)
+            reviewText(text, font: ctx.font(.body), color: color), spacing: Space.small)
         ])
       })
     sheet.actions.content = footer(input, in: ctx)
@@ -158,19 +145,19 @@ private final class ShareSheetContent: NativeLayoutView {
   {
     let text =
       "Shares added or removed here are replaced with the automation’s list on each run of “\(automation)” and whenever its sharing changes. General access isn’t affected."
-    let notice = ctx.formSection(views: [
-      contentCaption(
-        "Sharing is managed by an automation", symbol: "exclamationmark.triangle.fill", in: ctx,
-        color: Theme.warning.resolve(in: ctx)), ctx.muted(text, style: .callout),
-    ])
-    if let open = input.actions.openManagingAutomation {
-      notice.append(
-        ContentAction("Open “\(automation)”", in: ctx) {
-          input.done()
-          open()
-        }.named("share-managed-open"))
+    let openBtn = input.actions.openManagingAutomation.map { open in
+      ContentAction("Open “\(automation)”", in: ctx) {
+        input.done()
+        open()
+      }.named("share-managed-open")
     }
-    return notice.named("share-managed-by-automation")
+    return ctx.formSection(
+      views: [
+        InspectorFormSheet.alert(
+          "Sharing is managed by an automation", color: Theme.warning, in: ctx),
+        ctx.muted(text, style: .callout), openBtn,
+      ].compactMap(\.self)
+    ).named("share-managed-by-automation")
   }
   private func sharing(_ input: ShareSheet, in ctx: NativeViewContext) -> NativeView {
     let state = input.state
@@ -180,36 +167,35 @@ private final class ShareSheetContent: NativeLayoutView {
         "This server allows read-only sharing — invite others to view this session.",
         "Please be careful when sharing. Read access will allow for reading of all session outputs.",
       ] : ["Invite others to view or collaborate on this session."]
-    let section = ctx.formSection(views: intro.map { ctx.muted($0, style: .body) })
-    if let blocked = state.blockedReason {
-      section.append(
-        contentCaption(
-          blocked, symbol: "exclamationmark.triangle", in: ctx,
-          color: Theme.warning.resolve(in: ctx)
-        ).named("share-blocked"))
+    let blocked = state.blockedReason.map {
+      InspectorFormSheet.alert(
+        $0, symbol: "exclamationmark.triangle", color: Theme.warning, in: ctx
+      )
+      .named("share-blocked")
     }
     let canEdit =
       ctx.isEnabled && input.actions.setGeneralAccess != nil && state.generalAccessOptions.count > 1
-    section.append(
-      ctx.setting(\.isEnabled, canEdit).formChoice(
-        "General access",
-        selection: NativeValue({ state.generalAccess }, { input.actions.setGeneralAccess?($0) }),
-        options: state.generalAccessOptions.map { ($0, $0) }, identifier: "share-general-access"))
-    if let set = input.actions.setWorkspaceFiles {
-      let toggle = ContentToggle(
-        "Workspace files", isOn: NativeValue({ state.workspaceFiles }, set),
-        identifier: "share-workspace-files", in: ctx)
-      section.append(
-        vCol(
-          Theme.Spacing.tiny,
-          [toggle, ctx.formDetail("Let people with view access browse this session's files")]))
+    let accessChoice = ctx.setting(\.isEnabled, canEdit).formChoice(
+      "General access",
+      selection: NativeValue({ state.generalAccess }, { input.actions.setGeneralAccess?($0) }),
+      options: state.generalAccessOptions.map { ($0, $0) }, identifier: "share-general-access")
+    let files = input.actions.setWorkspaceFiles.map { set in
+      vCol(
+        Space.tiny,
+        [
+          ContentToggle(
+            "Workspace files", isOn: NativeValue({ state.workspaceFiles }, set),
+            identifier: "share-workspace-files", in: ctx),
+          ctx.formDetail("Let people with view access browse this session's files"),
+        ])
     }
-    return section
+    return ctx.formSection(
+      views: intro.map { ctx.muted($0, style: .body) }
+        + [blocked, accessChoice, files].compactMap(\.self))
   }
   private func grants(_ input: ShareSheet, in ctx: NativeViewContext) -> NativeView {
     guard !input.state.grants.isEmpty else { return ctx.muted("No grants yet.", style: .body) }
     return vCol(
-      Theme.Spacing.small,
       input.state.grants.map { person in
         let id = "share-role-\(person.id)"
         let roleControl: NativeView
@@ -230,7 +216,7 @@ private final class ShareSheetContent: NativeLayoutView {
         return NativeStack.iconRow(
           AuthorAvatar(name: person.principal).makeView(in: ctx),
           contentLabel(person.principal, font: ctx.font(.body)), trailing: [roleControl, remove],
-          spacing: Theme.Spacing.small, alignment: .center)
+          spacing: Space.small, alignment: .center)
       })
   }
   private func roleMenu(
@@ -261,7 +247,7 @@ private final class ShareSheetContent: NativeLayoutView {
     grant.content = ObservedContent { [weak self] in
       guard let self else { return nil }
       let role = self.role
-      let menu = self.roleMenu(role.value, roles: input.state.roles, in: ctx) { role.value = $0 }
+      let menu = roleMenu(role.value, roles: input.state.roles, in: ctx) { role.value = $0 }
       menu.isEnabled = enabled
       return menu.named("share-add-role")
     }
@@ -277,9 +263,9 @@ private final class ShareSheetContent: NativeLayoutView {
       row.append(
         ObservedContent { [weak self] in
           guard let self else { return nil }
-          return ContentAction(self.copied.value ? "Copied!" : "Copy link", symbol: "link", in: ctx)
-          { [weak self] in self?.copy(link, duration: input.copiedDuration) }.named(
-            "share-copy-link")
+          return ContentAction(copied.value ? "Copied!" : "Copy link", symbol: "link", in: ctx) {
+            [weak self] in self?.copy(link, duration: input.copiedDuration)
+          }.named("share-copy-link")
         })
       let share = ContentAction("Share…", symbol: "square.and.arrow.up", in: ctx) {}
       share.invoke = { [weak share] in share?.shareContent(link.absoluteString) }
@@ -348,33 +334,32 @@ private final class ShareMobileContent: NativeSlot {
   }
   private func refresh() {
     guard let session, let state, let actions else { return }
-    let section = ctx.formSection(views: [
+    var rows: [NativeView] = [
       ContentAction("Open in mobile app", symbol: "qrcode", in: ctx) { [weak self] in
         self?.stopRequest()
         self?.present(Code(link: session))
       }.named("share-mobile")
-    ])
+    ]
     if let file = current {
       let button = ContentAction("Open file in mobile app", symbol: "qrcode.viewfinder", in: ctx) {
         [weak self] in self?.request(file)
       }
       button.isEnabled =
         ctx.isEnabled && actions.prepareMobileFile != nil && pending == nil && !state.isSaving
-      section.append(button.named("share-mobile-file"))
-      section.append(ctx.formDetail(file.path ?? ""))
+      rows += [button.named("share-mobile-file"), ctx.formDetail(file.path ?? "")]
       if !state.workspaceFiles, actions.prepareMobileFile != nil {
-        section.append(
+        rows.append(
           ctx.formDetail(
             "Opening this file link turns on workspace browsing for people with session access."))
       }
       if failed, state.errorMessage == nil {
-        section.append(
+        rows.append(
           contentLabel(
             "Workspace file access could not be confirmed. Try opening the file link again.",
-            font: ctx.font(.body), color: Theme.failure.resolve(in: ctx)))
+            font: ctx.font(.body), color: ctx.tint(Theme.failure)))
       }
     }
-    content = section
+    content = ctx.formSection(views: rows)
   }
   private func stopRequest() {
     pending?.cancel()
@@ -393,19 +378,18 @@ private final class ShareMobileContent: NativeSlot {
     refresh()
   }
   private func present(_ code: Code) {
-    let anchor = ctx.setting(\.presentationAnchor, self)
-    sheet = anchor.presentSheet(
+    sheet = ctx.setting(\.presentationAnchor, self).presentSheet(
       "Open in mobile app", size: CGSize(width: 360, height: 390), showsDone: false,
       onDismiss: { [weak self] in
         guard let self else { return }
-        (self.shown, self.sheet) = (nil, nil)
-        self.refresh()
+        (shown, sheet) = (nil, nil)
+        refresh()
       },
       content: { sheet in
         let tile = QRCodeTile(
           text: code.link.absoluteString, label: "QR code to open \(code.path ?? "this session")")
         let body = vCol(
-          Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center,
+          Space.medium, insets: .large, alignment: .center,
           [
             contentLabel(
               "Scan with your phone’s camera to open this \(code.path == nil ? "session" : "file") in Omnigent.",
@@ -440,21 +424,18 @@ public struct ForkSheet {
 }
 private final class ForkSheetContent: NativeLayoutView {
   private static let sandboxTag = "\u{0}sandbox:"
-  private var state: ForkViewState
-  private var actions: ForkActions
-  private var ctx: NativeViewContext
+  private var (state, actions, ctx): (ForkViewState, ForkActions, NativeViewContext)
   @NativeValue private var choices: ForkChoices
   private let (expanded, sheet) = (NativeValue<Bool>.local(false), InspectorFormSheet())
-  private let (setup, host, agent, running) = (
-    NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot()
-  )
+  private let (setup, host, agent) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private let running = NativeSlot()
   private let (primaryDirectory, advancedDirectory) = (NativeSlot(), NativeSlot())
-  private let (recoveryBranch, advancedBranch) = (NativeSlot(), NativeSlot())
-  private let (profile, repositories, directory) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private let (recoveryBranch, advancedBranch, profile) = (NativeSlot(), NativeSlot(), NativeSlot())
+  private let (repositories, directory) = (NativeSlot(), NativeSlot())
   private let (recent, browse) = (NativeSlot(), NativeSlot())
   private let (field, titleField, branchField): (ContentField, ContentField, ContentField)
-  private let branchRow: NativeStack
   private let (selection, validation) = (NativeObservation(), NativeObservation())
+  private let branchRow: NativeStack
   private var (reported, browser): (ForkSelection?, NativeSheet?) = (nil, nil)
   private var checking = false
   init(_ input: ForkSheet, in ctx: NativeViewContext) {
@@ -464,14 +445,11 @@ private final class ForkSheetContent: NativeLayoutView {
     field = ContentField("Directory", text: binding.directory, in: ctx)
     titleField = ContentField(state.namePlaceholder, text: binding.title, in: ctx)
     branchField = ContentField("feature/my-branch", text: binding.branch, in: ctx)
-    branchRow = vCol(
-      Theme.Spacing.small,
-      [
-        ctx.stackedField("Git worktree (optional)", branchField),
-        ctx.formDetail(
-          "Enter a new branch name for a separate worktree. Leave blank to use the directory directly."
-        ),
-      ])
+    let branchHint =
+      "Enter a new branch name for a separate worktree. Leave blank to use the directory directly."
+    branchRow = vCol([
+      ctx.stackedField("Git worktree (optional)", branchField), ctx.formDetail(branchHint),
+    ])
     super.init(frame: .zero)
     identify("fork-sheet")
     let mono = NativeFont.monospaced(size: ctx.font(.body).pointSize)
@@ -485,7 +463,7 @@ private final class ForkSheetContent: NativeLayoutView {
     titleField.field.configureAccessibility(id: "fork-title", label: "Name")
     directory.content = ctx.stackedField("Directory", NativeStack.spread(field, [recent, browse]))
     let advancedEntry = vCol(
-      Theme.Spacing.medium,
+      Space.medium,
       [ctx.stackedField("Name (optional)", titleField), advancedDirectory, advancedBranch])
     let advanced = contentDisclosure(
       "Advanced settings", identifier: "fork-advanced", expanded: expanded, in: ctx
@@ -498,32 +476,28 @@ private final class ForkSheetContent: NativeLayoutView {
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if attached {
-        self.reportSelection()
+        reportSelection()
       } else {
-        self.reported = nil
-        self.actions.disappeared?()
+        reported = nil
+        actions.disappeared?()
       }
     }
     show(input, in: ctx)
     selection.bind(
-      { ChoiceSelection(binding.value) },
+      { ChoiceKey(binding.value) },
       update: { [weak self] _ in
         self?.reportSelection()
         self?.refresh()
       })
   }
-  private struct ChoiceSelection: Equatable {
+  private struct ChoiceKey: Equatable {
     let destination: ForkSelection
-    let model: String?
-    let approvalMode: String?
+    let (model, approvalMode): (String?, String?)
     init(_ choices: ForkChoices) {
       (destination, model, approvalMode) = (choices.selection, choices.model, choices.approvalMode)
     }
   }
-  private struct ValidationMessage: Equatable {
-    let blocker: String?
-    let error: String?
-  }
+  private struct FeedbackKey: Equatable { let (blocker, error): (String?, String?) }
   func show(_ input: ForkSheet, in ctx: NativeViewContext) {
     let changed = state.id != input.state.id
     let waiting =
@@ -569,19 +543,26 @@ private final class ForkSheetContent: NativeLayoutView {
     other.display(nil)
     (active.content, active.isHidden) = (view, hidden)
   }
+  private func stackedChoice(
+    _ title: String, id: String, options: [(String, String)],
+    get: @escaping @MainActor () -> String, set: @escaping @MainActor (String) -> Void,
+    enabled: @escaping @MainActor (String) -> Bool = { _ in true }, in ctx: NativeViewContext
+  ) -> NativeView {
+    ctx.formChoice(
+      title, selection: NativeValue(get, set), options: options, identifier: id, stacked: true,
+      enabled: enabled)
+  }
   private func refresh() {
     var enabled = ctx.setting(\.presentationAnchor, self)
     enabled.isEnabled = ctx.isEnabled && !state.isForking && !state.isLoadingCatalog
-    let recovery = state.kind == .anotherDirectory
+    let (recovery, binding) = (state.kind == .anotherDirectory, $choices)
+    let recoveryMsg =
+      "Choose an existing directory for the copy. Files from the missing workspace won’t be restored."
     setup.display(
-      recovery
-        ? enabled.formDetail(
-          "Choose an existing directory for the copy. Files from the missing workspace won’t be restored."
-        ).named("fork-another-directory-description") : nil)
-    let binding = $choices
-    agent.content = enabled.formChoice(
-      "Agent", selection: NativeValue({ binding.value.agentID }, { binding.value.selectAgent($0) }),
-      options: state.agents.map { ($0.id, $0.name) }, identifier: "fork-agent", stacked: true)
+      recovery ? enabled.formDetail(recoveryMsg).named("fork-another-directory-description") : nil)
+    agent.content = stackedChoice(
+      "Agent", id: "fork-agent", options: state.agents.map { ($0.id, $0.name) },
+      get: { binding.value.agentID }, set: { binding.value.selectAgent($0) }, in: enabled)
     host.display(hostChoice(in: enabled))
     for inputField in [field, titleField, branchField] { inputField.setEditable(enabled.isEnabled) }
     directory.isHidden = !startsInDirectory
@@ -597,18 +578,19 @@ private final class ForkSheetContent: NativeLayoutView {
     if state.rejectedDirectory == choices.directory && !primaryDir { expanded.value = true }
     invalidateMeasurement()
     validation.bind(
-      { [weak self] in self?.validationMessage },
-      update: { [weak self] message in if let message { self?.feedback(message) } })
+      { [weak self] in self?.feedbackKey },
+      update: { [weak self] msg in if let msg { self?.feedback(msg) } })
   }
   private func refreshSandbox(in enabled: NativeViewContext) {
-    if choices.isSandbox, let profiles = state.options.profiles, let actions = actions.profiles {
-      profile.display(
-        enabled.stackedField(
-          "Sandbox profile",
-          SandboxProfilePicker(state: profiles, actions: actions).makeView(in: enabled)))
-    } else {
-      profile.display(nil)
-    }
+    profile.display(
+      choices.isSandbox
+        ? state.options.profiles.flatMap { profiles in
+          actions.profiles.map {
+            enabled.stackedField(
+              "Sandbox profile",
+              SandboxProfilePicker(state: profiles, actions: $0).makeView(in: enabled))
+          }
+        } : nil)
     if choices.isSandbox && state.options.isCheckingBranches {
       repositories.display(
         contentCaption("Checking current branches…", symbol: "arrow.triangle.branch", in: enabled))
@@ -632,18 +614,20 @@ private final class ForkSheetContent: NativeLayoutView {
     let sandboxes =
       options.sandboxes.isEmpty
       ? [ForkSandboxOption(provider: nil, label: "New sandbox")] : options.sandboxes
-    var rows = options.offersSandbox ? sandboxes.map { (Self.sandboxTag + $0.id, $0.label) } : []
-    rows += options.hosts.map {
-      ($0.id, $0.unavailableReason == nil ? $0.name : "\($0.name) (unavailable)")
-    }
+    let rows =
+      (options.offersSandbox ? sandboxes.map { (Self.sandboxTag + $0.id, $0.label) } : [])
+      + options.hosts.map {
+        ($0.id, $0.unavailableReason == nil ? $0.name : "\($0.name) (unavailable)")
+      }
     let unavailable = Set(options.hosts.filter { $0.unavailableReason != nil }.map(\.id))
     let (binding, origDir) = ($choices, state.directory)
-    let hostBinding = NativeValue<String>(
-      {
+    return stackedChoice(
+      "Host", id: "fork-host", options: rows,
+      get: {
         binding.value.isSandbox
           ? Self.sandboxTag + (binding.value.sandboxProvider ?? "") : (binding.value.hostID ?? "")
       },
-      { tag in
+      set: { tag in
         var updated = binding.value
         if tag.hasPrefix(Self.sandboxTag) {
           let provider = String(tag.dropFirst(Self.sandboxTag.count))
@@ -656,125 +640,94 @@ private final class ForkSheetContent: NativeLayoutView {
           if tag == options.sourceHostID { updated.directory = origDir }
         }
         binding.value = updated
-      })
-    return ctx.formChoice(
-      "Host", selection: hostBinding, options: rows, identifier: "fork-host", stacked: true,
-      enabled: { !unavailable.contains($0) })
+      }, enabled: { !unavailable.contains($0) }, in: ctx)
   }
   private func efforts(for model: String) -> [String] {
     model == "default"
       ? state.options.defaultEfforts
       : (state.options.models.first { $0.id == model }?.supportedReasoningEfforts ?? [])
   }
-  private func appendModels(to form: NativeStack, in ctx: NativeViewContext) {
-    let options = state.options
-    guard options.modelSelection == nil || options.modelSelection == choices.selection else {
-      return
-    }
-    if options.isLoadingModels {
-      form.append(ctx.formDetail("Loading models…"))
-      return
-    }
-    if let notice = options.modelNotice { form.append(ctx.formDetail(notice)) }
-    let binding = $choices
-    let modelBinding = NativeValue<String>(
-      { binding.value.model ?? options.selectedModel ?? "default" },
-      { [weak self] value in
-        var updated = binding.value
-        let effort = updated.effort ?? options.selectedEffort ?? "default"
-        updated.model = value
-        updated.effort = self?.efforts(for: value).contains(effort) == true ? effort : "default"
-        binding.value = updated
-      })
-    let models = options.models.filter { !$0.hidden && $0.id != "default" }
-    if !models.isEmpty {
-      form.append(
-        ctx.formChoice(
-          "Model", selection: modelBinding,
-          options: [("default", "Default")] + models.map { ($0.id, $0.displayName ?? $0.id) },
-          identifier: "fork-model", stacked: true))
-    }
-    let supported = efforts(for: modelBinding.value).filter { $0 != "default" }
-    if !supported.isEmpty {
-      let effortBinding = NativeValue<String>(
-        { binding.value.effort ?? options.selectedEffort ?? "default" },
-        { binding.value.effort = $0 })
-      form.append(
-        ctx.formChoice(
-          "Effort", selection: effortBinding,
-          options: [("default", "Default")]
-            + supported.map { ($0, ComposerConfiguration.effortLabel($0)) },
-          identifier: "fork-effort", stacked: true))
-    }
-  }
   private func runConfiguration(in ctx: NativeViewContext) -> NativeView? {
-    let form = NativeStack(spacing: Theme.Spacing.medium)
-    appendModels(to: form, in: ctx)
-    let modes = state.options.approvalModes[choices.agentID] ?? []
+    let (form, options, binding) = (NativeStack(spacing: Space.medium), state.options, $choices)
+    if options.modelSelection == nil || options.modelSelection == choices.selection {
+      if options.isLoadingModels {
+        form.append(ctx.formDetail("Loading models…"))
+      } else {
+        if let notice = options.modelNotice { form.append(ctx.formDetail(notice)) }
+        let selectedModel = binding.value.model ?? options.selectedModel ?? "default"
+        let models = options.models.filter { !$0.hidden && $0.id != "default" }
+        if !models.isEmpty {
+          form.append(
+            stackedChoice(
+              "Model", id: "fork-model",
+              options: [("default", "Default")] + models.map { ($0.id, $0.displayName ?? $0.id) },
+              get: { binding.value.model ?? options.selectedModel ?? "default" },
+              set: { [weak self] value in
+                let effort = binding.value.effort ?? options.selectedEffort ?? "default"
+                binding.value.model = value
+                binding.value.effort =
+                  self?.efforts(for: value).contains(effort) == true ? effort : "default"
+              }, in: ctx))
+        }
+        let supported = efforts(for: selectedModel).filter { $0 != "default" }
+        if !supported.isEmpty {
+          form.append(
+            stackedChoice(
+              "Effort", id: "fork-effort",
+              options: [("default", "Default")]
+                + supported.map { ($0, ComposerConfiguration.effortLabel($0)) },
+              get: { binding.value.effort ?? options.selectedEffort ?? "default" },
+              set: { binding.value.effort = $0 }, in: ctx))
+        }
+      }
+    }
+    let modes = options.approvalModes[choices.agentID] ?? []
     if let first = modes.first {
-      let source = state.agentID == choices.agentID ? state.options.originalApprovalMode : nil
+      let source = state.agentID == choices.agentID ? options.originalApprovalMode : nil
       let initial = modes.first { $0.id == source } ?? first
-      let binding = $choices
-      let selection = NativeValue(
-        { binding.value.approvalMode ?? initial.id }, { binding.value.approvalMode = $0 })
+      let current = binding.value.approvalMode ?? initial.id
       let harness = state.agents.first { $0.id == choices.agentID }?.harness?.lowercased() ?? ""
       let title =
         harness.hasPrefix("codex")
         ? "Approval" : (harness.hasPrefix("cursor") ? "Mode" : "Permissions")
       form.append(
-        ctx.formChoice(
-          title, selection: selection, options: modes.map { ($0.id, $0.label) },
-          identifier: "fork-permissions", stacked: true))
-      if let mode = modes.first(where: { $0.id == selection.value }) {
+        stackedChoice(
+          title, id: "fork-permissions", options: modes.map { ($0.id, $0.label) },
+          get: { binding.value.approvalMode ?? initial.id },
+          set: { binding.value.approvalMode = $0 }, in: ctx))
+      if let mode = modes.first(where: { $0.id == current }) {
         if let detail = mode.detail { form.append(ctx.formDetail(detail)) }
         if mode.risk == .fullAccess {
-          let name = state.options.harnessNames[choices.agentID] ?? "the agent"
+          let name = options.harnessNames[choices.agentID] ?? "the agent"
           let text =
             "Danger: this fork runs \(name) with \(mode.label): no permission prompts and no command sandbox. It can edit any file and run any command without asking."
           form.append(
-            contentCaption(
-              text, symbol: "exclamationmark.triangle.fill", in: ctx,
-              color: Theme.failure.resolve(in: ctx)
-            ).named("fork-danger-warning"))
+            InspectorFormSheet.alert(text, color: Theme.failure, in: ctx)
+              .named("fork-danger-warning"))
         }
       }
     }
     return form.subviews.isEmpty ? nil : form
   }
-  private var validationMessage: ValidationMessage {
+  private var feedbackKey: FeedbackKey {
     let relevant = state.rejectedDirectory == nil || state.rejectedDirectory == choices.directory
-    return ValidationMessage(
+    return FeedbackKey(
       blocker: state.startProblem(choices), error: relevant ? state.errorMessage : nil)
   }
-  private func feedback(_ message: ValidationMessage) {
-    let status: NativeView?
-    if state.isCreating {
-      status = ctx.formDetail("Creating the copy… You can close this window and keep working.")
-    } else if state.isCheckingDirectory {
-      status = ctx.formDetail("Checking the directory…")
-    } else if let error = message.error {
-      status = contentCaption(
-        error, symbol: "exclamationmark.triangle.fill", in: ctx,
-        color: Theme.failure.resolve(in: ctx)
-      ).named("fork-error")
-    } else if let problem = message.blocker,
-      !(choices.isSandbox && (state.options.isCheckingBranches || state.options.isLoadingModels))
-    {
-      status = ctx.formDetail(problem).named("fork-recovery-problem")
-    } else {
-      status = nil
-    }
-    let views: [NativeView] =
-      status.map {
-        [
-          vCol(
-            0,
-            insets: .init(
-              top: Theme.Spacing.medium, leading: Theme.Spacing.large, trailing: Theme.Spacing.large
-            ), [$0])
-        ]
-      } ?? []
-    sheet.actions.content = vCol(0, views + [bar(problem: message.blocker)])
+  private func feedback(_ message: FeedbackKey) {
+    let status: NativeView? =
+      if state.isCreating {
+        ctx.formDetail("Creating the copy… You can close this window and keep working.")
+      } else if state.isCheckingDirectory {
+        ctx.formDetail("Checking the directory…")
+      } else if let error = message.error {
+        InspectorFormSheet.alert(error, color: Theme.failure, in: ctx).named("fork-error")
+      } else if let problem = message.blocker,
+        !(choices.isSandbox && (state.options.isCheckingBranches || state.options.isLoadingModels))
+      { ctx.formDetail(problem).named("fork-recovery-problem") } else { nil }
+    let pad = ContentInsets(top: Space.medium, leading: Space.large, trailing: Space.large)
+    sheet.actions.content = vCol(
+      0, (status.map { [vCol(0, insets: pad, [$0])] } ?? []) + [bar(problem: message.blocker)])
   }
   private func bar(problem: String?) -> NativeView {
     let cancel = InspectorFormSheet.action(
@@ -808,8 +761,8 @@ private final class ForkSheetContent: NativeLayoutView {
     let button = ContentAction("Browse Folders…", symbol: "folder", iconOnly: true, in: ctx) {
       [weak self] in
       guard let self else { return }
-      let (host, path) = (self.choices.hostID, self.choices.directory)
-      self.browser = ctx.setting(\.presentationAnchor, self).presentSheet(
+      let (host, path) = (choices.hostID, choices.directory)
+      browser = ctx.setting(\.presentationAnchor, self).presentSheet(
         "Browse Folders", showsDone: false
       ) { sheet in
         FolderBrowserView(

@@ -25,22 +25,19 @@ enum AppPlatform {
       let sandbox = core.flatMap { MacSandboxChrome.installed(core: $0) }
       return (sandbox, sandbox?.provider)
     }
-    static func authOptions(in context: NativeViewContext) -> AuthViewOptions {
-      var options = AuthViewOptions()
-      (options.accent, options.openURL, options.locale, options.direction) = (
-        context.controlAccent, context.openURL, context.locale,
-        context.isRightToLeft ? .rightToLeft : .leftToRight
-      )
-      return options
+    static func authOptions(in context: ViewContext) -> AuthViewOptions {
+      var opt = AuthViewOptions()
+      (opt.accent, opt.openURL) = (context.controlAccent, context.openURL)
+      opt.locale = context.locale
+      opt.direction = context.isRightToLeft ? .rightToLeft : .leftToRight
+      return opt
     }
   #else
     static let isMac = false
     static func sandboxChrome(core: ClientCore?, paired: PairedSandboxChrome?) -> (
       chrome: (any SandboxChromeTransport)?, provider: String?
     ) { (paired, nil) }
-    static func authOptions(in context: NativeViewContext) -> AuthViewOptions {
-      context.phoneAuthOptions
-    }
+    static func authOptions(in context: ViewContext) -> AuthViewOptions { context.phoneAuthOptions }
   #endif
 }
 /// One server connection on screen.
@@ -80,7 +77,7 @@ enum AppPlatform {
   var remoteBrowserOfferAccount: String?
   var sandboxChromeProvider: String?
   var sandboxChromeHosts: Set<String> = []
-  private let remoteBrowserSignIn = NativeObservation()
+  private let remoteBrowserSignIn = Watch()
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
@@ -91,8 +88,7 @@ enum AppPlatform {
     designOutboxStorage: DesignOutboxStorage? = nil
   ) {
     self.connection = connection
-    forkRequests = ForkRequests(presentsBanners: true) { [weak connection] in
-      connection?.accountKey
+    forkRequests = ForkRequests(presentsBanners: true) { [weak connection] in connection?.accountKey
     }
     designOutbox = DesignRequestOutbox(connection: connection, storage: designOutboxStorage)
     let paging = connection.sessionList.paging
@@ -231,7 +227,7 @@ enum AppPlatform {
   /// A session's Tasks tab journal.
   public func tasks(of sessionID: String) -> SessionTasksStore? { readStores(of: sessionID).tasks }
   private typealias SessionStores = (
-    terminals: TerminalStore?, workspace: WorkspaceBrowserModel?, panel: SessionPanelStore?,
+    terminals: TerminalStore?, workspace: WorkspaceBrowserModel?, panel: PanelStore?,
     tasks: SessionTasksStore?
   )
   private func readStores(of sessionID: String) -> SessionStores {
@@ -310,9 +306,8 @@ public enum DeclaredTerminals: Hashable, Sendable {
   }
 }
 private final class ServerReconnectWatch {
-  private let reachability = NativeObservation()
-  private var paths: Task<Void, Never>?
-  private var retry: Task<Void, Never>?
+  private let reachability = Watch()
+  private var paths, retry: Task<Void, Never>?
   isolated deinit { stop() }
   func start(_ session: ServerSession) {
     guard paths == nil else { return }
@@ -362,9 +357,9 @@ private final class ServerReconnectWatch {
 /// What a window or scene shows for its ``ServerSession``.
 public struct ServerRootView {
   fileprivate let session: ServerSession
-  @NativeValue fileprivate var selection: SidebarDestination?
+  @NativeValue fileprivate var selection: NavTarget?
   fileprivate let isWindowFocused: Bool
-  fileprivate let openInNewWindow: (@MainActor (String) -> Void)?
+  fileprivate let openInNewWindow: IDAction?
   fileprivate let tabContext: TabWindowContext
   fileprivate let serverSwitching: ServerSwitching?
   /// Creates the root.
@@ -374,9 +369,8 @@ public struct ServerRootView {
     tabContext: TabWindowContext = TabWindowContext(), serverSwitching: ServerSwitching? = nil
   ) {
     (self.session, _selection, self.isWindowFocused) = (session, selection, isWindowFocused)
-    (self.openInNewWindow, self.tabContext, self.serverSwitching) = (
-      openInNewWindow, tabContext, serverSwitching
-    )
+    (self.openInNewWindow, self.tabContext) = (openInNewWindow, tabContext)
+    self.serverSwitching = serverSwitching
   }
   /// Installs the active workspace or its sign-in screen.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -390,18 +384,13 @@ public struct ServerRootView {
   }
 }
 private final class ServerRootHost: NativeSlot {
-  private let route = NativeObservation()
-  private let signIn = NativeObservation()
-  private let brand = NativeObservation()
-  private let reconnect = ServerReconnectWatch()
-  private let brandingLogo = NativeValue<Data?>.local(nil)
-  private var brandingPath: String?
-  private var brandingLoad: Task<Void, Never>?
-  private var approvals: ApprovalLinkPresentation?
-  private var imports: ImportReviewPresenter?
-  private var input: ServerRootView?
-  private var context = NativeViewContext()
-  private var attached = false
+  private let (route, signIn, brand) = (Watch(), Watch(), Watch())
+  private let (reconnect, brandingLogo) = (ServerReconnectWatch(), NativeValue<Data?>.local(nil))
+  private var (brandingPath, brandingLoad): (String?, Task<Void, Never>?) = (nil, nil)
+  private var (approvals, imports): (ApprovalLinkPresentation?, ImportReviewPresenter?) = (nil, nil)
+  private var (input, context, attached): (ServerRootView?, ViewContext, Bool) = (
+    nil, .init(), false
+  )
   override init(frame: CGRect) {
     super.init(frame: frame)
     attachmentDidChange = { [weak self] visible in
@@ -418,7 +407,7 @@ private final class ServerRootHost: NativeSlot {
     }
   }
   isolated deinit { brandingLoad?.cancel() }
-  func apply(_ root: ServerRootView, in values: NativeViewContext) {
+  func apply(_ root: ServerRootView, in values: ViewContext) {
     let session = root.session
     if input?.session !== session {
       reconnect.stop()
@@ -428,8 +417,7 @@ private final class ServerRootHost: NativeSlot {
       imports = ImportReviewPresenter(connection: session.connection)
       (approvals, content) = (nil, nil)
     }
-    (input, context) = (root, values)
-    context.presentationAnchor = self
+    (input, context, context.presentationAnchor) = (root, values, self)
     if attached { reconnect.start(session) }
     route.bind(
       { session.showsSessions },
@@ -515,8 +503,8 @@ private final class ServerRootHost: NativeSlot {
 }
 struct ConnectionIssuesBanner {
   let connection: ConnectionStore
-  var retry: (@MainActor () -> Void)?
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
+  var retry: VoidAction?
+  func makeView(in context: ViewContext = .init()) -> NativeView {
     let status = ObservedContent {
       Self.status(connection.health)
     } render: {
@@ -552,25 +540,23 @@ struct ConnectionIssuesBanner {
 }
 struct TabFailureBanner {
   let message: String
-  let dismiss: @MainActor () -> Void
+  let dismiss: VoidAction
   func makeView(
-    in context: NativeViewContext, identifier: String = "tab-failure",
+    in context: ViewContext, identifier: String = "tab-failure",
     buttonID: String = "tab-failure.dismiss"
   ) -> NativeView {
-    let line = NativeStack(
-      .horizontal, spacing: 10, insets: .init(horizontal: 12, vertical: 6), alignment: .center)
-    line.backdrop = ThemeBackdrop(.bar, in: context)
-    line.append(
-      contentCaption(
+    let line = NativeStack.filling(
+      .horizontal, spacing: 10, insets: .init(horizontal: 12, vertical: 6),
+      fill: contentCaption(
         message, symbol: "exclamationmark.triangle", in: context, color: .errorRed, selectable: true
-      ), share: 1)
-    line.append(ContentAction("Dismiss", in: context, action: dismiss).named(buttonID))
+      ), tail: [ContentAction("Dismiss", in: context, action: dismiss).named(buttonID)])
+    line.backdrop = ThemeBackdrop(.bar, in: context)
     return line.named(identifier)
   }
 }
 struct DeviceUIFeatureSheet {
   let pages: PagesStore
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in context: ViewContext) -> NativeView {
     NativeScrollPane(
       content: ObservedContent {
         let section = context.formSection()
@@ -599,6 +585,4 @@ struct DeviceUIFeatureSheet {
       })
   }
 }
-extension SessionListStore {
-  func title(of id: String) -> String? { sessionWithoutActivity(id)?.title }
-}
+extension ListStore { func title(of id: String) -> String? { sessionWithoutActivity(id)?.title } }

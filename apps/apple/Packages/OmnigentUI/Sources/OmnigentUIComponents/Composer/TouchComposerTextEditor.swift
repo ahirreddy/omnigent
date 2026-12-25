@@ -9,8 +9,7 @@
     let source: ComposerTokenSource
     let style: ComposerDraftStyle
     let placeholder: String
-    let minLines: Int
-    let maxLines: Int
+    let minLines, maxLines: Int
     @NativeValue var focus: Bool
     let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
     var accent = NativeColor.systemAccent
@@ -21,20 +20,18 @@
       (input.backgroundColor, input.allowsEditingTextAttributes) = (.clear, false)
       input.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
       input.textContainer.lineFragmentPadding = ComposerDraftStyle.horizontalPadding
-      (input.accessibilityIdentifier, input.accessibilityLabel) = (
-        "composer-input", String(localized: "Message")
-      )
+      input.identify("composer-input", label: sloc("Message"))
       input.installPlaceholder()
       (input.delegate, input.owner) = (context.coordinator, context.coordinator)
       return input
     }
     func measure(_ proposal: ControlSizeLimit, control input: Input, context: Context) -> CGSize? {
+      let draft = input.composing ? input.text ?? text : text
       let size = input.measurement.size(
-        of: input.composing ? input.text ?? text : text, proposedWidth: proposal.width,
-        style: style, minLines: minLines, maxLines: maxLines)
-      return CGSize(
-        width: size.width,
-        height: size.height + input.textContainerInset.top + input.textContainerInset.bottom)
+        of: draft, proposedWidth: proposal.width, style: style, minLines: minLines,
+        maxLines: maxLines)
+      let vert = input.textContainerInset.top + input.textContainerInset.bottom
+      return CGSize(width: size.width, height: size.height + vert)
     }
     func refresh(_ input: Input, context: Context) {
       let size = context.environment.dynamicTypeSize.category
@@ -67,8 +64,7 @@
         lastModel = draft
         guard input.text != draft else { return }
         updating = true
-        input.text = draft
-        input.selectedRange = NSRange(location: draft.utf16.count, length: 0)
+        (input.text, input.selectedRange) = (draft, NSRange(location: draft.utf16.count, length: 0))
         input.undoManager?.removeAllActions()
         input.invalidateIntrinsicContentSize()
         styler.invalidateAll()
@@ -117,13 +113,13 @@
         styler.apply(
           draft: draft, style: parent.style, source: parent.source, accent: parent.accent,
           storage: storage
-        ) { font, base, paragraph in
+        ) { font, base, para in
           (input.font, input.textColor) = (font, base)
-          let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: base, .paragraphStyle: paragraph,
+          let attrs: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: base, .paragraphStyle: para,
           ]
-          storage.addAttributes(attributes, range: NSRange(location: 0, length: storage.length))
-          input.typingAttributes = attributes
+          storage.addAttributes(attrs, range: NSRange(location: 0, length: storage.length))
+          input.typingAttributes = attrs
         }
       }
     }
@@ -131,15 +127,12 @@
       weak var owner: Coordinator?
       let measurement = ComposerDraftMeasurement()
       private let placeholderLabel = UILabel()
-      private var placeholderStyle: ComposerDraftStyle?
-      private var marking = false
+      private var (placeholderStyle, marking): (ComposerDraftStyle?, Bool) = (nil, false)
       private var handled: Set<UIKeyboardHIDUsage> = []
       var composing: Bool { marking || markedTextRange != nil }
       func installPlaceholder() {
-        (
-          placeholderLabel.numberOfLines, placeholderLabel.isAccessibilityElement,
-          placeholderLabel.isUserInteractionEnabled
-        ) = (0, false, false)
+        (placeholderLabel.numberOfLines, placeholderLabel.isAccessibilityElement) = (0, false)
+        placeholderLabel.isUserInteractionEnabled = false
         addSubview(placeholderLabel)
       }
       func setPlaceholder(_ text: String, style: ComposerDraftStyle) {
@@ -162,13 +155,11 @@
         guard !placeholderLabel.isHidden else { return }
         let (inset, margin) = (textContainerInset, textContainer.lineFragmentPadding)
         let width = max(0, bounds.width - inset.left - inset.right - 2 * margin)
-        let alignment: NSTextAlignment =
+        let align: NSTextAlignment =
           effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
-        if placeholderLabel.textAlignment != alignment {
-          placeholderLabel.textAlignment = alignment
-        }
-        let size = placeholderLabel.sizeThatFits(
-          CGSize(width: width, height: .greatestFiniteMagnitude))
+        if placeholderLabel.textAlignment != align { placeholderLabel.textAlignment = align }
+        let box = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let size = placeholderLabel.sizeThatFits(box)
         placeholderLabel.frame = CGRect(
           x: inset.left + margin, y: inset.top, width: width, height: size.height)
       }
@@ -193,17 +184,18 @@
         super.unmarkText()
         owner?.textViewDidChange(self)
       }
+      private static let modifierMap: [(UIKeyModifierFlags, ShortcutModifiers)] = [
+        (.shift, .shift), (.alternate, .option), (.command, .command), (.control, .control),
+      ]
       func handle(_ code: UIKeyboardHIDUsage, flags: UIKeyModifierFlags) -> Bool {
         guard isEditable, !composing, let owner, let key = Self.keys[code] else { return false }
-        var modifiers: ShortcutModifiers = []
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        if flags.contains(.alternate) { modifiers.insert(.option) }
-        if flags.contains(.command) { modifiers.insert(.command) }
-        if flags.contains(.control) { modifiers.insert(.control) }
+        let mods = Self.modifierMap.reduce(into: ShortcutModifiers()) { out, pair in
+          if flags.contains(pair.0) { out.insert(pair.1) }
+        }
         let atBoundary =
           selectedRange.length == 0
           && selectedRange.location == (key == .upArrow ? 0 : textStorage.length)
-        return owner.parent.shortcut(key, modifiers, atBoundary, undoManager) == .handled
+        return owner.parent.shortcut(key, mods, atBoundary, undoManager) == .handled
       }
       private static let keys: [UIKeyboardHIDUsage: ShortcutKey] = [
         .keyboardReturnOrEnter: .return, .keypadEnter: .return, .keyboardTab: .tab,
@@ -265,8 +257,7 @@
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.record, mode: .measurement, options: .duckOthers)
       try session.setActive(true, options: .notifyOthersOnDeactivation)
-      let engine = AVAudioEngine()
-      let request = SFSpeechAudioBufferRecognitionRequest()
+      let (engine, request) = (AVAudioEngine(), SFSpeechAudioBufferRecognitionRequest())
       request.shouldReportPartialResults = true
       let input = engine.inputNode
       input.installTap(
@@ -307,9 +298,8 @@
       -> AVAudioNodeTapBlock
     { { buffer, _ in request.append(buffer) } }
     private static func authorized() async -> Bool {
-      let speech = await withCheckedContinuation { continuation in
-        SFSpeechRecognizer.requestAuthorization { @Sendable status in
-          continuation.resume(returning: status)
+      let speech = await withCheckedContinuation { cont in
+        SFSpeechRecognizer.requestAuthorization { @Sendable status in cont.resume(returning: status)
         }
       }
       guard speech == .authorized else { return false }
