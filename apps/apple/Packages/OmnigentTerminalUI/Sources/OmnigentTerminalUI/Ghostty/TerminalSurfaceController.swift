@@ -35,6 +35,7 @@ private nonisolated func ghosttyIOWrite(
     guard event == GHOSTTY_RENDERER_EVENT_UPDATE_FRAME_END else { return }
     frameUpdateCounts.withLock { if let count = $0[UInt(bitPattern: userdata)] { $0[UInt(bitPattern: userdata)] = count + 1 } }
   }
+  private nonisolated func ghosttyRenderPresented(_: UnsafeMutableRawPointer?, _: UInt64) {}
 #endif
 /// The state of the find bar.
 public struct TerminalSearch: Hashable, Sendable {
@@ -91,6 +92,7 @@ public final class TerminalSurfaceController {
     @ObservationIgnored private(set) var framesShown = 0
     @ObservationIgnored private var contentsObservation: NSKeyValueObservation?
     @ObservationIgnored private(set) var displayID: UInt32?
+    @ObservationIgnored private var scrollRenderToken: UInt64 = 0
   #endif
   /// A surface for `connection`. Starts the connection, throwing ``GhosttyError`` on failure.
   public convenience init(
@@ -161,6 +163,9 @@ public final class TerminalSurfaceController {
     unsafe surface = surf
     unsafe ghostty_surface_set_color_scheme(surf, runtime.appearance.effectiveColorScheme.ghostty)
     unsafe ghostty_surface_set_focus(surf, false)
+    #if os(macOS)
+      unsafe _ = ghostty_surface_set_render_presented_callback(surf, ghosttyRenderPresented, nil)
+    #endif
   }
   private func startPumps(input: AsyncStream<[UInt8]>, connection: any TerminalConnection) {
     tasks = [
@@ -239,6 +244,13 @@ public final class TerminalSurfaceController {
       displayID = id
       unsafe ghostty_surface_set_display_id(surf, id)
     }
+    // Unfocused surfaces pace normal wakes to 30 FPS; bypass that while actively scrolling.
+    func requestUnfocusedScrollRender() {
+      guard !hasKeyboardFocus, let surf = unsafe surface else { return }
+      scrollRenderToken &+= 1
+      if scrollRenderToken == 0 { scrollRenderToken = 1 }
+      unsafe _ = ghostty_surface_request_render_with_token(surf, scrollRenderToken)
+    }
   #endif
   func cellHeightPoints(scale: CGFloat) -> CGFloat {
     guard let surf = unsafe surface else { return 16 }
@@ -280,6 +292,9 @@ public final class TerminalSurfaceController {
         let appliedPixel = updated.offset >= updatedMax ? Float(0) : nextPixel
         (smoothRow, smoothPixelOffset, smoothRevision) = (updated.offset, appliedPixel, updated.row_space_revision)
         view.requestRender()
+        #if os(macOS)
+          requestUnfocusedScrollRender()
+        #endif
         return true
       }
       if updated.total > 0 || updated.row_space_revision != sb.row_space_revision {

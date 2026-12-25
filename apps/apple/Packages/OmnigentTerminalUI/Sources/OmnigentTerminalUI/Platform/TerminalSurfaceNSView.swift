@@ -12,9 +12,14 @@
     var markedText = NSMutableAttributedString()
     var trackingArea: NSTrackingArea?
     var ringBell: @MainActor () -> Void = NSSound.beep
-    private var screenObserver: (any NSObjectProtocol)?
+    private var (screenObserver, keyObserver): ((any NSObjectProtocol)?, (any NSObjectProtocol)?) = (nil, nil)
     private var wheelGlideLink: CADisplayLink?
     private var (pendingWheelPoints, lastWheelTimestamp) = (CGFloat(0), CFTimeInterval(0))
+    isolated deinit {
+      wheelGlideLink?.invalidate()
+      if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+      if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+    }
     private var backingScale: CGFloat { unsafe window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
     private static let modifierKeyCodes: [UInt16: NSEvent.ModifierFlags] = [
       0x39: .capsLock, 0x38: .shift, 0x3C: .shift, 0x3B: .control, 0x3E: .control,
@@ -22,6 +27,7 @@
     ]
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func becomeFirstResponder() -> Bool { updateFocus(super.becomeFirstResponder(), true) }
     override func resignFirstResponder() -> Bool { updateFocus(super.resignFirstResponder(), false) }
     private func updateFocus(_ changed: Bool, _ isFocused: Bool) -> Bool {
@@ -31,6 +37,22 @@
       }
       return changed
     }
+    private func focusSurface() {
+      guard let window = unsafe window else { return }
+      if window.firstResponder !== self {
+        window.makeFirstResponder(self)
+      } else if !focused || controller?.hasKeyboardFocus != true {
+        focused = true
+        controller?.setFocused(true)
+      }
+    }
+    private func syncFocusWithWindow() {
+      let isFirstResponder = unsafe window?.firstResponder === self
+      if focused != isFirstResponder || (controller != nil && controller?.hasKeyboardFocus != isFirstResponder) {
+        focused = isFirstResponder
+        controller?.setFocused(isFirstResponder)
+      }
+    }
     override func setFrameSize(_ newSize: NSSize) {
       super.setFrameSize(newSize)
       reportSize()
@@ -38,16 +60,26 @@
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil { stopWheelGlide() }
+      syncFocusWithWindow()
       followScreen()
       reportSize()
     }
     private func followScreen() {
       if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
-      screenObserver = nil
+      if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+      (screenObserver, keyObserver) = (nil, nil)
       guard let window = unsafe window else { return }
       screenObserver = NotificationCenter.default.addObserver(
         forName: NSWindow.didChangeScreenNotification, object: window, queue: .main
       ) { [weak self] _ in MainActor.assumeIsolated { self?.reportScreen() } }
+      keyObserver = NotificationCenter.default.addObserver(
+        forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.reportScreen()
+          self?.syncFocusWithWindow()
+        }
+      }
       reportScreen()
     }
     private func reportScreen() {
@@ -161,11 +193,12 @@
       super.updateTrackingAreas()
     }
     override func mouseDown(with event: NSEvent) {
-      unsafe window?.makeFirstResponder(self)
+      focusSurface()
       mouse(true, GHOSTTY_MOUSE_LEFT, event)
     }
     override func mouseUp(with event: NSEvent) { mouse(false, GHOSTTY_MOUSE_LEFT, event) }
     override func rightMouseDown(with event: NSEvent) {
+      focusSurface()
       guard let surf = unsafe controller?.surface else { return }
       if unsafe ghostty_surface_mouse_captured(surf) { mouse(true, GHOSTTY_MOUSE_RIGHT, event) } else {
         // coverage:off AppKit's edit menu popup; the flow testContextMenuPastesIntoTheShell
@@ -174,7 +207,10 @@
       }
     }
     override func rightMouseUp(with event: NSEvent) { mouse(false, GHOSTTY_MOUSE_RIGHT, event) }
-    override func otherMouseDown(with event: NSEvent) { mouse(true, GHOSTTY_MOUSE_MIDDLE, event) }
+    override func otherMouseDown(with event: NSEvent) {
+      focusSurface()
+      mouse(true, GHOSTTY_MOUSE_MIDDLE, event)
+    }
     override func otherMouseUp(with event: NSEvent) { mouse(false, GHOSTTY_MOUSE_MIDDLE, event) }
     override func mouseMoved(with event: NSEvent) {
       guard let surf = unsafe controller?.surface else { return }
@@ -202,6 +238,7 @@
       let scale: CGFloat = precise ? 2 : 1
       let mods = (precise ? Int32(1) : 0) | (Int32(momentum(event.momentumPhase)) << 1)
       unsafe ghostty_surface_mouse_scroll(surf, event.scrollingDeltaX * scale, event.scrollingDeltaY * scale, mods)
+      controller.requestUnfocusedScrollRender()
     }
     private func startWheelGlide() {
       guard wheelGlideLink == nil, unsafe window != nil else { return }

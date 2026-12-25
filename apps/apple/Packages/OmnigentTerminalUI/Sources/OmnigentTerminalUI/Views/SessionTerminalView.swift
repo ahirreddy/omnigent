@@ -302,27 +302,51 @@ final class TerminalUnavailableView: NativeLayoutView {
     private weak var target: NSView?
     private var (shown, wantsKeyboard) = (false, false)
     private var pending: Task<Void, Never>?
+    private var keyObserver: (any NSObjectProtocol)?
+    isolated deinit {
+      pending?.cancel()
+      if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+    }
     /// Transparent to mouse events.
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
     /// Tracks the hosting window for pending focus requests.
     public override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+      keyObserver = nil
       request.window = unsafe window
+      if let win = unsafe window {
+        keyObserver = NotificationCenter.default.addObserver(
+          forName: NSWindow.didBecomeKeyNotification, object: win, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.restoreFocusIfIdle() } }
+      }
       scheduleFocus()
     }
-    /// Requests focus when this page becomes active and gives it up when hidden.
+    /// Requests focus when this page becomes active and gives it up when hidden or unfocused.
     public func update(target: NSView?, isShown: Bool, isActive: Bool) {
       let wants = isShown && isActive
-      guard shown != isShown || wantsKeyboard != wants || self.target !== target else { return }
-      let leaving = shown && !isShown ? self.target : nil
+      let targetChanged = self.target !== target
+      guard shown != isShown || wantsKeyboard != wants || targetChanged else { return }
+      let leaving = (wantsKeyboard && !wants) || (wants && targetChanged) ? self.target : nil
       (self.target, shown) = (target, isShown)
       if wantsKeyboard != wants {
         wantsKeyboard = wants
         if wants { request.begin(after: NSApp.currentEvent) } else { request.cancel() }
+      } else if wants && targetChanged && target != nil && !request.isPending {
+        request.begin(after: NSApp.currentEvent)
       }
       scheduleFocus()
       if let leaving, unsafe leaving.window === request.window {
         TerminalFocusRequest.release(leaving)
+      }
+    }
+    private func restoreFocusIfIdle() {
+      guard wantsKeyboard, let target, let win = unsafe window, unsafe target.window === win,
+        win.attachedSheet == nil
+      else { return }
+      let current = win.firstResponder
+      if current == nil || current === win || current === win.contentView {
+        win.makeFirstResponder(target)
       }
     }
     private func scheduleFocus() {

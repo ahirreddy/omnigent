@@ -271,6 +271,10 @@ private final class HarnessTerminalHost: NativeSlot {
   }
   func apply(_ input: ConversationHarnessTerminal, in context: ViewContext) {
     (self.input, self.context) = (input, context)
+    if !context.isActiveTabPane || context.isTabContentHidden {
+      focusTask?.cancel()
+      focusTask = nil
+    }
     let split = input.split
     changes.start {
       (split?.state, input.terminals?.terminals.rows.map(\.terminal.id), split?.closingShell)
@@ -322,8 +326,8 @@ private final class HarnessTerminalHost: NativeSlot {
         focusTask?.cancel()
         focusTask = Task { [weak self] in
           guard (try? await Task.sleep(for: .milliseconds(100))) != nil, let self,
-            contentIsAttached, context.isActiveTabPane, !context.isTabContentHidden,
-            let input = self.input
+            contentIsAttached, self.context.isActiveTabPane, !self.context.isTabContentHidden,
+            self.focusedPane == selected, let input = self.input
           else { return }
           let controller =
             selected.shellID.flatMap { input.terminals?.controllers[$0] } ?? input.surface
