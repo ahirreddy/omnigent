@@ -549,12 +549,7 @@ struct WindowTabs {
     in sessionID: String, url: String?, commit: String? = nil, replacing id: String? = nil
   ) {
     let content = AppTabContent.pullRequest(sessionID: sessionID, url: url, commit: commit)
-    let group = groups.group(sessionID)
-    if let existing = group.tabs.first(where: { $0.content == content }) {
-      if let id, group.tab(id)?.content == .newTab { group.close(id) }
-      groups.show(.session(sessionID))
-      groups.select(existing.id)
-    } else if id == nil, supportsSplit, InterfacePreferences.useTabbedWorkspace(in: preferences) {
+    if id == nil, supportsSplit, InterfacePreferences.useTabbedWorkspace(in: preferences) {
       groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: true)
     } else {
       show(content, in: sessionID, replacing: id)
@@ -849,7 +844,11 @@ extension SessionTabGroups {
     let store = group(sessionID)
     if let existing = store.tabs.first(where: { $0.content == content }) {
       if supportsSplit, store.split == nil, store.layout == nil, !existing.content.isPrimaryChat {
-        store.show(existing.id, in: .trailing)
+        if store.tilingEnabled, let anchor = store.selectedID, anchor != existing.id {
+          store.movePane(existing.id, beside: anchor, edge: .right)
+        } else {
+          store.show(existing.id, in: .trailing)
+        }
       } else {
         store.select(existing.id)
       }
@@ -857,43 +856,72 @@ extension SessionTabGroups {
       return
     }
     let tab = store.open(content, placement: .endOfStrip, select: !supportsSplit)
-    if supportsSplit { store.show(tab.id, in: .trailing) }
+    if supportsSplit {
+      if store.tilingEnabled, let anchor = store.layout?.keys.last {
+        store.showTab(tab.id, inPane: anchor)
+      } else if store.tilingEnabled, store.split == nil, let anchor = store.selectedID {
+        store.movePane(tab.id, beside: anchor, edge: .right)
+      } else {
+        store.show(tab.id, in: .trailing)
+      }
+    }
     show(.session(sessionID))
   }
-  /// Whether the right workspace pane currently shows a launcher or workspace tool in split view.
-  func isWorkspacePaneShown(in sessionID: String) -> Bool {
-    guard let store = groups[sessionID], store.split != nil || store.layout != nil else {
-      return false
-    }
-    return store.visibleIDs.compactMap(store.tab).contains {
-      $0.content.isWorkspaceTool || $0.content == .newTab
-    }
+  /// Whether the trailing split pane is currently showing an open New Tab launcher.
+  func isWorkspaceLauncherShown(in sessionID: String) -> Bool {
+    guard let store = groups[sessionID] else { return false }
+    if let layout = store.layout { return layout.keys.last.flatMap(store.tab)?.content == .newTab }
+    guard store.split != nil else { return false }
+    return store.activeID(.trailing).flatMap(store.tab)?.content == .newTab
   }
-  /// Toggles the right workspace pane in split view, always opening the New Tab launcher or
-  /// restoring the most recent Files/Diffs/Pull Requests/Tasks/Agents/Search tab (ignoring
-  /// Terminal, Browser, and Side Chat tabs).
+  /// Opens a new tab with the launcher of all options in the trailing split pane,
+  /// or dismisses it when the trailing split pane is already showing an empty launcher.
   func toggleWorkspacePane(in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
-    if isWorkspacePaneShown(in: sessionID) {
-      if let chat = store.tabs.first(where: \.content.isPrimaryChat) { store.select(chat.id) }
-      store.closeSplit()
-      return
-    }
-    let existing =
-      store.recentIDs.compactMap(store.tab).first { $0.content.isWorkspaceTool }
-      ?? store.tabs.first { $0.content.isWorkspaceTool }
-      ?? store.tabs.first { $0.content == .newTab }
     guard supportsSplit else {
-      if let existing {
-        store.select(existing.id)
+      if let selected = store.selected, selected.content == .newTab {
+        store.close(selected.id)
       } else {
         store.open(.newTab)
       }
       show(.session(sessionID))
       return
     }
-    let target = existing ?? store.open(.newTab, placement: .endOfStrip, select: false)
-    store.show(target.id, in: .trailing)
+    if let trailingID = store.layout?.keys.last {
+      if store.tab(trailingID)?.content == .newTab {
+        store.close(trailingID)
+      } else {
+        let tab = store.open(.newTab, placement: .endOfStrip, select: false)
+        store.showTab(tab.id, inPane: trailingID)
+      }
+      show(.session(sessionID))
+      return
+    }
+    if store.split != nil {
+      if let trailingID = store.activeID(.trailing), store.tab(trailingID)?.content == .newTab {
+        store.close(trailingID)
+      } else {
+        let tab = store.open(.newTab, placement: .endOfStrip, select: false)
+        store.select(tab.id)
+      }
+      show(.session(sessionID))
+      return
+    }
+    if store.tilingEnabled, let anchor = store.selectedID {
+      if store.tab(anchor)?.content == .newTab,
+        let chat = store.tabs.first(where: \.content.isPrimaryChat)
+      {
+        store.select(chat.id)
+        store.movePane(anchor, beside: chat.id, edge: .right)
+      } else {
+        store.splitPane(anchor, axis: .columns)
+      }
+    } else if let selected = store.selected, selected.content == .newTab {
+      store.show(selected.id, in: .trailing)
+    } else {
+      let tab = store.open(.newTab, placement: .endOfStrip, select: false)
+      store.show(tab.id, in: .trailing)
+    }
     show(.session(sessionID))
   }
   func revealChat(_ sessionID: String) {

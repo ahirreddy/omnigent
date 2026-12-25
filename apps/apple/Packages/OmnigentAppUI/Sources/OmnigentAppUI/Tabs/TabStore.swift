@@ -158,7 +158,25 @@ public import OmnigentUIComponents
     if content.focusesExisting,
       let existing = tabs.first(where: { $0.content == content && $0.id != id })
     {
-      if tabs[index].content == .newTab { remove(at: index, remember: false) }
+      if tabs[index].content == .newTab {
+        if let layout, layout.keys.contains(id), !layout.keys.contains(existing.id) {
+          self.layout = layout.replacing(id, with: existing.id)
+        } else if let targetPane = pane(of: id), let existingPane = pane(of: existing.id),
+          targetPane != existingPane, ids(in: existingPane).count > 1
+        {
+          place(existing.id, in: targetPane)
+          if activeID(existingPane) == existing.id {
+            let fallback = neighbour(of: existing.id, among: ids(in: existingPane))
+            if split?.focused == existingPane {
+              selectedID = fallback
+            } else {
+              split?.otherSelectedID = fallback
+            }
+          }
+        }
+        remove(at: index, remember: false)
+        tabs = arranged(tabs)
+      }
       select(existing.id)
       return existing
     }

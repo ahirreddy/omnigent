@@ -351,7 +351,8 @@ public struct ConnectedServerView {
     WindowTabs(
       session: session, context: tabContext, showAll: { tabEffects?.showOverview() },
       fail: { tabFailure = $0 }, supportsSplit: context.layoutWidth != .compact,
-      openInNewWindow: openInNewWindow, chooseNewTabSession: { tabEffects?.chooseNewTabSession() })
+      openInNewWindow: openInNewWindow, chooseNewTabSession: { tabEffects?.chooseNewTabSession() },
+      preferences: context.settingsDefaults)
   }
   var renameSessionOfTab: IDAction {
     let (model, tabs, list) = (sidebarModel, session.tabs, connection.sessionList)

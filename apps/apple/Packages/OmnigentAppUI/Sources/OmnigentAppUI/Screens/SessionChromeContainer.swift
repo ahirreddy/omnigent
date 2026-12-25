@@ -144,7 +144,7 @@ final class SessionChromeContainer: NativeSlot {
       let panelBinding: NativeValue<Bool> =
         if session.usesTabbedWebWorkspace(in: values.settingsDefaults) {
           NativeValue(
-            get: { tabs.currentSessionID.map(tabs.isWorkspacePaneShown(in:)) ?? false },
+            get: { tabs.currentSessionID.map(tabs.isWorkspaceLauncherShown(in:)) ?? false },
             set: { _ in
               if let id = tabs.currentSessionID {
                 tabs.toggleWorkspacePane(in: id, supportsSplit: values.layoutWidth != .compact)
